@@ -37,7 +37,9 @@ for going live.
 - **Identity comes from the connection.** The host's `IConnectionAuthenticator` turns what the
   client sent at CONNECT (the token arrives in the MQTT password field) into a `PlayerId`.
   Nothing in a message can change it. Without an authenticator, the `DevelopmentAuthenticator`
-  trusts any user name; it logs a warning and refuses to start in the `Production` environment.
+  trusts any user name; it logs a warning and refuses to start in the `Production` environment,
+  unless the host sets `AllowDevelopmentAuthenticatorInProduction`. A host with that option set
+  starts and trusts any user name: check that it is off in every deployment.
 - **A connection subscribes only to its own inbox.** Wildcards, shared subscriptions and other
   players' inboxes are refused.
 - **Clients cannot publish to each other.** A client may publish only commands to rooms, which
@@ -57,8 +59,12 @@ for going live.
 What GrainWire leaves to the host, and is not a vulnerability in GrainWire:
 
 - **Authentication.** Validating tokens is the authenticator's job. A token is checked only when
-  a connection is made: a connection that is open stays open after its token expires, until the
-  host kicks the player or the connection drops.
+  a connection is made: a connection that is open stays open after its token expires. A kick
+  (`RoomGrain.Kick`) removes the player from that one room and sends them its closed notice; the
+  connection stays open, and so does its access to the other rooms it has joined. GrainWire has
+  no API that closes a connection, so a host that must cut someone off (at token expiry, for
+  example) kicks them from every room they are in and makes its authenticator refuse their next
+  connect.
 - **Who may create and join a room.** By default every authenticated player may do both. Decide
   it in `OnCreate`, `OnJoin` and `OnRejoin`, and use unguessable ids for private rooms: anyone who
   knows a room's id can ask to join it.
@@ -70,8 +76,11 @@ What GrainWire leaves to the host, and is not a vulnerability in GrainWire:
   serve the endpoint over HTTPS (`wss://`) only.
 - **The origin of browser requests.** The gateway does not check the `Origin` header. A host that
   authenticates with cookies should check it in middleware before `MapGrainWire`.
-- **Limits across processes.** The limits are per gateway process: a player connected to several
-  gateways gets the allowance on each. Enforce a hard global limit in `OnCreate` or `OnJoin`, and
+- **Limits across processes.** The gateway's quotas (connections per player, rooms per
+  connection, the command rate, pending requests and room creations per player) are per gateway
+  process: a player connected to several gateways gets the allowance on each. A room's
+  `RoomOptions.MaxMembers` is not: the room checks it before `OnJoin`, and members who arrive
+  through every gateway count toward it. Enforce a hard global quota in `OnCreate` or `OnJoin`, and
   limit how many connections arrive and how fast with Kestrel's limits, ASP.NET Core rate
   limiting or a proxy in front.
 - **The Orleans cluster and its storage.** Grain calls inside the cluster are trusted: anything
