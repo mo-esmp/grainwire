@@ -1,0 +1,136 @@
+# Agent Guidelines
+
+GrainWire is real-time rooms for .NET 10 (C# 14): MQTT 5 over WebSockets carries the
+connections, and an Orleans 10 grain owns each room's state. A room developer writes one
+`RoomGrain<TState>` with the room's rules; GrainWire handles topics, delivery across servers,
+ordering, presence, reconnecting and recovery. [The design](docs/specs/2026-11-15-grainwire-design.md)
+is the authority, and [ADR 0002](docs/adr/0002-implementation-notes.md) records where the code
+differs from it.
+
+## Map
+
+| Path | What it holds |
+|---|---|
+| `src/GrainWire.Abstractions` | Package `GrainWire.Abstractions`: `RoomGrain<TState>` (the room pipeline), the room API (`RoomApi/`), identities (`RoomIdentity/`), the grain contracts and wire envelope (`Protocol/`), stored records (`Storage/`) and silo registration (`Hosting/`). Its internals are in `Internal/`. |
+| `src/GrainWire.Server` | Package `GrainWire.Server`: the MQTT gateway on MQTTnet 5 for ASP.NET Core, and the authenticators (`Authentication/`). Runs inside a silo or as a standalone Orleans client. Its internals are in `Internal/`. |
+| `src/GrainWire.Client` | Package `GrainWire.Client`: the .NET client, on MQTTnet's client, with no Orleans dependency. Its internals are in `Internal/`. |
+| `clients/ts` | Package `@grainwire/client`: the browser client in TypeScript, on MQTT.js. Tests in `test/` (Vitest, fast-check). |
+| `tests/GrainWire.Tests` | The .NET tests: the room pipeline through a fake gateway, persistence, the wire format, the gateway and failover on Orleans test clusters, and the .NET client (`Client/`). Shared rooms and fixtures are in `Support/`. |
+| `tests/GrainWire.TestHost` | A server with fault injection that the TypeScript tests start. It compiles `tests/GrainWire.Tests/Support/TestRooms.cs` as a linked file. |
+| `samples/Chess` | The chess sample: the server (`Chess.Server`), a browser client with its Playwright test (`Chess.WebClient`) and a Blazor WebAssembly client (`Chess.BlazorClient`). |
+| `samples/Chat` | The chat sample: GrainWire inside an ordinary ASP.NET app with a database, a Web API, JWT sign-in (`Chat.Server`) and a Blazor client (`Chat.BlazorClient`). |
+| `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). |
+| `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
+| `docs` | The user docs, the wire protocol (`protocol.md`) and its example messages (`protocol-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`). |
+| `docs/specs`, `docs/plans`, `docs/adr` | Designs, implementation plans, decision records. [GrainWire on MqttWire](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md) sets the next releases and the order of work. |
+| `.github` | CI (`workflows/ci.yml`) and the issue templates. |
+
+## Commands
+
+```
+dotnet build -c Release
+dotnet test -c Release
+dotnet test tests/GrainWire.Tests -c Release --filter "FullyQualifiedName~RoomCoreTests"
+dotnet pack -c Release -o artifacts
+```
+
+The TypeScript client (its integration tests start `tests/GrainWire.TestHost` and build it if needed):
+
+```
+cd clients/ts && npm ci && npm run typecheck && npm test
+```
+
+The chess sample's browser test needs `clients/ts` built, and Playwright's Chromium once
+(`npx playwright install chromium`):
+
+```
+cd samples/Chess/Chess.WebClient && npm ci && npm run e2e
+```
+
+The benchmarks (the remarks at the top of `bench/GrainWire.Bench/Program.cs` list every option):
+
+```
+dotnet run -c Release --project bench/GrainWire.Bench -- run --rooms 5000 --members 1000 --seconds 30
+dotnet run -c Release --project bench/GrainWire.Bench -- idle --connections 3000
+dotnet run -c Release --project bench/GrainWire.Bench -- floor-run --connections 3000
+```
+
+Every project builds for `net10.0` with the .NET 10 SDK (`global.json`), in C# 14
+(`Directory.Build.props`). The build treats warnings as errors, and the Security category of the
+.NET analyzers is an error. Code style in `.editorconfig` is not enforced by the build, so follow
+it by hand; the IDE shows it.
+
+## Design
+
+* Follow the .NET Framework Design Guidelines and library-design best practices.
+* `internal` by default; a type becomes public only when a consumer needs it. Tests, the test host and `GrainWire.Server` reach internals through `InternalsVisibleTo`.
+* Classes are `sealed` unless designed for inheritance. A change to a public API is a breaking change once it ships; until then, say it in `CHANGELOG.md`.
+* No new package dependency in the packages without the owner's approval; versions are pinned centrally in `Directory.Packages.props`.
+* **A room processes one operation at a time.** `RoomGrain` is non-reentrant and refuses `[Reentrant]`, `[MayInterleave]`, `[AlwaysInterleave]` and `[ReadOnly]` at startup; framework timers do not interleave. Never weaken this: handlers rely on it to need no locks.
+* **Commit, then publish.** A room sends nothing until its state is committed; a rejection, an exception or a failed save restores the state and drops the outbox. Any new way for a room to send must go through the outbox.
+* **The room is the authority.** It re-checks membership, role and room identity on every command; the gateway's checks are a first filter, never the only one.
+* **The two clients behave the same.** `GrainWire.Client` and `@grainwire/client` implement the same ordering, catch-up, sync, reconnect and retry rules. A fix in one is checked against the other, and fixed there too when it has the same fault.
+* **`docs/guarantees.md` is a promise to users.** A change that weakens one needs an issue and the owner's decision first.
+* **The wire format is shared** by the gateway, both clients and clients others write from `docs/protocol.md`. A change to it updates `docs/protocol.md` and `docs/protocol-golden` in the same change; both the .NET and the TypeScript tests read those files.
+* The next releases move the gateway and the .NET client from MQTTnet to MqttWire ([the design](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md)). Keep MQTTnet's types out of the public API, so that the move does not break users.
+
+## Concurrency and Async
+
+* Grain code runs on the grain's scheduler: never `ConfigureAwait(false)`, `Task.Run` or a thread-pool callback that touches grain state inside a grain. `GrainWire.Client` is library code and uses `ConfigureAwait(false)`.
+* Methods end in `Async`; `CancellationToken` is the last parameter; never `async void`, `.Result` or `.Wait()`.
+* Every queue, backlog and pending set is bounded, and says what happens at the bound (see `BatchSequencer` and `DetachRetryQueue`). Orleans may deliver one-way calls out of order: never assume the order of two of them.
+
+## Errors
+
+* Malformed or unauthorized client input is a rejection or a refusal, never an exception that reaches the host.
+* A room handler refuses a command with `Reject(...)`. An exception thrown by a handler fails the command: nothing it sent is published, and its state changes are undone as the room's `RollbackMode` says.
+* Argument checks use the throw helpers: `ArgumentNullException.ThrowIfNull`, `ArgumentOutOfRangeException.ThrowIfNegative` and the like.
+
+## Code Style
+
+Follow `.editorconfig`; these supplement it:
+
+* File-scoped namespaces. Public types of a package live in its root namespace (`GrainWire`, `GrainWire.Client`), whatever their folder; internal ones in `<Package>.Internal`.
+* Primary constructors for services; constructor injection only.
+* Name the type on the left and infer it on the right: no `var`, and target-typed `new` (`List<string> filters = [];`, `RoomState state = new();`).
+* Private fields take `_`, private and internal static fields `s_`. No `this.`. Braces on every control statement; guard clauses and early return.
+* Nullable reference types are on. No `!` without a comment saying why it is safe.
+* Every public type and member has XML documentation, and so does any internal one whose signature does not say enough. Say what the signature cannot: what a `false` or a rejection means, what throws and why, whether a failed call changes state. A comment in the code says why, not what.
+* TypeScript is `strict`, with `noUncheckedIndexedAccess`. `npm run typecheck` covers `src` and `test`.
+
+## Testing
+
+* xUnit with its `Assert`, and hand-written fakes and scripts (`FakeGateway`, `ScriptedGateway`, `TestClient`); no mocking library.
+* Test names are sentences that state the behaviour, e.g. `A_batch_that_never_arrives_is_skipped_after_a_short_wait_and_duplicates_are_dropped`.
+* Test room behaviour through the grain interface with the fake gateway (`RoomCoreTests`): it is fast and needs no MQTT. Use the gateway and failover tests, on Orleans test clusters of two or more silos, only for what depends on real connections or on a silo or gateway stopping.
+* The failure tests of design 7.16 (a failed save, a lost reply, a lost last event, a failed silo, a late disconnect) must keep passing.
+* Every wait in a test is bounded (`WaitAsync` with a timeout), so a broken run fails instead of hanging the suite. No outcome may depend on the bound.
+* Tests that share a cluster use its collection (`[Collection(GatewayCollection.Name)]`).
+* A fix for a bug comes with a test that fails without it, in each client the fix touches.
+
+## Benchmarks
+
+* A performance or memory claim needs a run of `bench/GrainWire.Bench` before and after, on the same machine in the same session.
+* The memory an idle connection costs is measured with `idle`, against the `floor-run` floor, as the slope between two connection counts in fresh processes ([the method](docs/step-0-idle-memory.md)).
+* A report (`docs/benchmarks.md`, `docs/step-0-idle-memory.md`) names the commit measured, the machine, the method and the run counts, and keeps every number it relies on.
+
+## Build, CI & Docs
+
+* Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too.
+* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack; the TypeScript typecheck, build, tests and pack; and the chess sample's browser test. A green run on Windows is not enough, since timing differs; check CI after every push.
+* `docs/specs` is the authority. Code that has to diverge from a spec records it in `docs/adr` (or updates the spec) in the same pull request. A change to an approved design is written as a dated amendment design that names the section it amends.
+* Keep these in step with the code in the same pull request:
+  * `CHANGELOG.md`: an entry for every change a user can see, by package.
+  * `docs/protocol.md` and `docs/protocol-golden`: whenever the wire format changes.
+  * `docs/rooms.md`, `docs/api-reference.md`: whenever the room or client API changes.
+  * `docs/security.md`: whenever a limit, a default or a check changes.
+  * `README.md` and `clients/ts/README.md`: whenever usage changes.
+
+## Branches, Commits & Pull Requests
+
+* Branch: `<kind>/<brief-title>`, kebab-case, where the kind is `feat`, `fix`, `samples`, `bench` or `docs`, e.g. `feat/room-command-fallback`.
+* Commit message: one imperative sentence ending with a period, e.g. `Add an API reference for rooms and clients.`
+* Commit only the files of the change; leave unrelated local files untracked.
+* Pull request title: one imperative sentence; the squash commit on `main` takes it, with the PR number appended. When there is an issue, the description links it with `Closes #<IssueNumber>`.
+* Answer each review comment in its thread. Resolve the thread when the change is pushed; leave it open when the answer is a disagreement or a deferral to another issue.
+* Tags, GitHub releases and publishing to nuget.org or npm are the owner's call. Ask first. Nothing has been published yet.
