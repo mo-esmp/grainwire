@@ -76,12 +76,17 @@ def decide(request: dict[str, Any]) -> dict[str, Any]:
             on_create(turn, inp.get("data") or {})
         elif kind == "join":
             on_join(turn, inp["player"])
-        elif kind == "command" and inp["name"] == "move":
-            on_move(turn, inp["player"], inp.get("data") or {})
-        elif kind == "command" and inp["name"] == "resign":
-            on_resign(turn, inp["player"])
+        elif kind == "command" and inp["name"] in ("move", "resign"):
+            # The grain declares no commands, so this service decides who may send them: only the two players.
+            if role_of(request, inp["player"]) not in (WHITE, BLACK):
+                raise Rejected("Your role may not send this command.", "forbidden")
+            if inp["name"] == "move":
+                on_move(turn, inp["player"], inp.get("data") or {})
+            else:
+                on_resign(turn, inp["player"])
         elif kind == "command":
-            raise Rejected(f"Unknown command '{inp['name']}'", "unknown-command")
+            # The grain turns this code into GrainWire's own unknown-command error.
+            raise Rejected(f"This room has no command '{inp['name']}'.", "unknown-command")
         elif kind == "deadline":
             on_deadline(turn, inp["name"])
         elif kind == "left":
@@ -242,6 +247,11 @@ def game_over(board: chess.Board, mover: str) -> tuple[str, str] | None:
 def view(s: dict[str, Any], now: datetime) -> dict[str, Any]:
     """What players see in a snapshot. The grain refreshes serverNow each time it sends one."""
     return {**s, "serverNow": iso(now)}
+
+
+def role_of(request: dict[str, Any], player: str) -> str | None:
+    """The player's role as the grain reports it in "members", or None for a non-member or a member without one."""
+    return next((m.get("role") for m in request.get("members") or [] if m.get("player") == player), None)
 
 
 def seat_of(s: dict[str, Any], player: str) -> str:

@@ -18,3 +18,6 @@ First preview.
 - The chess sample, the wire protocol, benchmarks and documentation.
 - A second chess server whose rules are written in Python: a bridge grain hands every room operation to an
   external rules service over HTTP and applies its decision.
+- `RoomGrain<TState>.OnCommand`: an optional fallback for commands with no `[OnMessage]` handler, for rooms whose
+  commands are not known when the class is written. It runs through the same pipeline as a handler. With
+  `UnknownCommand(name)` and `RoomPayload.Raw`.

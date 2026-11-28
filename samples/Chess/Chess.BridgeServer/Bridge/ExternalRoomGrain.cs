@@ -14,8 +14,9 @@ namespace ChessBridge.Server.Bridge;
 /// service fails or times out, the exception undoes the operation and nothing is sent.
 /// </para>
 /// <para>
-/// GrainWire finds commands through <see cref="OnMessageAttribute"/>, so a derived class declares one short
-/// method per command that calls <see cref="Forward"/>. That is also where each command's roles are set.
+/// Commands go through <see cref="OnCommand"/>, so the rules service decides which commands exist and who may send
+/// them; the grain declares none. It answers an unknown name with a rejection coded <c>unknown-command</c>, which
+/// the grain turns into GrainWire's own unknown-command error.
 /// </para>
 /// </remarks>
 public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalRoomState>
@@ -28,11 +29,23 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
     /// </summary>
     protected virtual bool ForwardPresence => false;
 
-    /// <summary>
-    /// Sends a command to the rules service. Call it from a method marked with <see cref="OnMessageAttribute"/>.
-    /// </summary>
-    protected Task Forward(string command, PlayerId player, JsonNode? data) =>
-        DecideAsync(new RulesInput("command") { Name = command, Player = player.Value, Data = data });
+    protected override async Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)
+    {
+        RulesDecision decision = await DecideAsync(
+            new RulesInput("command") { Name = name, Player = player.Value, Data = data.IsEmpty ? null : JsonNode.Parse(data.Raw.Span) },
+            throwOnReject: false);
+        if (decision.Reject is { } reject)
+        {
+            if (reject.Code == "unknown-command")
+            {
+                UnknownCommand(name);
+            }
+
+            Reject(reject.Reason, reject.Code);
+        }
+
+        return null;
+    }
 
     protected override async Task<CreateResult> OnCreate(CreateContext context)
     {

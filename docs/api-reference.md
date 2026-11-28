@@ -93,6 +93,7 @@ GrainWire calls these at set moments. Override the ones you need; each has a def
 | `Task OnPresenceChanged(PlayerId player, PresenceStatus status)` | A member went online or started reconnecting. Other members are told without your help. | Nothing | Not used. |
 | `Task OnPlayerLeft(PlayerId player, LeaveReason reason)` | A member's grace period ran out, just before they are removed. | Nothing | The absent player forfeits. |
 | `Task OnDeadline(string name)` | A deadline set with `Schedule` is due. | Nothing | The flag falls: the player to move loses on time. |
+| `Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)` | A member sent a command that has no `[OnMessage]` handler. It runs like a handler, but no `Roles` check applies. See [Commands without a handler](rooms.md#commands-without-a-handler). | No such command (`unknown-command`) | Not used. The [Python chess server](../samples/Chess/README.md#rules-in-python) passes every command on with it. |
 | `object? GetSnapshot(PlayerId viewer)` | A player needs the current picture: after joining, reconnecting or catching up. Return only what this viewer may see. | The whole `State` | Returns a `GameView`, the same for every viewer. |
 
 `OnPlayerLeft` is not called for `Kick` or `RemoveMember`, so its `reason` is always
@@ -106,7 +107,7 @@ The hooks receive and return these types:
 | `CreateResult` | `Allow()`, `Deny(reason)` | Your answer from `OnCreate`. The reason is sent to the client. |
 | `JoinContext` | `Player`, `Claims`, `Data`, `IsCreator` | Who is joining, their claims, the join data they sent, and whether this join created the room. |
 | `JoinResult` | `Accept(role)`, `Reject(reason)` | Your answer from `OnJoin` and `OnRejoin`. The role is optional. |
-| `RoomPayload` | `IsEmpty`, `As<T>()` | Data the client sent with a create or a join. `As<T>()` reads it as your type, or returns `default` when it is empty. |
+| `RoomPayload` | `IsEmpty`, `As<T>()`, `Raw` | Data the client sent with a create, a join, or a command to `OnCommand`. `As<T>()` reads it as your type, or returns `default` when it is empty. `Raw` is the JSON exactly as sent (UTF-8), empty when there is none. |
 
 ```csharp
 protected override Task<CreateResult> OnCreate(CreateContext context)
@@ -130,6 +131,7 @@ the state is restored and nothing is sent.
 | `Broadcast(name, data, except)` | Sends an event to every member. `data` and `except` are optional; `except` leaves one member out, for example the sender. | `started`, `moved` and `finished` events. |
 | `SendTo(player, name, data)` | Sends a private event to one member. | Not used. |
 | `Reject(reason, code)` | Ends the command now. The sender gets the reason and the optional code; nobody else sees anything. | "It's not your turn", with the code `not-your-turn`. |
+| `UnknownCommand(name)` | In `OnCommand`: ends the command as one the room does not have. The sender gets the same `unknown-command` error as for a command with no handler. | Not used. |
 | `SetRole(player, role)` | Changes a member's role, or clears it with `null`. Everyone is told. | Not used. |
 | `Kick(player, reason)` | Removes a member. Their client is told it was kicked, with the reason. | Not used. |
 | `RemoveMember(player)` | Removes a member without calling it a kick, for example when they give up their seat. | Not used. |
@@ -149,6 +151,7 @@ Event names may not be empty or start with `$`.
 | Exception | Purpose |
 |---|---|
 | `RoomRejectedException` | What `Reject` throws. You can also throw it yourself from a helper method. |
+| `RoomUnknownCommandException` | What `UnknownCommand` and the default `OnCommand` throw. The client gets `unknown-command`. |
 | `RoomNotCommittedException` | Thrown by `ExecuteAsync` when the change could not be saved and was undone. |
 
 Any other exception from a handler undoes the command, and the client gets the code `handler-error`.

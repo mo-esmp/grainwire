@@ -83,10 +83,14 @@ The C# side of it is [`RulesContract.cs`](../Chess.BridgeServer/Bridge/RulesCont
 | `create` | The first player creates the room | `player`, `data` (the creation options) | `reject` refuses the creation |
 | `join` | A new player joins | `player`, `data` (the join data), `isCreator` | `role` gives them a role; `reject` turns them away |
 | `rejoin` | A member comes back | `player`, `data` | `reject` turns them away; their role is kept |
-| `command` | A member sends a command | `player`, `name`, `data` | `reject` refuses it (the player gets `rejected`) |
+| `command` | A member sends any command | `player`, `name`, `data` | `reject` refuses it (the player gets `rejected`); the code `unknown-command` gives GrainWire's own unknown-command error |
 | `deadline` | A deadline set with `schedule` is due | `name` | |
 | `left` | A member's grace period ran out, or they were removed | `player`, `reason` (`grace-expired` or `removed`) | |
 | `presence` | A member went online or is reconnecting (only if the grain sets `ForwardPresence`) | `player`, `status` | |
+
+The grain declares no commands: every command name a member sends reaches this service, with no role check.
+So the service decides who may send what (here, only `white` and `black` may `move` or `resign`; the roles are
+in `members`) and answers names it does not have with `unknown-command`.
 
 Times are ISO 8601. .NET writes seven fraction digits; parse with that in mind.
 

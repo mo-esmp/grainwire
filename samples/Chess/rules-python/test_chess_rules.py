@@ -20,6 +20,7 @@ class Room:
         self.state = None
         self.now = START
         self.views = {}
+        self.roles = {}
 
     def send(self, kind: str, **fields) -> dict:
         decision = decide({
@@ -27,12 +28,14 @@ class Room:
             "roomId": "g1",
             "now": iso(self.now),
             "state": self.state,
-            "members": [],
+            "members": [{"player": p, "role": r, "presence": "online"} for p, r in self.roles.items()],
             "input": {"kind": kind, **fields},
         })
         if "reject" not in decision:
             self.state = decision["state"]
             self.views = decision["views"]
+            if kind == "join":
+                self.roles[fields["player"]] = decision["role"]
         return decision
 
     def move(self, player: str, origin, target, **extra) -> dict:
@@ -110,6 +113,14 @@ class MoveTests(unittest.TestCase):
     def test_moving_out_of_turn_is_rejected(self):
         room = started_room()
         self.assertEqual(room.move("bob", "e7", "e5")["reject"]["code"], "not-your-turn")
+
+    def test_only_the_two_players_may_move_or_resign(self):
+        room = started_room()
+        room.send("join", player="carol", isCreator=False)
+        self.assertEqual(room.move("carol", "e2", "e4")["reject"]["code"], "forbidden")
+        self.assertEqual(room.send("command", name="resign", player="carol")["reject"]["code"], "forbidden")
+        self.assertEqual(room.move("mallory", "e2", "e4")["reject"]["code"], "forbidden")
+        self.assertEqual(room.state["status"], "playing")
 
     def test_moving_before_the_game_starts_is_rejected(self):
         room = Room()

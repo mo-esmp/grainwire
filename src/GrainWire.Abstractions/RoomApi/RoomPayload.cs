@@ -20,6 +20,12 @@ public readonly struct RoomPayload
     public bool IsEmpty => _bytes is null || _bytes.Length == 0;
 
     /// <summary>
+    /// The payload exactly as the client sent it (the JSON of the <c>d</c> field, as UTF-8), or empty when there is none.
+    /// Use it to pass the payload on unchanged, whatever the room's <see cref="IRoomSerializer"/>.
+    /// </summary>
+    public ReadOnlyMemory<byte> Raw => _bytes;
+
+    /// <summary>
     /// Reads the payload as <typeparamref name="T"/>, or returns default when it is empty.
     /// </summary>
     /// <typeparam name="T">The type to read the payload as.</typeparam>

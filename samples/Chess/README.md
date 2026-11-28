@@ -54,12 +54,13 @@ The server address is set in [`Chess.BlazorClient/wwwroot/appsettings.json`](Che
 ## Rules in Python
 
 `Chess.BridgeServer` is a second server for the same clients, with the rules of the game written in Python.
-Its room grain, [`ChessRoom`](Chess.BridgeServer/ChessRoom.cs), only lists the commands and who may send them.
-For everything else it calls a rules service and applies the answer:
+Its room grain, [`ChessRoom`](Chess.BridgeServer/ChessRoom.cs), is one line: everything, including which
+commands exist and who may send them, is decided by a rules service.
 
 - [`Chess.BridgeServer/Bridge/ExternalRoomGrain.cs`](Chess.BridgeServer/Bridge/ExternalRoomGrain.cs): the bridge.
   It turns every hook and command into one `POST /decide` with the room's state, and applies the decision with
-  the ordinary `RoomGrain` methods. It is not specific to chess.
+  the ordinary `RoomGrain` methods. Commands reach it through `OnCommand`, the fallback for commands with no
+  `[OnMessage]` handler, so it declares none. It is not specific to chess.
 - [`rules-python/chess_rules.py`](rules-python/chess_rules.py): the game, as one function that takes the state
   and what happened and returns the new state and what to send. The contract is described in
   [`rules-python/README.md`](rules-python/README.md).

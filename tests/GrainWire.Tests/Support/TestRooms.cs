@@ -219,6 +219,54 @@ public sealed class WatcherRoom : CounterRoomBase
     }
 }
 
+/// <summary>Handles commands it has no [OnMessage] handler for in OnCommand.</summary>
+[RoomType("open")]
+public sealed class OpenRoom : CounterRoomBase
+{
+    protected override async Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)
+    {
+        await Task.Yield();
+        switch (name)
+        {
+            case "double":
+                State.Value *= 2;
+                Broadcast("changed", new { value = State.Value, by = player.Value });
+                return State.Value;
+            case "double-then-reject":
+                State.Value *= 2;
+                Broadcast("changed", new { value = State.Value, by = player.Value });
+                Reject("nope", "custom-code");
+                return null;
+            case "double-then-throw":
+                State.Value *= 2;
+                Broadcast("changed", new { value = State.Value, by = player.Value });
+                throw new InvalidOperationException("boom");
+            case "raw":
+                return data.IsEmpty ? "(empty)" : System.Text.Encoding.UTF8.GetString(data.Raw.Span);
+            case "typed":
+                // The test always sends an AddRequest with this command, so the payload is never empty.
+                return data.As<AddRequest>()!.Amount;
+            case "add":
+                // Never reached: the [OnMessage("add")] handler wins.
+                return -1;
+            default:
+                UnknownCommand(name);
+                return null;
+        }
+    }
+}
+
+/// <summary>Overrides OnCommand only to defer to the base class, which means "no such command".</summary>
+[RoomType("deferring")]
+public sealed class DeferringRoom : CounterRoomBase
+{
+    protected override Task<object?> OnCommand(string name, PlayerId player, RoomPayload data) => base.OnCommand(name, player, data);
+
+    /// <summary>A handler that happens to share the hook's name: must not confuse the override check.</summary>
+    [OnMessage("on-command")]
+    public int OnCommand(PlayerId player) => 42;
+}
+
 public static class TestSilo
 {
     public const string Storage = "shared";
