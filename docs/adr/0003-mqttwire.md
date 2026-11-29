@@ -87,6 +87,15 @@ moment the lease renewal removed that table for being empty, leaving the connect
 nobody reads. Delivery did not use that table before, so it showed only as a lease that was not
 renewed. Adding to a table and retiring it now exclude each other.
 
+The review of the change found a second fault of the same kind. A connection's membership of a
+room is kept in two places, the room's table and the connection's own list, and they were changed
+one after the other. A join and a drop of the same connection at the same moment (a closure
+notice or a lease renewal on one thread, the reply to a join on another) could end with the
+connection in its list and not in the table: it believed it was joined and got no events. The
+two places are now changed in one step under the table's lock. A drop that arrives after a newer
+join still ends that membership, as it did before this change; it now does so in both places,
+so the gateway answers the client's next sync with `not-joined` and the client joins again.
+
 ## What changed for apps, clients and operators
 
 These are the changes of section 5.8 of the design, as built. Differences 1, 4 and 10 of

@@ -105,7 +105,11 @@ internal sealed class GatewayConnection(
         return false;
     }
 
-    public void AddRoom(RoomAttachments room)
+    /// <summary>
+    /// Lists a room. Only <see cref="RoomAttachments.TryAdd"/> calls it, inside the room table's lock, so that the
+    /// list and the table change together.
+    /// </summary>
+    internal void AddRoom(RoomAttachments room)
     {
         lock (_gate)
         {
@@ -124,7 +128,8 @@ internal sealed class GatewayConnection(
         }
     }
 
-    public void RemoveRoom(RoomAttachments room)
+    /// <summary>Unlists a room. Only <see cref="RoomAttachments.Remove"/> calls it, inside the room table's lock.</summary>
+    internal void RemoveRoom(RoomAttachments room)
     {
         lock (_gate)
         {

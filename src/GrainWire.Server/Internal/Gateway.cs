@@ -750,7 +750,6 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             RoomAttachments attachments = _directory.GetOrAdd(roomKey, static (key, address) => new RoomAttachments(key, address), room);
             if (attachments.TryAdd(connection))
             {
-                connection.AddRoom(attachments);
                 return attachments;
             }
 
@@ -758,11 +757,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
     }
 
-    private static void DropRoom(GatewayConnection connection, RoomAttachments attachments)
-    {
-        connection.RemoveRoom(attachments);
-        attachments.Remove(connection);
-    }
+    /// <summary>Takes a connection out of a room, in the room's table and in the connection's list as one step.</summary>
+    private static void DropRoom(GatewayConnection connection, RoomAttachments attachments) => attachments.Remove(connection);
 
     private async Task DropRoomAsync(GatewayConnection connection, RoomAttachments attachments, bool detach)
     {
