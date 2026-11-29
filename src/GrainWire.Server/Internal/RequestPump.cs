@@ -31,6 +31,12 @@ internal sealed class RequestPump(
     /// <summary>Drains and clean-ups that are running now.</summary>
     public int InFlight => Volatile.Read(ref _inFlight);
 
+    /// <summary>
+    /// True when <see cref="Accept"/> would refuse a request of this connection as one too many. Asked from the
+    /// connection's read path before the request is made, so that a request that is refused costs no copy of its payload.
+    /// </summary>
+    public bool IsFull(GatewayConnection connection) => connection.IsFull(maxWaiting);
+
     /// <summary>Takes a request from a connection's read path and returns at once.</summary>
     /// <returns>
     /// <see cref="RequestAdmission.Started"/> or <see cref="RequestAdmission.Queued"/> when the request will be

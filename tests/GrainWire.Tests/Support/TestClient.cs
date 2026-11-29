@@ -31,6 +31,9 @@ public sealed class TestClient : IAsyncDisposable
     /// <summary>The MQTT QoS (0, 1 or 2) the gateway granted the inbox subscription.</summary>
     public int GrantedInboxQoS { get; private set; }
 
+    /// <summary>Why the connection ended, as MQTTnet reports it (the reason code of the server's DISCONNECT, if it sent one); null while it is open.</summary>
+    public MqttClientDisconnectReason? DisconnectReason { get; private set; }
+
     public static string NewClientId() => Guid.NewGuid().ToString("N");
 
     /// <param name="inboxQoS">The MQTT QoS (0, 1 or 2) to subscribe to the inbox with.</param>
@@ -49,6 +52,11 @@ public sealed class TestClient : IAsyncDisposable
                 client._receivedQoS.Add((int)e.ApplicationMessage.QualityOfServiceLevel);
             }
 
+            return Task.CompletedTask;
+        };
+        mqtt.DisconnectedAsync += e =>
+        {
+            client.DisconnectReason = e.Reason;
             return Task.CompletedTask;
         };
 

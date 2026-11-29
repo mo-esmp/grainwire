@@ -74,7 +74,7 @@ Section numbers are the design's.
 | # | Design said | What was built | Why |
 |---|---|---|---|
 | 1 | `OnClosed` gives the player's slot back "unless the reason is taken over" (5.2). | Each connection carries a "holds a slot" flag. A takeover by the same player moves the flag to the new connection; `OnClosed` gives a slot back only when the flag is set, whatever the reason. | MqttWire may hand `OnAdmit` a connection that is already closing for another reason. Its `OnClosed` then reports that reason, and the count would drift by one. |
-| 2 | Replies and snapshots are "looked up when they are sent" (5.4). | A reply is sent on the connection that asked. Only when that connection is no longer open is its client id looked up. | The lookup takes a lock of MqttWire's server that every admission takes. What a client sees is the same. |
+| 2 | Replies and snapshots are "looked up when they are sent" (5.4). | A reply is sent on the connection that asked. Only when that connection is no longer open is its client id looked up, and the connection found gets the reply only when it is the same player's. | The lookup takes a lock of MqttWire's server that every admission takes. A client id is kept from other players only while its connection is open, so the connection that has it later may be another player's. |
 | 3 | `DisconnectAsync` closes a connection through MqttWire (5.5). | `Gateway.Disconnect(clientId)`, internal and synchronous. | MqttWire's `Close` never waits, so there is nothing to await. Only the tests' fault injection uses it. |
 | 4 | (not said) | A lease renewal that is waiting for a room is given up when the gateway stops. | A room whose handler does not return held the renewal, and with it the host's stop, until the host's own shutdown timeout. 5.5 asks that such a room does not keep the process from stopping. |
 | 5 | `MaxQoS` is "1 or 2" (5.5); its type is not said. | `int`. | `QosLevel` belongs to `GrainWire.Client`, which the server does not reference, and MqttWire's own type must not be on GrainWire's public surface. |
@@ -95,6 +95,29 @@ connection in its list and not in the table: it believed it was joined and got n
 two places are now changed in one step under the table's lock. A drop that arrives after a newer
 join still ends that membership, as it did before this change; it now does so in both places,
 so the gateway answers the client's next sync with `not-joined` and the client joins again.
+
+The owner's review found five more.
+
+- **A join that finishes late.** A connection is replaced while its join is with the room, and
+  the join finishes after the replacement has joined. It put the older connection in the room's
+  table in place of the newer one, and the older connection's clean-up then removed the entry:
+  the replacement was in its own list and not in the table. A room's table now keeps the newer
+  generation, as the room itself does, and the late join changes nothing.
+- **A reply for another player.** A client id is kept from other players while its connection
+  is open, not afterwards. A reply whose connection had ended was sent to whichever connection
+  had the client id by then. It now goes there only when that connection is the same player's.
+- **A copy only to refuse it.** A request that arrived while `MaxPendingRequests` of its
+  connection were waiting was copied, up to `MaxPayloadBytes`, before it was refused. The
+  gateway now asks first. Only the connection's read path adds requests, so room that is found
+  is still there when the request is added.
+- **A copy for every member only to refuse it.** An event over `MaxOutgoingBytes` was copied
+  for each member before MqttWire refused each copy. The gateway now compares the event's
+  length with the limit before it makes a copy; a member whose copy would not fit is closed
+  with `0x95` and the error is logged, as before. A copy that fits the gateway's limit and not
+  the client's own maximum packet size is still made, and refused by MqttWire.
+- **A join that can never be sent.** Both clients tried to join a room again, with a new
+  request each time, on a connection whose server takes no message at the client's command QoS.
+  They now leave the room as it is until the next connection.
 
 ## What changed for apps, clients and operators
 

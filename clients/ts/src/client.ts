@@ -765,7 +765,12 @@ export class Room<TView = unknown> {
         // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say).
         this.retryRejoinLater();
       }
-    } catch {
+    } catch (error) {
+      // This connection will never take the join: its QoS is more than the server accepts. Another try on it could
+      // not succeed, and each one would make a new request only to fail it. The room stays as it is, and the next
+      // connection, whose server may accept more, joins again.
+      if (error instanceof NotSentError) return;
+
       // No reply in time. If the connection is gone, the reconnect joins again; if it is up, the next tick does.
       this.retryRejoinLater();
     }

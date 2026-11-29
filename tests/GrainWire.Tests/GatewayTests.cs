@@ -469,6 +469,113 @@ public class GatewayTests(GatewayClusterFixture cluster)
         Assert.DoesNotContain(alice.Inbox(), m => m.Str("t") == "$closed");
     }
 
+    /// <summary>
+    /// A reply is addressed by client id, so that a tab that reconnects still gets the answer to what it asked
+    /// before. A client id is kept from other players only while its connection is open: after that another player
+    /// may connect with it, and must not get an answer that was made for the player who asked.
+    /// </summary>
+    [Theory]
+    [InlineData("alice", true)]
+    [InlineData("mallory", false)]
+    public async Task A_reply_follows_its_client_id_to_the_same_players_next_connection_and_to_nobody_elses(string nextPlayer, bool getsTheReply)
+    {
+        string url = cluster.NodeA.MqttUrl;
+        string roomId = Guid.NewGuid().ToString("N");
+        string room = $"counter/{roomId}";
+        await using TestClient bob = await TestClient.ConnectAsync(url, "bob");
+        TestClient alice = await TestClient.ConnectAsync(url, "alice");
+        TestClient? next = null;
+        try
+        {
+            await alice.Join(room);
+            await bob.Join(room, create: false);
+
+            // The room has Alice's command and does not answer it yet.
+            Assert.True((await alice.Publish($"rooms/{room}/cmd/hold", """{"cmd":"asked-by-alice"}""")).IsSuccess);
+            await Until(() => CounterRoomBase.Held.ContainsKey(roomId), "the hold command to reach the room");
+
+            // Alice's connection ends. Her client id is free once the gateway has noticed; until then it is refused.
+            alice.Abort();
+            for (int attempt = 0; next is null; attempt++)
+            {
+                try
+                {
+                    next = await TestClient.ConnectAsync(url, nextPlayer, clientId: alice.ClientId);
+                }
+                catch (ConnectRefusedException) when (attempt < 50)
+                {
+                    await Task.Delay(100);
+                }
+            }
+
+            // The room answers. The gateway detaches Alice's old connection only after it has dealt with that answer,
+            // so once Bob has seen her drop, the answer has gone wherever it was going.
+            CounterRoomBase.Held[roomId].TrySetResult();
+            await bob.WaitFor(all => all.Any(m => IsPresence(m, "alice", "reconnecting")));
+
+            // Messages to one connection arrive in the order they were sent: whatever was sent before this request's
+            // reply is in the inbox when the reply is.
+            await next.Join(NewRoom());
+            Assert.Equal(getsTheReply, next.Inbox().Any(m => m.Str("cmd") == "asked-by-alice"));
+        }
+        finally
+        {
+            if (CounterRoomBase.Held.TryRemove(roomId, out TaskCompletionSource? held))
+            {
+                held.TrySetResult();
+            }
+
+            alice.Abort();
+            if (next is not null)
+            {
+                await next.DisposeAsync();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_request_that_is_one_too_many_is_refused_with_a_reply_that_names_it()
+    {
+        const int MaxPendingRequests = 32;   // the default
+        string url = cluster.NodeA.MqttUrl;
+        string roomId = Guid.NewGuid().ToString("N");
+        string room = $"counter/{roomId}";
+        await using TestClient alice = await TestClient.ConnectAsync(url, "alice");
+        try
+        {
+            await alice.Join(room);
+
+            // One request is with the room, which does not answer, and as many as may wait are behind it.
+            Assert.True((await alice.Publish($"rooms/{room}/cmd/hold", """{"cmd":"held"}""")).IsSuccess);
+            await Until(() => CounterRoomBase.Held.ContainsKey(roomId), "the hold command to reach the room");
+            for (int i = 1; i <= MaxPendingRequests; i++)
+            {
+                Assert.True((await alice.Publish($"rooms/{room}/cmd/add", "{\"cmd\":\"waiting-" + i + "\",\"d\":{\"amount\":1}}")).IsSuccess);
+            }
+
+            // The next one is refused in the acknowledgement of its publish, and in a reply that carries its command id.
+            MqttClientPublishResult refused = await alice.Publish($"rooms/{room}/cmd/add", """{"cmd":"one-too-many","d":{"amount":1}}""");
+            Assert.False(refused.IsSuccess);
+            Assert.Equal(MqttClientPublishReasonCode.QuotaExceeded, refused.ReasonCode);
+            List<JsonElement> inbox = await alice.WaitFor(all => all.Any(m => m.Str("cmd") == "one-too-many"));
+            JsonElement reply = inbox.Single(m => m.Str("cmd") == "one-too-many");
+            Assert.Equal(("rejected", "too-many-requests"), (reply.Status(), reply.Code()));
+
+            // The requests that were accepted are all handled, in order, once the room answers again.
+            CounterRoomBase.Held[roomId].TrySetResult();
+            inbox = await alice.WaitFor(all => all.Any(m => m.Str("cmd") == "waiting-" + MaxPendingRequests));
+            Assert.Equal(MaxPendingRequests, inbox.Single(m => m.Str("cmd") == "waiting-" + MaxPendingRequests).GetProperty("d").GetInt32());
+            Assert.Equal(MaxPendingRequests, alice.Of(room, "changed").Count);
+        }
+        finally
+        {
+            if (CounterRoomBase.Held.TryRemove(roomId, out TaskCompletionSource? held))
+            {
+                held.TrySetResult();
+            }
+        }
+    }
+
     [Fact]
     public async Task A_gateway_capped_at_QoS_1_grants_the_inbox_at_1_and_delivers_at_1()
     {

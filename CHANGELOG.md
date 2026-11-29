@@ -30,6 +30,8 @@ First preview.
     announces a maximum packet size below 4 KiB is refused.
   - A player at `MaxConnectionsPerPlayer` can reconnect with a client id it still has open: the new
     connection takes the old one's place and its slot.
+  - A reply or a snapshot whose connection has ended goes to the next connection with that client id only
+    when it is the same player's. Before, it went to whoever had connected with the client id since.
   - The keep-alive is at most 60 s: a client that asks for more, or for none, is told 60. The server sends no
     WebSocket pings.
   - When the host stops, every connection is closed with `0x8B` and the requests already accepted get at most
@@ -46,7 +48,8 @@ First preview.
   - New options: `commandQos` (1 or 2, default 1) and `inboxQos` (0, 1 or 2, default 0), with the meaning
     they have in the .NET client. The defaults are what the client did before.
   - New `NotSentError`: a request fails at once, and nothing is published, when the server's maximum QoS is
-    below `commandQos`. `room.send` throws it too.
+    below `commandQos`. `room.send` throws it too. A room that cannot be joined again for that reason is not
+    tried again on the same connection; the next connection joins it again.
   - The reconnect back-off starts again only once a connection has lasted as long as `maxReconnectDelayMs`.
     Before, it started again on every connect, so a client whose connections were accepted and ended again at
     once reconnected at the shortest delay for ever.
@@ -71,7 +74,8 @@ First preview.
   - New `NotSentException`: a request the server does not take as it is (the QoS of `CommandQoS` is above what
     the server supports, or the request is larger than the server accepts) fails at once, when no earlier attempt
     can have reached the server. Before, it was re-sent in vain until `RequestTimeout` and then reported as
-    `OutcomeUnknownException`. `Room.Send` throws it too.
+    `OutcomeUnknownException`. `Room.Send` throws it too. A room that cannot be joined again for that reason
+    is not tried again on the same connection; the next connection joins it again.
   - An inbox message is read in one pass from the connection's buffer: only its `d` is copied, not the whole
     message. A message with anything but white space after its JSON object is now refused, as the browser
     client refuses it.

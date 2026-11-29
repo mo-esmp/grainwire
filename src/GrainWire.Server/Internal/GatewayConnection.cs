@@ -152,6 +152,21 @@ internal sealed class GatewayConnection(
     // ---------------------------------------------------------------- requests
 
     /// <summary>
+    /// True when a request that arrived now would be refused as one too many. The read path asks before it copies
+    /// a request's payload. Only the read path adds requests, so room that is found here is still there when
+    /// <see cref="TryAccept"/> is called for the same request; <see cref="TryAccept"/> decides all the same.
+    /// False for a connection that has ended: <see cref="TryAccept"/> says that it is closed.
+    /// </summary>
+    /// <param name="maxWaiting">How many requests may wait behind the one being handled.</param>
+    internal bool IsFull(int maxWaiting)
+    {
+        lock (_gate)
+        {
+            return !_closed && _draining && _waiting >= maxWaiting;
+        }
+    }
+
+    /// <summary>
     /// Takes a request the connection published. <see cref="RequestAdmission.Started"/> means nothing was running
     /// for the connection and the caller must start the drain; no other caller gets that answer until the drain has
     /// found the list empty.
@@ -276,6 +291,12 @@ internal sealed class GatewayConnection(
     }
 
     // ---------------------------------------------------------------- inbox
+
+    /// <summary>
+    /// The length of the inbox topic in UTF-8 bytes, which MqttWire counts with a message's payload against the
+    /// limit on what may be sent. A client id is ASCII (the gateway refuses any other), so it is one byte a character.
+    /// </summary>
+    public int InboxTopicLength => InboxPrefix.Length + ClientId.Length + InboxSuffix.Length;
 
     /// <summary>True when <paramref name="topicFilter"/> is exactly this connection's inbox.</summary>
     public bool IsInbox(ReadOnlySpan<char> topicFilter) =>

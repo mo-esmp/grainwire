@@ -78,6 +78,37 @@ public class RequestPumpTests
         Assert.Null(connection.TakeNext(out _));
     }
 
+    /// <summary>
+    /// The gateway asks before it copies a request's payload, so that a request that would be refused costs no copy.
+    /// The answer is the one <see cref="GatewayConnection.TryAccept"/> would give at that moment.
+    /// </summary>
+    [Fact]
+    public void A_connection_says_that_it_is_full_before_a_request_is_made_for_it()
+    {
+        RequestPump pump = IdlePump(maxWaiting: 2);
+        GatewayConnection connection = Connection(pump);
+        Assert.False(pump.IsFull(connection));
+        Assert.Equal(RequestAdmission.Started, connection.TryAccept(Request(1), maxWaiting: 2));
+        Assert.Equal(1, NumberOf(connection.TakeNext(out _)!));   // being handled: it no longer waits
+
+        Assert.Equal(RequestAdmission.Queued, connection.TryAccept(Request(2), maxWaiting: 2));
+        Assert.False(pump.IsFull(connection));
+        Assert.Equal(RequestAdmission.Queued, connection.TryAccept(Request(3), maxWaiting: 2));
+        Assert.True(pump.IsFull(connection));
+        Assert.Equal(RequestAdmission.Full, connection.TryAccept(Request(4), maxWaiting: 2));
+
+        // One was taken, so one more fits.
+        Assert.Equal(2, NumberOf(connection.TakeNext(out _)!));
+        Assert.False(pump.IsFull(connection));
+
+        // A connection that has ended is not "full": what it is told is that it is closed, as before.
+        Assert.Equal(RequestAdmission.Queued, connection.TryAccept(Request(5), maxWaiting: 2));
+        Assert.True(pump.IsFull(connection));
+        Assert.False(connection.Close());
+        Assert.False(pump.IsFull(connection));
+        Assert.Equal(RequestAdmission.Closed, connection.TryAccept(Request(6), maxWaiting: 2));
+    }
+
     [Fact]
     public void After_the_close_nothing_is_accepted_and_the_drain_that_runs_does_the_clean_up()
     {

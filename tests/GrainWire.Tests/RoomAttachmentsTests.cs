@@ -55,6 +55,31 @@ public class RoomAttachmentsTests
         Assert.False(older.IsIn(room.Key));
     }
 
+    /// <summary>
+    /// A join the older connection had under way finishes after its replacement has joined, and the older
+    /// connection's clean-up follows. The replacement keeps its place in both: it is the one that gets the room's
+    /// events and the one the lease is renewed for.
+    /// </summary>
+    [Fact]
+    public void A_join_of_an_older_connection_that_finishes_late_does_not_take_the_place_of_the_newer_one()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection older = Connection();
+        GatewayConnection newer = Connection();
+        Assert.True(newer.Generation > older.Generation);
+        Assert.True(room.TryAdd(newer));
+
+        // The table is in use, so this is not a refusal; the older connection is simply not put in the room.
+        Assert.True(room.TryAdd(older));
+        Assert.True(InTable(room, newer));
+        Assert.False(older.IsIn(room.Key));
+
+        room.Remove(older);
+        Assert.True(InTable(room, newer));
+        Assert.True(newer.IsIn(room.Key));
+        Assert.False(room.TryRetire());
+    }
+
     [Fact]
     public void A_retired_table_takes_no_connection_and_leaves_its_list_alone()
     {

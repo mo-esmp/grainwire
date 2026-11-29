@@ -33,10 +33,18 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     /// <summary>
     /// Puts a connection in the room: in this table, in place of an older connection with the same client id, and
     /// in the connection's own list.
+    /// <para>
+    /// A connection is not put in the room when a newer one with its client id is already there. That is a join
+    /// the older connection had under way when it was replaced, finishing after the replacement's own join. Were it
+    /// to take the entry, the older connection's clean-up would then remove it, and the replacement would be in
+    /// its own list and not in the table: joined, as far as it knows, with no events and no lease. The room
+    /// decides the same way, by generation.
+    /// </para>
     /// </summary>
     /// <returns>
     /// False when the table was retired, and nothing changed; the caller gets the room's new table from the
-    /// directory and adds there.
+    /// directory and adds there. True when the table is in use, also when a newer connection kept its place and
+    /// nothing changed.
     /// </returns>
     public bool TryAdd(GatewayConnection connection)
     {
@@ -45,6 +53,11 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
             if (_retired)
             {
                 return false;
+            }
+
+            if (Connections.TryGetValue(connection.ClientId, out GatewayConnection? listed) && listed.Generation > connection.Generation)
+            {
+                return true;
             }
 
             Connections[connection.ClientId] = connection;

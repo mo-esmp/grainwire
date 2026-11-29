@@ -543,6 +543,36 @@ describe("the MQTT quality of service", () => {
     expect(() => room.send("add", { amount: 1 })).toThrow(NotSentError);
   });
 
+  it("does not join a room again and again on a connection that takes no message at commandQos", async () => {
+    const client = await connected({ commandQos: 2, reconnectDelayMs: 100, maxReconnectDelayMs: 1_000 });
+    const joining = client.join<Counter>("counter", "r1");
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 1), { status: "ok", code: "joined" });
+    const room = await joining;
+    const requests = vi.spyOn(client, "request");
+
+    // The connection drops, and the next server is capped at QoS 1: the join after the reconnect is not sent.
+    gateway.handlers.get("close")?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice" }, maximumQoS: 1 } });
+
+    // Another try on this connection could not succeed either, and each one would make a new request only to fail
+    // it. Half a minute is time for dozens of tries at these delays; there is the one, and no more.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(requests.mock.calls.filter(([kind]) => kind === "join").length).toBe(1);
+    expect(sent("sys/join").length).toBe(1);
+
+    // The next connection's server takes the join, so the room is joined again there.
+    gateway.handlers.get("close")?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice" } } });
+    const rejoin = await untilSent("sys/join", 2);
+    await deliver(snapshot);
+    await reply(rejoin, { status: "ok", code: "joined" });
+    room.send("add", { amount: 1 });
+    expect(sent("cmd/add").length).toBe(1);
+  });
+
   it("is checked when the client is created", async () => {
     const options = (overrides: object): ConnectOptions => ({ url: "ws://gateway.test/mqtt", clientId: "c1", ...overrides }) as ConnectOptions;
     await expect(connect(options({ commandQos: 0 }))).rejects.toThrow(new RangeError("commandQos must be 1 or 2."));

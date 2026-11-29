@@ -1189,6 +1189,49 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_room_is_not_joined_again_and_again_on_a_connection_that_will_never_take_the_join()
+    {
+        ConcurrentQueue<ConnectionState> states = new();
+        GrainWireClient client = await Connect(options =>
+        {
+            options.CommandQoS = QosLevel.ExactlyOnce;
+            options.RequestTimeout = TimeSpan.FromMinutes(5);
+        });
+        client.StateChanged += states.Enqueue;
+        Room<Counter> room = await Join(client);
+
+        // The next gateway takes nothing above QoS 1, so the join after the reconnect is not sent. The client is
+        // told of the new state only after it has tried to join its rooms again.
+        await ReplaceTheGatewayByOneThatStopsAtQoS1();
+        await Until(() => states.Contains(ConnectionState.Connected), "the reconnect");
+
+        // Another try on this connection could not succeed either, and each one would make a new request only to
+        // fail it: none is scheduled. The room still waits to be joined again.
+        lock (client.Gate)
+        {
+            Assert.False(room.RejoinIsScheduledLocked);
+            Assert.True(room.NeedsRejoinLocked);
+        }
+
+        // The next connection's server may take the join, and this one does: the room is joined again there.
+        int port = _gateway.Port;
+        await _gateway.DisposeAsync();
+        _gateway = await ScriptedGateway.StartAsync(port);
+        Published rejoin = await _gateway.Next("sys/join");
+        await _gateway.Snapshot(client.ClientId, at: 0, value: 0);
+        await _gateway.Reply(client.ClientId, rejoin.CommandId, code: "joined");
+        await Until(
+            () =>
+            {
+                lock (client.Gate)
+                {
+                    return room.IsAttachedLocked;
+                }
+            },
+            "the room to be joined again");
+    }
+
+    [Fact]
     public async Task A_request_that_may_have_arrived_before_the_server_stopped_taking_it_still_ends_as_outcome_unknown()
     {
         ConcurrentQueue<ConnectionState> states = new();

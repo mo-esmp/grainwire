@@ -28,6 +28,9 @@
 - **Client ids are not shared.** A client id names an inbox, so the server never sends one
   player's client id to another. A player who learns another player's client id all the same
   cannot use it to cut that player off: a client id that is open for another player is refused.
+  Once that connection has ended the client id is free, and another player may connect with it.
+  That player gets nothing that was meant for the first: an answer to a request the first player
+  sent goes to a later connection with the client id only when it is the same player's.
 - **Every connection is bounded** in messages, in bytes and in time, including one that has
   stopped reading. See the limits below.
 

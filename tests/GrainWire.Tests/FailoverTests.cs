@@ -210,6 +210,43 @@ public class FailoverTests
         await carol.WaitFor(all => all.Any(m => IsPresence(m, "slow", "online")));
     }
 
+    /// <summary>
+    /// A room sends an event that is over one gateway's <c>MaxOutgoingBytes</c> and within another's. The members
+    /// on the first are disconnected with 0x95 and get nothing of it; the member on the second gets it.
+    /// </summary>
+    [Fact]
+    public async Task An_event_over_a_gateways_limit_disconnects_its_members_there_and_reaches_the_others()
+    {
+        TestClusterInfo info = new();
+        await using TestNode small = await TestNode.StartSiloWithGateway(info, primary: true, options => options.MaxOutgoingBytes = 64 * 1024);
+        await using TestNode large = await TestNode.StartGatewayOnly(info);   // 1 MiB, the default
+        string room = $"counter/{Guid.NewGuid():N}";
+        await using TestClient alice = await TestClient.ConnectAsync(small.MqttUrl, "alice");
+        await using TestClient bob = await TestClient.ConnectAsync(small.MqttUrl, "bob");
+        await using TestClient carol = await TestClient.ConnectAsync(large.MqttUrl, "carol");
+        await alice.Join(room);
+        await bob.Join(room, create: false);
+        await carol.Join(room, create: false);
+
+        // One event of about 70 KB. No reply is asked for, so that the event is all the gateway has for Alice.
+        Assert.True((await alice.Publish($"rooms/{room}/cmd/burst", """{"cmd":"big","noreply":true,"d":{"amount":1,"pad":70000}}""")).IsSuccess);
+
+        List<JsonElement> seenByCarol = await carol.WaitForType(room, "noise");
+        Assert.True(seenByCarol.Single().GetRawText().Length > 70_000);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+        while (alice.IsConnected || bob.IsConnected)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the members on the gateway with the small limit were not disconnected");
+            await Task.Delay(20);
+        }
+
+        Assert.Equal(MQTTnet.MqttClientDisconnectReason.PacketTooLarge, alice.DisconnectReason);
+        Assert.Equal(MQTTnet.MqttClientDisconnectReason.PacketTooLarge, bob.DisconnectReason);
+        Assert.Empty(alice.Of(room, "noise"));
+        Assert.Empty(bob.Of(room, "noise"));
+        Assert.True(carol.IsConnected);
+    }
+
     [Fact]
     public async Task A_gateway_stops_within_its_bound_while_a_room_handler_does_not_return()
     {

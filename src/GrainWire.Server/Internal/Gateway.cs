@@ -203,18 +203,29 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             return s_rateLimited;
         }
 
+        // Asked before the payload is copied: while a room is slow, every request over the limit would otherwise
+        // cost a copy of up to MaxPayloadBytes only to be refused. Only this read path adds requests, so room that
+        // is found here is still there below.
+        if (_requests.IsFull(state))
+        {
+            return RefuseAsOneTooMany(state, topic, publish.Payload);
+        }
+
         // The payload is valid only during this call, and the request outlives it.
         byte[] payload = publish.Payload.ToArray();
-        switch (_requests.Accept(state, new InboundRequest(topic, payload)))
+        return _requests.Accept(state, new InboundRequest(topic, payload)) switch
         {
-            case RequestAdmission.Full:
-                ReplyWithoutRoom(state, topic, ClientMessage.ReplyTarget(payload), RoomReply.Rejected(Wire.Codes.TooManyRequests, "Too many requests are waiting."));
-                return s_tooManyRequests;
-            case RequestAdmission.Closed:
-                return s_notConnected;
-            default:
-                return MqttPublishResult.Accepted;
-        }
+            RequestAdmission.Full => RefuseAsOneTooMany(state, topic, payload),
+            RequestAdmission.Closed => s_notConnected,
+            _ => MqttPublishResult.Accepted,
+        };
+    }
+
+    /// <summary>Refuses a request because too many of its connection's requests wait, and says so in a reply when the request asks for one.</summary>
+    private MqttPublishResult RefuseAsOneTooMany(GatewayConnection connection, ClientTopic topic, ReadOnlySpan<byte> payload)
+    {
+        ReplyWithoutRoom(connection, topic, ClientMessage.ReplyTarget(payload), RoomReply.Rejected(Wire.Codes.TooManyRequests, "Too many requests are waiting."));
+        return s_tooManyRequests;
     }
 
     /// <summary>
@@ -534,7 +545,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 {
                     if (members.TryGetValue(target.ClientId, out GatewayConnection? connection))
                     {
-                        SendToConnection(connection, template.Render(target.Seq), batch.Room);
+                        SendEvent(connection, template, target.Seq, batch.Room);
                     }
                 }
             }
@@ -552,8 +563,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
     /// <summary>
     /// Sends a reply or a snapshot. These are addressed by client id: when the connection the request came from has
-    /// ended, its replacement gets the answer if it has subscribed; otherwise the answer is dropped, and the client's
-    /// re-sent request gets the recorded outcome.
+    /// ended, the same player's new connection with that client id gets the answer if it has subscribed; otherwise
+    /// the answer is dropped, and the client's re-sent request gets the recorded outcome.
     /// </summary>
     private void SendToClient(GatewayConnection connection, byte[] payload, string room)
     {
@@ -563,12 +574,38 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
 
         // The connection that asked is nearly always still open, and reaching it takes no lock of the server.
+        // A client id is kept from other players only while its connection is open. Once that has ended, another
+        // player may hold the id, and the answer was made for the player who asked: nobody else gets it.
         if (!TrySend(connection, payload, room)
             && _server.TryGetConnection(connection.ClientId, out MqttWireConnection? current)
             && current.State is GatewayConnection replacement
-            && !ReferenceEquals(replacement, connection))
+            && !ReferenceEquals(replacement, connection)
+            && string.Equals(replacement.Player.Value, connection.Player.Value, StringComparison.Ordinal))
         {
             TrySend(replacement, payload, room);
+        }
+    }
+
+    /// <summary>
+    /// Sends one member its copy of an event. An event that is over the gateway's limit is not copied first:
+    /// MqttWire would refuse every copy, one for each member, after it was made. What the member sees is the same
+    /// as when MqttWire refuses: its connection is closed with 0x95, and an error is logged. A copy that fits the
+    /// gateway's limit and not the client's own is still refused by MqttWire, which knows what the client accepts.
+    /// </summary>
+    private void SendEvent(GatewayConnection connection, in EventTemplate template, long seq, string room)
+    {
+        int length = template.Length(seq);
+        if ((long)connection.InboxTopicLength + length <= _options.MaxOutgoingBytes)
+        {
+            SendToConnection(connection, template.Render(seq), room);
+            return;
+        }
+
+        // As when a message is sent: a connection that has not subscribed to its inbox gets nothing and stays.
+        if (connection.Transport is { } transport && !connection.IsClosed && connection.TryGetInbox(out _, out _))
+        {
+            transport.Close(MqttReasonCode.PacketTooLarge);
+            LogTooLarge(connection, length, room);
         }
     }
 
@@ -605,15 +642,19 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             case MqttSendResult.NotOpen:
                 return false;
             case MqttSendResult.TooLarge:
-                // MqttWire closes the connection (0x95). A room whose messages outgrow the limit must fail visibly.
-                _log.LogError(
-                    "A message of {Bytes} bytes from room {Room} was not sent to {ClientId}, and the connection was closed: it is larger than MaxOutgoingBytes ({Limit} bytes) or than the client accepts.",
-                    payload.Length, room, connection.ClientId, _options.MaxOutgoingBytes);
+                // MqttWire closes the connection (0x95).
+                LogTooLarge(connection, payload.Length, room);
                 return true;
             default:
                 return true;
         }
     }
+
+    /// <summary>A room whose messages outgrow the limit must fail visibly: its members are disconnected, and this says why.</summary>
+    private void LogTooLarge(GatewayConnection connection, int bytes, string room) =>
+        _log.LogError(
+            "A message of {Bytes} bytes from room {Room} was not sent to {ClientId}, and the connection was closed: it is larger than MaxOutgoingBytes ({Limit} bytes) or than the client accepts.",
+            bytes, room, connection.ClientId, _options.MaxOutgoingBytes);
 
     // ---------------------------------------------------------------- leases and clean-up
 

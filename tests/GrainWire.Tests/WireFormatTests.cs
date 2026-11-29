@@ -29,6 +29,22 @@ public class WireFormatTests
         Assert.Equal(Golden("presence.json"), Encoding.UTF8.GetString(new EventTemplate(Batch(), presence).Render(44)));
     }
 
+    /// <summary>The gateway checks an event against its size limit before it makes each member's copy.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(9)]
+    [InlineData(10)]
+    [InlineData(123_456)]
+    [InlineData(long.MaxValue)]
+    public void The_length_of_an_event_is_known_without_rendering_it(long seq)
+    {
+        EventTemplate withData = new(Batch(), new DeliveryItem { Type = "moved", Data = Json("""{"from":"e2","to":"e4"}""") });
+        Assert.Equal(withData.Render(seq).Length, withData.Length(seq));
+
+        EventTemplate withoutData = new(Batch(), new DeliveryItem { Type = "ping" });
+        Assert.Equal(withoutData.Render(seq).Length, withoutData.Length(seq));
+    }
+
     [Fact]
     public void Snapshots_match_the_golden_file()
     {
