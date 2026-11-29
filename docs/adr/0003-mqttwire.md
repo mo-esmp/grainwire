@@ -1,0 +1,160 @@
+# ADR 0003: The gateway and the .NET client run on MqttWire
+
+Date: 2026-11-29
+Status: Accepted
+
+GrainWire used MQTTnet 5 for both ends of its connections: the broker inside the gateway and the
+MQTT client inside `GrainWire.Client`. Both now run on
+[MqttWire](https://github.com/mo-esmp/mqttwire), the owner's own MQTT 5 connection server and
+client. The [design](../specs/2026-11-19-grainwire-on-mqttwire-design.md) says why and how; its
+[amendment](../specs/2026-11-29-client-on-mqttwire-amendment-design.md) records what the client
+step settled. This record says what was built in the gateway step
+([the plan](../plans/2026-11-29-step-6-gateway-on-mqttwire-plan.md)), where it differs from the
+design, and what changed for apps, clients and operators.
+
+## Why
+
+- **Memory per connection.** [Step 0](../step-0-idle-memory.md) measured an idle, joined
+  connection at about 34,000 bytes of live managed memory, against a floor of about 11,900 bytes
+  for a bare ASP.NET Core WebSocket. About 11,500 of the bytes above the floor were MQTTnet's and
+  the second Connections layer's it sits on; GrainWire's own objects were at least 2,700. The
+  owner's target for a joined connection is the floor plus 3 KB.
+- **Only what is used.** GrainWire needs a connection server, not a broker: it routes nothing
+  between clients, stores no sessions and keeps no retained messages.
+- **Control over the APIs.** What the gateway needed and MQTTnet did not offer is in
+  [ADR 0001](0001-library-apis.md) and in differences 1, 4 and 10 of
+  [ADR 0002](0002-implementation-notes.md): the Will at CONNECT, a disconnect when a queue
+  overflows, and one atomic step to admit a connection.
+
+Nothing is measured in this step. The second measurement, old against new on the same machine,
+is the next step ([issue 10](https://github.com/mo-esmp/grainwire/issues/10)).
+
+## Pinned versions
+
+| Package | Version | Used by |
+|---|---|---|
+| `MqttWire.Server` | exactly `0.1.0-preview.3` | `GrainWire.Server` |
+| `MqttWire` | exactly `0.1.0-preview.3` | `GrainWire.Client`, and `MqttWire.Server` itself |
+| `MQTTnet` (the client) | 5.2.0.1603 | the tests and the benchmark only |
+
+`MQTTnet.Server` and `MQTTnet.AspNetCore` are gone from the repository. MQTTnet's client stays in
+the tests and the benchmark, so the gateway keeps being checked by an MQTT implementation that
+is not MqttWire's.
+
+**The last commit that uses MQTTnet in the gateway** is the parent of the commit that merged
+this change into `main`; when this was written that was `5fb44b0`. The owner tags it, so that
+the "before" side of the benchmark can be built again. `GrainWire.Client` left MQTTnet one
+commit earlier.
+
+## What was built
+
+- `Gateway` is MqttWire's handler (`IMqttWireHandler`). Its policy, its messages and its reason
+  codes are the ones it had; they moved from MQTTnet's seven events into six methods.
+- **A connection's state is one object with one lock** (`GatewayConnection`), carried in
+  MqttWire's state slot. An idle connection holds no channel, no worker task, no dictionary and
+  no timer: the rooms are a list made on the first join, the rate limiter is two numbers, and
+  requests that wait are linked to each other.
+- **Requests run only while there is work** (`RequestPump`). A request that finds nothing
+  running for its connection queues the connection itself to the thread pool; requests that
+  arrive meanwhile are linked behind it. The rule is the one the channel and its worker kept:
+  one at a time, in order, at most `MaxPendingRequests` waiting, every accepted request handled
+  after a close, the detach last.
+- **The gateway has no table of connections of its own.** A room's events are sent through the
+  room's own table of connections; a reply goes to the connection that asked, and to the
+  connection that has its client id now when that one has ended.
+- **Delivery never waits.** `TrySend` takes a message or says why not, so one member that has
+  stopped reading does not hold up the others.
+- **Stopping is bounded.** MqttWire closes every connection with `0x8B`; the gateway then gives
+  the requests it had accepted 5 seconds in total.
+
+## Where the code differs from the design
+
+Section numbers are the design's.
+
+| # | Design said | What was built | Why |
+|---|---|---|---|
+| 1 | `OnClosed` gives the player's slot back "unless the reason is taken over" (5.2). | Each connection carries a "holds a slot" flag. A takeover by the same player moves the flag to the new connection; `OnClosed` gives a slot back only when the flag is set, whatever the reason. | MqttWire may hand `OnAdmit` a connection that is already closing for another reason. Its `OnClosed` then reports that reason, and the count would drift by one. |
+| 2 | Replies and snapshots are "looked up when they are sent" (5.4). | A reply is sent on the connection that asked. Only when that connection is no longer open is its client id looked up, and the connection found gets the reply only when it is the same player's. | The lookup takes a lock of MqttWire's server that every admission takes. A client id is kept from other players only while its connection is open, so the connection that has it later may be another player's. |
+| 3 | `DisconnectAsync` closes a connection through MqttWire (5.5). | `Gateway.Disconnect(clientId)`, internal and synchronous. | MqttWire's `Close` never waits, so there is nothing to await. Only the tests' fault injection uses it. |
+| 4 | (not said) | A lease renewal that is waiting for a room is given up when the gateway stops. | A room whose handler does not return held the renewal, and with it the host's stop, until the host's own shutdown timeout. 5.5 asks that such a room does not keep the process from stopping. |
+| 5 | `MaxQoS` is "1 or 2" (5.5); its type is not said. | `int`. | `QosLevel` belongs to `GrainWire.Client`, which the server does not reference, and MqttWire's own type must not be on GrainWire's public surface. |
+| 6 | `MapGrainWire` maps MqttWire's endpoint (5.5). | It also calls `UseWebSockets()`. | MQTTnet's endpoint did not need the WebSocket middleware and MqttWire's does. Hosts written for the old gateway keep working unchanged. |
+| 7 | `ScriptedGateway` is rebuilt in this step (5.7). | It was rebuilt in the client step. | See the amendment, section 4. |
+| 8 | The TypeScript client gains `commandQos` and `inboxQos` (5.6). | It also gains `NotSentError`: a request fails at once when the server's maximum QoS is below `commandQos`. | The amendment, section 5, leaves this to the gateway step. Without it such a client would be disconnected with `0x9B` on every request and reconnect for ever. |
+
+One fault was found and fixed on the way. A join could add a connection to a room's table at the
+moment the lease renewal removed that table for being empty, leaving the connection in a table
+nobody reads. Delivery did not use that table before, so it showed only as a lease that was not
+renewed. Adding to a table and retiring it now exclude each other.
+
+The review of the change found a second fault of the same kind. A connection's membership of a
+room is kept in two places, the room's table and the connection's own list, and they were changed
+one after the other. A join and a drop of the same connection at the same moment (a closure
+notice or a lease renewal on one thread, the reply to a join on another) could end with the
+connection in its list and not in the table: it believed it was joined and got no events. The
+two places are now changed in one step under the table's lock. A drop that arrives after a newer
+join still ends that membership, as it did before this change; it now does so in both places,
+so the gateway answers the client's next sync with `not-joined` and the client joins again.
+
+The owner's review found five more.
+
+- **A join that finishes late.** A connection is replaced while its join is with the room, and
+  the join finishes after the replacement has joined. It put the older connection in the room's
+  table in place of the newer one, and the older connection's clean-up then removed the entry:
+  the replacement was in its own list and not in the table. A room's table now keeps the newer
+  generation, as the room itself does, and the late join changes nothing.
+- **A reply for another player.** A client id is kept from other players while its connection
+  is open, not afterwards. A reply whose connection had ended was sent to whichever connection
+  had the client id by then. It now goes there only when that connection is the same player's.
+- **A copy only to refuse it.** A request that arrived while `MaxPendingRequests` of its
+  connection were waiting was copied, up to `MaxPayloadBytes`, before it was refused. The
+  gateway now asks first. Only the connection's read path adds requests, so room that is found
+  is still there when the request is added.
+- **A copy for every member only to refuse it.** An event over `MaxOutgoingBytes` was copied
+  for each member before MqttWire refused each copy. The gateway now compares the event's
+  length with the limit before it makes a copy; a member whose copy would not fit is closed
+  with `0x95` and the error is logged, as before. A copy that fits the gateway's limit and not
+  the client's own maximum packet size is still made, and refused by MqttWire.
+- **A join that can never be sent.** Both clients tried to join a room again, with a new
+  request each time, on a connection whose server takes no message at the client's command QoS.
+  They now leave the room as it is until the next connection.
+
+## What changed for apps, clients and operators
+
+These are the changes of section 5.8 of the design, as built. Differences 1, 4 and 10 of
+[ADR 0002](0002-implementation-notes.md) no longer apply.
+
+| # | Before | Now |
+|---|---|---|
+| 1 | A Will was treated like any other publish from that client. | A CONNECT that carries a Will is refused with `0x87`. |
+| 2 | Every message for a connection was queued; more than `MaxOutgoingQueue` at once disconnected it, even if it was reading normally. | Only messages that are waiting count, and `MaxOutgoingBytes` is a hard limit in bytes beside the count. |
+| 3 | A slow consumer lost a message at the limit and was then disconnected. | It is disconnected at the limit, or when one write of at most 64 KB has not completed after 15 s. |
+| 4 | Connections per player were checked twice. A reconnect with a client id that was still open needed a second slot. | Checked once, atomically. A takeover by the same player inherits the slot. |
+| 5 | A second connection with a client id took over whoever it belonged to. | A client id that is open for another player is refused with `0x85`, "The client id is in use." |
+| 6 | A client that asked for no keep-alive got none. | It is told 60 s, and so is one that asked for more. |
+| 7 | The server sent WebSocket ping frames. | It sends none; MQTT's keep-alive is the only one. |
+| 8 | A client's "maximum packet size" was whatever MQTTnet made of it. | Less than 4 KiB is refused; a message that does not fit closes the connection with `0x95`. |
+| 9 | Refusals always carried a reason string, of any length. | It is cut to 256 bytes, and left out where the client asked for no problem information. |
+| 10 | Enhanced authentication and subscription identifiers were whatever MQTTnet made of them. | Refused (`0x8C`, `0xA1`). CONNACK announces "no subscription identifiers", "receive maximum 256", and "maximum QoS 1" when the gateway is capped. |
+| 11 | Every inbox message was delivered at QoS 0. | It is delivered at the QoS the client subscribed with, capped by `MaxQoS`. Both GrainWire clients subscribe at QoS 0 by default. |
+| 12 | A command published at QoS 2 was whatever MQTTnet made of it. | It is accepted through the QoS 2 exchange. A client that publishes above `MaxQoS` is disconnected with `0x9B`. |
+| 13 | A message of any size was sent to a connection. | A message larger than `MaxOutgoingBytes` (1 MiB by default) is not sent; the connection is closed with `0x95` and an error is logged with the room and the size. |
+| 14 | When the host stopped, MQTTnet's server stopped with it. | Every connection is closed with `0x8B`, and the gateway stops within a bound. |
+| 15 | A publish over `MaxPayloadBytes` was refused, whatever its size. | It is refused as before; a packet of more than 16 times the limit ends the connection with `0x95`. |
+| 16 | A gateway started with any option values. | The options are checked when the gateway is mapped and when the host starts. A gateway with an invalid value does not start. |
+
+Rows 15 and 16 are not rows of 5.8: row 15 is MqttWire's rule for `MaxPublishPayloadBytes`, and
+row 16 is in 5.10.
+
+What MqttWire implements of MQTT 5, packet by packet and property by property, is in its
+[mqtt-support.md](https://github.com/mo-esmp/mqttwire/blob/main/docs/mqtt-support.md).
+
+## Not done, or not verified
+
+- **Nothing is measured.** That the targets of step 0 are met, and that latency and throughput
+  are not worse, is for the next step to show. The choices that were made for memory here (the
+  inbox topic kept per connection, the size of a room's table) are to be checked against it.
+- **The test of a client that stops reading** fills the loopback socket of one client until the
+  gateway's limit is passed. How much that takes depends on the operating system's socket
+  buffers; the test sends until the client is disconnected, for at most 400 bursts of about
+  200 KB.

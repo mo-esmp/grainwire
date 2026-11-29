@@ -6,11 +6,6 @@
 public static class Wire
 {
     /// <summary>
-    /// Sender id the gateway uses for its own messages. Client ids may not start with '$'.
-    /// </summary>
-    public const string GatewaySender = "$grainwire";
-
-    /// <summary>
     /// The topic a client receives its messages on.
     /// </summary>
     /// <param name="clientId">The MQTT client id.</param>

@@ -24,6 +24,9 @@ app.MapGrainWire();                  // ws(s)://host/mqtt
 app.Run();
 ```
 
+`MapGrainWire` adds the WebSocket middleware itself. Only an app that calls `UseEndpoints`
+explicitly has to call `MapGrainWire` before it.
+
 ## Several of those
 
 Run the same app on more servers, with a real Orleans clustering provider (Azure Table, ADO.NET,
@@ -69,7 +72,7 @@ The gateway processes do not need your room classes. They only pass messages alo
 
 | What stops | Effect |
 |---|---|
-| A gateway (or a silo that contains one) | Its clients reconnect to another gateway and get a snapshot. Rooms show them as "reconnecting" in the meantime. |
+| A gateway (or a silo that contains one) | Its clients reconnect to another gateway and get a snapshot. Rooms show them as "reconnecting" in the meantime. A gateway that stops normally closes every connection with reason code `0x8B` (server shutting down), then gives the requests it had already accepted at most 5 seconds in total to finish. What a room was not told by then is repaired by its lease, as when a gateway dies. |
 | A silo, persistent rooms | The rooms are re-activated on another silo from their last save. Gateways re-attach their connections within one lease interval (10 s by default) and clients get a snapshot, without reconnecting. |
 | A silo, in-memory rooms | Those rooms are lost. Their clients are told. |
 
@@ -96,5 +99,6 @@ added to every command. See [Rooms](rooms.md#saving).
   `options.Path`).
 - Raise idle timeouts above the MQTT keep-alive (60 seconds in the browser client; 15 seconds
   in the .NET client, where `KeepAlive` changes it), or connections that are merely quiet will
-  be cut.
+  be cut. The keep-alive is never longer than 60 seconds: the gateway tells a client that asks
+  for more, or for none, to use 60. The gateway sends no WebSocket pings of its own.
 - Terminate TLS at the proxy or in Kestrel. Clients then connect with `wss://`.

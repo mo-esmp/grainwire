@@ -41,6 +41,17 @@ export class NotConnectedError extends Error {
   }
 }
 
+/**
+ * The request was not sent, and trying again would not help: the server does not take it as it is, because the MQTT
+ * QoS of `commandQos` is above what the server supports. Nothing changed.
+ */
+export class NotSentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NotSentError";
+  }
+}
+
 /** The room is closed for this client. */
 export class RoomClosedError extends Error {
   constructor(readonly reason: ClosedReason | "left") {

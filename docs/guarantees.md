@@ -54,7 +54,7 @@ state now", and not assume it has seen every event that led there.
 | An in-memory room's server fails | The room is lost. Clients are told (`onClosed`, reason `lost`). |
 | A persistent room's server fails | The room carries on elsewhere from its last save. Clients get a snapshot without reconnecting. Nobody is removed. |
 | A gateway fails | Its clients reconnect to another gateway and get a snapshot. Until they do, others see them as "reconnecting". |
-| A client is too slow to keep up | It is disconnected once too many messages are waiting, reconnects, and gets a snapshot. |
+| A client is too slow to keep up | It is disconnected once too many messages or bytes are waiting for it, or when a write to it has not completed after 15 seconds. It reconnects and gets a snapshot. The other members of its rooms are not delayed. |
 
 ## Presence
 

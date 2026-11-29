@@ -1,7 +1,7 @@
 // The default import works in both of MQTT.js's builds; its browser bundle has no named exports.
 import mqtt from "mqtt";
 import type { IClientOptions, MqttClient } from "mqtt";
-import { ConnectError, NotConnectedError, OutcomeUnknownError, RejectedError, RoomClosedError, RoomError } from "./errors.js";
+import { ConnectError, NotConnectedError, NotSentError, OutcomeUnknownError, RejectedError, RoomClosedError, RoomError } from "./errors.js";
 import { defaultOrderingOptions, OrderingEngine } from "./ordering.js";
 import type { OrderingAction } from "./ordering.js";
 import { inboxTopic, isClosed, isReply, isSnapshot, Types } from "./protocol.js";
@@ -39,6 +39,20 @@ export interface ConnectOptions {
   maxReconnectDelayMs?: number;
   /** How long the first connection may take. Default 10 s. */
   connectTimeoutMs?: number;
+  /**
+   * The MQTT quality of service that requests (joins, commands, syncs) are published with: 1 or 2. Default 1.
+   * A level holds inside one connection only. QoS 2 costs two more packets for every request and adds no guarantee
+   * across reconnects: those come from the command id, which makes a request safe to send again, whatever the level.
+   * When the server's maximum QoS is below this, nothing is published: a request fails with NotSentError.
+   */
+  commandQos?: 1 | 2;
+  /**
+   * The MQTT quality of service the inbox is subscribed with: the highest level the server may deliver events,
+   * snapshots and replies at. 0, 1 or 2. Default 0. The server may grant a lower level, and deliveries then come at
+   * that. A higher level costs more packets and adds no guarantee across reconnects: a missing event is found by its
+   * sequence number and made up for with a snapshot, whatever the level.
+   */
+  inboxQos?: 0 | 1 | 2;
   /** Extra options passed to MQTT.js. */
   mqtt?: Partial<IClientOptions>;
 }
@@ -82,6 +96,8 @@ interface Pending {
   payload: string;
   deadline: number;
   lastSentAt: number;
+  /** True once the request was handed to a connection: the server may have it, whatever happened to that connection. */
+  mayHaveArrived: boolean;
   resolve: (reply: ReplyEnvelope) => void;
   reject: (error: Error) => void;
 }
@@ -93,6 +109,8 @@ interface Settings {
   retryIntervalMs: number;
   reconnectDelayMs: number;
   maxReconnectDelayMs: number;
+  commandQos: 1 | 2;
+  inboxQos: 0 | 1 | 2;
 }
 
 /** Connects to a GrainWire gateway. Resolves once the connection is up and the inbox is subscribed. */
@@ -116,10 +134,17 @@ export class GrainWireClient {
   /** When the current connection was made; undefined while there is none. */
   private connectedAt: number | undefined;
   private closedByUser = false;
+  /** The highest QoS the server of the current connection takes, as its CONNACK said; 2 when it said nothing. */
+  private serverMaxQos = 2;
   private _state: ConnectionState = "disconnected";
   private _playerId: string | undefined;
 
   private constructor(private readonly options: ConnectOptions) {
+    // Checked here and not left to MQTT.js: a value from plain JavaScript or from configuration is not held to the types.
+    const commandQos: number = options.commandQos ?? 1;
+    const inboxQos: number = options.inboxQos ?? 0;
+    if (commandQos !== 1 && commandQos !== 2) throw new RangeError("commandQos must be 1 or 2.");
+    if (inboxQos !== 0 && inboxQos !== 1 && inboxQos !== 2) throw new RangeError("inboxQos must be 0, 1 or 2.");
     this.clientId = options.clientId ?? defaultClientId();
     this.settings = {
       syncIntervalMs: options.syncIntervalMs ?? defaultOrderingOptions.syncIntervalMs,
@@ -128,6 +153,8 @@ export class GrainWireClient {
       retryIntervalMs: options.retryIntervalMs ?? 3_000,
       reconnectDelayMs: options.reconnectDelayMs ?? 500,
       maxReconnectDelayMs: options.maxReconnectDelayMs ?? 15_000,
+      commandQos,
+      inboxQos,
     };
     this.reconnectDelay = this.settings.reconnectDelayMs;
   }
@@ -159,7 +186,8 @@ export class GrainWireClient {
    * returned Room has its `view`, `members` and `you`. Joining a room this client is already in returns the same Room.
    *
    * Rejects with OutcomeUnknownError when no reply arrived in time, or the server accepted the join but no snapshot
-   * followed. The player may then be a member of the room; joining again is safe.
+   * followed. The player may then be a member of the room; joining again is safe. Rejects with NotSentError when
+   * the server does not take requests at the QoS of `commandQos`; nothing was sent.
    */
   async join<TView = unknown>(type: string, id: string, options: JoinOptions = {}): Promise<Room<TView>> {
     const key = `${type}/${id}`;
@@ -255,6 +283,7 @@ export class GrainWireClient {
         payload: JSON.stringify({ ...body, cmd }),
         deadline: now + (timeoutMs ?? this.settings.requestTimeoutMs),
         lastSentAt: now,
+        mayHaveArrived: false,
         resolve,
         reject,
       };
@@ -266,7 +295,9 @@ export class GrainWireClient {
   /** @internal Fire-and-forget. */
   send(roomKey: string, path: string, body: Record<string, unknown>): void {
     if (this._state !== "connected") throw new NotConnectedError();
-    this.mqtt.publish(`rooms/${roomKey}/${path}`, JSON.stringify({ ...body, cmd: newId(), noreply: true }), { qos: 1 });
+    const notSent = this.neverSent();
+    if (notSent) throw notSent;
+    this.mqtt.publish(`rooms/${roomKey}/${path}`, JSON.stringify({ ...body, cmd: newId(), noreply: true }), { qos: this.settings.commandQos });
   }
 
   /**
@@ -331,7 +362,8 @@ export class GrainWireClient {
       this.mqtt.on("connect", (connack) => {
         const player = connack.properties?.userProperties?.["gw-player"];
         this._playerId = Array.isArray(player) ? player[0] : player;
-        this.mqtt.subscribe(inboxTopic(this.clientId), { qos: 0 }, (error, granted) => {
+        this.serverMaxQos = connack.properties?.maximumQoS ?? 2;
+        this.mqtt.subscribe(inboxTopic(this.clientId), { qos: this.settings.inboxQos }, (error, granted) => {
           if (error || !granted || granted.some((g) => g.qos > 2)) {
             fail(new ConnectError("The server refused the inbox subscription.", undefined));
             if (settled) this.mqtt.end(true);
@@ -431,7 +463,26 @@ export class GrainWireClient {
   private publish(pending: Pending): void {
     pending.lastSentAt = Date.now();
     if (this._state !== "connected") return; // it stays pending and is sent after the reconnect
-    this.mqtt.publish(pending.topic, pending.payload, { qos: 1 });
+    const notSent = this.neverSent();
+    if (!notSent) {
+      this.mqtt.publish(pending.topic, pending.payload, { qos: this.settings.commandQos });
+      pending.mayHaveArrived = true;
+      return;
+    }
+
+    // Nothing was sent. When no earlier attempt can have reached the server, the outcome is known: tell the caller
+    // now, instead of sending in vain until the request times out. A request that may have arrived on an earlier
+    // connection still waits for its reply or its deadline.
+    if (!pending.mayHaveArrived) this.settle(pending, undefined, notSent);
+  }
+
+  /**
+   * The error for a message this connection will never take: the server said in its CONNACK that it takes no
+   * message at the QoS of `commandQos`. Publishing it all the same would only make the server close the connection.
+   */
+  private neverSent(): NotSentError | undefined {
+    if (this.settings.commandQos <= this.serverMaxQos) return undefined;
+    return new NotSentError(`The server does not take messages at MQTT QoS ${this.settings.commandQos}, which commandQos asks for. The request was not sent.`);
   }
 
   private receive(payload: Uint8Array): void {
@@ -714,7 +765,12 @@ export class Room<TView = unknown> {
         // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say).
         this.retryRejoinLater();
       }
-    } catch {
+    } catch (error) {
+      // This connection will never take the join: its QoS is more than the server accepts. Another try on it could
+      // not succeed, and each one would make a new request only to fail it. The room stays as it is, and the next
+      // connection, whose server may accept more, joins again.
+      if (error instanceof NotSentError) return;
+
       // No reply in time. If the connection is gone, the reconnect joins again; if it is up, the next tick does.
       this.retryRejoinLater();
     }

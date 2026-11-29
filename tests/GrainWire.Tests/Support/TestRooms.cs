@@ -18,6 +18,7 @@ public sealed record AddRequest(int Amount);
 public sealed record WhisperRequest(string To, string Text);
 public sealed record TargetRequest(string Player, string? Role = null);
 public sealed record DelayRequest(int Ms);
+public sealed record BurstRequest(int Amount, int Pad = 200);
 public sealed record CounterView(int Value, string Viewer, List<string> Log);
 
 /// <summary>A room with one handler for each behaviour the tests need.</summary>
@@ -28,6 +29,12 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
 
     /// <summary>Room ids whose OnDeadline throws, with how many more times it does.</summary>
     public static readonly ConcurrentDictionary<string, int> DeadlineFailures = new();
+
+    /// <summary>
+    /// Room ids with a "hold" command that has started and not returned. The command returns when the test completes
+    /// the room's entry; it is how a test gets a room handler that does not return.
+    /// </summary>
+    public static readonly ConcurrentDictionary<string, TaskCompletionSource> Held = new();
 
     protected override Task<CreateResult> OnCreate(CreateContext context)
     {
@@ -162,15 +169,20 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
     [OnMessage("unschedule")]
     public void Unschedule(PlayerId player) => CancelSchedule("bump");
 
-    /// <summary>Broadcasts many events from one command, to overflow a small outgoing queue.</summary>
+    /// <summary>Broadcasts many events from one command, to fill what may wait for a connection that does not read.</summary>
     [OnMessage("burst")]
-    public void Burst(PlayerId player, AddRequest request)
+    public void Burst(PlayerId player, BurstRequest request)
     {
+        string pad = new('x', request.Pad);
         for (int i = 0; i < request.Amount; i++)
         {
-            Broadcast("noise", new { i, pad = new string('x', 200) });
+            Broadcast("noise", new { i, pad });
         }
     }
+
+    /// <summary>Does not return until the test completes the room's entry in <see cref="Held"/>.</summary>
+    [OnMessage("hold")]
+    public Task Hold(PlayerId player) => Held.GetOrAdd(RoomId, static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
 
     [OnMessage("where")]
     public string Where() => RuntimeIdentity;

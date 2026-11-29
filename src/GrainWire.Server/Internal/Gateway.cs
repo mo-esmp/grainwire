@@ -3,85 +3,78 @@ using System.Text;
 using System.Text.RegularExpressions;
 using GrainWire.Protocol;
 using Microsoft.Extensions.Logging;
-using MQTTnet;
-using MQTTnet.Formatter;
-using MQTTnet.Packets;
-using MQTTnet.Protocol;
-using MQTTnet.Server;
+using MqttWire;
+using MqttWire.Server;
 using Orleans.Metadata;
 
 namespace GrainWire.Server.Internal;
 
 /// <summary>
-/// The gateway component: enforces the MQTT policy, routes client publishes to room grains, delivers room events to
-/// inboxes, and keeps a lease with every room it holds connections in. It depends only on <see cref="IGrainFactory"/>,
-/// so the same code runs inside a silo or in an Orleans client process.
+/// The gateway component: MqttWire's handler. It enforces the MQTT policy, routes client publishes to room grains,
+/// delivers room events to inboxes, and keeps a lease with every room it holds connections in. It depends only on
+/// <see cref="IGrainFactory"/>, so the same code runs inside a silo or in an Orleans client process.
 /// </summary>
-internal sealed partial class Gateway : IGatewayObserver
+internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 {
-    private const string ConnectionKey = "grainwire.connection";
     private const string TooManyConnections = "Too many connections for this player.";
+
+    // Refusals with a fixed text, made once: a refused publish or subscription allocates nothing.
+    private static readonly MqttPublishResult s_notConnected = MqttPublishResult.Refuse(MqttReasonCode.NotAuthorized, "Not connected.");
+    private static readonly MqttPublishResult s_retained = MqttPublishResult.Refuse(MqttReasonCode.NotAuthorized, "Retained messages are not allowed.");
+    private static readonly MqttPublishResult s_badTopic = MqttPublishResult.Refuse(MqttReasonCode.NotAuthorized, "Clients may only publish to rooms/{type}/{id}/cmd/{name} or rooms/{type}/{id}/sys/{name}.");
+    private static readonly MqttPublishResult s_rateLimited = MqttPublishResult.Refuse(MqttReasonCode.QuotaExceeded, Wire.Codes.RateLimited);
+    private static readonly MqttPublishResult s_tooManyRequests = MqttPublishResult.Refuse(MqttReasonCode.QuotaExceeded, Wire.Codes.TooManyRequests);
+    private static readonly MqttSubscribeResult s_notOwnInbox = MqttSubscribeResult.Refuse(MqttReasonCode.NotAuthorized, "A connection may only subscribe to its own inbox.");
 
     private readonly IGrainFactory _grains;
     private readonly IClusterManifestProvider _manifest;
     private readonly IConnectionAuthenticator _authenticator;
     private readonly GrainWireGatewayOptions _options;
+    private readonly MqttWireServer _server;
     private readonly ILogger<Gateway> _log;
     private readonly PerMinuteLimiter _creations;
     private readonly BatchSequencer _sequencer;
+    private readonly RequestPump _requests;
+    private readonly MqttQoS _maxQoS;
 
-    private readonly ConcurrentDictionary<string, GatewayConnection> _connections = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, int> _connectionsPerPlayer = new(StringComparer.Ordinal);
+    // Open connections per player. The lock is held for a lookup and an update, never across a call into the server.
+    private readonly Dictionary<string, int> _connectionsPerPlayer = new(StringComparer.Ordinal);
+    private readonly Lock _slotGate = new();
+
     private readonly ConcurrentDictionary<string, RoomAttachments> _directory = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _knownRoomTypes = new(StringComparer.Ordinal);
     private readonly DetachRetryQueue _detachRetries;
     private readonly Lock _refGate = new();
-    private MqttServer? _server;
 
-    public Gateway(IGrainFactory grains, IClusterManifestProvider manifest, IConnectionAuthenticator authenticator, GrainWireGatewayOptions options, ILogger<Gateway> log)
+    /// <summary>Creates the gateway. MqttWire's server creates it, as its handler, when the host starts.</summary>
+    /// <exception cref="ArgumentException">An option has a value the gateway cannot run with, so the host does not start.</exception>
+    public Gateway(IGrainFactory grains, IClusterManifestProvider manifest, IConnectionAuthenticator authenticator, GrainWireGatewayOptions options, MqttWireServer server, ILogger<Gateway> log)
     {
+        options.Validate();
         _grains = grains;
         _manifest = manifest;
         _authenticator = authenticator;
         _options = options;
+        _server = server;
         _log = log;
+        _maxQoS = (MqttQoS)options.MaxQoS;
         _creations = new PerMinuteLimiter(options.RoomCreationsPerMinute);
         _sequencer = new BatchSequencer(PublishBatchAsync, TimeSpan.FromMilliseconds(250), BatchSequencer.DefaultMaxBacklog, room =>
             _log.LogWarning("Dropping batches from room {Room}: they arrive faster than they can be published. Its clients catch up with a sync.", room));
         _detachRetries = new DetachRetryQueue(SendDetachAsync, TimeSpan.FromSeconds(5));
+        _requests = new RequestPump(HandleAsync, CleanUpAsync, options.MaxPendingRequests, log);
     }
 
     public GatewayId Id { get; } = new(Guid.NewGuid().ToString("N"));
 
-    public int ConnectionCount => _connections.Count;
+    // ---------------------------------------------------------------- MQTT policy (MqttWire's handler)
 
-    public void Attach(MqttServer server)
+    /// <inheritdoc />
+    public async ValueTask<MqttConnectResult> OnConnectAsync(MqttConnectRequest request, CancellationToken cancellationToken)
     {
-        _server = server;
-        server.ValidatingConnectionAsync += OnValidatingConnection;
-        server.ClientConnectedAsync += OnClientConnected;
-        server.ClientDisconnectedAsync += OnClientDisconnected;
-        server.InterceptingSubscriptionAsync += OnSubscription;
-        server.InterceptingPublishAsync += OnPublish;
-        server.ApplicationMessageEnqueuedOrDroppedAsync += e => e.IsDropped ? OnOutgoingQueueOverflow(e.ReceiverClientId) : Task.CompletedTask;
-        server.QueuedApplicationMessageOverwrittenAsync += e => OnOutgoingQueueOverflow(e.ReceiverClientId);
-    }
-
-    // ---------------------------------------------------------------- MQTT policy
-
-    private async Task OnValidatingConnection(ValidatingConnectionEventArgs e)
-    {
-        if (e.ProtocolVersion != MqttProtocolVersion.V500)
+        if (!ClientIdRegex().IsMatch(request.ClientId))
         {
-            e.ReasonCode = MqttConnectReasonCode.UnsupportedProtocolVersion;
-            return;
-        }
-
-        if (e.ClientId is null || !ClientIdRegex().IsMatch(e.ClientId))
-        {
-            e.ReasonCode = MqttConnectReasonCode.ClientIdentifierNotValid;
-            e.ReasonString = "The client id must be 16 to 128 characters of A-Z, a-z, 0-9, '-' or '_'.";
-            return;
+            return MqttConnectResult.Refuse(MqttReasonCode.ClientIdentifierNotValid, "The client id must be 16 to 128 characters of A-Z, a-z, 0-9, '-' or '_'.");
         }
 
         AuthenticationResult result;
@@ -89,206 +82,227 @@ internal sealed partial class Gateway : IGatewayObserver
         {
             result = await _authenticator.AuthenticateAsync(new ConnectionAuthContext
             {
-                ClientId = e.ClientId,
-                UserName = e.UserName,
-                Token = e.Password,
-                RemoteEndPoint = e.RemoteEndPoint,
-                IsSecureConnection = e.IsSecureConnection,
-            }, e.CancellationToken);
+                ClientId = request.ClientId,
+                UserName = request.UserName,
+                Token = Encoding.UTF8.GetString(request.Password.Span),
+                RemoteEndPoint = request.RemoteEndPoint,
+                IsSecureConnection = request.IsSecure,
+            }, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The client went away, the deadline passed or the server is stopping: nobody waits for the answer.
+            return MqttConnectResult.Refuse(MqttReasonCode.ServerUnavailable);
         }
         catch (Exception ex)
         {
             _log.LogError(ex, "The connection authenticator failed.");
-            e.ReasonCode = MqttConnectReasonCode.ServerUnavailable;
-            return;
+            return MqttConnectResult.Refuse(MqttReasonCode.ServerUnavailable);
         }
 
         if (!result.Succeeded || result.Player.Value is not { Length: > 0 and <= 256 })
         {
-            e.ReasonCode = MqttConnectReasonCode.BadUserNameOrPassword;
-            e.ReasonString = result.FailureReason ?? "Authentication failed.";
+            return MqttConnectResult.Refuse(MqttReasonCode.BadUserNameOrPassword, result.FailureReason ?? "Authentication failed.");
+        }
+
+        GatewayConnection connection = new(request.ClientId, result.Player, result.Claims, _requests, _options.CommandBurst);
+        return MqttConnectResult.Accept(connection, [new MqttWireUserProperty("gw-player", result.Player.Value)]);
+    }
+
+    /// <summary>
+    /// The player's connection slot, taken inside MqttWire's admission step, which lets one connection per client id
+    /// in at a time. Every admitted connection holds exactly one slot, and <see cref="OnClosed"/> gives it back once.
+    /// </summary>
+    public MqttAdmitResult OnAdmit(MqttWireConnection connection, MqttWireConnection? replaces)
+    {
+        // OnConnectAsync accepts only with a GatewayConnection as the state.
+        GatewayConnection admitted = (GatewayConnection)connection.State!;
+        GatewayConnection? old = replaces?.State as GatewayConnection;
+        if (replaces is not null && (old is null || !string.Equals(old.Player.Value, admitted.Player.Value, StringComparison.Ordinal)))
+        {
+            // A client id names an inbox: another player must not be able to cut it off.
+            return MqttAdmitResult.Refuse(MqttReasonCode.ClientIdentifierNotValid, "The client id is in use.");
+        }
+
+        lock (_slotGate)
+        {
+            if (old is { HoldsSlot: true })
+            {
+                // The same player's tab reconnects while its old connection is still open: the new connection
+                // inherits the slot, so a player at the limit is not refused. The old connection may already be
+                // closing for another reason, which is why the slot follows this flag and not the close reason.
+                old.HoldsSlot = false;
+            }
+            else
+            {
+                string player = admitted.Player.Value;
+                _connectionsPerPlayer.TryGetValue(player, out int open);
+                if (open >= _options.MaxConnectionsPerPlayer)
+                {
+                    return MqttAdmitResult.Refuse(MqttReasonCode.QuotaExceeded, TooManyConnections);
+                }
+
+                _connectionsPerPlayer[player] = open + 1;
+            }
+
+            admitted.HoldsSlot = true;
+        }
+
+        admitted.Transport = connection;
+        return MqttAdmitResult.Accepted;
+    }
+
+    /// <summary>A connection may subscribe to exactly one topic: its own inbox. No wildcards, no shared subscriptions.</summary>
+    public MqttSubscribeResult OnSubscribe(MqttWireConnection connection, string topicFilter, MqttQoS requested)
+    {
+        if (connection.State is not GatewayConnection state || !state.IsInbox(topicFilter))
+        {
+            return s_notOwnInbox;
+        }
+
+        // What the client is told is what is remembered: deliveries go out at this QoS.
+        MqttQoS granted = requested > _maxQoS ? _maxQoS : requested;
+        state.Subscribe(granted);
+        return MqttSubscribeResult.Granted(granted);
+    }
+
+    /// <inheritdoc />
+    public void OnUnsubscribe(MqttWireConnection connection, string topicFilter)
+    {
+        if (connection.State is GatewayConnection state && state.IsInbox(topicFilter))
+        {
+            state.Unsubscribe();
+        }
+    }
+
+    /// <summary>
+    /// Nothing a client publishes is ever routed to another client: it goes to a room grain or nowhere. MqttWire has
+    /// already refused a payload over <see cref="GrainWireGatewayOptions.MaxPayloadBytes"/>.
+    /// </summary>
+    public MqttPublishResult OnPublish(MqttWireConnection connection, in MqttPublish publish)
+    {
+        if (connection.State is not GatewayConnection state || state.IsClosed)
+        {
+            return s_notConnected;
+        }
+
+        if (publish.Retain)
+        {
+            return s_retained;
+        }
+
+        if (!ClientTopic.TryParse(publish.Topic, out ClientTopic topic))
+        {
+            return s_badTopic;
+        }
+
+        if (!state.TryTakeToken(_options.CommandsPerSecond, _options.CommandBurst))
+        {
+            // Read from the packet's own bytes: a client that floods costs no copy of what it sends.
+            ReplyWithoutRoom(state, topic, ClientMessage.ReplyTarget(publish.Payload), RoomReply.Rejected(Wire.Codes.RateLimited, "Too many commands; slow down."));
+            return s_rateLimited;
+        }
+
+        // Asked before the payload is copied: while a room is slow, every request over the limit would otherwise
+        // cost a copy of up to MaxPayloadBytes only to be refused. Only this read path adds requests, so room that
+        // is found here is still there below.
+        if (_requests.IsFull(state))
+        {
+            return RefuseAsOneTooMany(state, topic, publish.Payload);
+        }
+
+        // The payload is valid only during this call, and the request outlives it.
+        byte[] payload = publish.Payload.ToArray();
+        return _requests.Accept(state, new InboundRequest(topic, payload)) switch
+        {
+            RequestAdmission.Full => RefuseAsOneTooMany(state, topic, payload),
+            RequestAdmission.Closed => s_notConnected,
+            _ => MqttPublishResult.Accepted,
+        };
+    }
+
+    /// <summary>Refuses a request because too many of its connection's requests wait, and says so in a reply when the request asks for one.</summary>
+    private MqttPublishResult RefuseAsOneTooMany(GatewayConnection connection, ClientTopic topic, ReadOnlySpan<byte> payload)
+    {
+        ReplyWithoutRoom(connection, topic, ClientMessage.ReplyTarget(payload), RoomReply.Rejected(Wire.Codes.TooManyRequests, "Too many requests are waiting."));
+        return s_tooManyRequests;
+    }
+
+    /// <summary>
+    /// The clean-up, once: the player's slot is given back, no new request is accepted, the requests that were
+    /// accepted finish, and then the connection is detached from every room.
+    /// </summary>
+    public void OnClosed(MqttWireConnection connection, MqttCloseReason reason)
+    {
+        if (connection.State is not GatewayConnection state)
+        {
             return;
         }
 
-        // The usual refusal. Connections that are validated at the same moment can all pass this check; the count in
-        // OnClientConnected is what enforces the limit.
-        if (_connectionsPerPlayer.TryGetValue(result.Player.Value, out int open) && open >= _options.MaxConnectionsPerPlayer)
+        lock (_slotGate)
         {
-            e.ReasonCode = MqttConnectReasonCode.QuotaExceeded;
-            e.ReasonString = TooManyConnections;
-            return;
+            // A connection that its player's new connection took over has handed its slot on already.
+            if (state.HoldsSlot)
+            {
+                state.HoldsSlot = false;
+                string player = state.Player.Value;
+                if (_connectionsPerPlayer.TryGetValue(player, out int open) && open > 1)
+                {
+                    _connectionsPerPlayer[player] = open - 1;
+                }
+                else
+                {
+                    _connectionsPerPlayer.Remove(player);
+                }
+            }
         }
 
-        e.SessionItems[ConnectionKey] = new GatewayConnection(e.ClientId, result.Player, result.Claims, _options);
-        e.ResponseUserProperties = [new MqttUserProperty("gw-player", (ReadOnlyMemory<byte>)Encoding.UTF8.GetBytes(result.Player.Value))];
+        if (reason == MqttCloseReason.OutgoingLimitPassed)
+        {
+            // The connection could not keep up. Dropped events would only show up as gaps, so it was cut loose: it reconnects and gets a snapshot.
+            _log.LogWarning("Disconnected {ClientId}: its outgoing queue overflowed.", state.ClientId);
+        }
+
+        _requests.Close(state);
     }
 
-    private Task OnClientConnected(ClientConnectedEventArgs e)
+    /// <summary>Closes a client's connection from the server side, like a network failure. For the tests' fault injection.</summary>
+    /// <returns>True when a connection with this client id was found.</returns>
+    internal bool Disconnect(string clientId)
     {
-        if (e.SessionItems[ConnectionKey] is not GatewayConnection connection)
+        if (!_server.TryGetConnection(clientId, out MqttWireConnection? connection))
         {
-            return Task.CompletedTask;
+            return false;
         }
 
-        // Count, then check. The increment is atomic, so of several connections that passed validation together only
-        // as many as the limit allows are admitted. A slot is held only by a connection that really connected, and is
-        // given back when that connection ends, so no slot can leak when a CONNECT is abandoned half-way.
-        int open = _connectionsPerPlayer.AddOrUpdate(connection.Player.Value, 1, static (_, count) => count + 1);
-        if (open > _options.MaxConnectionsPerPlayer)
-        {
-            ReleaseConnectionSlot(connection.Player.Value);
-            connection.Closed = true;
-            _log.LogDebug("Disconnecting {ClientId}: its player has too many connections.", connection.ClientId);
-            _ = Task.Run(() => DisconnectAsync(connection.ClientId, TooManyConnections));
-            return Task.CompletedTask;
-        }
-
-        connection.Admitted = true;
-        _connections[connection.ClientId] = connection;
-        connection.Worker = Task.Run(() => ProcessQueueAsync(connection));
-        return Task.CompletedTask;
+        connection.Close(MqttReasonCode.UnspecifiedError);
+        return true;
     }
 
-    private void ReleaseConnectionSlot(string player)
-    {
-        _connectionsPerPlayer.AddOrUpdate(player, 0, static (_, count) => Math.Max(0, count - 1));
-        _connectionsPerPlayer.TryRemove(new KeyValuePair<string, int>(player, 0));
-    }
-
-    private async Task DisconnectAsync(string clientId, string reason)
+    /// <summary>
+    /// Lets the requests that were accepted before the gateway stopped finish, for at most <paramref name="limit"/>
+    /// in total. After that their answers are dropped, and what the rooms were not told is repaired by the rooms'
+    /// leases, as when a gateway dies. A room handler that never returns does not keep the process from stopping.
+    /// </summary>
+    internal async Task WaitForRequestsAsync(TimeSpan limit, CancellationToken cancellationToken)
     {
         try
         {
-            await _server!.DisconnectClientAsync(clientId, new MqttServerClientDisconnectOptions { ReasonCode = MqttDisconnectReasonCode.QuotaExceeded, ReasonString = reason });
+            await _requests.WhenIdleAsync().WaitAsync(limit, cancellationToken);
         }
-        catch (Exception ex)
+        catch (TimeoutException)
         {
-            _log.LogDebug(ex, "Could not disconnect {ClientId}.", clientId);
+            _log.LogWarning("The gateway stopped while the requests of {Count} connection(s) were still running. Their answers are dropped; the rooms' leases repair what the rooms were not told.", _requests.InFlight);
         }
-    }
-
-    private Task OnClientDisconnected(ClientDisconnectedEventArgs e)
-    {
-        if (e.SessionItems[ConnectionKey] is not GatewayConnection connection || connection.Closed)
+        catch (OperationCanceledException)
         {
-            return Task.CompletedTask;
+            // The host no longer waits for the shutdown.
         }
-
-        connection.Closed = true;
-        _connections.TryRemove(new KeyValuePair<string, GatewayConnection>(connection.ClientId, connection));
-
-        // A connection that ended before it was counted (its CONNACK could not be sent) holds no slot.
-        if (connection.Admitted)
-        {
-            connection.Admitted = false;
-            ReleaseConnectionSlot(connection.Player.Value);
-        }
-
-        connection.Queue.Writer.TryComplete();
-        _ = Task.Run(() => CleanUpAsync(connection));
-        return Task.CompletedTask;
-    }
-
-    private Task OnSubscription(InterceptingSubscriptionEventArgs e)
-    {
-        // A connection may subscribe to exactly one topic: its own inbox. No wildcards, no shared subscriptions.
-        if (e.SessionItems[ConnectionKey] is GatewayConnection connection && e.TopicFilter.Topic == Wire.InboxTopic(connection.ClientId))
-        {
-            return Task.CompletedTask;
-        }
-
-        e.ProcessSubscription = false;
-        e.Response.ReasonCode = MqttSubscribeReasonCode.NotAuthorized;
-        e.ReasonString = "A connection may only subscribe to its own inbox.";
-        return Task.CompletedTask;
-    }
-
-    private Task OnPublish(InterceptingPublishEventArgs e)
-    {
-        // Messages the gateway injected itself. Client ids cannot start with '$', so nobody else can claim this id.
-        if (e.ClientId == Wire.GatewaySender)
-        {
-            return Task.CompletedTask;
-        }
-
-        // Nothing a client publishes is ever routed to another client: it goes to a room grain or nowhere.
-        e.ProcessPublish = false;
-        MqttApplicationMessage message = e.ApplicationMessage;
-        if (e.SessionItems[ConnectionKey] is not GatewayConnection connection || connection.Closed)
-        {
-            return Refuse(e, MqttPubAckReasonCode.NotAuthorized, "Not connected.");
-        }
-
-        if (message.Retain)
-        {
-            return Refuse(e, MqttPubAckReasonCode.NotAuthorized, "Retained messages are not allowed.");
-        }
-
-        if (!ClientTopic.TryParse(message.Topic, out ClientTopic topic))
-        {
-            return Refuse(e, MqttPubAckReasonCode.NotAuthorized, "Clients may only publish to rooms/{type}/{id}/cmd/{name} or rooms/{type}/{id}/sys/{name}.");
-        }
-
-        if (message.Payload.Length > _options.MaxPayloadBytes)
-        {
-            return Refuse(e, MqttPubAckReasonCode.QuotaExceeded, "The message is too large.");
-        }
-
-        byte[] payload = message.Payload.IsEmpty ? [] : System.Buffers.BuffersExtensions.ToArray(message.Payload);
-        if (!connection.Bucket.TryTake())
-        {
-            _ = ReplyWithoutRoomAsync(connection, topic, payload, RoomReply.Rejected(Wire.Codes.RateLimited, "Too many commands; slow down."));
-            return Refuse(e, MqttPubAckReasonCode.QuotaExceeded, Wire.Codes.RateLimited);
-        }
-
-        if (!connection.Queue.Writer.TryWrite(new InboundMessage(topic, payload)))
-        {
-            _ = ReplyWithoutRoomAsync(connection, topic, payload, RoomReply.Rejected(Wire.Codes.TooManyRequests, "Too many requests are waiting."));
-            return Refuse(e, MqttPubAckReasonCode.QuotaExceeded, Wire.Codes.TooManyRequests);
-        }
-
-        return Task.CompletedTask;
-    }
-
-    private static Task Refuse(InterceptingPublishEventArgs e, MqttPubAckReasonCode code, string reason)
-    {
-        e.Response.ReasonCode = code;
-        e.Response.ReasonString = reason;
-        return Task.CompletedTask;
-    }
-
-    private Task OnOutgoingQueueOverflow(string clientId)
-    {
-        // The connection cannot keep up. Dropped events would only show up as gaps, so cut it loose: it reconnects and gets a snapshot.
-        // Many messages can overflow at once; disconnect only once. The normal disconnect handling then cleans up.
-        if (!_connections.TryGetValue(clientId, out GatewayConnection? connection) || Interlocked.Exchange(ref connection.Evicting, 1) == 1)
-        {
-            return Task.CompletedTask;
-        }
-
-        _log.LogWarning("Disconnecting {ClientId}: its outgoing queue overflowed.", clientId);
-        _ = Task.Run(() => DisconnectAsync(clientId, "Outgoing queue overflow."));
-        return Task.CompletedTask;
     }
 
     // ---------------------------------------------------------------- routing client requests to rooms
 
-    private async Task ProcessQueueAsync(GatewayConnection connection)
-    {
-        await foreach (InboundMessage inbound in connection.Queue.Reader.ReadAllAsync())
-        {
-            try
-            {
-                await HandleAsync(connection, inbound);
-            }
-            catch (Exception ex)
-            {
-                _log.LogError(ex, "Unhandled error while processing a message from {ClientId}.", connection.ClientId);
-            }
-        }
-    }
-
-    private async Task HandleAsync(GatewayConnection connection, InboundMessage inbound)
+    private async Task HandleAsync(GatewayConnection connection, InboundRequest inbound)
     {
         ClientTopic topic = inbound.Topic;
         RoomAddress room = topic.Room;
@@ -314,7 +328,7 @@ internal sealed partial class Gateway : IGatewayObserver
                 _ => RoomReply.Error(Wire.Codes.UnknownCommand, $"There is no system command '{topic.Name}'."),
             };
         }
-        else if (!connection.Rooms.ContainsKey(roomKey))
+        else if (!connection.IsIn(roomKey))
         {
             reply = RoomReply.Error(Wire.Codes.NotJoined, "Join the room before sending commands.");
         }
@@ -335,18 +349,18 @@ internal sealed partial class Gateway : IGatewayObserver
 
         if (reply.Snapshot is not null)
         {
-            await PublishAsync(connection.ClientId, Envelopes.Snapshot(roomKey, reply.Snapshot));
+            SendToClient(connection, Envelopes.Snapshot(roomKey, reply.Snapshot), roomKey);
         }
 
         if (!message.NoReply)
         {
-            await PublishAsync(connection.ClientId, Envelopes.Reply(roomKey, message.CommandId, reply));
+            SendToClient(connection, Envelopes.Reply(roomKey, message.CommandId, reply), roomKey);
         }
     }
 
     private async Task<RoomReply> JoinAsync(GatewayConnection connection, RoomAddress room, string roomKey, ClientMessage message)
     {
-        if (!connection.Rooms.ContainsKey(roomKey) && connection.Rooms.Count >= _options.MaxRoomsPerConnection)
+        if (!connection.IsIn(roomKey) && connection.RoomCount >= _options.MaxRoomsPerConnection)
         {
             return RoomReply.Rejected(Wire.Codes.TooManyRooms, "This connection is in too many rooms.");
         }
@@ -376,11 +390,11 @@ internal sealed partial class Gateway : IGatewayObserver
 
         if (reply.Status == ReplyStatus.Ok)
         {
-            connection.Rooms[roomKey] = room;
-            _directory.GetOrAdd(roomKey, static _ => new RoomAttachments()).Connections[connection.ClientId] = connection;
-            if (connection.Closed)
+            RoomAttachments attachments = Attach(connection, roomKey, room);
+            if (connection.IsClosed)
             {
-                await DropRoomAsync(connection, roomKey, room, detach: true);
+                // The join completed after the connection ended: undo it.
+                await DropRoomAsync(connection, attachments, detach: true);
             }
         }
         else if (message.Create && !mayCreate && reply.Code == Wire.Codes.RoomNotFound)
@@ -393,18 +407,18 @@ internal sealed partial class Gateway : IGatewayObserver
 
     private async Task<RoomReply> LeaveAsync(GatewayConnection connection, RoomAddress room, string roomKey)
     {
-        if (!connection.Rooms.ContainsKey(roomKey))
+        if (!connection.TryGetRoom(roomKey, out RoomAttachments? attachments))
         {
             return RoomReply.Ok(Wire.Codes.Left);
         }
 
-        await DropRoomAsync(connection, roomKey, room, detach: false);
+        DropRoom(connection, attachments);
         return await CallAsync(room, grain => grain.Leave(new LeaveRequest { Gateway = Id, Connection = connection.Id, Player = connection.Player }));
     }
 
     private async Task<RoomReply> SyncAsync(GatewayConnection connection, RoomAddress room, string roomKey, ClientMessage message)
     {
-        if (!connection.Rooms.ContainsKey(roomKey))
+        if (!connection.IsIn(roomKey))
         {
             return RoomReply.Error(Wire.Codes.NotJoined, "Join the room first.");
         }
@@ -438,31 +452,24 @@ internal sealed partial class Gateway : IGatewayObserver
 
     private void ForgetRoomIfGone(GatewayConnection connection, string roomKey, RoomReply reply)
     {
-        if (reply.Status != ReplyStatus.Error || reply.Code is not (Wire.Codes.RoomNotFound or Wire.Codes.NotMember))
+        if (reply.Status == ReplyStatus.Error
+            && reply.Code is Wire.Codes.RoomNotFound or Wire.Codes.NotMember
+            && connection.TryGetRoom(roomKey, out RoomAttachments? attachments))
+        {
+            DropRoom(connection, attachments);
+        }
+    }
+
+    /// <summary>Answers a request the gateway refused itself, when the client gave a command id and wants a reply.</summary>
+    private void ReplyWithoutRoom(GatewayConnection connection, ClientTopic topic, string? commandId, RoomReply reply)
+    {
+        if (commandId is null)
         {
             return;
         }
 
-        connection.Rooms.TryRemove(roomKey, out _);
-        if (_directory.TryGetValue(roomKey, out RoomAttachments? attachments))
-        {
-            attachments.Connections.TryRemove(new KeyValuePair<string, GatewayConnection>(connection.ClientId, connection));
-        }
-    }
-
-    private async Task ReplyWithoutRoomAsync(GatewayConnection connection, ClientTopic topic, byte[] payload, RoomReply reply)
-    {
-        try
-        {
-            if (ClientMessage.TryParse(payload, out ClientMessage message) && message is { CommandId: not null, NoReply: false })
-            {
-                await PublishAsync(connection.ClientId, Envelopes.Reply(topic.Room.ToString(), message.CommandId, reply));
-            }
-        }
-        catch (Exception ex)
-        {
-            _log.LogDebug(ex, "Could not send a refusal to {ClientId}.", connection.ClientId);
-        }
+        string roomKey = topic.Room.ToString();
+        SendToClient(connection, Envelopes.Reply(roomKey, commandId, reply), roomKey);
     }
 
     private bool RoomTypeExists(string roomType)
@@ -496,10 +503,21 @@ internal sealed partial class Gateway : IGatewayObserver
         return Task.CompletedTask;
     }
 
-    private async Task PublishBatchAsync(DeliveryBatch batch)
+    /// <summary>
+    /// Hands every event of a batch to the connections it names. Nothing here waits: MqttWire takes a message or
+    /// says why not, so one member that has stopped reading never holds up the others.
+    /// </summary>
+    private Task PublishBatchAsync(DeliveryBatch batch)
     {
         try
         {
+            // The room's own table says which of this gateway's connections are in it: no lookup across all connections.
+            if (!_directory.TryGetValue(batch.Room, out RoomAttachments? attachments))
+            {
+                return Task.CompletedTask;
+            }
+
+            ConcurrentDictionary<string, GatewayConnection> members = attachments.Connections;
             foreach (DeliveryItem item in batch.Items)
             {
                 if (!item.Sequenced)
@@ -507,15 +525,15 @@ internal sealed partial class Gateway : IGatewayObserver
                     byte[] notice = Envelopes.Notice(batch, item);
                     foreach (DeliveryTarget target in item.Targets)
                     {
-                        if (!_connections.TryGetValue(target.ClientId, out GatewayConnection? connection) || !connection.Rooms.TryGetValue(batch.Room, out RoomAddress room))
+                        if (!members.TryGetValue(target.ClientId, out GatewayConnection? connection))
                         {
                             continue;
                         }
 
-                        await PublishAsync(target.ClientId, notice);
+                        SendToConnection(connection, notice, batch.Room);
                         if (item.Type == Wire.Types.Closed)
                         {
-                            await DropRoomAsync(connection, batch.Room, room, detach: false);
+                            DropRoom(connection, attachments);
                         }
                     }
 
@@ -525,9 +543,9 @@ internal sealed partial class Gateway : IGatewayObserver
                 EventTemplate template = new(batch, item);
                 foreach (DeliveryTarget target in item.Targets)
                 {
-                    if (_connections.TryGetValue(target.ClientId, out GatewayConnection? connection) && connection.Rooms.ContainsKey(batch.Room))
+                    if (members.TryGetValue(target.ClientId, out GatewayConnection? connection))
                     {
-                        await PublishAsync(target.ClientId, template.Render(target.Seq));
+                        SendEvent(connection, template, target.Seq, batch.Room);
                     }
                 }
             }
@@ -536,26 +554,107 @@ internal sealed partial class Gateway : IGatewayObserver
         {
             _log.LogError(ex, "Could not deliver a batch from room {Room}.", batch.Room);
         }
+
+        return Task.CompletedTask;
     }
 
     /// <summary>Test hook: return false to drop a message before it is sent (simulates loss).</summary>
     internal Func<string, byte[], bool>? OutboundFilter { get; set; }
 
-    private Task PublishAsync(string clientId, byte[] payload)
+    /// <summary>
+    /// Sends a reply or a snapshot. These are addressed by client id: when the connection the request came from has
+    /// ended, the same player's new connection with that client id gets the answer if it has subscribed; otherwise
+    /// the answer is dropped, and the client's re-sent request gets the recorded outcome.
+    /// </summary>
+    private void SendToClient(GatewayConnection connection, byte[] payload, string room)
     {
-        if (OutboundFilter is { } filter && !filter(clientId, payload))
+        if (OutboundFilter is { } filter && !filter(connection.ClientId, payload))
         {
-            return Task.CompletedTask;
+            return;
         }
 
-        MqttApplicationMessage message = new()
+        // The connection that asked is nearly always still open, and reaching it takes no lock of the server.
+        // A client id is kept from other players only while its connection is open. Once that has ended, another
+        // player may hold the id, and the answer was made for the player who asked: nobody else gets it.
+        if (!TrySend(connection, payload, room)
+            && _server.TryGetConnection(connection.ClientId, out MqttWireConnection? current)
+            && current.State is GatewayConnection replacement
+            && !ReferenceEquals(replacement, connection)
+            && string.Equals(replacement.Player.Value, connection.Player.Value, StringComparison.Ordinal))
         {
-            Topic = Wire.InboxTopic(clientId),
-            PayloadSegment = new ArraySegment<byte>(payload),
-            QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce,
-        };
-        return _server!.InjectApplicationMessage(new InjectedMqttApplicationMessage(message) { SenderClientId = Wire.GatewaySender }, CancellationToken.None);
+            TrySend(replacement, payload, room);
+        }
     }
+
+    /// <summary>
+    /// Sends one member its copy of an event. An event that is over the gateway's limit is not copied first:
+    /// MqttWire would refuse every copy, one for each member, after it was made. What the member sees is the same
+    /// as when MqttWire refuses: its connection is closed with 0x95, and an error is logged. A copy that fits the
+    /// gateway's limit and not the client's own is still refused by MqttWire, which knows what the client accepts.
+    /// </summary>
+    private void SendEvent(GatewayConnection connection, in EventTemplate template, long seq, string room)
+    {
+        int length = template.Length(seq);
+        if ((long)connection.InboxTopicLength + length <= _options.MaxOutgoingBytes)
+        {
+            SendToConnection(connection, template.Render(seq), room);
+            return;
+        }
+
+        // As when a message is sent: a connection that has not subscribed to its inbox gets nothing and stays.
+        if (connection.Transport is { } transport && !connection.IsClosed && connection.TryGetInbox(out _, out _))
+        {
+            transport.Close(MqttReasonCode.PacketTooLarge);
+            LogTooLarge(connection, length, room);
+        }
+    }
+
+    /// <summary>Sends a room's event or notice to one connection the room's table names.</summary>
+    private void SendToConnection(GatewayConnection connection, byte[] payload, string room)
+    {
+        if (OutboundFilter is { } filter && !filter(connection.ClientId, payload))
+        {
+            return;
+        }
+
+        TrySend(connection, payload, room);
+    }
+
+    /// <summary>
+    /// Hands a message to MqttWire for a connection's inbox, at the QoS the inbox was granted. It returns at once.
+    /// A connection that has not subscribed to its inbox gets nothing.
+    /// </summary>
+    /// <returns>False when the connection is no longer open, so that a reply can go to its replacement.</returns>
+    private bool TrySend(GatewayConnection connection, byte[] payload, string room)
+    {
+        if (connection.Transport is not { } transport)
+        {
+            return false;
+        }
+
+        if (!connection.TryGetInbox(out MqttTopic inbox, out MqttQoS qos))
+        {
+            return !connection.IsClosed;
+        }
+
+        switch (transport.TrySend(inbox, payload, qos))
+        {
+            case MqttSendResult.NotOpen:
+                return false;
+            case MqttSendResult.TooLarge:
+                // MqttWire closes the connection (0x95).
+                LogTooLarge(connection, payload.Length, room);
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    /// <summary>A room whose messages outgrow the limit must fail visibly: its members are disconnected, and this says why.</summary>
+    private void LogTooLarge(GatewayConnection connection, int bytes, string room) =>
+        _log.LogError(
+            "A message of {Bytes} bytes from room {Room} was not sent to {ClientId}, and the connection was closed: it is larger than MaxOutgoingBytes ({Limit} bytes) or than the client accepts.",
+            bytes, room, connection.ClientId, _options.MaxOutgoingBytes);
 
     // ---------------------------------------------------------------- leases and clean-up
 
@@ -587,23 +686,24 @@ internal sealed partial class Gateway : IGatewayObserver
 
         _sequencer.Prune(TimeSpan.FromMinutes(10));
         _creations.Sweep();
-        List<KeyValuePair<string, RoomAttachments>> rooms = [];
+        List<RoomAttachments> rooms = [];
         foreach (KeyValuePair<string, RoomAttachments> entry in _directory)
         {
-            if (entry.Value.Connections.IsEmpty)
+            // Retiring an empty table and removing it are safe against a join at the same moment: see Attach.
+            if (entry.Value.TryRetire())
             {
                 _directory.TryRemove(entry);
             }
             else
             {
-                rooms.Add(entry);
+                rooms.Add(entry.Value);
             }
         }
 
-        await Parallel.ForEachAsync(rooms, new ParallelOptions { MaxDegreeOfParallelism = 32, CancellationToken = cancellationToken }, async (entry, _) => await RenewRoomAsync(entry.Key, entry.Value));
+        await Parallel.ForEachAsync(rooms, new ParallelOptions { MaxDegreeOfParallelism = 32, CancellationToken = cancellationToken }, async (attachments, token) => await RenewRoomAsync(attachments, token));
     }
 
-    private async Task RenewRoomAsync(string roomKey, RoomAttachments attachments)
+    private async Task RenewRoomAsync(RoomAttachments attachments, CancellationToken cancellationToken)
     {
         List<GatewayConnection> listed = [.. attachments.Connections.Values];
         if (listed.Count == 0)
@@ -611,16 +711,21 @@ internal sealed partial class Gateway : IGatewayObserver
             return;
         }
 
-        RoomAddress room = listed[0].Rooms.TryGetValue(roomKey, out RoomAddress address) ? address : ParseRoomKey(roomKey);
+        string roomKey = attachments.Key;
         RenewReply reply;
         try
         {
-            reply = await _grains.GetGrain<IRoomGrain>(room.ToGrainId()).Renew(new RenewRequest
+            reply = await _grains.GetGrain<IRoomGrain>(attachments.Address.ToGrainId()).Renew(new RenewRequest
             {
                 Gateway = Ref,
                 Connections = listed.ConvertAll(c => new RenewEntry { Connection = c.Id, Player = c.Player }),
                 Known = _sequencer.Known(roomKey),
-            });
+            }).WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The gateway is stopping. A room that does not answer must not hold the stop up; its lease runs out.
+            return;
         }
         catch (Exception ex)
         {
@@ -634,25 +739,26 @@ internal sealed partial class Gateway : IGatewayObserver
             {
                 foreach (GatewayConnection connection in listed)
                 {
-                    await CloseLocallyAsync(connection, roomKey, room, Wire.ClosedReasons.Lost);
+                    CloseLocally(connection, attachments, Wire.ClosedReasons.Lost);
                 }
 
                 return;
             }
 
+            ConcurrentDictionary<string, GatewayConnection> members = attachments.Connections;
             foreach (ConnectionId notMember in reply.NotMembers)
             {
-                if (_connections.TryGetValue(notMember.ClientId, out GatewayConnection? connection) && connection.Generation == notMember.Generation)
+                if (members.TryGetValue(notMember.ClientId, out GatewayConnection? connection) && connection.Generation == notMember.Generation)
                 {
-                    await CloseLocallyAsync(connection, roomKey, room, Wire.ClosedReasons.Removed);
+                    CloseLocally(connection, attachments, Wire.ClosedReasons.Removed);
                 }
             }
 
             foreach (ConnectionSnapshot snapshot in reply.Snapshots)
             {
-                if (_connections.TryGetValue(snapshot.Connection.ClientId, out GatewayConnection? connection) && connection.Generation == snapshot.Connection.Generation)
+                if (members.TryGetValue(snapshot.Connection.ClientId, out GatewayConnection? connection) && connection.Generation == snapshot.Connection.Generation)
                 {
-                    await PublishAsync(connection.ClientId, Envelopes.Snapshot(roomKey, snapshot.Snapshot));
+                    SendToConnection(connection, Envelopes.Snapshot(roomKey, snapshot.Snapshot), roomKey);
                 }
             }
         }
@@ -662,46 +768,57 @@ internal sealed partial class Gateway : IGatewayObserver
         }
     }
 
-    private async Task CloseLocallyAsync(GatewayConnection connection, string roomKey, RoomAddress room, string reason)
+    private void CloseLocally(GatewayConnection connection, RoomAttachments attachments, string reason)
     {
-        if (!connection.Rooms.ContainsKey(roomKey))
+        if (!connection.IsIn(attachments.Key))
         {
             return;
         }
 
-        await DropRoomAsync(connection, roomKey, room, detach: false);
-        await PublishAsync(connection.ClientId, Envelopes.Closed(roomKey, null, reason, null));
+        DropRoom(connection, attachments);
+        SendToConnection(connection, Envelopes.Closed(attachments.Key, null, reason, null), attachments.Key);
     }
 
-    private async Task DropRoomAsync(GatewayConnection connection, string roomKey, RoomAddress room, bool detach)
+    /// <summary>
+    /// Puts a connection in a room's table, and the table in the connection's list. The lease renewal removes a
+    /// table that is empty; a table it has retired takes no connection, so a join at that moment starts a new one
+    /// instead of landing in a table nobody reads.
+    /// </summary>
+    private RoomAttachments Attach(GatewayConnection connection, string roomKey, RoomAddress room)
     {
-        connection.Rooms.TryRemove(roomKey, out _);
-        if (_directory.TryGetValue(roomKey, out RoomAttachments? attachments))
+        while (true)
         {
-            attachments.Connections.TryRemove(new KeyValuePair<string, GatewayConnection>(connection.ClientId, connection));
-        }
+            RoomAttachments attachments = _directory.GetOrAdd(roomKey, static (key, address) => new RoomAttachments(key, address), room);
+            if (attachments.TryAdd(connection))
+            {
+                return attachments;
+            }
 
+            _directory.TryRemove(new KeyValuePair<string, RoomAttachments>(roomKey, attachments));
+        }
+    }
+
+    /// <summary>Takes a connection out of a room, in the room's table and in the connection's list as one step.</summary>
+    private static void DropRoom(GatewayConnection connection, RoomAttachments attachments) => attachments.Remove(connection);
+
+    private async Task DropRoomAsync(GatewayConnection connection, RoomAttachments attachments, bool detach)
+    {
+        DropRoom(connection, attachments);
         if (detach)
         {
-            await DetachAsync(room, connection.Id);
+            await DetachAsync(attachments.Address, connection.Id);
         }
     }
 
+    /// <summary>
+    /// Detaches a connection that ended from every room it was in. The request pump calls it once, after the last
+    /// request the connection had accepted, so a join cannot attach the connection after it was detached.
+    /// </summary>
     private async Task CleanUpAsync(GatewayConnection connection)
     {
-        try
+        foreach (RoomAttachments attachments in connection.Rooms())
         {
-            // Let requests that are already running finish, so a join cannot attach the connection after it was detached.
-            await connection.Worker;
-        }
-        catch (Exception ex)
-        {
-            _log.LogDebug(ex, "The worker of {ClientId} ended with an error.", connection.ClientId);
-        }
-
-        foreach ((string roomKey, RoomAddress room) in connection.Rooms.ToArray())
-        {
-            await DropRoomAsync(connection, roomKey, room, detach: true);
+            await DropRoomAsync(connection, attachments, detach: true);
         }
     }
 
@@ -722,17 +839,6 @@ internal sealed partial class Gateway : IGatewayObserver
     private Task SendDetachAsync(RoomAddress room, ConnectionId connection) =>
         _grains.GetGrain<IRoomGrain>(room.ToGrainId()).Detach(new DetachRequest { Gateway = Id, Connections = [connection] });
 
-    private static RoomAddress ParseRoomKey(string roomKey)
-    {
-        int slash = roomKey.IndexOf('/');
-        return new RoomAddress(roomKey[..slash], roomKey[(slash + 1)..]);
-    }
-
     [GeneratedRegex("^[A-Za-z0-9_-]{16,128}$")]
     private static partial Regex ClientIdRegex();
-
-    private sealed class RoomAttachments
-    {
-        public ConcurrentDictionary<string, GatewayConnection> Connections { get; } = new(StringComparer.Ordinal);
-    }
 }

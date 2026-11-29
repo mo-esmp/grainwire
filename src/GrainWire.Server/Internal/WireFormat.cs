@@ -41,6 +41,17 @@ internal readonly struct EventTemplate
         }
     }
 
+    /// <summary>
+    /// The length of what <see cref="Render"/> returns for this <paramref name="seq"/>. Nothing is copied, so an
+    /// event that is too large to send is found before a copy of it is made for every member.
+    /// </summary>
+    public int Length(long seq)
+    {
+        Span<byte> digits = stackalloc byte[20];
+        Utf8Formatter.TryFormat(seq, digits, out int written);
+        return _head.Length + written + _tail.Length;
+    }
+
     public byte[] Render(long seq)
     {
         Span<byte> digits = stackalloc byte[20];

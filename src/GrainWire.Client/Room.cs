@@ -300,6 +300,9 @@ public abstract class Room
     /// <summary>True once the server has accepted a join, also while the first snapshot is still on its way.</summary>
     internal bool NeedsRejoinLocked => _closedReason is null && !_attached && _joinedOnce;
 
+    /// <summary>True while a join that failed waits to be tried again on this connection.</summary>
+    internal bool RejoinIsScheduledLocked => _nextRejoinAt is not null;
+
     /// <summary>True while the gateway of the current connection knows this connection is in the room.</summary>
     internal bool IsAttachedLocked => _attached;
 
@@ -371,7 +374,8 @@ public abstract class Room
     /// <summary>
     /// Joins again after a reconnect. The server keeps the seat and sends a fresh snapshot. <paramref name="then"/> is
     /// called when the attempt is over, whatever its outcome. An attempt that fails for a passing reason is repeated
-    /// from <see cref="TickLocked"/>.
+    /// from <see cref="TickLocked"/>. One that fails because the connection will never take the join
+    /// (<see cref="NotSentException"/>) is not repeated on that connection; the next connection joins again.
     /// </summary>
     internal void RejoinLocked(Action? then)
     {
@@ -399,9 +403,15 @@ public abstract class Room
 
         _rejoinWaiters = waiters;
         PendingRequest? pending = Client.RequestLocked(RequestKind.Join, Key, Wire.Join,
-            commandId => ClientPayload.Join(commandId, create: false, null, _joinData), null, (reply, _) =>
+            commandId => ClientPayload.Join(commandId, create: false, null, _joinData), null, (reply, error) =>
             {
-                if (reply is null)
+                if (error is NotSentException)
+                {
+                    // This connection will never take the join: its QoS or its size is more than the server accepts.
+                    // Another try on it could not succeed, and each one would make a new request only to fail it.
+                    // The room stays as it is, and the next connection, whose server may accept more, joins again.
+                }
+                else if (reply is null)
                 {
                     // No reply in time. If the connection is gone, the reconnect joins again; if it is up, a later tick does.
                     RetryRejoinLaterLocked();

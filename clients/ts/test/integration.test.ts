@@ -110,11 +110,18 @@ afterAll(() => {
   server?.kill();
 });
 
+// Three of these tests run twice: with the client's defaults (commands at QoS 1, the inbox at QoS 0), and with both
+// at QoS 2, which the gateway honours in both directions.
+const qosRuns: { name: string; qos: Partial<ConnectOptions> }[] = [
+  { name: "the default QoS", qos: {} },
+  { name: "QoS 2 both ways", qos: { commandQos: 2, inboxQos: 2 } },
+];
+
 describe("GrainWire client against a real server", () => {
-  it("joins, sends commands and receives events in order", async () => {
+  it.each(qosRuns)("joins, sends commands and receives events in order ($name)", async ({ qos }) => {
     const id = newId();
-    const alice = await open("alice");
-    const bob = await open("bob");
+    const alice = await open("alice", qos);
+    const bob = await open("bob", qos);
     expect(alice.playerId).toBe("alice");
 
     const aliceRoom = await alice.join<CounterView>("counter", id, { create: true, options: { start: 10 } });
@@ -185,10 +192,10 @@ describe("GrainWire client against a real server", () => {
     expect(aliceRoom.members.map((m) => m.player)).toEqual(["alice"]);
   });
 
-  it("reconnects by itself, gets the state back, and continues without duplicates", async () => {
+  it.each(qosRuns)("reconnects by itself, gets the state back, and continues without duplicates ($name)", async ({ qos }) => {
     const id = newId();
-    const alice = await open("alice");
-    const bob = await open("bob");
+    const alice = await open("alice", qos);
+    const bob = await open("bob", qos);
     const aliceRoom = await alice.join<CounterView>("counter", id, { create: true });
     const bobRoom = await bob.join<CounterView>("counter", id);
     const bobSees = watch(bobRoom);
@@ -252,8 +259,8 @@ describe("GrainWire client against a real server", () => {
   });
 
   // Failure test #2 of the design.
-  it("re-sends a request whose reply was lost, and the command still runs once", async () => {
-    const alice = await open("alice", { retryIntervalMs: 300 });
+  it.each(qosRuns)("re-sends a request whose reply was lost, and the command still runs once ($name)", async ({ qos }) => {
+    const alice = await open("alice", { retryIntervalMs: 300, ...qos });
     const room = await alice.join<CounterView>("pcounter", newId(), { create: true });
     await control(`drop?clientId=${alice.clientId}&type=$reply&count=1`);
     expect(await room.request<number>("add", { amount: 5 })).toBe(5);

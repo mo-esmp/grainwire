@@ -12,7 +12,7 @@ differs from it.
 | Path | What it holds |
 |---|---|
 | `src/GrainWire.Abstractions` | Package `GrainWire.Abstractions`: `RoomGrain<TState>` (the room pipeline), the room API (`RoomApi/`), identities (`RoomIdentity/`), the grain contracts and wire envelope (`Protocol/`), stored records (`Storage/`) and silo registration (`Hosting/`). Its internals are in `Internal/`. |
-| `src/GrainWire.Server` | Package `GrainWire.Server`: the MQTT gateway on MQTTnet 5 for ASP.NET Core, and the authenticators (`Authentication/`). Runs inside a silo or as a standalone Orleans client. Its internals are in `Internal/`. |
+| `src/GrainWire.Server` | Package `GrainWire.Server`: the MQTT gateway for ASP.NET Core, on MqttWire's server, and the authenticators (`Authentication/`). Runs inside a silo or as a standalone Orleans client. Its internals are in `Internal/`. |
 | `src/GrainWire.Client` | Package `GrainWire.Client`: the .NET client, on MqttWire's client, with no Orleans dependency. Its internals are in `Internal/`. |
 | `clients/ts` | Package `@grainwire/client`: the browser client in TypeScript, on MQTT.js. Tests in `test/` (Vitest, fast-check). |
 | `tests/GrainWire.Tests` | The .NET tests: the room pipeline through a fake gateway, persistence, the wire format, the gateway and failover on Orleans test clusters, and the .NET client (`Client/`). Shared rooms and fixtures are in `Support/`. |
@@ -72,7 +72,7 @@ it by hand; the IDE shows it.
 * **The two clients behave the same.** `GrainWire.Client` and `@grainwire/client` implement the same ordering, catch-up, sync, reconnect and retry rules. A fix in one is checked against the other, and fixed there too when it has the same fault.
 * **`docs/guarantees.md` is a promise to users.** A change that weakens one needs an issue and the owner's decision first.
 * **The wire format is shared** by the gateway, both clients and clients others write from `docs/protocol.md`. A change to it updates `docs/protocol.md` and `docs/protocol-golden` in the same change; both the .NET and the TypeScript tests read those files.
-* The .NET client is on MqttWire, and the next release moves the gateway from MQTTnet to it too ([the design](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md)). Keep MQTTnet's and MqttWire's types out of the public API, so that the move does not break users.
+* The gateway and the .NET client are on MqttWire ([the design](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md), [ADR 0003](docs/adr/0003-mqttwire.md)). Keep MqttWire's types out of the public API. MQTTnet's client stays in the tests and the benchmark only, so that the gateway is checked by an MQTT implementation that is not MqttWire's.
 
 ## Concurrency and Async
 

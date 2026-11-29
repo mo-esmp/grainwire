@@ -60,7 +60,9 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
 | `@grainwire/client` (npm) | Browsers. TypeScript, built on MQTT.js. |
 | `GrainWire.Client` (NuGet) | .NET apps: desktop, mobile, services, bots, tests. Built on [MqttWire](https://github.com/mo-esmp/mqttwire); no Orleans dependency. |
 
-Requires .NET 10 and Orleans 10. The broker is [MQTTnet](https://github.com/dotnet/MQTTnet) 5.
+Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
+[MqttWire](https://github.com/mo-esmp/mqttwire), a connection server over WebSockets; the
+[decision record](docs/adr/0003-mqttwire.md) says why, and what changed with it.
 
 ## Documentation
 

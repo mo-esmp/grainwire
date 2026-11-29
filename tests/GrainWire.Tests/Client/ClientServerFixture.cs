@@ -3,8 +3,6 @@ using System.Text;
 using GrainWire.Server.Internal;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
-using MQTTnet.Protocol;
-using MQTTnet.Server;
 
 namespace GrainWire.Tests.Client;
 
@@ -37,8 +35,11 @@ public sealed class ClientServerFixture : IAsyncLifetime
     public void Drop(string clientId, string type, int count) => _drops[$"{clientId}|{type}"] = count;
 
     /// <summary>Cuts a client's connection from the server side, like a network failure.</summary>
-    public Task Disconnect(string clientId) =>
-        Node.App.Services.GetRequiredService<MqttServer>().DisconnectClientAsync(clientId, new MqttServerClientDisconnectOptions { ReasonCode = MqttDisconnectReasonCode.UnspecifiedError });
+    public Task Disconnect(string clientId)
+    {
+        Node.App.Services.GetRequiredService<Gateway>().Disconnect(clientId);
+        return Task.CompletedTask;
+    }
 
     private bool Deliver(string clientId, byte[] payload)
     {

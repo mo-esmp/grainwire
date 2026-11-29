@@ -145,7 +145,7 @@ public sealed class TestNode : IAsyncDisposable
 
 /// <summary>
 /// The cluster most gateway tests share: two silos that each run a gateway (mode A), plus a standalone gateway
-/// (mode B) with tight limits. Tests use their own room ids.
+/// (mode B) with tight limits and MQTT QoS capped at 1. Tests use their own room ids.
 /// </summary>
 public sealed class GatewayClusterFixture : IAsyncLifetime
 {
@@ -156,8 +156,9 @@ public sealed class GatewayClusterFixture : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        NodeA = await TestNode.StartSiloWithGateway(Info, primary: true);
-        NodeB = await TestNode.StartSiloWithGateway(Info, primary: false);
+        // Many tests create a room as the same player through these two; the strict gateway is the one that limits creations.
+        NodeA = await TestNode.StartSiloWithGateway(Info, primary: true, options => options.RoomCreationsPerMinute = 1000);
+        NodeB = await TestNode.StartSiloWithGateway(Info, primary: false, options => options.RoomCreationsPerMinute = 1000);
         Strict = await TestNode.StartGatewayOnly(Info, options =>
         {
             options.CommandBurst = 5;
@@ -166,6 +167,7 @@ public sealed class GatewayClusterFixture : IAsyncLifetime
             options.MaxConnectionsPerPlayer = 2;
             options.MaxPayloadBytes = 512;
             options.RoomCreationsPerMinute = 3;
+            options.MaxQoS = 1;
         });
     }
 
