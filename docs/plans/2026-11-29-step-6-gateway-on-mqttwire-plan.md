@@ -78,13 +78,13 @@ it is.
 ## Tasks
 
 1. **Package.** `GrainWire.Server` references `MqttWire.Server`.
-2. **`GatewayConnection` and the request queue**, with `GatewayConnectionTests`: the two orders of "found
-   empty" against "arrives"; the bound; nothing accepted after the close; and a stress test with a close at a
-   random moment that asserts every accepted request ran, in order, none ran after the last accepted one, and
-   the clean-up came last and once.
-3. **The handler's six methods**, with `GatewayAdmissionTests`: a free slot is taken and the limit refuses
-   with `0x97`; a player at the limit reconnects with a client id it has open and is admitted; a client id
-   open for another player is refused with `0x85`; after all of it the count has not drifted.
+2. **`GatewayConnection` and the request queue** (`RequestPump`), with `RequestPumpTests`: the two orders of
+   "found empty" against "arrives"; the bound; nothing accepted after the close; and a stress test with a
+   close at a random moment that asserts every accepted request ran, in order, none ran after the last
+   accepted one, and the clean-up came last and once.
+3. **The handler's six methods**, with the admission cases in `GatewayTests`: a free slot is taken and the
+   limit refuses with `0x97`; a player at the limit reconnects with a client id it has open and is admitted;
+   a client id open for another player is refused with `0x85`; after all of it the count has not drifted.
 4. **Delivery through `TrySend`**; a member that stops reading does not hold up the others.
 5. **Options, registration, `Disconnect`, the bounded stop**; a room handler that never returns does not keep
    a gateway from stopping; invalid options do not start.
@@ -93,7 +93,9 @@ it is.
    client that keeps reading survives a burst that fits the configured limits. `GatewayTests`: a CONNECT with
    a Will is refused with `0x87`.
 8. **TypeScript client:** `commandQos` (1 or 2, default 1) and `inboxQos` (0, 1 or 2, default 0), checked
-   when the client is created and passed to MQTT.js.
+   when the client is created and passed to MQTT.js; and `NotSentError` for a request the server's maximum
+   QoS rules out, which section 5 of the
+   [amendment](../specs/2026-11-29-client-on-mqttwire-amendment-design.md) leaves to this step.
 9. **QoS runs:** a subset of the room tests with commands at QoS 2 and the inbox at QoS 2, with MQTTnet's
    client (`GatewayTests`), MQTT.js (`integration.test.ts`) and the .NET client (`ClientIntegrationTests`);
    and a gateway capped at `MaxQoS` 1 grants the inbox at 1.
