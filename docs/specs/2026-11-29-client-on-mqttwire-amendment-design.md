@@ -80,15 +80,15 @@ least `MaxReconnectDelay` (`maxReconnectDelayMs`). A connection that ends sooner
 reached. Connections that keep ending early are then made no more often than about once per
 `MaxReconnectDelay`, whatever ends them; and no new option is needed.
 
-## 7. The acknowledgement of a publish nobody waits for (open, MqttWire's)
+## 7. The acknowledgement of a publish nobody waits for (open: mo-esmp/mqttwire#53)
 
 `GrainWireClient` does not await `PublishAsync`: it waits for the room's reply, not for the PUBACK. In
 `MqttWire 0.1.0-preview.3` the object that completes a QoS 1 or 2 publish goes back to its pool only when the
 result is read, so every such publish allocates a new one. Reading the result in GrainWire would cost a
 continuation on the thread pool for every acknowledgement, which is no better. The fix is MqttWire's: a publish
 that returns its immediate status and recycles its completion on the acknowledgement when no caller wants the
-result. GrainWire moves to it when a package with it exists (issue #8: a fault in MqttWire is fixed in
-MqttWire, never patched around here).
+result. That is [mo-esmp/mqttwire#53](https://github.com/mo-esmp/mqttwire/issues/53). GrainWire moves to it
+when a package with it exists (issue #8: a fault in MqttWire is fixed in MqttWire, never patched around here).
 
 ## Left as the design has it
 
