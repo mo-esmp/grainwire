@@ -60,7 +60,7 @@ your own state in the `on(...)` handlers, and replace it in `onSnapshot`.
 | `gapWaitMs` | 250 | How long to wait for a missing event before asking for a snapshot |
 | `requestTimeoutMs` | 15000 | How long `request()` waits before `OutcomeUnknownError` |
 | `retryIntervalMs` | 3000 | How often a request without a reply is re-sent |
-| `reconnectDelayMs` / `maxReconnectDelayMs` | 500 / 15000 | Reconnect back-off |
+| `reconnectDelayMs` / `maxReconnectDelayMs` | 500 / 15000 | Reconnect back-off: the wait doubles from the first value up to the second, and starts again once a connection has lasted as long as the second |
 
 The wire protocol is documented in
 [docs/protocol.md](https://github.com/mo-esmp/grainwire/blob/main/docs/protocol.md).

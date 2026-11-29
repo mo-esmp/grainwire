@@ -223,6 +223,9 @@ public abstract class Room
     /// </exception>
     /// <exception cref="RoomClosedException">The room is closed for this client.</exception>
     /// <exception cref="NotConnectedException">There is no connection right now.</exception>
+    /// <exception cref="NotSentException">
+    /// The server does not take the command as it is: its MQTT QoS or its size. It was not sent, and nothing changed.
+    /// </exception>
     public async Task<TResult> RequestAsync<TResult>(string name, object? data = null, TimeSpan? timeout = null,
         CancellationToken cancellationToken = default)
     {
@@ -238,6 +241,7 @@ public abstract class Room
     /// <summary>Sends a command without waiting for a reply. Nothing reports whether it was applied.</summary>
     /// <exception cref="RoomClosedException">The room is closed for this client.</exception>
     /// <exception cref="NotConnectedException">There is no connection right now.</exception>
+    /// <exception cref="NotSentException">The server does not take the command as it is: its MQTT QoS or its size.</exception>
     public void Send(string name, object? data = null)
     {
         Wire.EnsureName(name, nameof(name));
@@ -247,7 +251,11 @@ public abstract class Room
             EnsureOpenLocked();
             byte[] payload = ClientPayload.Command(GrainWireClient.NewCommandId(), _engine.Current.Incarnation,
                 dataJson, noReply: true);
-            Client.PublishLocked(Wire.RoomTopic(Key, Wire.CommandPrefix + name), payload);
+            if (Client.PublishLocked(Wire.RoomTopic(Key, Wire.CommandPrefix + name), payload) is { } refused
+                && Client.NeverSent(refused) is { } notSent)
+            {
+                throw notSent;
+            }
         }
     }
 

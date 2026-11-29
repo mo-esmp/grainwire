@@ -30,6 +30,7 @@ interface Published {
 const gateway = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => void>();
   const published: { topic: string; cmd: string; at: number }[] = [];
+  const reconnects: number[] = [];
   const socket = {
     options: {},
     on(event: string, handler: (...args: unknown[]) => void): unknown {
@@ -42,11 +43,13 @@ const gateway = vi.hoisted(() => {
     publish(topic: string, payload: string): void {
       published.push({ topic, cmd: (JSON.parse(payload) as { cmd: string }).cmd, at: Date.now() });
     },
-    reconnect(): void {},
+    reconnect(): void {
+      reconnects.push(Date.now());
+    },
     end(): void {},
     endAsync: (): Promise<void> => Promise.resolve(),
   };
-  return { handlers, published, socket };
+  return { handlers, published, reconnects, socket };
 });
 
 vi.mock("mqtt", () => ({ default: { connect: () => gateway.socket } }));
@@ -109,6 +112,7 @@ beforeEach(() => {
   vi.setSystemTime(1_000_000);
   gateway.handlers.clear();
   gateway.published.length = 0;
+  gateway.reconnects.length = 0;
 });
 
 afterEach(async () => {
@@ -338,6 +342,73 @@ describe("a command answered with not-joined", () => {
     expect(sent("cmd/add")[1]!.cmd).toBe(first.cmd);
     await reply(sent("cmd/add")[1]!, { status: "ok", d: 5 });
     expect(await adding).toBe(5);
+  });
+});
+
+describe("the reconnect back-off", () => {
+  const accepted = { properties: { userProperties: { "gw-player": "alice" } } };
+
+  /** The connection ends, or an attempt fails. Returns how long the client waits before it tries again. */
+  async function waitAfterClose(): Promise<number> {
+    const attempts = gateway.reconnects.length;
+    const closedAt = Date.now();
+    gateway.handlers.get("close")?.();
+    for (let elapsed = 0; gateway.reconnects.length === attempts; elapsed += 25) {
+      if (elapsed >= 60_000) throw new Error("The client did not try to reconnect within 60 s.");
+      await vi.advanceTimersByTimeAsync(25);
+    }
+
+    return gateway.reconnects[attempts]! - closedAt;
+  }
+
+  /** The server accepts the attempt that is under way. */
+  async function accept(): Promise<void> {
+    gateway.handlers.get("connect")?.(accepted);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  beforeEach(() => {
+    // The middle of the random spread: every wait is exactly the delay.
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("is kept when every connection ends soon after it was made", async () => {
+    await connected({ reconnectDelayMs: 100, maxReconnectDelayMs: 2_000 });
+
+    // The server accepts every connection and ends it at once, as it does when a room's snapshot is too large.
+    const waits: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      waits.push(await waitAfterClose());
+      await accept();
+    }
+
+    expect(waits).toEqual([100, 200, 400, 800, 1_600, 2_000]);
+  });
+
+  it("starts again once a connection has lasted as long as the longest wait", async () => {
+    await connected({ reconnectDelayMs: 100, maxReconnectDelayMs: 2_000 });
+    expect(await waitAfterClose()).toBe(100);
+    await accept();
+    expect(await waitAfterClose()).toBe(200);
+    await accept();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await waitAfterClose()).toBe(100);
+  });
+
+  it("is kept while the server cannot be reached, however long that takes", async () => {
+    await connected({ reconnectDelayMs: 100, maxReconnectDelayMs: 2_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    // The first wait is short, because the connection had lasted. No attempt after it connects.
+    const waits: number[] = [];
+    for (let i = 0; i < 7; i++) waits.push(await waitAfterClose());
+
+    expect(waits).toEqual([100, 200, 400, 800, 1_600, 2_000, 2_000]);
   });
 });
 

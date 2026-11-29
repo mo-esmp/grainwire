@@ -26,9 +26,16 @@ export interface ConnectOptions {
   requestTimeoutMs?: number;
   /** A request without a reply is re-sent this often, with the same command id. Default 3 s. */
   retryIntervalMs?: number;
-  /** First reconnect delay; it doubles up to `maxReconnectDelayMs`. Default 500 ms. */
+  /**
+   * First reconnect delay; it doubles with every attempt, up to `maxReconnectDelayMs`. It starts from here again once
+   * a connection has lasted as long as `maxReconnectDelayMs`: a connection that ends sooner keeps the delay it had
+   * reached. Default 500 ms.
+   */
   reconnectDelayMs?: number;
-  /** Default 15 s. */
+  /**
+   * The longest wait before a reconnect attempt, and how long a connection has to last before the delay starts from
+   * `reconnectDelayMs` again. Default 15 s.
+   */
   maxReconnectDelayMs?: number;
   /** How long the first connection may take. Default 10 s. */
   connectTimeoutMs?: number;
@@ -106,6 +113,8 @@ export class GrainWireClient {
   private ticker: ReturnType<typeof setInterval> | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectDelay: number;
+  /** When the current connection was made; undefined while there is none. */
+  private connectedAt: number | undefined;
   private closedByUser = false;
   private _state: ConnectionState = "disconnected";
   private _playerId: string | undefined;
@@ -329,7 +338,8 @@ export class GrainWireClient {
             return;
           }
 
-          this.reconnectDelay = this.settings.reconnectDelayMs;
+          // The back-off is not started again here: this connection has not shown yet that it lasts.
+          this.connectedAt = Date.now();
           this.setState("connected");
           ready();
           void this.resume();
@@ -347,12 +357,28 @@ export class GrainWireClient {
       this.mqtt.on("close", () => {
         if (this.closedByUser) return;
         if (!settled) return; // still in the first attempt; the timeout or the error handler decides
+        this.connectionEnded();
         this.setState("reconnecting");
         this.scheduleReconnect();
       });
     });
 
     this.ticker = setInterval(() => this.tick(Date.now()), 100);
+  }
+
+  /**
+   * Starts the back-off again only when the connection that just ended lasted at least `maxReconnectDelayMs`. A
+   * connection can be made and still be of no use: the server may end it as soon as a room is joined again. Were the
+   * back-off started again on every connect, such a client would reconnect at the shortest delay for ever. An attempt
+   * that never connected changes nothing here.
+   */
+  private connectionEnded(): void {
+    if (this.connectedAt === undefined) return;
+    if (Date.now() - this.connectedAt >= this.settings.maxReconnectDelayMs) {
+      this.reconnectDelay = this.settings.reconnectDelayMs;
+    }
+
+    this.connectedAt = undefined;
   }
 
   private scheduleReconnect(): void {

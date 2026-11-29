@@ -7,7 +7,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="MQTTnet" />
+    <PackageReference Include="MqttWire" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="GrainWire.Tests" />
   </ItemGroup>

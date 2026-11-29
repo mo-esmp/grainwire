@@ -1,12 +1,7 @@
-﻿using System.Buffers;
-using System.Text;
-using System.Text.Json;
+﻿using System.Text.Json;
 using GrainWire.Client.Internal;
 using GrainWire.Client.Protocol;
-using MQTTnet;
-using MQTTnet.Formatter;
-using MQTTnet.Packets;
-using MQTTnet.Protocol;
+using MqttWire;
 
 namespace GrainWire.Client;
 
@@ -21,7 +16,6 @@ namespace GrainWire.Client;
 /// </remarks>
 public sealed class GrainWireClient : IAsyncDisposable
 {
-    private static readonly MqttClientFactory s_factory = new();
     private static readonly TimeSpan s_tickInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan s_housekeepingTimeout = TimeSpan.FromSeconds(5);
 
@@ -31,13 +25,17 @@ public sealed class GrainWireClient : IAsyncDisposable
     private readonly Dictionary<string, JoinOperation> _joining = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PendingRequest> _pending = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _shutdown = new();
-    private IMqttClient? _mqtt;
+    private readonly MqttMessageHandler _onMessage;
+    private readonly MqttQoS _commandQoS;
+    private readonly MqttQoS _inboxQoS;
+    private MqttWireClient? _mqtt;
     private Task _ticker = Task.CompletedTask;
     private Task _reconnector = Task.CompletedTask;
     private Action<ConnectionState>? _stateChanged;
     private ConnectionState _state = ConnectionState.Disconnected;
     private string? _playerId;
     private TimeSpan _reconnectDelay;
+    private long _connectedAt;
     private bool _reconnecting;
     private bool _disposed;
 
@@ -47,6 +45,11 @@ public sealed class GrainWireClient : IAsyncDisposable
         ClientId = Options.ClientId!;
         Callbacks = new CallbackQueue(Options.MaxPendingHandlerCalls, Options.OnHandlerError);
         _reconnectDelay = Options.ReconnectDelay;
+
+        // One delegate serves every connection attempt. A QosLevel has MQTT's own value, as MqttWire's levels do.
+        _onMessage = Receive;
+        _commandQoS = (MqttQoS)(byte)Options.CommandQoS;
+        _inboxQoS = (MqttQoS)(byte)Options.InboxQoS;
     }
 
     /// <summary>Called whenever <see cref="State"/> changes.</summary>
@@ -106,6 +109,18 @@ public sealed class GrainWireClient : IAsyncDisposable
 
     internal bool IsConnectedLocked => _state == ConnectionState.Connected;
 
+    /// <summary>The wait before the next reconnect attempt, before its random spread. Read by tests.</summary>
+    internal TimeSpan NextReconnectDelay
+    {
+        get
+        {
+            lock (Gate)
+            {
+                return _reconnectDelay;
+            }
+        }
+    }
+
     /// <summary>Connects to a GrainWire gateway. Completes once the connection is up and the inbox is subscribed.</summary>
     /// <exception cref="ConnectException">The server refused the connection, could not be reached, or did not answer in time.</exception>
     public static async Task<GrainWireClient> ConnectAsync(GrainWireClientOptions options, CancellationToken cancellationToken = default)
@@ -141,6 +156,9 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// member of the room; joining again is safe.
     /// </exception>
     /// <exception cref="NotConnectedException">There is no connection right now.</exception>
+    /// <exception cref="NotSentException">
+    /// The server does not take the join as it is: its MQTT QoS or its size. It was not sent, and nothing changed.
+    /// </exception>
     public async Task<Room<TView>> JoinAsync<TView>(string type, string id, JoinOptions? options = null, CancellationToken cancellationToken = default)
     {
         Wire.EnsureName(type, nameof(type));
@@ -181,7 +199,7 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// <summary>Closes the connection. Rooms stop receiving events; requests in flight fail with <see cref="NotConnectedException"/>.</summary>
     public async ValueTask DisposeAsync()
     {
-        IMqttClient? mqtt;
+        MqttWireClient? mqtt;
         Task ticker;
         Task reconnector;
         lock (Gate)
@@ -213,20 +231,8 @@ public sealed class GrainWireClient : IAsyncDisposable
         await Task.WhenAll(ticker, reconnector).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         if (mqtt is not null)
         {
-            try
-            {
-                if (mqtt.IsConnected)
-                {
-                    using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(2));
-                    await mqtt.DisconnectAsync(new MqttClientDisconnectOptions(), timeout.Token).ConfigureAwait(false);
-                }
-            }
-            catch (Exception)
-            {
-                // The connection is already gone.
-            }
-
-            mqtt.Dispose();
+            // Says goodbye to the server when the connection is still up, and waits at most two seconds for it to end.
+            await mqtt.DisposeAsync().ConfigureAwait(false);
         }
 
         _shutdown.Dispose();
@@ -264,8 +270,10 @@ public sealed class GrainWireClient : IAsyncDisposable
 
     /// <summary>
     /// Sends a request. <paramref name="settled"/> is called once, under the lock, with the reply (whatever its status)
-    /// or with the reason there is none. Returns null, without calling it, when the request cannot be sent because
-    /// there is no connection. A command names the room it is sent through in <paramref name="room"/>.
+    /// or with the reason there is none. That can be before this returns: a request the connection will never take
+    /// is settled at once with a <see cref="NotSentException"/>. Returns null, without calling it, when the request
+    /// cannot be sent because there is no connection. A command names the room it is sent through in
+    /// <paramref name="room"/>.
     /// </summary>
     internal PendingRequest? RequestLocked(RequestKind kind, string roomKey, string path, Func<string, byte[]> payload, TimeSpan? timeout, Action<ReplyEnvelope?, Exception?> settled, Room? room = null)
     {
@@ -284,24 +292,48 @@ public sealed class GrainWireClient : IAsyncDisposable
         return pending;
     }
 
-    /// <summary>Fire-and-forget.</summary>
-    internal void PublishLocked(string topic, byte[] payload)
+    /// <summary>
+    /// Hands a message to the connection without waiting for its acknowledgement. Returns null when the connection
+    /// took it: the server may then have it, whatever happens to the connection next. Otherwise returns why nothing
+    /// was sent.
+    /// </summary>
+    internal MqttRequestStatus? PublishLocked(string topic, byte[] payload)
     {
         if (_mqtt is not { } mqtt)
         {
-            return;
+            return MqttRequestStatus.NotConnected;
         }
 
-        MqttApplicationMessage message = new()
-        {
-            Topic = topic,
-            PayloadSegment = new ArraySegment<byte>(payload),
-            QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce,
-        };
+        // The message is encoded and queued before the call returns, and nothing waits for the network. Calling
+        // under the lock therefore keeps the order: messages reach the connection as they were sent here.
+        ValueTask<MqttRequestResult> publish = mqtt.PublishAsync(topic, payload, _commandQoS);
 
-        // Started under the lock so that messages reach the connection in the order they were sent here.
-        _ = PublishAsync(mqtt, message);
+        // A publish that is refused before anything is sent has its result at once. One that is on its way has none
+        // yet, and its acknowledgement is not waited for: the reply from the room is what a request waits for.
+        if (!publish.IsCompletedSuccessfully)
+        {
+            return null;
+        }
+
+        return publish.Result.Status switch
+        {
+            // Acknowledged already, or lost with the connection: either way it was sent.
+            MqttRequestStatus.Completed or MqttRequestStatus.ConnectionLost => null,
+            MqttRequestStatus refused => refused,
+        };
     }
+
+    /// <summary>
+    /// The error for a message that was not sent and that this connection will never take, or null when
+    /// <paramref name="refused"/> is a passing state, such as a full send queue, after which a later try may succeed.
+    /// </summary>
+    internal NotSentException? NeverSent(MqttRequestStatus refused) => refused switch
+    {
+        MqttRequestStatus.QoSNotSupported => new NotSentException(
+            $"The server does not take messages at MQTT QoS {(int)_commandQoS}, which CommandQoS asks for. The request was not sent."),
+        MqttRequestStatus.PacketTooLarge => new NotSentException("The request is larger than the server accepts. It was not sent."),
+        _ => null,
+    };
 
     /// <summary>Gives up a request the caller no longer waits for.</summary>
     internal void Abandon(PendingRequest pending, Exception reason)
@@ -407,43 +439,52 @@ public sealed class GrainWireClient : IAsyncDisposable
             : Options.AccessToken;
 
         // Every attempt gets a new MQTT client, so nothing a broken connection leaves behind can affect the next one.
-        IMqttClient mqtt = s_factory.CreateMqttClient();
+        // MqttWire always connects with a clean start and no session expiry: the server keeps no session state.
+        MqttWireClient? opened = null;
+        MqttWireClient mqtt = opened = new MqttWireClient(new MqttWireClientOptions
+        {
+            Uri = Options.Url,
+            ClientId = ClientId,
+            UserName = Options.Username,
+            Password = token,
+            KeepAlive = Options.KeepAlive,
+            MaxIncomingPacketBytes = Options.MaxIncomingMessageBytes,
+            ConfigureWebSocket = Options.ConfigureWebSocket,
+            OnMessage = _onMessage,
+            OnClosed = closed => ConnectionLost(opened, closed),
+        });
+        MqttWireClient? previous;
         try
         {
-            mqtt.ApplicationMessageReceivedAsync += e =>
+            MqttConnectAck connected = await mqtt.ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!connected.IsConnected)
             {
-                Receive(e.ApplicationMessage.Payload);
-                return Task.CompletedTask;
-            };
-            mqtt.DisconnectedAsync += _ =>
-            {
-                ConnectionLost(mqtt);
-                return Task.CompletedTask;
-            };
-
-            MqttClientConnectResult connected = await mqtt.ConnectAsync(MqttOptions(token), cancellationToken).ConfigureAwait(false);
-            if (connected.ResultCode != MqttClientConnectResultCode.Success)
-            {
-                throw new ConnectException(connected.ReasonString ?? $"The server refused the connection ({connected.ResultCode}).", (int)connected.ResultCode);
+                throw ConnectFailure(connected);
             }
 
             string? player = null;
-            foreach (MqttUserProperty property in connected.UserProperties ?? [])
+            IReadOnlyList<MqttWireUserProperty> properties = connected.UserProperties;
+            for (int i = 0; i < properties.Count; i++)
             {
-                if (property.Name == Wire.PlayerProperty)
+                if (properties[i].Name == Wire.PlayerProperty)
                 {
-                    player = Encoding.UTF8.GetString(property.ValueBuffer.Span);
+                    player = properties[i].Value;
                     break;
                 }
             }
 
-            MqttClientSubscribeResult subscribed = await mqtt.SubscribeAsync(Wire.InboxTopic(ClientId), MqttQualityOfServiceLevel.AtMostOnce, cancellationToken).ConfigureAwait(false);
-            if (subscribed.Items.Count != 1 || subscribed.Items.First().ResultCode > MqttClientSubscribeResultCode.GrantedQoS2)
+            // The server may grant a lower level than was asked for. Nothing here depends on the level: an event that
+            // does not arrive is found by its sequence number, at every level.
+            MqttRequestResult subscribed = await mqtt.SubscribeAsync(Wire.InboxTopic(ClientId), _inboxQoS, cancellationToken).ConfigureAwait(false);
+            if (!subscribed.IsSuccess)
             {
-                throw new ConnectException("The server refused the inbox subscription.", null);
+                throw new ConnectException(
+                    subscribed.Status == MqttRequestStatus.Completed
+                        ? "The server refused the inbox subscription."
+                        : "The connection was lost while it was being set up.",
+                    null);
             }
 
-            IMqttClient? previous;
             lock (Gate)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -452,41 +493,58 @@ public sealed class GrainWireClient : IAsyncDisposable
                     throw new ConnectException("The connection was lost while it was being set up.", null);
                 }
 
+                // The back-off is not started again here: this connection has not shown yet that it lasts (see
+                // LoseConnectionLocked).
                 previous = _mqtt;
                 _mqtt = mqtt;
                 _playerId = player;
-                _reconnectDelay = Options.ReconnectDelay;
+                _connectedAt = Now;
                 _reconnecting = false;
                 SetStateLocked(ConnectionState.Connected);
                 ResumeLocked();
             }
-
-            previous?.Dispose();
         }
         catch
         {
-            mqtt.Dispose();
+            // Ends the attempt, whatever state it is in. When it had connected, ConnectionLost is told "disposed",
+            // which it ignores.
+            await mqtt.DisposeAsync().ConfigureAwait(false);
             throw;
+        }
+
+        if (previous is not null)
+        {
+            // The connection this one replaces has ended already; this gives back what it still holds.
+            await previous.DisposeAsync().ConfigureAwait(false);
         }
     }
 
-    private MqttClientOptions MqttOptions(string? token)
+    /// <summary>The error for a connection attempt that got no accepting CONNACK.</summary>
+    private static ConnectException ConnectFailure(MqttConnectAck failed) => failed.Failure switch
     {
-        // Clean start and no session expiry: the broker keeps no session state for GrainWire clients.
-        MqttClientOptionsBuilder builder = new MqttClientOptionsBuilder()
-            .WithWebSocketServer(webSocket => webSocket.WithUri(Options.Url.AbsoluteUri))
-            .WithProtocolVersion(MqttProtocolVersion.V500)
-            .WithClientId(ClientId)
-            .WithCredentials(Options.Username, token)
-            .WithCleanStart(true)
-            .WithSessionExpiryInterval(0)
-            .WithTimeout(Options.ConnectTimeout);
-        Options.ConfigureMqtt?.Invoke(builder);
-        return builder.Build();
-    }
+        MqttClientCloseReason.ConnectRefused => new ConnectException(
+            failed.ReasonString ?? $"The server refused the connection ({failed.ReasonCode}).",
+            (int)failed.ReasonCode),
+        MqttClientCloseReason.ConnectTimedOut => new ConnectException("Timed out while connecting.", null),
+        MqttClientCloseReason.Unreachable => new ConnectException(
+            failed.Exception?.Message ?? "The server could not be reached.",
+            null,
+            failed.Exception),
+        _ => new ConnectException("The server did not answer the connection request with a valid MQTT 5 CONNACK.", null, failed.Exception),
+    };
 
-    private void ConnectionLost(IMqttClient mqtt)
+    /// <summary>
+    /// Called once when a connection that had connected ends, in whatever way. <paramref name="mqtt"/> is the
+    /// connection that ended.
+    /// </summary>
+    private void ConnectionLost(MqttWireClient? mqtt, MqttClientCloseInfo closed)
     {
+        // The client ended this connection itself: it is shutting down, or the attempt was abandoned or replaced.
+        if (closed.Reason == MqttClientCloseReason.Disposed)
+        {
+            return;
+        }
+
         lock (Gate)
         {
             // An attempt that never became the client's connection reports its failure to whoever made it.
@@ -495,9 +553,27 @@ public sealed class GrainWireClient : IAsyncDisposable
                 return;
             }
 
-            SetStateLocked(ConnectionState.Reconnecting);
-            StartReconnectLocked();
+            LoseConnectionLocked();
         }
+    }
+
+    /// <summary>
+    /// The client's connection has ended: reconnect, and decide how long to wait first. The back-off starts again
+    /// only when the connection lasted at least <see cref="GrainWireClientOptions.MaxReconnectDelay"/>. A connection
+    /// can be made and still be of no use: the server may end it as soon as a room is joined again, for example
+    /// because that room's snapshot is larger than this client accepts. Were the back-off started again on every
+    /// connect, such a client would reconnect at the shortest delay for ever. As it is, connections that keep ending
+    /// early are made no more often than about once per MaxReconnectDelay.
+    /// </summary>
+    private void LoseConnectionLocked()
+    {
+        if (Now - _connectedAt >= (long)Options.MaxReconnectDelay.TotalMilliseconds)
+        {
+            _reconnectDelay = Options.ReconnectDelay;
+        }
+
+        SetStateLocked(ConnectionState.Reconnecting);
+        StartReconnectLocked();
     }
 
     private void StartReconnectLocked()
@@ -635,29 +711,35 @@ public sealed class GrainWireClient : IAsyncDisposable
         pending.LastSentAt = Now;
 
         // While there is no connection it stays pending, and is sent after the reconnect.
-        if (_state == ConnectionState.Connected)
+        if (_state != ConnectionState.Connected)
         {
-            PublishLocked(pending.Topic, pending.Payload);
+            return;
+        }
+
+        if (PublishLocked(pending.Topic, pending.Payload) is not { } refused)
+        {
+            pending.MayHaveArrived = true;
+            return;
+        }
+
+        // Nothing was sent. When this connection will never take the request and no earlier attempt can have reached
+        // the server, the outcome is known: tell the caller now, instead of re-sending in vain until the request times
+        // out. In every other case the request stays pending: a passing refusal is tried again by the retry timer, and
+        // a request that may have arrived earlier still waits for its reply or its deadline.
+        if (!pending.MayHaveArrived && NeverSent(refused) is { } notSent)
+        {
+            SettleLocked(pending, null, notSent);
         }
     }
 
-    private async Task PublishAsync(IMqttClient mqtt, MqttApplicationMessage message)
+    /// <summary>
+    /// Handles a message from the server. It runs on the connection's read loop, so it never waits: the app's
+    /// handlers are queued here, not called.
+    /// </summary>
+    private void Receive(in MqttPublish message)
     {
-        try
-        {
-            await mqtt.PublishAsync(message, _shutdown.Token).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // Not sent, or not acknowledged. A request stays pending and is sent again by the retry timer or after the
-            // reconnect; if it never gets a reply, its caller is told the outcome is unknown.
-        }
-    }
-
-    private void Receive(ReadOnlySequence<byte> payload)
-    {
-        ReadOnlySpan<byte> bytes = payload.IsSingleSegment ? payload.FirstSpan : payload.ToArray();
-        if (!InboxEnvelope.TryParse(bytes, out InboxEnvelope? envelope))
+        // The payload is valid only during this call, so everything an envelope keeps is copied out of it here.
+        if (!InboxEnvelope.TryParse(message.Payload, out InboxEnvelope? envelope))
         {
             return;
         }
@@ -752,8 +834,7 @@ public sealed class GrainWireClient : IAsyncDisposable
         // The connection can end without the MQTT client saying so; do not wait for the next publish to find out.
         if (_state == ConnectionState.Connected && _mqtt is { IsConnected: false })
         {
-            SetStateLocked(ConnectionState.Reconnecting);
-            StartReconnectLocked();
+            LoseConnectionLocked();
         }
 
         long retryAfter = (long)Options.RetryInterval.TotalMilliseconds;

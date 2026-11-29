@@ -26,6 +26,12 @@ internal sealed class PendingRequest(string commandId, RequestKind kind, string 
 
     public long LastSentAt { get; set; }
 
+    /// <summary>
+    /// True once an attempt was handed to a connection, so the server may have the request, whatever became of that
+    /// connection. While it is false, the request is known not to have left this client.
+    /// </summary>
+    public bool MayHaveArrived { get; set; }
+
     /// <summary>Called once, under the client's lock, with the reply or with the reason there is none.</summary>
     public Action<ReplyEnvelope?, Exception?> Settled { get; } = settled;
 }

@@ -7,33 +7,25 @@ namespace GrainWire.Client.Internal;
 /// <summary>Reads the messages a gateway sends to an inbox.</summary>
 internal static class InboxParser
 {
+    /// <summary>
+    /// Reads one inbox message in a single pass over <paramref name="utf8Json"/>, which the caller may reuse as soon
+    /// as this returns: the envelope keeps strings of its own, and of the payload only a copy of <c>d</c>. When a
+    /// field appears twice, the last one counts. Returns false, and never throws, for anything that is not a message
+    /// this client understands: malformed JSON, not an object, anything but white space after the object, or a field
+    /// its type requires is missing.
+    /// </summary>
     public static bool TryParse(ReadOnlySpan<byte> utf8Json, [NotNullWhen(true)] out InboxEnvelope? envelope)
     {
-        envelope = null;
-        JsonElement root;
         try
         {
-            // The element owns its memory, so the parts kept in an envelope (d) stay valid.
-            Utf8JsonReader reader = new(utf8Json);
-            root = JsonElement.ParseValue(ref reader);
+            envelope = Parse(utf8Json);
         }
-        catch (JsonException)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
-            return false;
-        }
-
-        if (root.ValueKind != JsonValueKind.Object || Text(root, "t") is not { } type || Text(root, "room") is not { } room)
-        {
-            return false;
+            // Malformed JSON, or a string that is not valid UTF-8.
+            envelope = null;
         }
 
-        envelope = type switch
-        {
-            Wire.Reply => Reply(root, type, room),
-            Wire.Closed => Closed(root, type, room),
-            Wire.Snapshot => Snapshot(root, type, room),
-            _ => Event(root, type, room),
-        };
         return envelope is not null;
     }
 
@@ -43,103 +35,319 @@ internal static class InboxParser
             ? new PresenceChange(player, Wire.ParseMemberStatus(Text(data, "status")), Text(data, "role"))
             : null;
 
-    private static ReplyEnvelope Reply(JsonElement root, string type, string room) => new()
+    private static InboxEnvelope? Parse(ReadOnlySpan<byte> utf8Json)
     {
-        Type = type,
-        Room = room,
-        CommandId = Text(root, "cmd"),
-        Status = Text(root, "status") switch
+        Utf8JsonReader reader = new(utf8Json);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
         {
-            "ok" => ReplyStatus.Ok,
-            "rejected" => ReplyStatus.Rejected,
-            _ => ReplyStatus.Error,
-        },
-        Code = Text(root, "code"),
-        Reason = Text(root, "reason"),
-        Incarnation = Text(root, "ri"),
-        Epoch = Text(root, "se"),
-        At = Number(root, "at"),
-        Data = Data(root),
-    };
+            return null;
+        }
 
-    private static ClosedEnvelope Closed(JsonElement root, string type, string room)
-    {
-        JsonElement data = Data(root);
-        bool hasData = data.ValueKind == JsonValueKind.Object;
-        return new ClosedEnvelope
+        // The fields can come in any order, so the type is not known while they are read: all are collected first.
+        string? type = null;
+        string? room = null;
+        string? commandId = null;
+        string? code = null;
+        string? reason = null;
+        string? incarnation = null;
+        string? epoch = null;
+        long? at = null;
+        long? seq = null;
+        ReplyStatus status = ReplyStatus.Error;
+        JsonElement data = default;
+        List<Member>? members = null;
+        Member? you = null;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
-            Type = type,
-            Room = room,
-            Incarnation = Text(root, "ri"),
-            Reason = Wire.ParseClosedReason(hasData ? Text(data, "reason") : null),
-            Message = hasData ? Text(data, "message") : null,
-        };
+            if (reader.ValueTextEquals("t"u8))
+            {
+                type = ReadType(ref reader);
+            }
+            else if (reader.ValueTextEquals("room"u8))
+            {
+                room = ReadText(ref reader);
+            }
+            else if (reader.ValueTextEquals("ri"u8))
+            {
+                incarnation = ReadText(ref reader);
+            }
+            else if (reader.ValueTextEquals("se"u8))
+            {
+                epoch = ReadText(ref reader);
+            }
+            else if (reader.ValueTextEquals("seq"u8))
+            {
+                seq = ReadNumber(ref reader);
+            }
+            else if (reader.ValueTextEquals("d"u8))
+            {
+                // The element owns a copy of these bytes only, so it stays valid after the payload is gone.
+                data = JsonElement.ParseValue(ref reader);
+            }
+            else if (reader.ValueTextEquals("cmd"u8))
+            {
+                commandId = ReadText(ref reader);
+            }
+            else if (reader.ValueTextEquals("status"u8))
+            {
+                status = ReadReplyStatus(ref reader);
+            }
+            else if (reader.ValueTextEquals("code"u8))
+            {
+                code = ReadText(ref reader);
+            }
+            else if (reader.ValueTextEquals("reason"u8))
+            {
+                reason = ReadText(ref reader);
+            }
+            else if (reader.ValueTextEquals("at"u8))
+            {
+                at = ReadNumber(ref reader);
+            }
+            else if (reader.ValueTextEquals("members"u8))
+            {
+                members = ReadMembers(ref reader);
+            }
+            else if (reader.ValueTextEquals("you"u8))
+            {
+                reader.Read();
+                you = ReadMember(ref reader);
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        // The object must have ended, and nothing but white space may follow it: the reader throws for anything
+        // else, here and for an object that is cut short above. The browser client's JSON.parse refuses the same.
+        if (reader.TokenType != JsonTokenType.EndObject || reader.Read())
+        {
+            return null;
+        }
+
+        if (type is null || room is null)
+        {
+            return null;
+        }
+
+        switch (type)
+        {
+            case Wire.Reply:
+                return new ReplyEnvelope
+                {
+                    Type = type,
+                    Room = room,
+                    CommandId = commandId,
+                    Status = status,
+                    Code = code,
+                    Reason = reason,
+                    Incarnation = incarnation,
+                    Epoch = epoch,
+                    At = at,
+                    Data = data,
+                };
+
+            case Wire.Closed:
+                bool hasData = data.ValueKind == JsonValueKind.Object;
+                return new ClosedEnvelope
+                {
+                    Type = type,
+                    Room = room,
+                    Incarnation = incarnation,
+                    Reason = Wire.ParseClosedReason(hasData ? Text(data, "reason") : null),
+                    Message = hasData ? Text(data, "message") : null,
+                };
+
+            case Wire.Snapshot:
+                if (incarnation is null || epoch is null || at is not { } position || you is null)
+                {
+                    return null;
+                }
+
+                return new SnapshotEnvelope
+                {
+                    Type = type,
+                    Room = room,
+                    Incarnation = incarnation,
+                    Epoch = epoch,
+                    At = position,
+                    Data = data,
+                    Members = members ?? [],
+                    You = you,
+                };
+
+            default:
+                if (incarnation is null || epoch is null || seq is not { } sequence)
+                {
+                    return null;
+                }
+
+                return new EventEnvelope
+                {
+                    Type = type,
+                    Room = room,
+                    Incarnation = incarnation,
+                    Epoch = epoch,
+                    Seq = sequence,
+                    Data = data,
+                };
+        }
     }
 
-    private static SnapshotEnvelope? Snapshot(JsonElement root, string type, string room)
+    // The Read... helpers below expect the reader on a property name, unless they say otherwise, and leave it on the
+    // last token of that property's value, whatever the value is.
+
+    /// <summary>The value when it is a string, otherwise null.</summary>
+    private static string? ReadText(ref Utf8JsonReader reader)
     {
-        if (Text(root, "ri") is not { } incarnation
-            || Text(root, "se") is not { } epoch
-            || Number(root, "at") is not { } at
-            || !root.TryGetProperty("you", out JsonElement youElement)
-            || Member(youElement) is not { } you)
+        reader.Read();
+        if (reader.TokenType == JsonTokenType.String)
         {
+            return reader.GetString();
+        }
+
+        reader.Skip();
+        return null;
+    }
+
+    /// <summary>Like <see cref="ReadText"/>, without a new string for the framework's own types.</summary>
+    private static string? ReadType(ref Utf8JsonReader reader)
+    {
+        reader.Read();
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            reader.Skip();
+            return null;
+        }
+
+        if (reader.ValueTextEquals("$reply"u8))
+        {
+            return Wire.Reply;
+        }
+
+        if (reader.ValueTextEquals("$presence"u8))
+        {
+            return Wire.Presence;
+        }
+
+        if (reader.ValueTextEquals("$snapshot"u8))
+        {
+            return Wire.Snapshot;
+        }
+
+        return reader.ValueTextEquals("$closed"u8) ? Wire.Closed : reader.GetString();
+    }
+
+    /// <summary>The value when it is a whole number that fits a <see cref="long"/>, otherwise null.</summary>
+    private static long? ReadNumber(ref Utf8JsonReader reader)
+    {
+        reader.Read();
+        if (reader.TokenType == JsonTokenType.Number)
+        {
+            return reader.TryGetInt64(out long number) ? number : null;
+        }
+
+        reader.Skip();
+        return null;
+    }
+
+    /// <summary>A reply's status. Anything but "ok" and "rejected" is an error, and so is a value that is not a string.</summary>
+    private static ReplyStatus ReadReplyStatus(ref Utf8JsonReader reader)
+    {
+        reader.Read();
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            reader.Skip();
+            return ReplyStatus.Error;
+        }
+
+        if (reader.ValueTextEquals("ok"u8))
+        {
+            return ReplyStatus.Ok;
+        }
+
+        return reader.ValueTextEquals("rejected"u8) ? ReplyStatus.Rejected : ReplyStatus.Error;
+    }
+
+    /// <summary>A snapshot's members, without the entries that are not members. Null when the value is not an array.</summary>
+    private static List<Member>? ReadMembers(ref Utf8JsonReader reader)
+    {
+        reader.Read();
+        if (reader.TokenType != JsonTokenType.StartArray)
+        {
+            reader.Skip();
             return null;
         }
 
         List<Member> members = [];
-        if (root.TryGetProperty("members", out JsonElement list) && list.ValueKind == JsonValueKind.Array)
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
         {
-            foreach (JsonElement item in list.EnumerateArray())
+            if (ReadMember(ref reader) is { } member)
             {
-                if (Member(item) is { } member)
-                {
-                    members.Add(member);
-                }
+                members.Add(member);
             }
         }
 
-        return new SnapshotEnvelope
-        {
-            Type = type,
-            Room = room,
-            Incarnation = incarnation,
-            Epoch = epoch,
-            At = at,
-            Data = Data(root),
-            Members = members,
-            You = you,
-        };
+        return members;
     }
 
-    private static EventEnvelope? Event(JsonElement root, string type, string room)
+    /// <summary>
+    /// One member. Expects the reader on the first token of the value, not on a property name. Null when the value is
+    /// not an object with a player.
+    /// </summary>
+    private static Member? ReadMember(ref Utf8JsonReader reader)
     {
-        if (Text(root, "ri") is not { } incarnation || Text(root, "se") is not { } epoch || Number(root, "seq") is not { } seq)
+        if (reader.TokenType != JsonTokenType.StartObject)
         {
+            reader.Skip();
             return null;
         }
 
-        return new EventEnvelope
+        string? player = null;
+        string? role = null;
+        MemberStatus status = MemberStatus.Online;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
-            Type = type,
-            Room = room,
-            Incarnation = incarnation,
-            Epoch = epoch,
-            Seq = seq,
-            Data = Data(root),
-        };
+            if (reader.ValueTextEquals("player"u8))
+            {
+                player = ReadText(ref reader);
+            }
+            else if (reader.ValueTextEquals("role"u8))
+            {
+                role = ReadText(ref reader);
+            }
+            else if (reader.ValueTextEquals("status"u8))
+            {
+                status = ReadMemberStatus(ref reader);
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        return player is null ? null : new Member(player, role, status);
     }
 
-    private static Member? Member(JsonElement element) =>
-        element.ValueKind == JsonValueKind.Object && Text(element, "player") is { } player
-            ? new Member(player, Text(element, "role"), Wire.ParseMemberStatus(Text(element, "status")))
-            : null;
+    /// <summary>A member's status, read as <see cref="Wire.ParseMemberStatus"/> reads it: anything but "reconnecting" and "left" is online.</summary>
+    private static MemberStatus ReadMemberStatus(ref Utf8JsonReader reader)
+    {
+        reader.Read();
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            reader.Skip();
+            return MemberStatus.Online;
+        }
+
+        if (reader.ValueTextEquals("reconnecting"u8))
+        {
+            return MemberStatus.Reconnecting;
+        }
+
+        return reader.ValueTextEquals("left"u8) ? MemberStatus.Left : MemberStatus.Online;
+    }
 
     private static string? Text(JsonElement element, string name) =>
         element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    private static long? Number(JsonElement element, string name) =>
-        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long number) ? number : null;
-
-    private static JsonElement Data(JsonElement root) => root.TryGetProperty("d", out JsonElement value) ? value : default;
 }
