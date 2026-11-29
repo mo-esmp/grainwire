@@ -12,16 +12,30 @@ of both clients read those files, so they cannot drift from this document unnoti
 |---|---|
 | Protocol | MQTT **5** over WebSockets (sub-protocol `mqtt`). MQTT 3.x is refused. |
 | Endpoint | `ws(s)://host/mqtt` by default |
-| Client id | 16–128 characters of `A-Z a-z 0-9 - _`. Random per browser tab, reused when that tab reconnects. Never share it: it names the inbox. |
+| Client id | 16–128 characters of `A-Z a-z 0-9 - _`. Random per browser tab, reused when that tab reconnects. Never share it: it names the inbox. A CONNECT with a client id that is open for the **same** player takes that connection's place (the old one is closed with `0x8E`); one that is open for **another** player is refused with `0x85`. |
 | Credentials | `username` / `password` of CONNECT. The password field carries the access token. What they mean is up to the server's authenticator. |
 | Clean Start | `true`. Session Expiry `0`. The broker keeps no session state. |
-| Publish QoS (client → server) | 1 |
-| Delivery QoS (server → client) | 0 |
+| Publish QoS (client → server) | 1 or 2, the client's choice. Both GrainWire clients use 1 unless told otherwise. A publish above the gateway's maximum QoS (announced in CONNACK when it is 1) closes the connection with `0x9B`. QoS 0 is accepted, but a refusal then has no PUBACK to travel in. |
+| Delivery QoS (server → client) | The QoS the client subscribed to its inbox with (0, 1 or 2), capped by the gateway's maximum QoS; the SUBACK says what was granted. Both GrainWire clients subscribe at 0 unless told otherwise. |
+| Keep-alive | The client's, up to 60 s. A client that asks for none, or for more, is told 60 s in CONNACK. The server sends no WebSocket pings. |
+| Maximum packet size | Leave it unset. A client that announces less than 4 KiB is refused, and a message that does not fit what a client announced closes its connection with `0x95`. |
 | Retained messages | refused |
-| Will messages | treated like any other publish from that client (section 2); they can never reach another client |
+| Will messages | A CONNECT that carries a Will is refused with `0x87` |
+| Not supported | Enhanced authentication (`0x8C`), subscription identifiers (`0xA1`), topic aliases, shared and wildcard subscriptions, stored sessions |
+
+**A higher QoS adds no guarantee across reconnects.** An MQTT QoS level holds inside one
+connection: nothing is stored for a client that is away, and nothing is sent a second time on a
+new connection. What survives a reconnect comes from this protocol at every level: the command id
+(section 6), the sequence number and sync.
+
+The gateway's MQTT layer is [MqttWire](https://github.com/mo-esmp/mqttwire). What it implements
+of MQTT 5, packet by packet and property by property, is in its
+[mqtt-support.md](https://github.com/mo-esmp/mqttwire/blob/main/docs/mqtt-support.md).
 
 On success, CONNACK carries the user property `gw-player` with the player id the server derived
-from the credentials. A refused CONNECT carries a reason code and reason string.
+from the credentials. A refused CONNECT carries a reason code and, unless the client asked for no
+problem information, a reason string of at most 256 bytes. When the server stops, it closes every
+connection with `0x8B` (server shutting down).
 
 ## 2. Topics
 

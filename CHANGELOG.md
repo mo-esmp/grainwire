@@ -8,11 +8,45 @@ First preview.
   (command de-duplication), per-player ordered events, presence with grace periods, roles,
   private events, kicking, closing, durable deadlines, and optional persistence through any
   Orleans storage provider.
-- `GrainWire.Server`: the MQTT gateway on MQTTnet 5 over WebSockets. Inbox-only subscriptions,
+- `GrainWire.Server`: the MQTT gateway over WebSockets. Inbox-only subscriptions,
   a publish allow-list, limits, ordered delivery, lease renewal and recovery. Runs inside a silo
   or as a standalone Orleans client.
+  - The gateway is built on [MqttWire](https://github.com/mo-esmp/mqttwire)'s server
+    (`MqttWire.Server 0.1.0-preview.3`) instead of MQTTnet's. `AddGrainWireGateway()` and `MapGrainWire()`
+    keep their signatures; `MapGrainWire()` now adds the WebSocket middleware itself.
+    [ADR 0003](docs/adr/0003-mqttwire.md) lists every change below with its reason.
+  - New options: `MaxOutgoingBytes` (default 1 MiB), a hard limit in bytes on what may wait for one
+    connection, and `MaxQoS` (1 or 2, default 2).
+  - `MaxOutgoingQueue` counts only messages that are waiting. Before, a burst larger than the limit
+    disconnected a client that was reading normally.
+  - A message larger than `MaxOutgoingBytes` is not sent: the connection is closed and an error is logged
+    with the room and the size. A connection that has stopped reading is disconnected at the limits, or when
+    one write has not completed after 15 s, and does not delay the other members of its rooms.
+  - A client chooses its QoS: commands are accepted at QoS 1 or 2, and the inbox is delivered at the QoS it
+    was subscribed with, both up to `MaxQoS`. Before, every delivery was at QoS 0. A higher QoS adds no
+    guarantee across reconnects.
+  - **Breaking for clients:** a CONNECT that carries a Will is refused (`0x87`). A client id that is open for
+    another player is refused (`0x85`); before, the second connection took the first one over. A client that
+    announces a maximum packet size below 4 KiB is refused.
+  - A player at `MaxConnectionsPerPlayer` can reconnect with a client id it still has open: the new
+    connection takes the old one's place and its slot.
+  - The keep-alive is at most 60 s: a client that asks for more, or for none, is told 60. The server sends no
+    WebSocket pings.
+  - When the host stops, every connection is closed with `0x8B` and the requests already accepted get at most
+    5 s in total to finish. A room that does not answer no longer holds the stop up.
+  - The options are checked when the gateway is mapped and when the host starts; a gateway with an invalid
+    value does not start. `MaxPendingRequests` and `MaxOutgoingQueue` below 1 were raised to 1 without a word
+    before.
+  - An idle connection holds no queue and no worker task, and the gateway no longer keeps its own table of
+    connections.
+- `GrainWire.Abstractions`: **Breaking:** `Wire.GatewaySender` is removed; the gateway no longer publishes
+  through a broker under a sender id.
 - `@grainwire/client`: the browser client. Ordering, catching up by snapshot, idle sync,
   reconnecting with back-off, and request retries.
+  - New options: `commandQos` (1 or 2, default 1) and `inboxQos` (0, 1 or 2, default 0), with the meaning
+    they have in the .NET client. The defaults are what the client did before.
+  - New `NotSentError`: a request fails at once, and nothing is published, when the server's maximum QoS is
+    below `commandQos`. `room.send` throws it too.
   - The reconnect back-off starts again only once a connection has lasted as long as `maxReconnectDelayMs`.
     Before, it started again on every connect, so a client whose connections were accepted and ended again at
     once reconnected at the shortest delay for ever.

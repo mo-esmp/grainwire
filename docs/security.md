@@ -21,12 +21,15 @@
 - **A connection can subscribe only to its own inbox.** Wildcards, shared subscriptions and
   other players' inboxes are refused.
 - **Clients cannot publish to each other.** A client may publish only commands to rooms. They
-  go to the room grain and are never routed to another client. Retained messages are refused. A
-  Will message is treated like any other publish, so it cannot reach another client either.
+  go to the room grain and are never routed to another client. Retained messages are refused,
+  and so is a CONNECT that carries a Will message.
 - **The room is the authority.** It re-checks membership, role and room identity on every
   command. A kicked player's commands are refused even if a gateway has not caught up yet.
 - **Client ids are not shared.** A client id names an inbox, so the server never sends one
-  player's client id to another.
+  player's client id to another. A player who learns another player's client id all the same
+  cannot use it to cut that player off: a client id that is open for another player is refused.
+- **Every connection is bounded** in messages, in bytes and in time, including one that has
+  stopped reading. See the limits below.
 
 ## Authentication
 
@@ -93,17 +96,33 @@ up in the [benchmarks](benchmarks.md).
 
 | Option | Default | When it is exceeded |
 |---|---|---|
-| `MaxPayloadBytes` | 64 KB | The publish is refused. |
-| `MaxConnectionsPerPlayer` | 5 | The new connection is refused. |
+| `MaxPayloadBytes` | 64 KB | The publish is refused. A packet of more than 16 times the limit closes the connection. |
+| `MaxConnectionsPerPlayer` | 5 | The new connection is refused. A connection that reconnects with a client id its player still has open takes that connection's place and needs no second slot. |
 | `MaxRoomsPerConnection` | 20 | The join is rejected (`too-many-rooms`). |
 | `CommandsPerSecond` / `CommandBurst` | 20 / 40 | The command is rejected (`rate-limited`). |
 | `MaxPendingRequests` | 32 | The request is rejected (`too-many-requests`). |
-| `MaxOutgoingQueue` | 1000 messages | The slow connection is disconnected. It reconnects and gets a snapshot. |
+| `MaxOutgoingQueue` | 1000 messages | The slow connection is disconnected. It reconnects and gets a snapshot. Only messages that are waiting count: a connection that reads what it is sent is not affected by a burst. |
+| `MaxOutgoingBytes` | 1 MiB | The same, in bytes. It is a hard bound: a single message larger than this is never sent, the connection it was meant for is closed, and an error is logged with the room and the size. |
+| `MaxQoS` | 2 | A client that publishes above it is disconnected. An inbox subscribed above it is granted this level. |
 | `RoomCreationsPerMinute` | 10 per player | Creation is rejected (`rate-limited`). Joining existing rooms still works. |
 | `RoomOptions.MaxMembers` | 1000 | The join is rejected (`room-full`). |
 
 These limits are per gateway process. A player connected to several gateways gets the allowance
 on each. If you need a hard global limit, enforce it in `OnCreate` or `OnJoin`.
+
+**Choosing `MaxOutgoingBytes`.** A room whose snapshot outgrows it fails visibly: every client
+that joins is disconnected, and the log says which room and how large. Set it to about four times
+the largest snapshot your app expects, so that a snapshot and the events behind it fit together.
+
+**A connection that stops reading** is disconnected when the count or the bytes are passed, or
+when one write of at most 64 KB has not completed after 15 seconds. It never delays the other
+members of its rooms.
+
+**Connections in total** are not limited by GrainWire. Kestrel's
+`Limits.MaxConcurrentUpgradedConnections` bounds how many WebSockets a process accepts.
+
+The options are checked when the gateway is mapped and when the host starts. A gateway with an
+invalid value does not start.
 
 ## Reporting a vulnerability
 

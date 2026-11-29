@@ -207,8 +207,8 @@ order, on a background thread; in a UI app, switch to the UI thread inside them.
 
 Requests fail in the same ways as in the browser client: `RejectedException` (the room refused),
 `RoomException` (it could not be processed), `OutcomeUnknownException` (no reply in time, which is
-not a rejection), `NotConnectedException` and `RoomClosedException`. The .NET client has one more,
-`NotSentException`, for a request the server does not take at the client's `CommandQoS` or size.
+not a rejection), `NotConnectedException`, `RoomClosedException`, and `NotSentException` for a
+request the server does not take at the client's `CommandQoS` or, in .NET, at its size.
 
 ## What you did not have to write
 

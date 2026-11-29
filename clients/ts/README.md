@@ -46,6 +46,7 @@ your own state in the `on(...)` handlers, and replace it in `onSnapshot`.
 | `RoomError` (`code`, `reason`) | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
 | `OutcomeUnknownError` | No reply in time. The command may or may not have been applied. |
 | `NotConnectedError` | Not sent: there is no connection right now. |
+| `NotSentError` | Not sent, and trying again would not help: the server takes no message at the QoS of `commandQos`. Nothing changed. |
 | `RoomClosedError` | The room is closed for this client. |
 
 ## Options
@@ -61,6 +62,15 @@ your own state in the `on(...)` handlers, and replace it in `onSnapshot`.
 | `requestTimeoutMs` | 15000 | How long `request()` waits before `OutcomeUnknownError` |
 | `retryIntervalMs` | 3000 | How often a request without a reply is re-sent |
 | `reconnectDelayMs` / `maxReconnectDelayMs` | 500 / 15000 | Reconnect back-off: the wait doubles from the first value up to the second, and starts again once a connection has lasted as long as the second |
+| `commandQos` | 1 | The MQTT QoS requests are published with: 1 or 2 |
+| `inboxQos` | 0 | The MQTT QoS the inbox is subscribed with: 0, 1 or 2. The server may grant less |
+
+Leave `commandQos` and `inboxQos` alone unless you have a reason. An MQTT QoS level holds inside
+one connection only, so a higher level costs more packets and **adds no guarantee across
+reconnects**. Those come from the client itself, at every level: a request carries a command id,
+so sending it again is safe, and an event carries a sequence number, so a missing one is noticed
+and made up for with a snapshot. A server whose highest QoS is below `commandQos` gets no
+request at all: `request()`, `join()` and `send()` fail with `NotSentError`.
 
 The wire protocol is documented in
 [docs/protocol.md](https://github.com/mo-esmp/grainwire/blob/main/docs/protocol.md).
