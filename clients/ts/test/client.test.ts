@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "../src/client.js";
 import type { ConnectOptions, GrainWireClient, Room } from "../src/client.js";
-import { OutcomeUnknownError, RejectedError } from "../src/errors.js";
+import { NotSentError, OutcomeUnknownError, RejectedError } from "../src/errors.js";
 import type { EventEnvelope, ReplyEnvelope, SnapshotEnvelope } from "../src/protocol.js";
 
 const key = "counter/r1";
@@ -82,11 +82,11 @@ async function untilSent(path: string, count: number): Promise<Published> {
   return sent(path)[count - 1]!;
 }
 
-/** A connected client. Closed again after the test. */
-async function connected(options: Partial<ConnectOptions> = {}): Promise<GrainWireClient> {
+/** A connected client. Closed again after the test. `maximumQoS` is what the server's CONNACK announces, if anything. */
+async function connected(options: Partial<ConnectOptions> = {}, maximumQoS?: number): Promise<GrainWireClient> {
   const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1", ...options });
   await vi.advanceTimersByTimeAsync(0);
-  gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice" } } });
+  gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice" }, maximumQoS } });
   client = await connecting;
   return client;
 }
@@ -499,6 +499,48 @@ describe("the MQTT quality of service", () => {
     // A request that is sent again keeps the level, as it keeps its command id.
     await untilSent("cmd/add", 3);
     expect(gateway.published.map((p) => p.qos)).toEqual([2, 2, 2, 2]);
+  });
+
+  it("fails a request at once, and sends nothing, when the server takes no message at commandQos", async () => {
+    const client = await connected({ commandQos: 2 }, 1);
+
+    await expect(client.join<Counter>("counter", "r1")).rejects.toThrow(NotSentError);
+    expect(gateway.published).toEqual([]);
+
+    // The same client is fine at the level the server takes.
+    await client.close();
+    const lower = await connected({ commandQos: 1 }, 1);
+    const joining = lower.join<Counter>("counter", "r1");
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 1), { status: "ok", code: "joined" });
+    expect((await joining).view).toEqual({ value: 0 });
+  });
+
+  it("keeps waiting for a request that an earlier connection may have delivered, and sends nothing at a level the new server refuses", async () => {
+    const client = await connected({ commandQos: 2, requestTimeoutMs: 5_000 });
+    const joining = client.join<Counter>("counter", "r1");
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 1), { status: "ok", code: "joined" });
+    const room = await joining;
+
+    const adding = room.request<number>("add", { amount: 5 });
+    const outcome = adding.then(
+      () => "resolved",
+      (error: unknown) => error,
+    );
+    await untilSent("cmd/add", 1);
+
+    // The connection drops, and the next server is capped at QoS 1. The command went out once, so its outcome is
+    // not known: it is not reported as "not sent", and it is not published again at a level that would only get
+    // the connection closed.
+    gateway.handlers.get("close")?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice" }, maximumQoS: 1 } });
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    expect(await outcome).toBeInstanceOf(OutcomeUnknownError);
+    expect(sent("cmd/add").length).toBe(1);
+    expect(() => room.send("add", { amount: 1 })).toThrow(NotSentError);
   });
 
   it("is checked when the client is created", async () => {

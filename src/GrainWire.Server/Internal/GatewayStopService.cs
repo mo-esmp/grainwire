@@ -1,7 +1,6 @@
-﻿using GrainWire.Server.Internal;
-using Microsoft.Extensions.Hosting;
+﻿using Microsoft.Extensions.Hosting;
 
-namespace GrainWire.Server;
+namespace GrainWire.Server.Internal;
 
 /// <summary>
 /// Bounds the gateway's stop. The host stops MqttWire's server first, which closes every connection and tells the
