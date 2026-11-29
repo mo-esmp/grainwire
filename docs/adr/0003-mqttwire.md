@@ -26,8 +26,9 @@ design, and what changed for apps, clients and operators.
   [ADR 0002](0002-implementation-notes.md): the Will at CONNECT, a disconnect when a queue
   overflows, and one atomic step to admit a connection.
 
-Nothing is measured in this step. The second measurement, old against new on the same machine,
-is the next step ([issue 10](https://github.com/mo-esmp/grainwire/issues/10)).
+Nothing was measured in the gateway step itself. The second measurement, old against new on the
+same machine, came after it ([issue 10](https://github.com/mo-esmp/grainwire/issues/10)); what it
+found is under "What was measured" below.
 
 ## Pinned versions
 
@@ -41,10 +42,24 @@ is the next step ([issue 10](https://github.com/mo-esmp/grainwire/issues/10)).
 the tests and the benchmark, so the gateway keeps being checked by an MQTT implementation that
 is not MqttWire's.
 
-**The last commit that uses MQTTnet in the gateway** is the parent of the commit that merged
-this change into `main`; when this was written that was `5fb44b0`. The owner tags it, so that
-the "before" side of the benchmark can be built again. `GrainWire.Client` left MQTTnet one
-commit earlier.
+**The last commit that uses MQTTnet in the gateway** is `5fb44b0`, the parent of the commit that
+merged this change into `main` (`962ae71`). The owner tags it; it has no tag yet, so the commit
+is what names it. `GrainWire.Client` left MQTTnet one commit earlier.
+
+**The "before" side of the benchmark is built from that commit with today's benchmark**, so
+that both sides are measured by the same code. `bench/GrainWire.Bench` names no type of the MQTT
+server for this reason: it finds the server's name and version, and sets `MaxOutgoingBytes`,
+which the old gateway does not have, by name.
+
+```bash
+git worktree add --detach ../grainwire-before 5fb44b0
+rm -r ../grainwire-before/bench/GrainWire.Bench
+cp -r bench/GrainWire.Bench ../grainwire-before/bench/GrainWire.Bench
+dotnet build ../grainwire-before/bench/GrainWire.Bench -c Release
+dotnet ../grainwire-before/bench/GrainWire.Bench/bin/Release/net10.0/GrainWire.Bench.dll run --runs 3
+```
+
+Every report of the benchmark starts with the commit and the MQTT server it measured.
 
 ## What was built
 
@@ -149,11 +164,47 @@ row 16 is in 5.10.
 What MqttWire implements of MQTT 5, packet by packet and property by property, is in its
 [mqtt-support.md](https://github.com/mo-esmp/mqttwire/blob/main/docs/mqtt-support.md).
 
+## What was measured
+
+On 2026-11-29, `962ae71` against `5fb44b0` on the same machine, three runs of each workload,
+with the old code first measured against itself.
+[The report](../step-7-measure-again.md) has the method and every run;
+[benchmarks.md](../benchmarks.md) has the medians beside those of 2026-11-15.
+
+| | On MQTTnet | On MqttWire |
+|---|---|---|
+| An idle connection that has joined a room (the floor is 11,921 bytes; the target 14,993) | 34,101 bytes | **14,053 bytes** |
+| The same after it has sent and received | 35,671 bytes | **14,312 bytes** |
+| Many small rooms: request to reply, p50 and p95 | 16.2 and 44.8 ms (4.7 and 19.9 ms in a second set) | **1.1 and 2.7 ms** |
+| Big room: command to event at every member, p50 and p95 | 19.3 and 31.3 ms (11.6 and 24.0 ms) | **7.1 and 14.5 ms** |
+| Many small rooms: the gateways' CPU time, bytes allocated, collections | 66.2 s, 17,809 MB, 736 | **13.3 s, 412 MB, 2** |
+| Failed commands, missing deliveries, connections that ended, at 1, 2 and 4 times the rate | none | none |
+
+- **The target of step 0 is met** in states 2 and 3: the floor + 2,132 bytes and the floor +
+  2,391 bytes, against the floor + 3 KB. The choices made for memory in the gateway step hold.
+- **Latency is not worse**: every p50 and p95 of the new code, in each run, is below the lowest
+  run of the old code.
+- **The limits stay as they are.** In the big room no connection had more than 7 messages or
+  96 KiB waiting, where `MaxOutgoingQueue` allows 1,000 and `MaxOutgoingBytes` 1 MiB.
+- **QoS has a price**, reported and not part of success: the big room with every inbox at QoS 1
+  costs about 3 ms more "command to event" and half more gateway CPU time; at QoS 2 about 5 ms
+  and twice the CPU time. An idle connection that has received at QoS 2 costs what one at QoS 0
+  costs.
+
 ## Not done, or not verified
 
-- **Nothing is measured.** That the targets of step 0 are met, and that latency and throughput
-  are not worse, is for the next step to show. The choices that were made for memory here (the
-  inbox topic kept per connection, the size of a room's table) are to be checked against it.
+- **What the measurement left open** is in section 9 of [the report](../step-7-measure-again.md):
+  about 300 bytes per connection that stay after activity and were not attributed (they are
+  not pooled buffers, and state 3 is inside the target with them); the silo's CPU time, which
+  is higher with the new gateways although the gateways and the silo together use less than a
+  third of what they did; and the gateways' memory per connection after a big room has filled at
+  QoS 1 or 2.
+- **After every connection has gone, the memory comes back in two steps**: most of it at once,
+  and the rest when Kestrel's buffer pool has let its blocks go and the gateway's own timers
+  have run out (a player's join window after a minute, a room's place in the order of batches
+  after ten). Twelve minutes after 12,000 connections had gone, 3.7 MB was left of about 164.
+  The old gateway was not measured after 12 minutes.
+- **The tag** of the last commit on MQTTnet is the owner's to make.
 - **The test of a client that stops reading** fills the loopback socket of one client until the
   gateway's limit is passed. How much that takes depends on the operating system's socket
   buffers; the test sends until the client is disconnected, for at most 400 bursts of about

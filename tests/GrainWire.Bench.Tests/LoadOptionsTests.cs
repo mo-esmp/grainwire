@@ -1,0 +1,63 @@
+﻿namespace GrainWire.Bench.Tests;
+
+public class LoadOptionsTests
+{
+    private static readonly LoadOptions s_defaults = new(Rooms: 5000, Members: 1000, Seconds: 30);
+
+    [Fact]
+    public void The_defaults_run_both_workloads_once_at_one_command_per_room_every_five_seconds()
+    {
+        Assert.Null(s_defaults.Problem());
+        Assert.True(s_defaults.SmallRooms);
+        Assert.True(s_defaults.BigRoom);
+        Assert.Equal(5000, s_defaults.PeriodMs);
+        Assert.Equal("", s_defaults.GatewayArguments);
+    }
+
+    [Theory]
+    [InlineData(2, 2500)]
+    [InlineData(4, 1250)]
+    public void The_rate_divides_the_time_between_two_commands_of_a_room(int rate, int periodMs)
+    {
+        Assert.Equal(periodMs, (s_defaults with { Rate = rate }).PeriodMs);
+    }
+
+    [Fact]
+    public void Only_names_the_one_workload_that_runs()
+    {
+        LoadOptions small = s_defaults with { Only = "small" };
+        LoadOptions big = s_defaults with { Only = "big" };
+        Assert.True(small.SmallRooms);
+        Assert.False(small.BigRoom);
+        Assert.False(big.SmallRooms);
+        Assert.True(big.BigRoom);
+    }
+
+    [Fact]
+    public void A_run_needs_a_port_for_every_connection_and_for_the_big_rooms_half_that_reconnects()
+    {
+        Assert.Equal(10_000 + 1_500, s_defaults.Connections);
+        Assert.Equal(10_000, (s_defaults with { Only = "small" }).Connections);
+        Assert.Equal(1_500, (s_defaults with { Only = "big" }).Connections);
+    }
+
+    [Fact]
+    public void Only_the_limits_that_were_asked_for_are_passed_to_the_gateways()
+    {
+        Assert.Equal(" --max-outgoing-queue 250", (s_defaults with { MaxOutgoingQueue = 250 }).GatewayArguments);
+        Assert.Equal(" --max-outgoing-bytes 262144", (s_defaults with { MaxOutgoingBytes = 262_144 }).GatewayArguments);
+        Assert.Equal(" --max-outgoing-queue 250 --max-outgoing-bytes 262144", (s_defaults with { MaxOutgoingQueue = 250, MaxOutgoingBytes = 262_144 }).GatewayArguments);
+    }
+
+    [Fact]
+    public void Options_the_benchmark_cannot_run_with_are_named()
+    {
+        Assert.Contains("--only", (s_defaults with { Only = "both" }).Problem());
+        Assert.Contains("--rate", (s_defaults with { Rate = 0 }).Problem());
+        Assert.Contains("--rate", (s_defaults with { Rate = 5001 }).Problem());
+        Assert.Contains("--inbox-qos", (s_defaults with { InboxQos = 3 }).Problem());
+        Assert.Contains("--runs", (s_defaults with { Runs = 0 }).Problem());
+        Assert.Contains("--members", (s_defaults with { Members = 1 }).Problem());
+        Assert.Contains("--max-outgoing-queue", (s_defaults with { MaxOutgoingQueue = -1 }).Problem());
+    }
+}

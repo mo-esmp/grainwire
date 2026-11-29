@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -20,7 +20,10 @@ public sealed class BenchClient : IAsyncDisposable
     private long _commandCounter;
     private long _said;
     private readonly SequenceGaps _gaps = new();
+    private readonly MqttQualityOfServiceLevel _inboxQos;
+    private volatile bool _closing;
     private static long s_received;
+    private static int s_dropped;
 
     /// <summary>Messages received by all clients so far.</summary>
     public static long Received => Interlocked.Read(ref s_received);
@@ -49,10 +52,31 @@ public sealed class BenchClient : IAsyncDisposable
         return watch.Elapsed;
     }
 
-    public BenchClient(string player, Stats events)
+    /// <summary>
+    /// Connections that ended although their client had not asked for it, over all clients so far: the server closed
+    /// them, or it is gone.
+    /// </summary>
+    public static int Dropped => Volatile.Read(ref s_dropped);
+
+    /// <param name="player">The player's name; the benchmark's authenticators take it from the user name.</param>
+    /// <param name="events">Where the latency of every "said" event is recorded.</param>
+    /// <param name="inboxQos">The QoS the inbox is subscribed with, and so delivered at: 0, 1 or 2.</param>
+    public BenchClient(string player, Stats events, int inboxQos = 0)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(inboxQos);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(inboxQos, 2);
         _player = player;
-        _mqtt.DisconnectedAsync += _ => Disconnected?.Invoke() ?? Task.CompletedTask;
+        _inboxQos = (MqttQualityOfServiceLevel)inboxQos;
+        _mqtt.DisconnectedAsync += e =>
+        {
+            // A connect that fails also ends here; that one was never a connection.
+            if (e.ClientWasConnected && !_closing)
+            {
+                Interlocked.Increment(ref s_dropped);
+            }
+
+            return Disconnected?.Invoke() ?? Task.CompletedTask;
+        };
         _mqtt.ApplicationMessageReceivedAsync += e =>
         {
             long now = Stopwatch.GetTimestamp();
@@ -138,7 +162,7 @@ public sealed class BenchClient : IAsyncDisposable
             throw new InvalidOperationException($"Connect refused: {result.ResultCode} {result.ReasonString}");
         }
 
-        await _mqtt.SubscribeAsync($"clients/{_clientId}/inbox");
+        await _mqtt.SubscribeAsync($"clients/{_clientId}/inbox", _inboxQos);
     }
 
     /// <summary>Joins and waits for the snapshot.</summary>
@@ -179,6 +203,7 @@ public sealed class BenchClient : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         Disconnected = null;
+        _closing = true;
         try
         {
             if (_mqtt.IsConnected)
