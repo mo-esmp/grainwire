@@ -3,6 +3,7 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <OrleansVersion>10.4.2</OrleansVersion>
     <MqttNetVersion>5.2.0.1603</MqttNetVersion>
+    <MqttWireVersion>0.1.0-preview.3</MqttWireVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Microsoft.Orleans.Sdk" Version="$(OrleansVersion)" />
@@ -13,6 +14,8 @@
     <PackageVersion Include="MQTTnet" Version="$(MqttNetVersion)" />
     <PackageVersion Include="MQTTnet.Server" Version="$(MqttNetVersion)" />
     <PackageVersion Include="MQTTnet.AspNetCore" Version="$(MqttNetVersion)" />
+    <PackageVersion Include="MqttWire" Version="[$(MqttWireVersion)]" />
+    <PackageVersion Include="MqttWire.Server" Version="[$(MqttWireVersion)]" />
     <PackageVersion Include="Gera.Chess" Version="1.2.0" />
     <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.15" />
     <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.15" />

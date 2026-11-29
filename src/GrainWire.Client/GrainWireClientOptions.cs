@@ -1,12 +1,20 @@
-﻿using System.Text.Json;
+﻿using System.Net.WebSockets;
+using System.Text.Json;
 using GrainWire.Client.Internal;
-using MQTTnet;
 
 namespace GrainWire.Client;
 
 /// <summary>How a <see cref="GrainWireClient"/> connects and behaves.</summary>
 public sealed class GrainWireClientOptions
 {
+    private const int DefaultMaxIncomingMessageBytes = 1_048_576;
+    private const int MinIncomingMessageBytes = 4_096;
+
+    // The largest packet MQTT can carry: a five-byte fixed header and 268,435,455 bytes after it.
+    private const int MaxIncomingMessageBytesLimit = 268_435_460;
+    private static readonly TimeSpan s_minKeepAlive = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan s_maxKeepAlive = TimeSpan.FromSeconds(ushort.MaxValue);
+
     /// <summary>The gateway's WebSocket endpoint, for example <c>wss://example.com/mqtt</c>.</summary>
     public required Uri Url { get; set; }
 
@@ -43,8 +51,49 @@ public sealed class GrainWireClientOptions
     /// <summary>Default 15 s.</summary>
     public TimeSpan MaxReconnectDelay { get; set; } = TimeSpan.FromSeconds(15);
 
-    /// <summary>How long one connection attempt may take. Default 10 s.</summary>
+    /// <summary>
+    /// How long one connection attempt may take: getting the access token, connecting and subscribing to the inbox.
+    /// Default 10 s. The MQTT handshake inside an attempt ends after 10 s at the latest, so a longer value gives only
+    /// the access token provider and the subscription more time.
+    /// </summary>
     public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// The MQTT keep-alive: the connection is checked with a ping when nothing else was sent for this long, and it
+    /// counts as lost when the server does not answer. From 1 s to 65,535 s; a fraction is rounded up to whole
+    /// seconds. Default 15 s.
+    /// </summary>
+    public TimeSpan KeepAlive { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// The MQTT quality of service that requests (joins, commands, syncs) are published with:
+    /// <see cref="QosLevel.AtLeastOnce"/> or <see cref="QosLevel.ExactlyOnce"/>. Default
+    /// <see cref="QosLevel.AtLeastOnce"/>.
+    /// </summary>
+    /// <remarks>
+    /// A level holds inside one connection only. <see cref="QosLevel.ExactlyOnce"/> costs two more packets for every
+    /// request and adds no guarantee across reconnects: those come from the command id, which makes a request safe
+    /// to send again, whatever the level.
+    /// </remarks>
+    public QosLevel CommandQoS { get; set; } = QosLevel.AtLeastOnce;
+
+    /// <summary>
+    /// The MQTT quality of service the inbox is subscribed with: the highest level the server may deliver events,
+    /// snapshots and replies at. Default <see cref="QosLevel.AtMostOnce"/>.
+    /// </summary>
+    /// <remarks>
+    /// The server may grant a lower level, and the client then works at that. A higher level costs more packets and
+    /// adds no guarantee across reconnects: a missing event is found by its sequence number and made up for with a
+    /// snapshot, whatever the level.
+    /// </remarks>
+    public QosLevel InboxQoS { get; set; } = QosLevel.AtMostOnce;
+
+    /// <summary>
+    /// The largest MQTT packet the client accepts, in bytes, which bounds the largest snapshot, event or reply it can
+    /// receive. From 4,096 to 268,435,460. Default 1,048,576 (1 MiB). The server is told the limit; a larger packet
+    /// ends the connection, and the client reconnects as after any other loss.
+    /// </summary>
+    public int MaxIncomingMessageBytes { get; set; } = DefaultMaxIncomingMessageBytes;
 
     /// <summary>
     /// How command data, join data, views, events and results are converted to and from JSON. Defaults to
@@ -52,8 +101,13 @@ public sealed class GrainWireClientOptions
     /// </summary>
     public JsonSerializerOptions? SerializerOptions { get; set; }
 
-    /// <summary>Extra MQTT settings, such as TLS options or WebSocket headers. Called for every connection attempt, after the client has applied its own settings.</summary>
-    public Action<MqttClientOptionsBuilder>? ConfigureMqtt { get; set; }
+    /// <summary>
+    /// Extra settings for the WebSocket underneath, such as TLS options, a proxy or request headers. Called for every
+    /// connection attempt, before the WebSocket connects. An exception it throws fails that attempt. In a browser
+    /// (Blazor WebAssembly) most of these settings are not supported and throw
+    /// <see cref="PlatformNotSupportedException"/>.
+    /// </summary>
+    public Action<ClientWebSocketOptions>? ConfigureWebSocket { get; set; }
 
     /// <summary>
     /// How many handler calls may wait for the app. Handlers run one at a time, so calls queue up when messages arrive
@@ -93,6 +147,23 @@ public sealed class GrainWireClientOptions
         Positive(copy.RetryInterval, nameof(RetryInterval));
         Positive(copy.ReconnectDelay, nameof(ReconnectDelay));
         Positive(copy.ConnectTimeout, nameof(ConnectTimeout));
+        if (copy.KeepAlive < s_minKeepAlive || copy.KeepAlive > s_maxKeepAlive)
+        {
+            throw new ArgumentOutOfRangeException(nameof(KeepAlive), "Must be from 1 to 65,535 seconds.");
+        }
+
+        if (copy.CommandQoS is not (QosLevel.AtLeastOnce or QosLevel.ExactlyOnce))
+        {
+            throw new ArgumentOutOfRangeException(nameof(CommandQoS), "Must be AtLeastOnce or ExactlyOnce.");
+        }
+
+        if (copy.InboxQoS is not (QosLevel.AtMostOnce or QosLevel.AtLeastOnce or QosLevel.ExactlyOnce))
+        {
+            throw new ArgumentOutOfRangeException(nameof(InboxQoS), "Must be AtMostOnce, AtLeastOnce or ExactlyOnce.");
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(copy.MaxIncomingMessageBytes, MinIncomingMessageBytes, nameof(MaxIncomingMessageBytes));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(copy.MaxIncomingMessageBytes, MaxIncomingMessageBytesLimit, nameof(MaxIncomingMessageBytes));
         ArgumentOutOfRangeException.ThrowIfLessThan(copy.MaxPendingHandlerCalls, 1, nameof(MaxPendingHandlerCalls));
         if (copy.MaxReconnectDelay < copy.ReconnectDelay)
         {

@@ -12,6 +12,7 @@
     <PackageReference Include="Microsoft.Orleans.Client" />
     <PackageReference Include="Microsoft.Orleans.TestingHost" />
     <PackageReference Include="MQTTnet" />
+    <PackageReference Include="MqttWire.Server" />
     <ProjectReference Include="../../src/GrainWire.Abstractions/GrainWire.Abstractions.csproj" />
     <ProjectReference Include="../../src/GrainWire.Client/GrainWire.Client.csproj" />
     <ProjectReference Include="../../src/GrainWire.Server/GrainWire.Server.csproj" />

@@ -2,13 +2,12 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using GrainWire.Client;
-using MQTTnet;
 using JoinOptions = GrainWire.Client.JoinOptions;
 
 namespace GrainWire.Tests.Client;
 
 /// <summary>
-/// The .NET client against a scripted broker (<see cref="ScriptedGateway"/>), for behaviour that depends on the order
+/// The .NET client against a scripted server (<see cref="ScriptedGateway"/>), for behaviour that depends on the order
 /// in which messages arrive, and on messages that never arrive.
 /// </summary>
 public sealed class ClientProtocolTests : IAsyncLifetime
@@ -35,10 +34,8 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     {
         GrainWireClientOptions options = new()
         {
-            // The scripted broker speaks MQTT over plain TCP, so the WebSocket address is replaced below.
-            Url = new Uri("ws://127.0.0.1/mqtt"),
+            Url = _gateway.Url,
             Username = "alice",
-            ConfigureMqtt = mqtt => mqtt.WithTcpServer("127.0.0.1", _gateway.Port),
 
             // Nothing happens on a timer unless a test asks for it, so every publish a test sees has a known cause.
             SyncInterval = TimeSpan.FromMinutes(5),
@@ -975,6 +972,104 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
+    public void The_new_options_default_to_what_the_client_did_before_them()
+    {
+        GrainWireClientOptions options = new() { Url = new Uri("ws://127.0.0.1:1/mqtt") };
+
+        Assert.Equal(TimeSpan.FromSeconds(15), options.KeepAlive);
+        Assert.Equal(QosLevel.AtLeastOnce, options.CommandQoS);
+        Assert.Equal(QosLevel.AtMostOnce, options.InboxQoS);
+        Assert.Equal(1_048_576, options.MaxIncomingMessageBytes);
+        Assert.Null(options.ConfigureWebSocket);
+
+        // The levels carry MQTT's own numbers.
+        Assert.Equal([0, 1, 2], new[] { (int)QosLevel.AtMostOnce, (int)QosLevel.AtLeastOnce, (int)QosLevel.ExactlyOnce });
+    }
+
+    [Fact]
+    public async Task By_default_requests_are_published_at_QoS_1_and_the_inbox_is_subscribed_at_QoS_0()
+    {
+        GrainWireClient client = await Connect();
+        Room<Counter> room = await Join(client);
+        Task<int> adding = room.RequestAsync<int>("add", new { Amount = 1 });
+        Published command = await _gateway.Next("cmd/add");
+        await _gateway.Reply(client.ClientId, command.CommandId, d: "1");
+        Assert.Equal(1, await adding.WaitAsync(s_patience));
+
+        Assert.All(_gateway.All(), published => Assert.Equal(1, published.QoS));
+        Assert.Equal([new Subscribed($"clients/{client.ClientId}/inbox", 0)], _gateway.Subscriptions());
+    }
+
+    [Fact]
+    public async Task With_QoS_2_for_commands_and_the_inbox_the_client_works_as_it_does_at_the_defaults()
+    {
+        GrainWireClient client = await Connect(options =>
+        {
+            options.CommandQoS = QosLevel.ExactlyOnce;
+            options.InboxQoS = QosLevel.ExactlyOnce;
+        });
+        Room<Counter> room = await Join(client);
+        ConcurrentQueue<string> seen = Watch(room);
+
+        // The scripted server delivers at the level the subscription was granted, so these arrive at QoS 2.
+        await _gateway.Event(client.ClientId, seq: 1, value: 1);
+        await _gateway.Event(client.ClientId, seq: 2, value: 2);
+        Task<int> adding = room.RequestAsync<int>("add", new { Amount = 1 });
+        Published command = await _gateway.Next("cmd/add");
+        await _gateway.Reply(client.ClientId, command.CommandId, d: "3");
+
+        Assert.Equal(3, await adding.WaitAsync(s_patience));
+        await Until(() => seen.Count == 3, "the snapshot and both events");
+        Assert.Equal(["S0", "E1#1", "E2#2"], seen);
+        Assert.All(_gateway.All(), published => Assert.Equal(2, published.QoS));
+        Assert.Equal([new Subscribed($"clients/{client.ClientId}/inbox", 2)], _gateway.Subscriptions());
+    }
+
+    [Fact]
+    public async Task The_web_socket_of_every_connection_attempt_can_be_configured()
+    {
+        int configured = 0;
+        GrainWireClient client = await Connect(options => options.ConfigureWebSocket = webSocket =>
+        {
+            webSocket.SetRequestHeader("X-Test", "1");
+            Interlocked.Increment(ref configured);
+        });
+        Assert.Equal(1, Volatile.Read(ref configured));
+
+        await _gateway.Disconnect(client.ClientId);
+        await Until(() => Volatile.Read(ref configured) >= 2 && client.State == ConnectionState.Connected, "the reconnect");
+    }
+
+    [Fact]
+    public async Task A_message_larger_than_the_client_accepts_ends_the_connection_and_the_client_reconnects()
+    {
+        ConcurrentQueue<ConnectionState> states = new();
+        GrainWireClient client = await Connect(options => options.MaxIncomingMessageBytes = 4_096);
+        client.StateChanged += states.Enqueue;
+        Room<Counter> room = await Join(client);
+        ConcurrentQueue<string> seen = Watch(room);
+
+        // The server was told the limit and does not send what is over it: it ends the connection instead.
+        await _gateway.Send(client.ClientId, new JsonObject
+        {
+            ["t"] = "changed",
+            ["room"] = ScriptedGateway.Room,
+            ["ri"] = "i1",
+            ["se"] = "e1",
+            ["seq"] = 1,
+            ["d"] = new JsonObject { ["value"] = 1, ["padding"] = new string('x', 8_192) },
+        });
+
+        // After the reconnect the room is joined again, as after any other loss.
+        Published rejoin = await _gateway.Next("sys/join");
+        await _gateway.Snapshot(client.ClientId, at: 1, value: 1);
+        await _gateway.Reply(client.ClientId, rejoin.CommandId, code: "joined");
+        await Until(() => seen.Contains("S1"), "the snapshot after the reconnect");
+        Assert.Contains(ConnectionState.Reconnecting, states);
+        Assert.Equal(ConnectionState.Connected, client.State);
+    }
+
+    [Fact]
     public async Task Options_are_checked_before_connecting()
     {
         static GrainWireClientOptions Valid() => new() { Url = new Uri("ws://127.0.0.1:1/mqtt") };
@@ -994,6 +1089,35 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         GrainWireClientOptions noTimeout = Valid();
         noTimeout.RequestTimeout = TimeSpan.Zero;
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => GrainWireClient.ConnectAsync(noTimeout));
+
+        foreach (TimeSpan keepAlive in new[] { TimeSpan.Zero, TimeSpan.FromMilliseconds(999), TimeSpan.FromSeconds(65_536) })
+        {
+            GrainWireClientOptions badKeepAlive = Valid();
+            badKeepAlive.KeepAlive = keepAlive;
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => GrainWireClient.ConnectAsync(badKeepAlive));
+        }
+
+        // A command needs an acknowledgement, so it cannot be published at QoS 0.
+        foreach (QosLevel level in new[] { QosLevel.AtMostOnce, (QosLevel)3 })
+        {
+            GrainWireClientOptions badCommandQoS = Valid();
+            badCommandQoS.CommandQoS = level;
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => GrainWireClient.ConnectAsync(badCommandQoS));
+        }
+
+        foreach (QosLevel level in new[] { (QosLevel)(-1), (QosLevel)3 })
+        {
+            GrainWireClientOptions badInboxQoS = Valid();
+            badInboxQoS.InboxQoS = level;
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => GrainWireClient.ConnectAsync(badInboxQoS));
+        }
+
+        foreach (int bytes in new[] { 4_095, 268_435_461 })
+        {
+            GrainWireClientOptions badMessageSize = Valid();
+            badMessageSize.MaxIncomingMessageBytes = bytes;
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => GrainWireClient.ConnectAsync(badMessageSize));
+        }
 
         // Nothing listens there: the first connection fails with a ConnectException, not with a reconnect loop.
         GrainWireClientOptions unreachable = Valid();

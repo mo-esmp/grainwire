@@ -251,11 +251,27 @@ Connection options:
 | `GapWait` | `gapWaitMs` | 250 ms | How long to wait for a missing event before asking for a snapshot. |
 | `ReconnectDelay` | `reconnectDelayMs` | 500 ms | The first wait before reconnecting. It doubles each time. |
 | `MaxReconnectDelay` | `maxReconnectDelayMs` | 15 s | The longest wait before reconnecting. |
-| `ConnectTimeout` | `connectTimeoutMs` | 10 s | How long a connection attempt may take. |
-| `ConfigureMqtt` | `mqtt` | | Extra settings for the MQTT library underneath, such as TLS options. |
+| `ConnectTimeout` | `connectTimeoutMs` | 10 s | How long a connection attempt may take. In .NET it covers getting the token, connecting and subscribing to the inbox, and the MQTT handshake inside it ends after 10 s at the latest, so a longer value gives only the token provider and the subscription more time. |
+| `ConfigureWebSocket` | | | .NET only. Extra settings for the WebSocket underneath (`ClientWebSocketOptions`), such as TLS options, a proxy or request headers. Called for every connection attempt. In a browser (Blazor WebAssembly) most of them are not supported. |
+| | `mqtt` | | TypeScript only. Extra settings for the MQTT library underneath (MQTT.js). |
+| `KeepAlive` | | 15 s | .NET only. The MQTT keep-alive, from 1 s to 65,535 s: a connection that has been quiet this long is checked with a ping, and counts as lost when the server does not answer. |
+| `CommandQoS` | | `AtLeastOnce` | .NET only. The MQTT QoS that requests are published with: `QosLevel.AtLeastOnce` (1) or `QosLevel.ExactlyOnce` (2). See [QoS](#qos). |
+| `InboxQoS` | | `AtMostOnce` | .NET only. The MQTT QoS the inbox is subscribed with: `QosLevel.AtMostOnce` (0), `AtLeastOnce` (1) or `ExactlyOnce` (2). See [QoS](#qos). |
+| `MaxIncomingMessageBytes` | | 1,048,576 | .NET only. The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view can grow past 1 MiB. |
 | `SerializerOptions` | | web defaults | .NET only. How payloads are turned into JSON and back. The default uses camelCase names, which matches the server's default. |
 | `OnHandlerError` | | | .NET only. Called when one of your handlers throws. Without it, such exceptions are ignored. |
 | `MaxPendingHandlerCalls` | | 1000 | .NET only. How many handler calls may wait. Beyond that, the room skips ahead and carries on from a fresh snapshot. |
+
+#### QoS
+
+Leave `CommandQoS` and `InboxQoS` at their defaults unless you have a reason. An MQTT QoS level
+holds inside one connection only, so a higher level costs more packets and **adds no guarantee
+across reconnects**. Those guarantees come from GrainWire itself, at every level: a request
+carries a command id, so sending it again is safe; an event carries a sequence number, so a
+missing one is noticed and made up for with a snapshot.
+
+Today's gateway delivers every inbox message at QoS 0, whatever the inbox was subscribed with.
+The client works at the level the server grants.
 
 ### Joining a room
 

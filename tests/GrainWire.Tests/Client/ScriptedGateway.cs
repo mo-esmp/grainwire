@@ -1,70 +1,62 @@
-﻿using System.Buffers;
-using System.Net;
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GrainWire.Tests.Support;
-using MQTTnet;
-using MQTTnet.Protocol;
-using MQTTnet.Server;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using MqttWire;
+using MqttWire.Server;
 
 namespace GrainWire.Tests.Client;
 
-/// <summary>What a client published: the topic and the JSON object.</summary>
-public sealed record Published(string Topic, JsonElement Body)
+/// <summary>What a client published: the topic, the JSON object and the MQTT QoS (0, 1 or 2) it was published with.</summary>
+public sealed record Published(string Topic, JsonElement Body, int QoS)
 {
     public string CommandId => Body.GetProperty("cmd").GetString()!;
 }
 
+/// <summary>A subscription a client asked for: the topic filter and the MQTT QoS (0, 1 or 2) it asked for.</summary>
+public sealed record Subscribed(string TopicFilter, int QoS);
+
 /// <summary>
-/// A bare MQTT broker that plays the gateway by hand: it records what the client publishes and sends to the client's
-/// inbox exactly what a test tells it to, in exactly that order. That makes the orderings a real server produces only
-/// now and then (a reply before its events, a closure notice before the reply) repeatable.
+/// A bare MQTT server (MqttWire's, over WebSockets) that plays the gateway by hand: it records what the client
+/// publishes and sends to the client's inbox exactly what a test tells it to, in exactly that order. That makes the
+/// orderings a real server produces only now and then (a reply before its events, a closure notice before the reply)
+/// repeatable.
 /// </summary>
 public sealed class ScriptedGateway : IAsyncDisposable
 {
     public const string Room = "counter/r1";
-    private const string Sender = "$script";
-    private readonly MqttServer _server;
-    private readonly List<Published> _received = [];
+    private readonly WebApplication _app;
+    private readonly MqttWireServer _server;
+    private readonly Script _script;
     private int _consumed;
 
-    private ScriptedGateway(MqttServer server, int port)
+    private ScriptedGateway(WebApplication app, int port)
     {
-        _server = server;
-        Port = port;
+        _app = app;
+        _server = app.Services.GetRequiredService<MqttWireServer>();
+        _script = (Script)app.Services.GetRequiredService<IMqttWireHandler>();
+        Url = new Uri($"ws://127.0.0.1:{port}/mqtt");
     }
 
-    public int Port { get; }
+    /// <summary>The address a client connects to.</summary>
+    public Uri Url { get; }
 
     public static async Task<ScriptedGateway> StartAsync()
     {
         int port = Ports.Next();
-        MqttServerOptions options = new MqttServerOptionsBuilder()
-            .WithDefaultEndpoint()
-            .WithDefaultEndpointBoundIPAddress(IPAddress.Loopback)
-            .WithDefaultEndpointBoundIPV6Address(IPAddress.None)
-            .WithDefaultEndpointPort(port)
-            .Build();
-        MqttServer server = new MqttServerFactory().CreateMqttServer(options);
-        ScriptedGateway gateway = new(server, port);
-        server.InterceptingPublishAsync += e =>
-        {
-            if (e.ClientId != Sender)
-            {
-                // Like the real gateway: nothing a client publishes is routed to anyone.
-                e.ProcessPublish = false;
-                string json = Encoding.UTF8.GetString(e.ApplicationMessage.Payload.ToArray());
-                lock (gateway._received)
-                {
-                    gateway._received.Add(new Published(e.ApplicationMessage.Topic, JsonDocument.Parse(json).RootElement));
-                }
-            }
-
-            return Task.CompletedTask;
-        };
-        await server.StartAsync();
-        return gateway;
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
+        builder.Services.AddMqttWireServer<Script>();
+        WebApplication app = builder.Build();
+        app.UseWebSockets();
+        app.MapMqttWire("/mqtt");
+        await app.StartAsync();
+        return new ScriptedGateway(app, port);
     }
 
     /// <summary>
@@ -77,11 +69,11 @@ public sealed class ScriptedGateway : IAsyncDisposable
         DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (true)
         {
-            lock (_received)
+            lock (_script.Received)
             {
-                while (_consumed < _received.Count)
+                while (_consumed < _script.Received.Count)
                 {
-                    Published next = _received[_consumed++];
+                    Published next = _script.Received[_consumed++];
                     if (next.Topic == topic)
                     {
                         return next;
@@ -101,26 +93,36 @@ public sealed class ScriptedGateway : IAsyncDisposable
     /// <summary>Everything the client published so far.</summary>
     public List<Published> All()
     {
-        lock (_received)
+        lock (_script.Received)
         {
-            return [.. _received];
+            return [.. _script.Received];
+        }
+    }
+
+    /// <summary>Every subscription a client asked for so far. All are granted as asked.</summary>
+    public List<Subscribed> Subscriptions()
+    {
+        lock (_script.Subscriptions)
+        {
+            return [.. _script.Subscriptions];
         }
     }
 
     public Task Send(string clientId, JsonObject message) => Send(clientId, message.ToJsonString());
 
-    public Task Send(string clientId, string json) =>
-        _server.InjectApplicationMessage(
-            new InjectedMqttApplicationMessage(new MqttApplicationMessage
-            {
-                Topic = $"clients/{clientId}/inbox",
-                PayloadSegment = new ArraySegment<byte>(Encoding.UTF8.GetBytes(json)),
-                QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce,
-            })
-            {
-                SenderClientId = Sender,
-            },
-            CancellationToken.None);
+    /// <summary>
+    /// Sends a message to a client's inbox, at the QoS its subscription was granted. Like a broker, it sends nothing
+    /// to a client that is not connected or has not subscribed to its inbox.
+    /// </summary>
+    public Task Send(string clientId, string json)
+    {
+        if (_server.TryGetConnection(clientId, out MqttWireConnection? connection) && connection.State is Session { Inbox: { } inbox } session)
+        {
+            connection.TrySend(inbox, Encoding.UTF8.GetBytes(json), session.Granted);
+        }
+
+        return Task.CompletedTask;
+    }
 
     public Task Snapshot(string clientId, long at, int value, string se = "e1", string ri = "i1")
     {
@@ -175,12 +177,92 @@ public sealed class ScriptedGateway : IAsyncDisposable
     });
 
     /// <summary>Cuts a client's connection from the server side, like a network failure.</summary>
-    public Task Disconnect(string clientId) =>
-        _server.DisconnectClientAsync(clientId, new MqttServerClientDisconnectOptions { ReasonCode = MqttDisconnectReasonCode.UnspecifiedError });
+    public Task Disconnect(string clientId)
+    {
+        if (_server.TryGetConnection(clientId, out MqttWireConnection? connection))
+        {
+            connection.Close(MqttReasonCode.UnspecifiedError);
+        }
+
+        return Task.CompletedTask;
+    }
 
     public async ValueTask DisposeAsync()
     {
-        await _server.StopAsync();
-        _server.Dispose();
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(20));
+        await _app.StopAsync(timeout.Token);
+        await _app.DisposeAsync();
+    }
+
+    /// <summary>What the script keeps for a connection: its inbox, once the client has subscribed to it.</summary>
+    private sealed class Session
+    {
+        // Written on the connection's read path and read by the test's thread.
+        private volatile bool _subscribed;
+        private MqttTopic _inbox;
+        private MqttQoS _granted;
+
+        /// <summary>The inbox topic, or null while the client has not subscribed to it.</summary>
+        public MqttTopic? Inbox => _subscribed ? _inbox : null;
+
+        public MqttQoS Granted => _granted;
+
+        public void Subscribe(MqttTopic inbox, MqttQoS granted)
+        {
+            _inbox = inbox;
+            _granted = granted;
+            _subscribed = true;
+        }
+    }
+
+    /// <summary>The server's handler: every client may connect, subscribe and publish, and all of it is recorded.</summary>
+    private sealed class Script : IMqttWireHandler
+    {
+        public List<Published> Received { get; } = [];
+
+        public List<Subscribed> Subscriptions { get; } = [];
+
+        public ValueTask<MqttConnectResult> OnConnectAsync(MqttConnectRequest request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(MqttConnectResult.Accept(new Session()));
+
+        // A client that reconnects with the client id of a connection the server has not noticed is gone takes it over.
+        public MqttAdmitResult OnAdmit(MqttWireConnection connection, MqttWireConnection? replaces) => MqttAdmitResult.Accepted;
+
+        public MqttSubscribeResult OnSubscribe(MqttWireConnection connection, string topicFilter, MqttQoS requested)
+        {
+            lock (Subscriptions)
+            {
+                Subscriptions.Add(new Subscribed(topicFilter, (int)requested));
+            }
+
+            if (topicFilter == $"clients/{connection.ClientId}/inbox" && connection.State is Session session)
+            {
+                session.Subscribe(MqttTopic.Create(topicFilter), requested);
+            }
+
+            return MqttSubscribeResult.Granted(requested);
+        }
+
+        public void OnUnsubscribe(MqttWireConnection connection, string topicFilter)
+        {
+        }
+
+        public MqttPublishResult OnPublish(MqttWireConnection connection, in MqttPublish publish)
+        {
+            // Like the real gateway: nothing a client publishes is routed to anyone. The payload is valid only during
+            // this call, and the parsed element owns a copy of it.
+            Utf8JsonReader reader = new(publish.Payload);
+            Published published = new(publish.GetTopic(), JsonElement.ParseValue(ref reader), (int)publish.QoS);
+            lock (Received)
+            {
+                Received.Add(published);
+            }
+
+            return MqttPublishResult.Accepted;
+        }
+
+        public void OnClosed(MqttWireConnection connection, MqttCloseReason reason)
+        {
+        }
     }
 }

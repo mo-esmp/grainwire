@@ -58,7 +58,7 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
 | `GrainWire.Server` (NuGet) | The host: the MQTT gateway, plus everything below. |
 | `GrainWire.Abstractions` (NuGet) | Projects that only contain room grains: `RoomGrain<TState>` and silo registration. |
 | `@grainwire/client` (npm) | Browsers. TypeScript, built on MQTT.js. |
-| `GrainWire.Client` (NuGet) | .NET apps: desktop, mobile, services, bots, tests. Built on MQTTnet; no Orleans dependency. |
+| `GrainWire.Client` (NuGet) | .NET apps: desktop, mobile, services, bots, tests. Built on [MqttWire](https://github.com/mo-esmp/mqttwire); no Orleans dependency. |
 
 Requires .NET 10 and Orleans 10. The broker is [MQTTnet](https://github.com/dotnet/MQTTnet) 5.
 

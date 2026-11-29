@@ -14,7 +14,21 @@ First preview.
 - `@grainwire/client`: the browser client. Ordering, catching up by snapshot, idle sync,
   reconnecting with back-off, and request retries.
 - `GrainWire.Client`: the .NET client, with the same behaviour as the browser client. Built on
-  MQTTnet's client, with no Orleans dependency.
+  [MqttWire](https://github.com/mo-esmp/mqttwire)'s client (`MqttWire 0.1.0-preview.3`), with no Orleans
+  dependency.
+  - **Breaking:** `GrainWireClientOptions.ConfigureMqtt` is removed, with the move from MQTTnet's client to
+    MqttWire's. TLS settings, a proxy and request headers go to the new `ConfigureWebSocket`
+    (`Action<ClientWebSocketOptions>`).
+  - New options: `KeepAlive` (default 15 s), `CommandQoS` (1 or 2, default 1) and `InboxQoS` (0, 1 or 2,
+    default 0) with the new `QosLevel` enum, and `MaxIncomingMessageBytes` (default 1 MiB). The defaults are
+    what the client did before. A higher QoS adds no guarantee across reconnects: those come from command ids,
+    sequence numbers and sync.
+  - A packet larger than `MaxIncomingMessageBytes` now ends the connection, and the client reconnects. Before,
+    there was no limit. Raise the option when a room's view can grow past 1 MiB.
+  - The MQTT handshake of a connection attempt ends after 10 s at the latest. `ConnectTimeout` still bounds
+    the whole attempt; a value above 10 s gives only the token provider and the inbox subscription more time.
+  - An inbox message is read in one pass from the connection's buffer: only its `d` is copied, not the whole
+    message.
 - The chess sample, the wire protocol, benchmarks and documentation.
 - A second chess server whose rules are written in Python: a bridge grain hands every room operation to an
   external rules service over HTTP and applies its decision.

@@ -94,6 +94,7 @@ added to every command. See [Rooms](rooms.md#saving).
 
 - Allow WebSocket upgrades on the gateway path (`/mqtt` by default; change it with
   `options.Path`).
-- Raise idle timeouts above the MQTT keep-alive (60 seconds in the browser client), or
-  connections that are merely quiet will be cut.
+- Raise idle timeouts above the MQTT keep-alive (60 seconds in the browser client; 15 seconds
+  in the .NET client, where `KeepAlive` changes it), or connections that are merely quiet will
+  be cut.
 - Terminate TLS at the proxy or in Kestrel. Clients then connect with `wss://`.
