@@ -86,12 +86,22 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
 
     private sealed record Changed(int Value, string By);
 
-    [Fact]
-    public async Task Joins_sends_commands_and_receives_events_in_order()
+    // Three of these tests run twice: with the client's defaults (commands at QoS 1, the inbox at QoS 0), and with
+    // both at QoS 2, which the gateway now honours in both directions.
+    private static Action<GrainWireClientOptions> WithQoS(QosLevel commandQoS, QosLevel inboxQoS) => options =>
+    {
+        options.CommandQoS = commandQoS;
+        options.InboxQoS = inboxQoS;
+    };
+
+    [Theory]
+    [InlineData(QosLevel.AtLeastOnce, QosLevel.AtMostOnce)]
+    [InlineData(QosLevel.ExactlyOnce, QosLevel.ExactlyOnce)]
+    public async Task Joins_sends_commands_and_receives_events_in_order(QosLevel commandQoS, QosLevel inboxQoS)
     {
         string id = NewId();
-        GrainWireClient alice = await Open("alice");
-        GrainWireClient bob = await Open("bob");
+        GrainWireClient alice = await Open("alice", WithQoS(commandQoS, inboxQoS));
+        GrainWireClient bob = await Open("bob", WithQoS(commandQoS, inboxQoS));
         Assert.Equal("alice", alice.PlayerId);
         Assert.Equal(ConnectionState.Connected, alice.State);
 
@@ -182,12 +192,14 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
             seen.Presence.Where(p => p.Player == "bob").Select(p => p.Status));
     }
 
-    [Fact]
-    public async Task Reconnects_by_itself_gets_a_fresh_snapshot_and_continues_without_duplicates()
+    [Theory]
+    [InlineData(QosLevel.AtLeastOnce, QosLevel.AtMostOnce)]
+    [InlineData(QosLevel.ExactlyOnce, QosLevel.ExactlyOnce)]
+    public async Task Reconnects_by_itself_gets_a_fresh_snapshot_and_continues_without_duplicates(QosLevel commandQoS, QosLevel inboxQoS)
     {
         string id = NewId();
-        GrainWireClient alice = await Open("alice");
-        GrainWireClient bob = await Open("bob");
+        GrainWireClient alice = await Open("alice", WithQoS(commandQoS, inboxQoS));
+        GrainWireClient bob = await Open("bob", WithQoS(commandQoS, inboxQoS));
         Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("counter", id, new JoinOptions { Create = true });
         Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("counter", id);
         Seen bobSees = Seen.Watch(bobRoom);
@@ -260,10 +272,16 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
     }
 
     // Failure test #2 of the design.
-    [Fact]
-    public async Task Sends_a_request_again_when_its_reply_was_lost_and_the_command_still_runs_once()
+    [Theory]
+    [InlineData(QosLevel.AtLeastOnce, QosLevel.AtMostOnce)]
+    [InlineData(QosLevel.ExactlyOnce, QosLevel.ExactlyOnce)]
+    public async Task Sends_a_request_again_when_its_reply_was_lost_and_the_command_still_runs_once(QosLevel commandQoS, QosLevel inboxQoS)
     {
-        GrainWireClient alice = await Open("alice", options => options.RetryInterval = TimeSpan.FromMilliseconds(300));
+        GrainWireClient alice = await Open("alice", options =>
+        {
+            options.RetryInterval = TimeSpan.FromMilliseconds(300);
+            WithQoS(commandQoS, inboxQoS)(options);
+        });
         Room<CounterView> room = await alice.JoinAsync<CounterView>("pcounter", NewId(), new JoinOptions { Create = true });
         server.Drop(alice.ClientId, "$reply", 1);
         Assert.Equal(5, await room.RequestAsync<int>("add", new { Amount = 5 }));

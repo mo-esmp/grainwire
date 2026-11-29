@@ -24,12 +24,14 @@ interface Published {
   topic: string;
   cmd: string;
   at: number;
+  qos: number | undefined;
 }
 
 /** A gateway the test scripts: it records what the client publishes, and the test decides what comes back. */
 const gateway = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => void>();
-  const published: { topic: string; cmd: string; at: number }[] = [];
+  const published: { topic: string; cmd: string; at: number; qos: number | undefined }[] = [];
+  const subscribed: { topic: string; qos: number | undefined }[] = [];
   const reconnects: number[] = [];
   const socket = {
     options: {},
@@ -37,11 +39,12 @@ const gateway = vi.hoisted(() => {
       handlers.set(event, handler);
       return socket;
     },
-    subscribe(_topic: string, _options: unknown, done: (error: Error | null, granted: { qos: number }[]) => void): void {
-      done(null, [{ qos: 0 }]);
+    subscribe(topic: string, options: { qos?: number }, done: (error: Error | null, granted: { qos: number }[]) => void): void {
+      subscribed.push({ topic, qos: options.qos });
+      done(null, [{ qos: options.qos ?? 0 }]);
     },
-    publish(topic: string, payload: string): void {
-      published.push({ topic, cmd: (JSON.parse(payload) as { cmd: string }).cmd, at: Date.now() });
+    publish(topic: string, payload: string, options?: { qos?: number }): void {
+      published.push({ topic, cmd: (JSON.parse(payload) as { cmd: string }).cmd, at: Date.now(), qos: options?.qos });
     },
     reconnect(): void {
       reconnects.push(Date.now());
@@ -49,7 +52,7 @@ const gateway = vi.hoisted(() => {
     end(): void {},
     endAsync: (): Promise<void> => Promise.resolve(),
   };
-  return { handlers, published, reconnects, socket };
+  return { handlers, published, subscribed, reconnects, socket };
 });
 
 vi.mock("mqtt", () => ({ default: { connect: () => gateway.socket } }));
@@ -112,6 +115,7 @@ beforeEach(() => {
   vi.setSystemTime(1_000_000);
   gateway.handlers.clear();
   gateway.published.length = 0;
+  gateway.subscribed.length = 0;
   gateway.reconnects.length = 0;
 });
 
@@ -461,5 +465,48 @@ describe("a command that waits for its reply across a reconnect", () => {
     expect(sent("cmd/add")[1]!.cmd).toBe(first.cmd);
     await reply(sent("cmd/add")[1]!, { status: "ok", d: 5 });
     expect(await adding).toBe(5);
+  });
+});
+
+describe("the MQTT quality of service", () => {
+  it("is 1 for requests and 0 for the inbox unless the app chooses otherwise", async () => {
+    const client = await connected();
+    expect(gateway.subscribed).toEqual([{ topic: "clients/c1/inbox", qos: 0 }]);
+
+    const joining = client.join<Counter>("counter", "r1");
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 1), { status: "ok", code: "joined" });
+    const room = await joining;
+    void room.request("add", { amount: 1 }).catch(() => undefined);
+    room.send("add", { amount: 1 });
+    await untilSent("cmd/add", 2);
+
+    expect(gateway.published.map((p) => p.qos)).toEqual([1, 1, 1]);
+  });
+
+  it("is what commandQos and inboxQos say, for every request and for the inbox", async () => {
+    const client = await connected({ commandQos: 2, inboxQos: 2 });
+    expect(gateway.subscribed).toEqual([{ topic: "clients/c1/inbox", qos: 2 }]);
+
+    const joining = client.join<Counter>("counter", "r1");
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 1), { status: "ok", code: "joined" });
+    const room = await joining;
+    void room.request("add", { amount: 1 }).catch(() => undefined);
+    room.send("add", { amount: 1 });
+    await untilSent("cmd/add", 2);
+
+    // A request that is sent again keeps the level, as it keeps its command id.
+    await untilSent("cmd/add", 3);
+    expect(gateway.published.map((p) => p.qos)).toEqual([2, 2, 2, 2]);
+  });
+
+  it("is checked when the client is created", async () => {
+    const options = (overrides: object): ConnectOptions => ({ url: "ws://gateway.test/mqtt", clientId: "c1", ...overrides }) as ConnectOptions;
+    await expect(connect(options({ commandQos: 0 }))).rejects.toThrow(new RangeError("commandQos must be 1 or 2."));
+    await expect(connect(options({ commandQos: 3 }))).rejects.toThrow(RangeError);
+    await expect(connect(options({ inboxQos: 3 }))).rejects.toThrow(new RangeError("inboxQos must be 0, 1 or 2."));
+    await expect(connect(options({ inboxQos: -1 }))).rejects.toThrow(RangeError);
+    expect(gateway.subscribed).toEqual([]);
   });
 });

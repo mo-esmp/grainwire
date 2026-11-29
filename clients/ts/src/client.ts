@@ -39,6 +39,20 @@ export interface ConnectOptions {
   maxReconnectDelayMs?: number;
   /** How long the first connection may take. Default 10 s. */
   connectTimeoutMs?: number;
+  /**
+   * The MQTT quality of service that requests (joins, commands, syncs) are published with: 1 or 2. Default 1.
+   * A level holds inside one connection only. QoS 2 costs two more packets for every request and adds no guarantee
+   * across reconnects: those come from the command id, which makes a request safe to send again, whatever the level.
+   * A gateway whose `MaxQoS` is 1 closes the connection of a client that publishes at 2.
+   */
+  commandQos?: 1 | 2;
+  /**
+   * The MQTT quality of service the inbox is subscribed with: the highest level the server may deliver events,
+   * snapshots and replies at. 0, 1 or 2. Default 0. The server may grant a lower level, and deliveries then come at
+   * that. A higher level costs more packets and adds no guarantee across reconnects: a missing event is found by its
+   * sequence number and made up for with a snapshot, whatever the level.
+   */
+  inboxQos?: 0 | 1 | 2;
   /** Extra options passed to MQTT.js. */
   mqtt?: Partial<IClientOptions>;
 }
@@ -93,6 +107,8 @@ interface Settings {
   retryIntervalMs: number;
   reconnectDelayMs: number;
   maxReconnectDelayMs: number;
+  commandQos: 1 | 2;
+  inboxQos: 0 | 1 | 2;
 }
 
 /** Connects to a GrainWire gateway. Resolves once the connection is up and the inbox is subscribed. */
@@ -120,6 +136,11 @@ export class GrainWireClient {
   private _playerId: string | undefined;
 
   private constructor(private readonly options: ConnectOptions) {
+    // Checked here and not left to MQTT.js: a value from plain JavaScript or from configuration is not held to the types.
+    const commandQos: number = options.commandQos ?? 1;
+    const inboxQos: number = options.inboxQos ?? 0;
+    if (commandQos !== 1 && commandQos !== 2) throw new RangeError("commandQos must be 1 or 2.");
+    if (inboxQos !== 0 && inboxQos !== 1 && inboxQos !== 2) throw new RangeError("inboxQos must be 0, 1 or 2.");
     this.clientId = options.clientId ?? defaultClientId();
     this.settings = {
       syncIntervalMs: options.syncIntervalMs ?? defaultOrderingOptions.syncIntervalMs,
@@ -128,6 +149,8 @@ export class GrainWireClient {
       retryIntervalMs: options.retryIntervalMs ?? 3_000,
       reconnectDelayMs: options.reconnectDelayMs ?? 500,
       maxReconnectDelayMs: options.maxReconnectDelayMs ?? 15_000,
+      commandQos,
+      inboxQos,
     };
     this.reconnectDelay = this.settings.reconnectDelayMs;
   }
@@ -266,7 +289,7 @@ export class GrainWireClient {
   /** @internal Fire-and-forget. */
   send(roomKey: string, path: string, body: Record<string, unknown>): void {
     if (this._state !== "connected") throw new NotConnectedError();
-    this.mqtt.publish(`rooms/${roomKey}/${path}`, JSON.stringify({ ...body, cmd: newId(), noreply: true }), { qos: 1 });
+    this.mqtt.publish(`rooms/${roomKey}/${path}`, JSON.stringify({ ...body, cmd: newId(), noreply: true }), { qos: this.settings.commandQos });
   }
 
   /**
@@ -331,7 +354,7 @@ export class GrainWireClient {
       this.mqtt.on("connect", (connack) => {
         const player = connack.properties?.userProperties?.["gw-player"];
         this._playerId = Array.isArray(player) ? player[0] : player;
-        this.mqtt.subscribe(inboxTopic(this.clientId), { qos: 0 }, (error, granted) => {
+        this.mqtt.subscribe(inboxTopic(this.clientId), { qos: this.settings.inboxQos }, (error, granted) => {
           if (error || !granted || granted.some((g) => g.qos > 2)) {
             fail(new ConnectError("The server refused the inbox subscription.", undefined));
             if (settled) this.mqtt.end(true);
@@ -431,7 +454,7 @@ export class GrainWireClient {
   private publish(pending: Pending): void {
     pending.lastSentAt = Date.now();
     if (this._state !== "connected") return; // it stays pending and is sent after the reconnect
-    this.mqtt.publish(pending.topic, pending.payload, { qos: 1 });
+    this.mqtt.publish(pending.topic, pending.payload, { qos: this.settings.commandQos });
   }
 
   private receive(payload: Uint8Array): void {
