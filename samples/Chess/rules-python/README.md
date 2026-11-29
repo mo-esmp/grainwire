@@ -60,6 +60,10 @@ So the rules service:
 If the service answers with an error, cannot be reached, or takes longer than `Rules:TimeoutSeconds`, the
 operation is undone and the player gets an error. The room itself carries on.
 
+The bridge keeps at most `Rules:MaxConnections` (16) connections open to the service and drops idle ones after
+15 seconds; `server.py` closes a connection idle for 30. So the service never holds more than that many workers per
+bridge, and a burst of traffic does not leave idle threads behind.
+
 ## The contract
 
 One endpoint: `POST /decide`, JSON in both directions, camelCase. The request must have a `Content-Length`.
@@ -73,10 +77,13 @@ The C# side of it is [`RulesContract.cs`](../Chess.BridgeServer/Bridge/RulesCont
   "roomId": "e31afe825def5fdb31ea2a402666498e",
   "now": "2026-11-19T16:48:30.1234567+00:00",
   "state": { "...": "what this service returned last time, or null for a new room" },
-  "members": [ { "player": "alice", "role": "white", "presence": "online" } ],
-  "input": { "kind": "command", "player": "alice", "name": "move", "data": { "from": "e2", "to": "e4" } }
+  "input": { "kind": "command", "player": "alice", "role": "white", "name": "move", "data": { "from": "e2", "to": "e4" } }
 }
 ```
+
+`input.role` is the sender's role, left out when they have none or are not a member (yet, for `join`; any more, for
+`left`). The whole roster, `"members": [ { "player": "alice", "role": "white", "presence": "online" } ]`, is sent only
+when the room grain sets `SendMembers`: it grows with every spectator, and most rules need only the sender's role.
 
 | `input.kind` | When | Other fields | What the decision can do |
 |---|---|---|---|
@@ -86,11 +93,11 @@ The C# side of it is [`RulesContract.cs`](../Chess.BridgeServer/Bridge/RulesCont
 | `command` | A member sends any command | `player`, `name`, `data` | `reject` refuses it (the player gets `rejected`); the code `unknown-command` gives GrainWire's own unknown-command error |
 | `deadline` | A deadline set with `schedule` is due | `name` | |
 | `left` | A member's grace period ran out. Sent just after the member was removed, and sent again until this service answers, so no departure is lost to a failed call | `player`, `reason` (`grace-expired`) | |
-| `presence` | A member went online or is reconnecting (only if the grain sets `ForwardPresence`) | `player`, `status` | |
+| `presence` | A member went online or is reconnecting. Only for room grains that derive from `PresenceForwardingRoomGrain`: GrainWire skips its presence hook entirely for the others, so a disconnect does not cost a state copy and a save | `player`, `status` | |
 
 The grain declares no commands: every command name a member sends reaches this service, with no role check.
-So the service decides who may send what (here, only `white` and `black` may `move` or `resign`; the roles are
-in `members`) and answers names it does not have with `unknown-command`.
+So the service decides who may send what (here, only `white` and `black` may `move` or `resign`, going by
+`input.role`) and answers names it does not have with `unknown-command`.
 
 Times are ISO 8601. .NET writes seven fraction digits; parse with that in mind.
 
@@ -111,8 +118,12 @@ Times are ISO 8601. .NET writes seven fraction digits; parse with that in mind.
 Or, to refuse: `{ "reject": { "reason": "That move is not legal", "code": "illegal-move" } }`. Nothing else is used then.
 
 - **`views`** are the snapshots players get after joining, reconnecting or catching up: one per player id, with `*`
-  for everyone else. They are how hidden information works (each player's own hand). Leave `views` out to keep
-  the previous ones. A top-level `serverNow` field in a view is filled in with the time the snapshot is sent.
+  for everyone else. They are how hidden information works (each player's own hand). Leave `views` (and
+  `stateIsPublicView`) out to keep the previous ones. A top-level `serverNow` field in a view is filled in with the
+  time the snapshot is sent.
+- **`stateIsPublicView: true`** makes the state itself the view of everyone without a view of their own, so a game
+  with nothing to hide does not send and store its state twice (`*` is then ignored). Chess does this, with
+  `"views": {}`; a card game would add each player's hand as a private view.
 - **`effects`** run in order, after the commit:
 
 | `kind` | Fields | GrainWire method |

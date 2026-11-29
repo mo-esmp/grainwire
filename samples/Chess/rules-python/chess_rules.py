@@ -55,11 +55,14 @@ class Turn:
         self.effects.append({"kind": "cancelSchedule", "name": name})
 
     def decision(self) -> dict[str, Any]:
-        # Chess has no hidden information: everyone gets the same view ("*").
+        # Chess has no hidden information, so the state itself is everyone's view: it is sent and stored once, and
+        # there are no private views. serverNow is part of it for the clients; the grain refreshes it per snapshot.
+        self.state["serverNow"] = iso(self.now)
         return {
             "state": self.state,
             "role": self.role,
-            "views": {"*": view(self.state, self.now)},
+            "stateIsPublicView": True,
+            "views": {},
             "effects": self.effects,
         }
 
@@ -78,7 +81,7 @@ def decide(request: dict[str, Any]) -> dict[str, Any]:
             on_join(turn, inp["player"])
         elif kind == "command" and inp["name"] in ("move", "resign"):
             # The grain declares no commands, so this service decides who may send them: only the two players.
-            if role_of(request, inp["player"]) not in (WHITE, BLACK):
+            if inp.get("role") not in (WHITE, BLACK):
                 raise Rejected("Your role may not send this command.", "forbidden")
             if inp["name"] == "move":
                 on_move(turn, inp["player"], inp.get("data") or {})
@@ -242,16 +245,6 @@ def game_over(board: chess.Board, mover: str) -> tuple[str, str] | None:
     if board.is_fifty_moves():
         return "draw", "fifty-move rule"
     return None
-
-
-def view(s: dict[str, Any], now: datetime) -> dict[str, Any]:
-    """What players see in a snapshot. The grain refreshes serverNow each time it sends one."""
-    return {**s, "serverNow": iso(now)}
-
-
-def role_of(request: dict[str, Any], player: str) -> str | None:
-    """The player's role as the grain reports it in "members", or None for a non-member or a member without one."""
-    return next((m.get("role") for m in request.get("members") or [] if m.get("player") == player), None)
 
 
 def seat_of(s: dict[str, Any], player: str) -> str:

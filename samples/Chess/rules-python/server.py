@@ -22,6 +22,11 @@ log = logging.getLogger("chess-rules")
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    # Each keep-alive connection holds a worker thread while it waits for its next request. A connection idle this
+    # long is closed and its thread released. The bridge drops idle connections sooner (15 s) and caps how many it
+    # opens (Rules:MaxConnections), so it never sends on a connection this side is closing.
+    timeout = 30
+
     def do_POST(self) -> None:
         if self.path != "/decide":
             self.reply(404, {"error": "not found"})

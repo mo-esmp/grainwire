@@ -6,12 +6,23 @@ using Microsoft.Extensions.FileProviders;
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
 // The rules service. A slow or failed call undoes the room operation and the player gets an error,
-// so keep the timeout well below the clients' request timeout (15 seconds by default).
+// so keep the timeout well below the clients' request timeout (15 seconds by default). It covers the whole call,
+// including the wait for a free connection.
 builder.Services.AddHttpClient<RulesClient>(http =>
-{
-    http.BaseAddress = new Uri(builder.Configuration.GetValue("Rules:Url", "http://localhost:5310/")!);
-    http.Timeout = TimeSpan.FromSeconds(builder.Configuration.GetValue("Rules:TimeoutSeconds", 3));
-});
+    {
+        // Not null: GetValue returns the default when the setting is missing.
+        http.BaseAddress = new Uri(builder.Configuration.GetValue("Rules:Url", "http://localhost:5310/")!);
+        http.Timeout = TimeSpan.FromSeconds(builder.Configuration.GetValue("Rules:TimeoutSeconds", 3));
+    })
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        // A bounded pool: at most this many calls (and so service workers) at once; more wait for a connection.
+        MaxConnectionsPerServer = builder.Configuration.GetValue("Rules:MaxConnections", 16),
+
+        // Shorter than the rules service's own idle timeout (30 seconds in server.py), so the bridge closes an idle
+        // connection before the service does and never sends on one that is being closed.
+        PooledConnectionIdleTimeout = TimeSpan.FromSeconds(15),
+    });
 
 builder.UseOrleans(silo =>
 {

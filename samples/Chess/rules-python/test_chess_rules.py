@@ -19,21 +19,22 @@ class Room:
     def __init__(self) -> None:
         self.state = None
         self.now = START
-        self.views = {}
+        self.last = {}
         self.roles = {}
 
     def send(self, kind: str, **fields) -> dict:
+        # Like the grain: no roster, but the sender's role in the input.
+        role = self.roles.get(fields.get("player"))
         decision = decide({
             "roomType": "chess",
             "roomId": "g1",
             "now": iso(self.now),
             "state": self.state,
-            "members": [{"player": p, "role": r, "presence": "online"} for p, r in self.roles.items()],
-            "input": {"kind": kind, **fields},
+            "input": {"kind": kind, **fields, **({"role": role} if role else {})},
         })
         if "reject" not in decision:
             self.state = decision["state"]
-            self.views = decision["views"]
+            self.last = decision
             if kind == "join":
                 self.roles[fields["player"]] = decision["role"]
         return decision
@@ -186,11 +187,12 @@ class EndingTests(unittest.TestCase):
 
 
 class ContractTests(unittest.TestCase):
-    def test_everyone_gets_the_same_view_with_server_time(self):
+    def test_the_state_is_everyones_view_and_carries_server_time(self):
         room = started_room()
-        view = room.views["*"]
-        self.assertEqual(view["fen"], room.state["fen"])
-        self.assertEqual(parse_time(view["serverNow"]), room.now)
+        decision = room.last
+        self.assertTrue(decision["stateIsPublicView"])
+        self.assertEqual(decision["views"], {})
+        self.assertEqual(parse_time(room.state["serverNow"]), room.now)
 
     def test_an_unknown_command_is_rejected(self):
         room = started_room()

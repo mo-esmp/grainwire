@@ -14,14 +14,17 @@ namespace ChessBridge.Server.Bridge;
 /// <param name="RoomId">The room id.</param>
 /// <param name="Now">The room's clock. Rules must use it instead of their own clock.</param>
 /// <param name="State">The state the service returned last time, or null for a new room.</param>
-/// <param name="Members">The members of the room with their roles and presence.</param>
+/// <param name="Members">
+/// The members of the room with their roles and presence, or null (left out) unless the room sets
+/// <see cref="ExternalRoomGrain.SendMembers"/>.
+/// </param>
 /// <param name="Input">What happened.</param>
 public sealed record RulesRequest(
     string RoomType,
     string RoomId,
     DateTimeOffset Now,
     JsonNode? State,
-    IReadOnlyList<RulesMember> Members,
+    IReadOnlyList<RulesMember>? Members,
     RulesInput Input);
 
 /// <summary>
@@ -40,6 +43,12 @@ public sealed record RulesInput(string Kind)
 {
     /// <summary>The player who did it (every kind except <c>deadline</c>).</summary>
     public string? Player { get; init; }
+
+    /// <summary>
+    /// The player's role in the room, or null when they have none or are not a member (yet, for <c>join</c>; any more,
+    /// for <c>left</c>). Filled in by the grain.
+    /// </summary>
+    public string? Role { get; init; }
 
     /// <summary>The command name (<c>command</c>) or the deadline name (<c>deadline</c>).</summary>
     public string? Name { get; init; }
@@ -76,6 +85,12 @@ public sealed record RulesDecision
     /// Null keeps the views from the previous decision.
     /// </summary>
     public Dictionary<string, JsonNode?>? Views { get; init; }
+
+    /// <summary>
+    /// True: players without a view of their own in <see cref="Views"/> get <see cref="State"/> itself, so it is not sent
+    /// and stored twice. A <c>*</c> view is then ignored. Null, with <see cref="Views"/> null too, keeps the previous views.
+    /// </summary>
+    public bool? StateIsPublicView { get; init; }
 
     /// <summary>What to send and change once the operation has committed, in order.</summary>
     public List<RulesEffect>? Effects { get; init; }

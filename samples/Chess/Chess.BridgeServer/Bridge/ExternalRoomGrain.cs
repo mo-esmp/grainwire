@@ -32,9 +32,10 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
     private const string DeliverDepartures = ReservedDeadlinePrefix + "departures";
 
     /// <summary>
-    /// True to send presence changes (online, reconnecting) to the rules service. Off by default: each one is a call.
+    /// True to send the whole roster (<c>members</c>) with every request. Off by default: it grows with every spectator,
+    /// and the sender's role, which is what rules usually need, comes with each input anyway.
     /// </summary>
-    protected virtual bool ForwardPresence => false;
+    protected virtual bool SendMembers => false;
 
     protected override async Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)
     {
@@ -67,11 +68,6 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
 
     protected override Task<JoinResult> OnRejoin(JoinContext context) =>
         JoinAsync(new RulesInput("rejoin") { Player = context.Player.Value, Data = context.Data.As<JsonNode>() });
-
-    protected override Task OnPresenceChanged(PlayerId player, PresenceStatus status) =>
-        ForwardPresence
-            ? DecideAsync(new RulesInput("presence") { Player = player.Value, Status = Presence(status) })
-            : Task.CompletedTask;
 
     /// <summary>
     /// Records the departure and hands it to the rules service through a deadline, not with a call from this hook.
@@ -108,13 +104,17 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
     }
 
     /// <summary>
-    /// Sends the view the rules service made for this viewer (or for everyone else). <see cref="GetSnapshot"/> cannot
-    /// call the service, so views come with each decision. A top-level <c>serverNow</c> field, if the view has one,
-    /// is set to the time the snapshot is sent, so clients can correct their clocks.
+    /// Sends the view the rules service made for this viewer, or else the one for everyone else: the state itself when
+    /// the service said so, otherwise the <see cref="EveryoneElse"/> view. <see cref="GetSnapshot"/> cannot call the
+    /// service, so views come with each decision. A top-level <c>serverNow</c> field, if the view has one, is set to
+    /// the time the snapshot is sent, so clients can correct their clocks.
     /// </summary>
     protected override object? GetSnapshot(PlayerId viewer)
     {
-        if (!State.Views.TryGetValue(viewer.Value, out string? json) && !State.Views.TryGetValue(EveryoneElse, out json))
+        string? json = State.Views.TryGetValue(viewer.Value, out string? own) ? own
+            : State.StateIsPublicView ? State.Game
+            : State.Views.GetValueOrDefault(EveryoneElse);
+        if (json is null)
         {
             return null;
         }
@@ -134,15 +134,22 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
         return decision.Reject is { } reject ? JoinResult.Reject(reject.Reason) : JoinResult.Accept(decision.Role);
     }
 
-    private async Task<RulesDecision> DecideAsync(RulesInput input, bool throwOnReject = true)
+    /// <summary>
+    /// Sends one input to the rules service with the current state, and applies the decision unless it is a rejection.
+    /// </summary>
+    /// <param name="input">What happened. The sender's role is filled in here.</param>
+    /// <param name="throwOnReject">True to end the operation with <see cref="RoomGrain{TState}.Reject"/> on a rejection.</param>
+    /// <returns>The decision, applied unless it is a rejection.</returns>
+    /// <exception cref="RulesServiceException">The service failed or sent an invalid decision. Nothing was changed.</exception>
+    private protected async Task<RulesDecision> DecideAsync(RulesInput input, bool throwOnReject = true)
     {
         RulesDecision decision = await rules.DecideAsync(new RulesRequest(
             RoomType,
             RoomId,
             Now,
             State.Game is null ? null : JsonNode.Parse(State.Game),
-            Members.Select(m => new RulesMember(m.Player.Value, m.Role, Presence(m.Presence))).ToList(),
-            input));
+            SendMembers ? Members.Select(m => new RulesMember(m.Player.Value, m.Role, Presence(m.Presence))).ToList() : null,
+            input with { Role = input.Player is null ? null : FindMember(new PlayerId(input.Player))?.Role }));
 
         if (decision.Reject is { } reject)
         {
@@ -168,10 +175,14 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
     private void Apply(JsonNode state, RulesDecision decision)
     {
         State.Game = state.ToJsonString();
-        if (decision.Views is not null)
+
+        // Neither field: keep the views of the previous decision.
+        if (decision.Views is not null || decision.StateIsPublicView is not null)
         {
-            State.Views = decision.Views
-                .Where(v => v.Value is not null)
+            State.StateIsPublicView = decision.StateIsPublicView == true;
+            State.Views = (decision.Views ?? [])
+                .Where(v => v.Value is not null && !(State.StateIsPublicView && v.Key == EveryoneElse))
+                // Not null: filtered out just above.
                 .ToDictionary(v => v.Key, v => v.Value!.ToJsonString());
         }
 
@@ -230,6 +241,25 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
 }
 
 /// <summary>
+/// An <see cref="ExternalRoomGrain"/> that also sends presence changes (<c>online</c>, <c>reconnecting</c>) to the
+/// rules service, for games that react to them.
+/// </summary>
+/// <remarks>
+/// A separate class, not a switch: GrainWire runs <see cref="RoomGrain{TState}.OnPresenceChanged"/> only for rooms
+/// that override it, and running it means a state copy and a save on every connect and disconnect. Rooms that do
+/// not need presence keep that fast path by deriving from <see cref="ExternalRoomGrain"/> instead.
+/// </remarks>
+public abstract class PresenceForwardingRoomGrain(RulesClient rules) : ExternalRoomGrain(rules)
+{
+    protected override Task OnPresenceChanged(PlayerId player, PresenceStatus status) =>
+        DecideAsync(new RulesInput("presence")
+        {
+            Player = player.Value,
+            Status = status == PresenceStatus.Online ? "online" : "reconnecting",
+        });
+}
+
+/// <summary>
 /// What the grain stores for an external room: the rules service's state and views, kept as JSON text.
 /// </summary>
 [GenerateSerializer]
@@ -240,6 +270,9 @@ public sealed class ExternalRoomState
 
     /// <summary>The snapshot views, keyed by player id, with <see cref="ExternalRoomGrain.EveryoneElse"/> for everyone else.</summary>
     [Id(1)] public Dictionary<string, string> Views { get; set; } = [];
+
+    /// <summary>True when players without a view of their own get <see cref="Game"/> itself, stored only once.</summary>
+    [Id(3)] public bool StateIsPublicView { get; set; }
 
     /// <summary>Players who left and whom the rules service has not been told about yet, oldest first.</summary>
     [Id(2)] public List<PendingDeparture> PendingDepartures { get; set; } = [];
