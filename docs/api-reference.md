@@ -249,8 +249,8 @@ Connection options:
 | `RetryInterval` | `retryIntervalMs` | 3 s | How often a request without a reply is sent again. |
 | `SyncInterval` | `syncIntervalMs` | 15 s | A room that has been silent this long is checked against the server. |
 | `GapWait` | `gapWaitMs` | 250 ms | How long to wait for a missing event before asking for a snapshot. |
-| `ReconnectDelay` | `reconnectDelayMs` | 500 ms | The first wait before reconnecting. It doubles each time. |
-| `MaxReconnectDelay` | `maxReconnectDelayMs` | 15 s | The longest wait before reconnecting. |
+| `ReconnectDelay` | `reconnectDelayMs` | 500 ms | The first wait before reconnecting. It doubles each time, and starts from here again once a connection has lasted as long as `MaxReconnectDelay`. A connection that ends sooner keeps the wait it had reached, so a server that accepts a client and drops it again at once is not reconnected to at the shortest wait for ever. |
+| `MaxReconnectDelay` | `maxReconnectDelayMs` | 15 s | The longest wait before reconnecting, and how long a connection has to last before the wait starts from `ReconnectDelay` again. |
 | `ConnectTimeout` | `connectTimeoutMs` | 10 s | How long a connection attempt may take. In .NET it covers getting the token, connecting and subscribing to the inbox, and the MQTT handshake inside it ends after 10 s at the latest, so a longer value gives only the token provider and the subscription more time. |
 | `ConfigureWebSocket` | | | .NET only. Extra settings for the WebSocket underneath (`ClientWebSocketOptions`), such as TLS options, a proxy or request headers. Called for every connection attempt. In a browser (Blazor WebAssembly) most of them are not supported. |
 | | `mqtt` | | TypeScript only. Extra settings for the MQTT library underneath (MQTT.js). |
@@ -369,6 +369,7 @@ A request or a join fails with one of these:
 | `RoomException` | `RoomError` | It could not be processed. Nothing changed. `Code` says why, for example `room-not-found` or `handler-error`. | Show an error. |
 | `OutcomeUnknownException` | `OutcomeUnknownError` | No reply came in time. The command may or may not have been applied. | Call `SyncAsync` / `sync` and look at the state. |
 | `NotConnectedException` | `NotConnectedError` | Not sent: there is no connection right now. | Ask the user to try again once the connection is back. |
+| `NotSentException` | | .NET only. Not sent, and trying again would not help: the server does not take the request at the MQTT QoS of `CommandQoS`, or the request is larger than the server accepts. Nothing changed. Reported at once, without waiting for a reply. | Lower `CommandQoS`, or send less. |
 | `RoomClosedException` | `RoomClosedError` | The room has ended for this client. | Stop using the room. |
 | `ConnectException` | `ConnectError` | The first connection failed. Only from `ConnectAsync` / `connect`. | Check the address and the token. |
 

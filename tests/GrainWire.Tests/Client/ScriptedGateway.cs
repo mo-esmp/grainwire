@@ -1,4 +1,5 @@
-﻿using System.Text;
+﻿using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GrainWire.Tests.Support;
@@ -11,8 +12,11 @@ using MqttWire.Server;
 
 namespace GrainWire.Tests.Client;
 
-/// <summary>What a client published: the topic, the JSON object and the MQTT QoS (0, 1 or 2) it was published with.</summary>
-public sealed record Published(string Topic, JsonElement Body, int QoS)
+/// <summary>
+/// What a client published: the topic, the JSON object, the MQTT QoS (0, 1 or 2) it was published with, and when it
+/// arrived (a <see cref="Stopwatch"/> timestamp).
+/// </summary>
+public sealed record Published(string Topic, JsonElement Body, int QoS, long At)
 {
     public string CommandId => Body.GetProperty("cmd").GetString()!;
 }
@@ -39,24 +43,30 @@ public sealed class ScriptedGateway : IAsyncDisposable
         _app = app;
         _server = app.Services.GetRequiredService<MqttWireServer>();
         _script = (Script)app.Services.GetRequiredService<IMqttWireHandler>();
+        Port = port;
         Url = new Uri($"ws://127.0.0.1:{port}/mqtt");
     }
+
+    /// <summary>The port the gateway listens on. Another gateway can take it once this one is disposed.</summary>
+    public int Port { get; }
 
     /// <summary>The address a client connects to.</summary>
     public Uri Url { get; }
 
-    public static async Task<ScriptedGateway> StartAsync()
+    /// <param name="port">The port to listen on; a free one by default.</param>
+    /// <param name="maxQoS">The highest MQTT QoS the gateway announces and accepts: 1 or 2.</param>
+    public static async Task<ScriptedGateway> StartAsync(int? port = null, int maxQoS = 2)
     {
-        int port = Ports.Next();
+        port ??= Ports.Next();
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
-        builder.Services.AddMqttWireServer<Script>();
+        builder.Services.AddMqttWireServer<Script>(options => options.MaxQoS = (MqttQoS)maxQoS);
         WebApplication app = builder.Build();
         app.UseWebSockets();
         app.MapMqttWire("/mqtt");
         await app.StartAsync();
-        return new ScriptedGateway(app, port);
+        return new ScriptedGateway(app, port.Value);
     }
 
     /// <summary>
@@ -252,7 +262,7 @@ public sealed class ScriptedGateway : IAsyncDisposable
             // Like the real gateway: nothing a client publishes is routed to anyone. The payload is valid only during
             // this call, and the parsed element owns a copy of it.
             Utf8JsonReader reader = new(publish.Payload);
-            Published published = new(publish.GetTopic(), JsonElement.ParseValue(ref reader), (int)publish.QoS);
+            Published published = new(publish.GetTopic(), JsonElement.ParseValue(ref reader), (int)publish.QoS, Stopwatch.GetTimestamp());
             lock (Received)
             {
                 Received.Add(published);

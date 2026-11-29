@@ -45,10 +45,18 @@ public sealed class GrainWireClientOptions
     /// <summary>A request without a reply is re-sent this often, with the same command id. Default 3 s.</summary>
     public TimeSpan RetryInterval { get; set; } = TimeSpan.FromSeconds(3);
 
-    /// <summary>First reconnect delay; it doubles up to <see cref="MaxReconnectDelay"/>. Default 500 ms.</summary>
+    /// <summary>
+    /// First reconnect delay; it doubles with every attempt, up to <see cref="MaxReconnectDelay"/>. It starts from
+    /// here again once a connection has lasted as long as <see cref="MaxReconnectDelay"/>: a connection that ends
+    /// sooner, such as one the server ends as soon as a room is joined again, keeps the delay it had reached.
+    /// Default 500 ms.
+    /// </summary>
     public TimeSpan ReconnectDelay { get; set; } = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>Default 15 s.</summary>
+    /// <summary>
+    /// The longest wait before a reconnect attempt, and how long a connection has to last before the delay starts
+    /// from <see cref="ReconnectDelay"/> again. Default 15 s.
+    /// </summary>
     public TimeSpan MaxReconnectDelay { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>

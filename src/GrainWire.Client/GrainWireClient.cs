@@ -35,6 +35,7 @@ public sealed class GrainWireClient : IAsyncDisposable
     private ConnectionState _state = ConnectionState.Disconnected;
     private string? _playerId;
     private TimeSpan _reconnectDelay;
+    private long _connectedAt;
     private bool _reconnecting;
     private bool _disposed;
 
@@ -108,6 +109,18 @@ public sealed class GrainWireClient : IAsyncDisposable
 
     internal bool IsConnectedLocked => _state == ConnectionState.Connected;
 
+    /// <summary>The wait before the next reconnect attempt, before its random spread. Read by tests.</summary>
+    internal TimeSpan NextReconnectDelay
+    {
+        get
+        {
+            lock (Gate)
+            {
+                return _reconnectDelay;
+            }
+        }
+    }
+
     /// <summary>Connects to a GrainWire gateway. Completes once the connection is up and the inbox is subscribed.</summary>
     /// <exception cref="ConnectException">The server refused the connection, could not be reached, or did not answer in time.</exception>
     public static async Task<GrainWireClient> ConnectAsync(GrainWireClientOptions options, CancellationToken cancellationToken = default)
@@ -143,6 +156,9 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// member of the room; joining again is safe.
     /// </exception>
     /// <exception cref="NotConnectedException">There is no connection right now.</exception>
+    /// <exception cref="NotSentException">
+    /// The server does not take the join as it is: its MQTT QoS or its size. It was not sent, and nothing changed.
+    /// </exception>
     public async Task<Room<TView>> JoinAsync<TView>(string type, string id, JoinOptions? options = null, CancellationToken cancellationToken = default)
     {
         Wire.EnsureName(type, nameof(type));
@@ -254,8 +270,10 @@ public sealed class GrainWireClient : IAsyncDisposable
 
     /// <summary>
     /// Sends a request. <paramref name="settled"/> is called once, under the lock, with the reply (whatever its status)
-    /// or with the reason there is none. Returns null, without calling it, when the request cannot be sent because
-    /// there is no connection. A command names the room it is sent through in <paramref name="room"/>.
+    /// or with the reason there is none. That can be before this returns: a request the connection will never take
+    /// is settled at once with a <see cref="NotSentException"/>. Returns null, without calling it, when the request
+    /// cannot be sent because there is no connection. A command names the room it is sent through in
+    /// <paramref name="room"/>.
     /// </summary>
     internal PendingRequest? RequestLocked(RequestKind kind, string roomKey, string path, Func<string, byte[]> payload, TimeSpan? timeout, Action<ReplyEnvelope?, Exception?> settled, Room? room = null)
     {
@@ -275,16 +293,47 @@ public sealed class GrainWireClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Fire-and-forget. The outcome is not looked at: a message that was not sent, was refused, or was still on its
-    /// way when the connection ended is, for a request, sent again by the retry timer or after the reconnect, under
-    /// the same command id. If it never gets a reply, its caller is told the outcome is unknown.
+    /// Hands a message to the connection without waiting for its acknowledgement. Returns null when the connection
+    /// took it: the server may then have it, whatever happens to the connection next. Otherwise returns why nothing
+    /// was sent.
     /// </summary>
-    internal void PublishLocked(string topic, byte[] payload)
+    internal MqttRequestStatus? PublishLocked(string topic, byte[] payload)
     {
+        if (_mqtt is not { } mqtt)
+        {
+            return MqttRequestStatus.NotConnected;
+        }
+
         // The message is encoded and queued before the call returns, and nothing waits for the network. Calling
         // under the lock therefore keeps the order: messages reach the connection as they were sent here.
-        _ = _mqtt?.PublishAsync(topic, payload, _commandQoS);
+        ValueTask<MqttRequestResult> publish = mqtt.PublishAsync(topic, payload, _commandQoS);
+
+        // A publish that is refused before anything is sent has its result at once. One that is on its way has none
+        // yet, and its acknowledgement is not waited for: the reply from the room is what a request waits for.
+        if (!publish.IsCompletedSuccessfully)
+        {
+            return null;
+        }
+
+        return publish.Result.Status switch
+        {
+            // Acknowledged already, or lost with the connection: either way it was sent.
+            MqttRequestStatus.Completed or MqttRequestStatus.ConnectionLost => null,
+            MqttRequestStatus refused => refused,
+        };
     }
+
+    /// <summary>
+    /// The error for a message that was not sent and that this connection will never take, or null when
+    /// <paramref name="refused"/> is a passing state, such as a full send queue, after which a later try may succeed.
+    /// </summary>
+    internal NotSentException? NeverSent(MqttRequestStatus refused) => refused switch
+    {
+        MqttRequestStatus.QoSNotSupported => new NotSentException(
+            $"The server does not take messages at MQTT QoS {(int)_commandQoS}, which CommandQoS asks for. The request was not sent."),
+        MqttRequestStatus.PacketTooLarge => new NotSentException("The request is larger than the server accepts. It was not sent."),
+        _ => null,
+    };
 
     /// <summary>Gives up a request the caller no longer waits for.</summary>
     internal void Abandon(PendingRequest pending, Exception reason)
@@ -444,10 +493,12 @@ public sealed class GrainWireClient : IAsyncDisposable
                     throw new ConnectException("The connection was lost while it was being set up.", null);
                 }
 
+                // The back-off is not started again here: this connection has not shown yet that it lasts (see
+                // LoseConnectionLocked).
                 previous = _mqtt;
                 _mqtt = mqtt;
                 _playerId = player;
-                _reconnectDelay = Options.ReconnectDelay;
+                _connectedAt = Now;
                 _reconnecting = false;
                 SetStateLocked(ConnectionState.Connected);
                 ResumeLocked();
@@ -502,9 +553,27 @@ public sealed class GrainWireClient : IAsyncDisposable
                 return;
             }
 
-            SetStateLocked(ConnectionState.Reconnecting);
-            StartReconnectLocked();
+            LoseConnectionLocked();
         }
+    }
+
+    /// <summary>
+    /// The client's connection has ended: reconnect, and decide how long to wait first. The back-off starts again
+    /// only when the connection lasted at least <see cref="GrainWireClientOptions.MaxReconnectDelay"/>. A connection
+    /// can be made and still be of no use: the server may end it as soon as a room is joined again, for example
+    /// because that room's snapshot is larger than this client accepts. Were the back-off started again on every
+    /// connect, such a client would reconnect at the shortest delay for ever. As it is, connections that keep ending
+    /// early are made no more often than about once per MaxReconnectDelay.
+    /// </summary>
+    private void LoseConnectionLocked()
+    {
+        if (Now - _connectedAt >= (long)Options.MaxReconnectDelay.TotalMilliseconds)
+        {
+            _reconnectDelay = Options.ReconnectDelay;
+        }
+
+        SetStateLocked(ConnectionState.Reconnecting);
+        StartReconnectLocked();
     }
 
     private void StartReconnectLocked()
@@ -642,9 +711,24 @@ public sealed class GrainWireClient : IAsyncDisposable
         pending.LastSentAt = Now;
 
         // While there is no connection it stays pending, and is sent after the reconnect.
-        if (_state == ConnectionState.Connected)
+        if (_state != ConnectionState.Connected)
         {
-            PublishLocked(pending.Topic, pending.Payload);
+            return;
+        }
+
+        if (PublishLocked(pending.Topic, pending.Payload) is not { } refused)
+        {
+            pending.MayHaveArrived = true;
+            return;
+        }
+
+        // Nothing was sent. When this connection will never take the request and no earlier attempt can have reached
+        // the server, the outcome is known: tell the caller now, instead of re-sending in vain until the request times
+        // out. In every other case the request stays pending: a passing refusal is tried again by the retry timer, and
+        // a request that may have arrived earlier still waits for its reply or its deadline.
+        if (!pending.MayHaveArrived && NeverSent(refused) is { } notSent)
+        {
+            SettleLocked(pending, null, notSent);
         }
     }
 
@@ -750,8 +834,7 @@ public sealed class GrainWireClient : IAsyncDisposable
         // The connection can end without the MQTT client saying so; do not wait for the next publish to find out.
         if (_state == ConnectionState.Connected && _mqtt is { IsConnected: false })
         {
-            SetStateLocked(ConnectionState.Reconnecting);
-            StartReconnectLocked();
+            LoseConnectionLocked();
         }
 
         long retryAfter = (long)Options.RetryInterval.TotalMilliseconds;
