@@ -151,6 +151,24 @@ public class InboxParserTests
     public void Malformed_json_is_refused_without_an_exception(string payload) =>
         Assert.False(InboxEnvelope.TryParse(Encoding.UTF8.GetBytes(payload), out _));
 
+    [Theory]
+    [InlineData("""{"t":"changed","room":"counter/r1","ri":"i1","se":"e1","seq":1}{"t":"changed","room":"counter/r1","ri":"i1","se":"e1","seq":2}""")]
+    [InlineData("""{"t":"changed","room":"counter/r1","ri":"i1","se":"e1","seq":1} 2""")]
+    [InlineData("""{"t":"changed","room":"counter/r1","ri":"i1","se":"e1","seq":1}}""")]
+    [InlineData("""{"t":"changed","room":"counter/r1","ri":"i1","se":"e1","seq":1},""")]
+    [InlineData("""{"t":"changed","room":"counter/r1","ri":"i1","se":"e1","seq":1}x""")]
+    [InlineData("""{"t":"$reply","room":"counter/r1","cmd":"c1","status":"ok"}[]""")]
+    public void A_message_with_anything_after_its_object_is_refused_as_the_browser_client_refuses_it(string payload) =>
+        Assert.False(InboxEnvelope.TryParse(Encoding.UTF8.GetBytes(payload), out _));
+
+    [Fact]
+    public void White_space_around_a_message_is_not_part_of_it()
+    {
+        EventEnvelope @event = Assert.IsType<EventEnvelope>(Parse(" \r\n\t" + """{"t":"changed","room":"counter/r1","ri":"i1","se":"e1","seq":1}""" + " \r\n\t"));
+
+        Assert.Equal(1L, @event.Seq);
+    }
+
     [Fact]
     public void Text_that_is_not_valid_utf8_and_nesting_that_is_too_deep_are_refused_without_an_exception()
     {

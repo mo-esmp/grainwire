@@ -11,7 +11,8 @@ internal static class InboxParser
     /// Reads one inbox message in a single pass over <paramref name="utf8Json"/>, which the caller may reuse as soon
     /// as this returns: the envelope keeps strings of its own, and of the payload only a copy of <c>d</c>. When a
     /// field appears twice, the last one counts. Returns false, and never throws, for anything that is not a message
-    /// this client understands: malformed JSON, not an object, or a field its type requires is missing.
+    /// this client understands: malformed JSON, not an object, anything but white space after the object, or a field
+    /// its type requires is missing.
     /// </summary>
     public static bool TryParse(ReadOnlySpan<byte> utf8Json, [NotNullWhen(true)] out InboxEnvelope? envelope)
     {
@@ -116,6 +117,13 @@ internal static class InboxParser
             {
                 reader.Skip();
             }
+        }
+
+        // The object must have ended, and nothing but white space may follow it: the reader throws for anything
+        // else, here and for an object that is cut short above. The browser client's JSON.parse refuses the same.
+        if (reader.TokenType != JsonTokenType.EndObject || reader.Read())
+        {
+            return null;
         }
 
         if (type is null || room is null)

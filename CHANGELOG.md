@@ -28,7 +28,8 @@ First preview.
   - The MQTT handshake of a connection attempt ends after 10 s at the latest. `ConnectTimeout` still bounds
     the whole attempt; a value above 10 s gives only the token provider and the inbox subscription more time.
   - An inbox message is read in one pass from the connection's buffer: only its `d` is copied, not the whole
-    message.
+    message. A message with anything but white space after its JSON object is now refused, as the browser
+    client refuses it.
 - The chess sample, the wire protocol, benchmarks and documentation.
 - A second chess server whose rules are written in Python: a bridge grain hands every room operation to an
   external rules service over HTTP and applies its decision.
