@@ -74,6 +74,9 @@ internal sealed class RoomTypeInfo
         OverridesOnRejoin = IsOverridden(grainClass, "OnRejoin");
         OverridesOnPresenceChanged = IsOverridden(grainClass, "OnPresenceChanged");
         OverridesOnPlayerLeft = IsOverridden(grainClass, "OnPlayerLeft");
+
+        // OnCommand is looked up by its full signature: a room may well have a command method of the same name.
+        OverridesOnCommand = IsOverridden(grainClass, "OnCommand", [typeof(string), typeof(PlayerId), typeof(RoomPayload)]);
     }
 
     /// <summary>
@@ -100,6 +103,11 @@ internal sealed class RoomTypeInfo
     /// True when the grain class overrides <c>OnPlayerLeft</c>.
     /// </summary>
     public bool OverridesOnPlayerLeft { get; }
+
+    /// <summary>
+    /// True when the grain class overrides <c>OnCommand</c>, so commands with no handler go there instead of being refused.
+    /// </summary>
+    public bool OverridesOnCommand { get; }
 
     /// <summary>
     /// Gets the reflection data of a room grain class, computing it on first use.
@@ -144,13 +152,15 @@ internal sealed class RoomTypeInfo
     /// True when <paramref name="grainClass"/> (or a base class between it and <see cref="RoomGrain{TState}"/>)
     /// overrides the virtual hook <paramref name="name"/>.
     /// </summary>
-    private static bool IsOverridden(Type grainClass, string name)
+    private static bool IsOverridden(Type grainClass, string name, Type[]? parameters = null)
     {
         // GetMethod on the concrete class returns the most-derived override of the virtual, and its DeclaringType
         // is the class that wrote that override. If that is still RoomGrain<TState> (a closed generic such as
         // RoomGrain<ChessState>, hence the comparison with the open definition), nobody overrode the hook.
-        MethodInfo? method =
-            grainClass.GetMethod(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        MethodInfo? method = parameters is null
+            ? grainClass.GetMethod(name, flags)
+            : grainClass.GetMethod(name, flags, binder: null, parameters, modifiers: null);
         Type? declaring = method?.DeclaringType;
         return declaring is not null &&
                !(declaring.IsGenericType && declaring.GetGenericTypeDefinition() == typeof(RoomGrain<>));

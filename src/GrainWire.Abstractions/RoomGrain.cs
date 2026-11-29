@@ -223,6 +223,29 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     protected virtual Task OnDeadline(string name) => Task.CompletedTask;
 
     /// <summary>
+    /// Handles a command that has no <see cref="OnMessageAttribute"/> handler, for rooms whose commands are not known
+    /// when the class is written (for example because the rules live elsewhere). Default: no such command.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It runs like any handler: after the room has checked that the sender is a member of this room, only once per
+    /// command id, and with commit-then-publish and rollback. A declared handler always wins over it.
+    /// </para>
+    /// <para>
+    /// Two things are up to the override. <b>Roles</b>: no <see cref="OnMessageAttribute.Roles"/> check applies, so
+    /// call <see cref="Reject"/> (for example with the code <c>forbidden</c>) for senders who may not send it.
+    /// <b>Unknown names</b>: any member can send any command name, so treat the name as untrusted and call
+    /// <see cref="UnknownCommand"/> (or the base method) for the ones the room does not have.
+    /// </para>
+    /// </remarks>
+    /// <param name="name">The command name the client sent.</param>
+    /// <param name="player">The player who sent it.</param>
+    /// <param name="data">The command payload.</param>
+    /// <returns>The reply data for the sender, or <see langword="null"/> for none.</returns>
+    /// <exception cref="RoomUnknownCommandException">The default: the room has no such command.</exception>
+    protected virtual Task<object?> OnCommand(string name, PlayerId player, RoomPayload data) => throw new RoomUnknownCommandException(name);
+
+    /// <summary>
     /// What <paramref name="viewer"/> is allowed to see of the room. Default: the whole state.
     /// </summary>
     /// <param name="viewer">The player the snapshot is built for.</param>
@@ -265,6 +288,15 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// <exception cref="RoomRejectedException">Always thrown.</exception>
     [DoesNotReturn]
     protected void Reject(string reason, string? code = null) => throw new RoomRejectedException(reason, code);
+
+    /// <summary>
+    /// Ends the current command as one the room does not have. The sender gets the same <c>unknown-command</c> error as
+    /// for a command with no handler, and nothing the handler did is kept or sent. For use in <see cref="OnCommand"/>.
+    /// </summary>
+    /// <param name="name">The command name.</param>
+    /// <exception cref="RoomUnknownCommandException">Always thrown.</exception>
+    [DoesNotReturn]
+    protected void UnknownCommand(string name) => throw new RoomUnknownCommandException(name);
 
     /// <summary>
     /// Changes a member's role when the current command commits.
@@ -505,12 +537,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             return RoomReply.Error(Wire.Codes.NotMember);
         }
 
-        if (!_info.Handlers.TryGetValue(request.Name, out CommandHandler? handler))
+        // A declared handler wins. Without one, a room that overrides OnCommand gets the command; any other room
+        // refuses it here, before anything runs.
+        if (!_info.Handlers.TryGetValue(request.Name, out CommandHandler? handler) && !_info.OverridesOnCommand)
         {
-            return RoomReply.Error(Wire.Codes.UnknownCommand, $"This room has no command '{request.Name}'.");
+            return UnknownCommandReply(request.Name);
         }
 
-        if (handler.Roles is not null && (member.Role is null || !handler.Roles.Contains(member.Role)))
+        if (handler?.Roles is not null && (member.Role is null || !handler.Roles.Contains(member.Role)))
         {
             return RoomReply.Rejected(Wire.Codes.Forbidden, "Your role may not send this command.");
         }
@@ -534,7 +568,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             byte[]? data = null;
             Exception? failure = await Guarded(async () =>
             {
-                object? result = await handler.Invoke(this, request.Player, request.Data, _serializer);
+                object? result = handler is not null
+                    ? await handler.Invoke(this, request.Player, request.Data, _serializer)
+                    : await OnCommand(request.Name, request.Player, new RoomPayload(request.Data, _serializer));
                 data = _serializer.Serialize(result);
             });
 
@@ -785,9 +821,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             {
                 Record.State = backup;
             }
-            else if (ex is not RoomRejectedException)
+            else if (ex is not (RoomRejectedException or RoomUnknownCommandException))
             {
-                // No copy to go back to. A rejection is trusted to have changed nothing (that is the RollbackMode.None contract);
+                // No copy to go back to. A rejection (or an unknown command, which is one) is trusted to have changed
+                // nothing (that is the RollbackMode.None contract);
                 // anything else may have left the state half-changed, so go back to what was last saved.
                 if (_storage is not null)
                 {
@@ -1679,9 +1716,18 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             return RoomReply.Rejected(rejected.Code ?? rejectionCode, rejected.Message);
         }
 
+        if (failure is RoomUnknownCommandException unknown)
+        {
+            return UnknownCommandReply(unknown.Command);
+        }
+
         _log.LogError(failure, "{What} failed in room {RoomType}/{Room}.", what, RoomType, RoomId);
         return RoomReply.Error(Wire.Codes.HandlerError, "The room could not process this request.");
     }
+
+    // The same reply whether the room refused the name up front or OnCommand did.
+    private static RoomReply UnknownCommandReply(string name) =>
+        RoomReply.Error(Wire.Codes.UnknownCommand, $"This room has no command '{name}'.");
 
     // A framework event about a member. By default it goes to everyone except that member, who already knows.
     private OutEvent PresenceEvent(string player, PresenceStatus status, string? role, bool includeSelf = false) =>

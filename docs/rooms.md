@@ -38,6 +38,40 @@ Every command runs like this:
 
 So clients never see a change that was not kept.
 
+### Commands without a handler
+
+Some rooms don't know their commands when the class is written, for example because the rules
+live in another process (see the [Python chess sample](../samples/Chess/README.md#rules-in-python)).
+Such a room overrides `OnCommand`, which gets every command that has no `[OnMessage]` handler:
+
+```csharp
+protected override async Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)
+{
+    switch (name)
+    {
+        case "move":
+            if (FindMember(player)?.Role is not ("white" or "black"))
+            {
+                Reject("Your role may not send this command.", "forbidden");
+            }
+            ...
+            return null;
+        default:
+            UnknownCommand(name);   // the same unknown-command error as for a room without OnCommand
+            return null;
+    }
+}
+```
+
+- It runs through the same steps as a handler: checks, de-duplication, copy, commit, then publish.
+- A declared handler always wins. A room without the override refuses unknown names before any of
+  its code runs, as before.
+- No `Roles` check applies, so do your own (step 1 checks membership and the room, not roles).
+- Any member can send any command name. Treat `name` as untrusted, and end with
+  `UnknownCommand(name)` for the names the room does not have.
+- `data.As<T>()` reads the payload as your type; `data.Raw` is the JSON exactly as it was sent, to
+  pass it on unchanged.
+
 ## What a handler can do
 
 | Call | Effect, once the command commits |
@@ -45,6 +79,7 @@ So clients never see a change that was not kept.
 | `Broadcast(name, data, except: player)` | Sends an event to every member, optionally all but one. |
 | `SendTo(player, name, data)` | Sends a private event to one member. It is ordered together with public events. |
 | `Reject(reason, code)` | Ends the command now. Nothing is kept or sent. The caller gets `RejectedError`. |
+| `UnknownCommand(name)` | In `OnCommand`: ends the command as one the room does not have. Nothing is kept or sent. The caller gets the `unknown-command` error. |
 | `SetRole(player, role)` | Changes a member's role. Everyone is told. |
 | `Kick(player, reason)` | Removes a member and tells their connections why. |
 | `RemoveMember(player)` | Removes a member (for example because they gave up their seat). |
