@@ -20,7 +20,8 @@ connection costs. The remarks at the top of `bench/GrainWire.Bench/Program.cs` l
 
 The gateway moved from MQTTnet to MqttWire ([ADR 0003](adr/0003-mqttwire.md)). Both gateways
 were measured on the same machine on the same day: `main` at `962ae71`, on MqttWire
-0.1.0-preview.3, and `5fb44b0`, the last commit on MQTTnet 5.2.0.1603.
+0.1.0-preview.3, and `5fb44b0` (tag `last-mqttnet-gateway`), the last commit on MQTTnet
+5.2.0.1603.
 **[The full report](step-7-measure-again.md) has the method, every run, and what was not shown.**
 
 **Machine:** the one of 2026-11-15 (below). Three runs of each workload in fresh processes; the

@@ -14,7 +14,8 @@ Nothing in the three packages changes unless a measurement asks for it.
 
 - **New:** `main` at `962ae71`, the gateway on `MqttWire.Server 0.1.0-preview.3`.
 - **Old:** `5fb44b0`, the parent of that commit and the last one whose gateway is on MQTTnet 5.2.0.1603
-  ([ADR 0003](../adr/0003-mqttwire.md)). It has no tag yet.
+  ([ADR 0003](../adr/0003-mqttwire.md)). It had no tag when this plan was written; the owner tagged it
+  `last-mqttnet-gateway` after the measurements.
 - Step 0's `idle` and `floor-run` are on `main`. `run` prints latencies, deliveries and heap growth, and
   nothing of what section 6 asks for besides: no CPU time, no allocation or collection figures, one run, one
   command rate, QoS 0 only.

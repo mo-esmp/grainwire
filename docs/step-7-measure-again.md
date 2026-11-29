@@ -6,7 +6,7 @@ asks. The plan was [docs/plans/2026-11-29-step-7-measure-again-plan.md](plans/20
 the issue is [#10](https://github.com/mo-esmp/grainwire/issues/10).
 
 - **New** is `main` at `962ae71`: the gateway on `MqttWire.Server 0.1.0-preview.3`.
-- **Old** is `5fb44b0`, the last commit whose gateway is on MQTTnet 5.2.0.1603.
+- **Old** is `5fb44b0`, the last commit whose gateway is on MQTTnet 5.2.0.1603 (tag `last-mqttnet-gateway`).
 
 Both were measured on the same machine on the same day, with the same benchmark source (section 10).
 
@@ -478,8 +478,8 @@ such client was measured.
 
 ## 9. For the owner
 
-1. **The tag of the last commit on MQTTnet.** `5fb44b0` has no tag yet. [ADR 0003](adr/0003-mqttwire.md) names the
-   commit and says how the "before" side is built from it.
+1. **The tag of the last commit on MQTTnet.** Done after the measurements: the owner tagged `5fb44b0` as
+   `last-mqttnet-gateway`. [ADR 0003](adr/0003-mqttwire.md) says how the "before" side is built from it.
 2. **State 4** (3.3): 25 s after everyone has gone the gateways hold about what the old code held, most of it in
    Kestrel's buffer pool; 12 minutes after, all but the size of some tables has come back. Section 8 of the design
    does not say when state 4 is read. If 25 s is meant, this point is not met, by either gateway.
@@ -512,7 +512,7 @@ such client was measured.
   against both gateways, and every figure of both sides comes from the same code:
 
   ```bash
-  git worktree add --detach ../grainwire-before 5fb44b0
+  git worktree add --detach ../grainwire-before last-mqttnet-gateway
   rm -r ../grainwire-before/bench/GrainWire.Bench
   cp -r bench/GrainWire.Bench ../grainwire-before/bench/GrainWire.Bench
   dotnet build ../grainwire-before/bench/GrainWire.Bench -c Release

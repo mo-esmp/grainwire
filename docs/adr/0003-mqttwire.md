@@ -43,8 +43,9 @@ the tests and the benchmark, so the gateway keeps being checked by an MQTT imple
 is not MqttWire's.
 
 **The last commit that uses MQTTnet in the gateway** is `5fb44b0`, the parent of the commit that
-merged this change into `main` (`962ae71`). The owner tags it; it has no tag yet, so the commit
-is what names it. `GrainWire.Client` left MQTTnet one commit earlier.
+merged this change into `main` (`962ae71`). It has the tag **`last-mqttnet-gateway`**, made by
+the owner on 2026-11-29. `GrainWire.Client` left MQTTnet in that same commit; MQTTnet's client
+stays in the tests and the benchmark.
 
 **The "before" side of the benchmark is built from that commit with today's benchmark**, so
 that both sides are measured by the same code. `bench/GrainWire.Bench` names no type of the MQTT
@@ -52,7 +53,7 @@ server for this reason: it finds the server's name and version, and sets `MaxOut
 which the old gateway does not have, by name.
 
 ```bash
-git worktree add --detach ../grainwire-before 5fb44b0
+git worktree add --detach ../grainwire-before last-mqttnet-gateway
 rm -r ../grainwire-before/bench/GrainWire.Bench
 cp -r bench/GrainWire.Bench ../grainwire-before/bench/GrainWire.Bench
 dotnet build ../grainwire-before/bench/GrainWire.Bench -c Release
@@ -204,7 +205,6 @@ with the old code first measured against itself.
   have run out (a player's join window after a minute, a room's place in the order of batches
   after ten). Twelve minutes after 12,000 connections had gone, 3.7 MB was left of about 164.
   The old gateway was not measured after 12 minutes.
-- **The tag** of the last commit on MQTTnet is the owner's to make.
 - **The test of a client that stops reading** fills the loopback socket of one client until the
   gateway's limit is passed. How much that takes depends on the operating system's socket
   buffers; the test sends until the client is disconnected, for at most 400 bursts of about
