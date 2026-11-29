@@ -539,6 +539,12 @@ such client was measured.
   publishing a command to its reply, "command to event" from publishing it to the event arriving at a member.
 - **Deliveries** are compared with what the commands should have produced, and connections that end without their
   client asking are counted. A run of the big room stops if a member cannot join.
+- **Failed commands in the big room, as these runs counted them.** A command counted as failed when its reply had
+  come back as a failure by the time the figures were taken, 2 s after the last command; one still without a reply
+  then would have been in neither the failures nor the latencies. In every run above all the deliveries of all the
+  commands sent arrived, so every command was processed by the room. The review of this change corrected the
+  benchmark afterwards: it now waits for every reply, for at most 10 s, counts a command without one as failed, and
+  expects deliveries only for the commands the room accepted, as the small rooms always did.
 - **Idle** is step 0's method ([its report](step-0-idle-memory.md), section 7): the slope of live managed bytes after
   a full collection, between 3,000 and 12,000 connections, each count in fresh processes; the benchmark waits for free
   outbound ports before each mass connect.

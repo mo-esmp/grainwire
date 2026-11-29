@@ -202,8 +202,9 @@ public sealed class BenchClient : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        Disconnected = null;
+        // First, so that nothing this method does to the connection can be counted as a connection that ended by itself.
         _closing = true;
+        Disconnected = null;
         try
         {
             if (_mqtt.IsConnected)

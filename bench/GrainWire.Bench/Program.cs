@@ -383,35 +383,41 @@ static async Task<IReadOnlyList<Figure>> BigRoom(LoadOptions options, string[] u
 
     int joinNoise = delivery.Count; // none expected: presence events are not "said"
     Stats requests = new();
-    int failed = 0;
     string pad = new('p', 440);   // makes the event about 512 bytes on the wire
     before = await Counters(stats);
     Stopwatch stop = Stopwatch.StartNew();
     int sent = 0;
+    List<Task<bool>> answers = [];
     while (stop.Elapsed.TotalSeconds < seconds)
     {
         BenchClient sender = clients[sent++ % members];
         long started = Stopwatch.GetTimestamp();
-        _ = sender.SayAsync(room, pad).ContinueWith(t =>
+        answers.Add(sender.SayAsync(room, pad).ContinueWith(t =>
         {
-            if (t.IsCompletedSuccessfully && t.Result)
+            bool answered = t.IsCompletedSuccessfully && t.Result;
+            if (answered)
             {
                 requests.Record(Stopwatch.GetElapsedTime(started));
             }
-            else
-            {
-                Interlocked.Increment(ref failed);
-            }
-        }, TaskScheduler.Default);
+
+            return answered;
+        }, TaskScheduler.Default));
         await Task.Delay(200);
     }
 
+    // Every command is waited for, for a bounded time. One that is still without a reply then has failed: it would
+    // otherwise be in neither the failures nor the latencies.
+    await Task.WhenAny(Task.WhenAll(answers), Task.Delay(TimeSpan.FromSeconds(10)));
+    int accepted = answers.Count(answer => answer.IsCompletedSuccessfully && answer.Result);
+    int failed = sent - accepted;
     await Task.Delay(2000);
     ProcessCounters[] used = Used(before, await Counters(stats));
     dropped = BenchClient.Dropped - dropped;   // read before the gateway is killed, which ends half of them on purpose
     (double P50, double P95, double P99, double Max) r = requests.Percentiles();
     (double P50, double P95, double P99, double Max) d = delivery.Percentiles();
-    long expected = (long)sent * members;
+    // Only a command the room accepted makes an event, as in the small rooms. A command that failed is counted once,
+    // as a failure; if its event was delivered all the same, more arrive than are expected, and that shows here.
+    long expected = (long)accepted * members;
     long arrived = delivery.Count - joinNoise;
     line($"- Events: {sent:N0} commands ({failed} failed), {arrived:N0} of {expected:N0} deliveries arrived ({100.0 * arrived / expected:F2}%)");
     line($"- Request to reply: p50 {r.P50:F1} ms, p95 {r.P95:F1} ms, p99 {r.P99:F1} ms, max {r.Max:F0} ms");
