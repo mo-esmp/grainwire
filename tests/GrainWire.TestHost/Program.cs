@@ -5,8 +5,6 @@ using System.Text;
 using GrainWire.Server;
 using GrainWire.Server.Internal;
 using GrainWire.Tests.Support;
-using MQTTnet.Protocol;
-using MQTTnet.Server;
 
 // A real GrainWire server for the TypeScript client's integration tests and for manual experiments.
 // It hosts the test rooms and adds HTTP endpoints that inject faults (lost messages, dropped connections,
@@ -78,9 +76,9 @@ app.MapPost("/control/drop", (string clientId, string type, int count) =>
 });
 
 // Cut a client's connection from the server side, like a network failure.
-app.MapPost("/control/disconnect", async (string clientId, MqttServer server) =>
+app.MapPost("/control/disconnect", (string clientId, Gateway gateway) =>
 {
-    await server.DisconnectClientAsync(clientId, new MqttServerClientDisconnectOptions { ReasonCode = MqttDisconnectReasonCode.UnspecifiedError });
+    gateway.Disconnect(clientId);
     return Results.Ok();
 });
 

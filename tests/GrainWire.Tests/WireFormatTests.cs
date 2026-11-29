@@ -100,6 +100,84 @@ public class WireFormatTests
         Assert.True(odd.NoReply);
     }
 
+    // A request the gateway refuses itself is answered from the packet's own bytes, without the full parse. The
+    // two readers must agree on whom to answer.
+    [Theory]
+    [InlineData("""{"cmd":"a1"}""", "a1")]
+    [InlineData("""{"d":{"cmd":"inner","list":[1,{"noreply":true}]},"cmd":"a1","ri":"x"}""", "a1")]
+    [InlineData("""{"cmd":"a1","noreply":true}""", null)]
+    [InlineData("""{"noreply":true,"cmd":"a1"}""", null)]
+    [InlineData("""{"cmd":"a1","noreply":false}""", "a1")]
+    [InlineData("""{"cmd":"a1","noreply":"yes"}""", "a1")]
+    [InlineData("""{"cmd":"first","cmd":"last"}""", "last")]
+    [InlineData("""{"cmd":"a1","cmd":7}""", null)]
+    [InlineData("""{"cmd":42}""", null)]
+    [InlineData("""{"cmd":""}""", null)]
+    [InlineData("""{"d":{"amount":1}}""", null)]
+    [InlineData("{}", null)]
+    [InlineData("", null)]
+    [InlineData("[1,2]", null)]
+    [InlineData("\"cmd\"", null)]
+    [InlineData("{not json", null)]
+    [InlineData("""{"cmd":"a1"} trailing""", null)]
+    [InlineData("""{"cmd":"a1","d":[1,2""", null)]
+    public void The_command_id_to_answer_is_read_without_parsing_the_whole_message(string payload, string? expected)
+    {
+        Assert.Equal(expected, ClientMessage.ReplyTarget(Encoding.UTF8.GetBytes(payload)));
+
+        // The same answer as the full parse gives.
+        string? fromFullParse = ClientMessage.TryParse(Json(payload), out ClientMessage? message) && !message.NoReply ? message.CommandId : null;
+        Assert.Equal(fromFullParse, ClientMessage.ReplyTarget(Encoding.UTF8.GetBytes(payload)));
+    }
+
+    [Fact]
+    public void A_command_id_that_is_too_long_is_not_answered()
+    {
+        string longest = new('a', 128);
+        Assert.Equal(longest, ClientMessage.ReplyTarget(Encoding.UTF8.GetBytes($$"""{"cmd":"{{longest}}"}""")));
+        Assert.Null(ClientMessage.ReplyTarget(Encoding.UTF8.GetBytes($$"""{"cmd":"{{longest}}a"}""")));
+    }
+
+    [Theory]
+    [InlineData("rooms/chess/abc/sys/join", "join")]
+    [InlineData("rooms/chess/abc/sys/sync", "sync")]
+    [InlineData("rooms/chess/abc/sys/leave", "leave")]
+    [InlineData("rooms/chess/abc/sys/other", "other")]
+    [InlineData("rooms/chess/abc/cmd/join", "join")]
+    [InlineData("rooms/chess.v2/a~b_c-d/cmd/move", "move")]
+    public void A_topic_is_parsed_from_its_bytes(string topic, string name)
+    {
+        Assert.True(ClientTopic.TryParse(Encoding.UTF8.GetBytes(topic), out ClientTopic parsed));
+        string[] parts = topic.Split('/');
+        Assert.Equal(new RoomAddress(parts[1], parts[2]), parsed.Room);
+        Assert.Equal(parts[3] == "sys" ? TopicKind.System : TopicKind.Command, parsed.Kind);
+        Assert.Equal(name, parsed.Name);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("rooms")]
+    [InlineData("rooms/chess/abc/cmd/")]
+    [InlineData("rooms/chess/abc/CMD/move")]
+    [InlineData("Rooms/chess/abc/cmd/move")]
+    [InlineData("rooms/chess/abc/cmd/mo ve")]
+    [InlineData("rooms/chess/abc/cmd/möve")]
+    [InlineData("rooms/chess/abc/cmd/move/")]
+    [InlineData("/rooms/chess/abc/cmd/move")]
+    public void A_topic_that_is_not_a_room_topic_is_refused(string topic)
+    {
+        Assert.False(ClientTopic.TryParse(Encoding.UTF8.GetBytes(topic), out _));
+    }
+
+    [Fact]
+    public void A_topic_segment_may_be_128_characters_and_no_longer()
+    {
+        string longest = new('a', 128);
+        Assert.True(ClientTopic.TryParse(Encoding.UTF8.GetBytes($"rooms/{longest}/{longest}/cmd/{longest}"), out ClientTopic parsed));
+        Assert.Equal(longest, parsed.Name);
+        Assert.False(ClientTopic.TryParse(Encoding.UTF8.GetBytes($"rooms/chess/abc/cmd/{longest}a"), out _));
+    }
+
     [Theory]
     [InlineData("rooms/chess/abc/cmd/move", true)]
     [InlineData("rooms/chess/abc/sys/join", true)]
@@ -113,7 +191,7 @@ public class WireFormatTests
     [InlineData("$SYS/broker", false)]
     public void Only_room_command_topics_are_accepted(string topic, bool valid)
     {
-        Assert.Equal(valid, ClientTopic.TryParse(topic, out ClientTopic parsed));
+        Assert.Equal(valid, ClientTopic.TryParse(Encoding.UTF8.GetBytes(topic), out ClientTopic parsed));
         if (valid)
         {
             Assert.Equal(new RoomAddress("chess", "abc"), parsed.Room);

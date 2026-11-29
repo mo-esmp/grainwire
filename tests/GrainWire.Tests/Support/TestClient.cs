@@ -11,12 +11,15 @@ public sealed class TestClient : IAsyncDisposable
     private static readonly JsonSerializerOptions s_json = new(JsonSerializerDefaults.Web);
     private readonly IMqttClient _client;
     private readonly List<JsonElement> _inbox = [];
+    private readonly HashSet<int> _receivedQoS = [];
+    private readonly MqttQualityOfServiceLevel _commandQoS;
 
-    private TestClient(IMqttClient client, string clientId, string player)
+    private TestClient(IMqttClient client, string clientId, string player, int commandQoS)
     {
         _client = client;
         ClientId = clientId;
         Player = player;
+        _commandQoS = (MqttQualityOfServiceLevel)commandQoS;
     }
 
     public string ClientId { get; }
@@ -25,19 +28,25 @@ public sealed class TestClient : IAsyncDisposable
     public bool IsConnected => _client.IsConnected;
     public string InboxTopic => $"clients/{ClientId}/inbox";
 
+    /// <summary>The MQTT QoS (0, 1 or 2) the gateway granted the inbox subscription.</summary>
+    public int GrantedInboxQoS { get; private set; }
+
     public static string NewClientId() => Guid.NewGuid().ToString("N");
 
-    public static async Task<TestClient> ConnectAsync(string url, string player, string? clientId = null, Action<MqttClientOptionsBuilder>? configure = null, bool subscribe = true)
+    /// <param name="inboxQoS">The MQTT QoS (0, 1 or 2) to subscribe to the inbox with.</param>
+    /// <param name="commandQoS">The MQTT QoS (0, 1 or 2) to publish requests with.</param>
+    public static async Task<TestClient> ConnectAsync(string url, string player, string? clientId = null, Action<MqttClientOptionsBuilder>? configure = null, bool subscribe = true, int inboxQoS = 0, int commandQoS = 1)
     {
         clientId ??= NewClientId();
         IMqttClient mqtt = new MqttClientFactory().CreateMqttClient();
-        TestClient client = new(mqtt, clientId, player);
+        TestClient client = new(mqtt, clientId, player, commandQoS);
         mqtt.ApplicationMessageReceivedAsync += e =>
         {
             JsonElement element = JsonDocument.Parse(e.ApplicationMessage.ConvertPayloadToString() ?? "null").RootElement;
             lock (client._inbox)
             {
                 client._inbox.Add(element);
+                client._receivedQoS.Add((int)e.ApplicationMessage.QualityOfServiceLevel);
             }
 
             return Task.CompletedTask;
@@ -60,11 +69,14 @@ public sealed class TestClient : IAsyncDisposable
 
         if (subscribe)
         {
-            MqttClientSubscribeResult result = await mqtt.SubscribeAsync(client.InboxTopic);
-            if (result.Items.First().ResultCode != MqttClientSubscribeResultCode.GrantedQoS0)
+            MqttClientSubscribeResult result = await mqtt.SubscribeAsync(client.InboxTopic, (MqttQualityOfServiceLevel)inboxQoS);
+            MqttClientSubscribeResultCode granted = result.Items.First().ResultCode;
+            if (granted > MqttClientSubscribeResultCode.GrantedQoS2)
             {
-                throw new InvalidOperationException("Inbox subscription refused: " + result.Items.First().ResultCode);
+                throw new InvalidOperationException("Inbox subscription refused: " + granted);
             }
+
+            client.GrantedInboxQoS = (int)granted;
         }
 
         return client;
@@ -72,12 +84,14 @@ public sealed class TestClient : IAsyncDisposable
 
     public Task<MqttClientSubscribeResult> Subscribe(string topic) => _client.SubscribeAsync(topic);
 
+    public Task<MqttClientUnsubscribeResult> Unsubscribe(string topic) => _client.UnsubscribeAsync(topic);
+
     public Task<MqttClientPublishResult> Publish(string topic, string payload, bool retain = false) =>
         _client.PublishAsync(new MqttApplicationMessageBuilder()
             .WithTopic(topic)
             .WithPayload(payload)
             .WithRetainFlag(retain)
-            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+            .WithQualityOfServiceLevel(_commandQoS)
             .Build());
 
     /// <summary>Publishes a request and waits for its <c>$reply</c>.</summary>
@@ -110,6 +124,15 @@ public sealed class TestClient : IAsyncDisposable
         lock (_inbox)
         {
             return [.. _inbox];
+        }
+    }
+
+    /// <summary>Every MQTT QoS (0, 1 or 2) a message arrived with so far.</summary>
+    public List<int> ReceivedQoS()
+    {
+        lock (_inbox)
+        {
+            return [.. _receivedQoS];
         }
     }
 

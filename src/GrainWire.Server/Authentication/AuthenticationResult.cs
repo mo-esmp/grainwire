@@ -1,4 +1,6 @@
-﻿namespace GrainWire.Server;
+﻿using System.Collections.ObjectModel;
+
+namespace GrainWire.Server;
 
 public sealed class AuthenticationResult
 {
@@ -6,7 +8,7 @@ public sealed class AuthenticationResult
     {
         Succeeded = succeeded;
         Player = player;
-        Claims = claims ?? new Dictionary<string, string>();
+        Claims = claims ?? ReadOnlyDictionary<string, string>.Empty;
         FailureReason = failureReason;
     }
 

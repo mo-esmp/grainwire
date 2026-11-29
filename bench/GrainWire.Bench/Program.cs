@@ -381,7 +381,7 @@ static async Task<int> RunIdle(int connections, int factor, int roomsPerConnecti
     Fit silo = Slope.Between(RoomsOf(small), small.SiloJoined.HeapBytes, RoomsOf(large), large.SiloJoined.HeapBytes);
 
     Line();
-    Line($"Idle connections on today's gateway (MQTTnet {MqttNetVersion()}): {small.Connections:N0} and {large.Connections:N0} connections, {roomsPerConnection} room(s) of two per pair, three claims each.");
+    Line($"Idle connections on the gateway (MqttWire {MqttWireVersion()}): {small.Connections:N0} and {large.Connections:N0} connections, {roomsPerConnection} room(s) of two per pair, three claims each.");
     Line("Per connection is the slope between the two counts. \"Fixed\" is the line's value at no connections.");
     Line();
     Line("| State | Live managed bytes per connection | Fixed (MB) | Working set per connection |");
@@ -661,8 +661,8 @@ static async Task<FloorStates> FloorRun(int connections, bool tls, Action<string
 static string Machine() =>
     $"Machine: {RuntimeInformation.OSDescription}, {Environment.ProcessorCount} logical cores, {GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1L << 30)} GB RAM, .NET {Environment.Version}";
 
-static string MqttNetVersion() =>
-    typeof(MQTTnet.Server.MqttServer).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "unknown";
+static string MqttWireVersion() =>
+    typeof(MqttWire.Server.MqttWireServer).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "unknown";
 
 static string Mb(double bytes) => (bytes / 1024.0 / 1024.0).ToString("F1", CultureInfo.InvariantCulture);
 

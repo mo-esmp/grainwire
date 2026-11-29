@@ -12,8 +12,6 @@
     <PackageVersion Include="Microsoft.Orleans.Client" Version="$(OrleansVersion)" />
     <PackageVersion Include="Microsoft.Orleans.TestingHost" Version="$(OrleansVersion)" />
     <PackageVersion Include="MQTTnet" Version="$(MqttNetVersion)" />
-    <PackageVersion Include="MQTTnet.Server" Version="$(MqttNetVersion)" />
-    <PackageVersion Include="MQTTnet.AspNetCore" Version="$(MqttNetVersion)" />
     <PackageVersion Include="MqttWire" Version="[$(MqttWireVersion)]" />
     <PackageVersion Include="MqttWire.Server" Version="[$(MqttWireVersion)]" />
     <PackageVersion Include="Gera.Chess" Version="1.2.0" />

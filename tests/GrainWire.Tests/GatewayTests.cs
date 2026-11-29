@@ -18,12 +18,28 @@ public class GatewayTests(GatewayClusterFixture cluster)
     private static bool IsPresence(System.Text.Json.JsonElement message, string player, string status) =>
         message.GetProperty("t").GetString() == "$presence" && message.GetProperty("d").Str("player") == player && message.GetProperty("d").Str("status") == status;
 
-    [Fact]
-    public async Task Two_players_on_different_servers_share_a_room()
+    private static async Task Until(Func<bool> condition, string what)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "Timed out waiting for: " + what);
+            await Task.Delay(20);
+        }
+    }
+
+    // The room tests that carry a QoS run twice: as both GrainWire clients publish and subscribe by default
+    // (commands at QoS 1, the inbox at QoS 0), and with both at QoS 2.
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 2)]
+    public async Task Two_players_on_different_servers_share_a_room(int commandQoS, int inboxQoS)
     {
         string room = NewRoom();
-        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
-        await using TestClient bob = await TestClient.ConnectAsync(cluster.NodeB.MqttUrl, "bob");
+        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice", inboxQoS: inboxQoS, commandQoS: commandQoS);
+        await using TestClient bob = await TestClient.ConnectAsync(cluster.NodeB.MqttUrl, "bob", inboxQoS: inboxQoS, commandQoS: commandQoS);
+        Assert.Equal(inboxQoS, alice.GrantedInboxQoS);
         Assert.Equal("alice", Encoding.UTF8.GetString(alice.ConnectResult.UserProperties.Single(p => p.Name == "gw-player").ValueBuffer.Span));
 
         JsonElement created = await alice.Join(room, options: new { start = 10 });
@@ -51,6 +67,10 @@ public class GatewayTests(GatewayClusterFixture cluster)
         Assert.Equal(snapshot.Str("se"), seenByBob.Str("se"));
         JsonElement seenByAlice = (await alice.WaitForType(room, "changed")).Single();
         Assert.Equal(2, seenByAlice.Num("seq"));
+
+        // Every message came at the QoS the inbox was granted.
+        Assert.Equal([inboxQoS], alice.ReceivedQoS());
+        Assert.Equal([inboxQoS], bob.ReceivedQoS());
     }
 
     [Fact]
@@ -113,10 +133,12 @@ public class GatewayTests(GatewayClusterFixture cluster)
     public async Task A_will_message_cannot_reach_another_client()
     {
         await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
-        TestClient mallory = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "mallory", configure: o => o
+
+        // A CONNECT that carries a Will is refused, so there is no Will to send.
+        ConnectRefusedException refused = await Assert.ThrowsAsync<ConnectRefusedException>(() => TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "mallory", configure: o => o
             .WithWillTopic(alice.InboxTopic)
-            .WithWillPayload("""{"t":"$closed","room":"x/y","d":{"reason":"kicked"}}"""));
-        mallory.Abort();
+            .WithWillPayload("""{"t":"$closed","room":"x/y","d":{"reason":"kicked"}}""")));
+        Assert.Equal(MqttClientConnectResultCode.NotAuthorized, refused.Code);
         await Task.Delay(500);
         Assert.Empty(alice.Inbox());
     }
@@ -134,11 +156,13 @@ public class GatewayTests(GatewayClusterFixture cluster)
         Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, noUser.Code);
     }
 
-    [Fact]
-    public async Task A_retried_command_is_applied_once()
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 2)]
+    public async Task A_retried_command_is_applied_once(int commandQoS, int inboxQoS)
     {
         string room = NewRoom();
-        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
+        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice", inboxQoS: inboxQoS, commandQoS: commandQoS);
         await alice.Join(room);
         JsonElement first = await alice.Command(room, "add", new { amount = 2 }, commandId: "same-id-1");
         JsonElement retry = await alice.Request(room, "cmd/add", new() { ["d"] = new { amount = 2 } }, commandId: "same-id-1");
@@ -160,12 +184,14 @@ public class GatewayTests(GatewayClusterFixture cluster)
         Assert.DoesNotContain(alice.Inbox(), m => m.Str("t") == "$reply" && m.Str("cmd") == "quiet");
     }
 
-    [Fact]
-    public async Task A_player_who_drops_shows_as_reconnecting_and_gets_the_state_back_on_another_server()
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 2)]
+    public async Task A_player_who_drops_shows_as_reconnecting_and_gets_the_state_back_on_another_server(int commandQoS, int inboxQoS)
     {
         string room = NewRoom();
-        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
-        TestClient bob = await TestClient.ConnectAsync(cluster.NodeB.MqttUrl, "bob");
+        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice", inboxQoS: inboxQoS, commandQoS: commandQoS);
+        TestClient bob = await TestClient.ConnectAsync(cluster.NodeB.MqttUrl, "bob", inboxQoS: inboxQoS, commandQoS: commandQoS);
         await alice.Join(room);
         await bob.Join(room, create: false);
         await alice.Command(room, "add", new { amount = 3 });
@@ -174,7 +200,7 @@ public class GatewayTests(GatewayClusterFixture cluster)
         await alice.WaitFor(all => all.Any(m => IsPresence(m, "bob", "reconnecting")));
         await alice.Command(room, "add", new { amount = 4 });   // bob misses this one
 
-        await using TestClient bobAgain = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "bob", clientId: bob.ClientId);
+        await using TestClient bobAgain = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "bob", clientId: bob.ClientId, inboxQoS: inboxQoS, commandQoS: commandQoS);
         JsonElement rejoined = await bobAgain.Join(room, create: false);
         Assert.Equal(("ok", "joined"), (rejoined.Status(), rejoined.Code()));
         JsonElement snapshot = Assert.Single(bobAgain.Of(room, "$snapshot"));
@@ -383,6 +409,93 @@ public class GatewayTests(GatewayClusterFixture cluster)
         await using TestClient second = await TestClient.ConnectAsync(url, "erin");
         ConnectRefusedException tooMany = await Assert.ThrowsAsync<ConnectRefusedException>(() => TestClient.ConnectAsync(url, "erin"));
         Assert.Equal(MqttClientConnectResultCode.QuotaExceeded, tooMany.Code);
+    }
+
+    [Fact]
+    public async Task A_player_at_the_limit_can_reconnect_with_a_client_id_it_still_has_open()
+    {
+        string url = cluster.Strict.MqttUrl;   // 2 connections per player
+        TestClient first = await TestClient.ConnectAsync(url, "gina");
+        await using TestClient second = await TestClient.ConnectAsync(url, "gina");
+
+        // The tab reconnects before the gateway has noticed that its old connection is gone. The new connection
+        // takes the old one's place, and its slot with it: the player needs no third one.
+        TestClient firstAgain = await TestClient.ConnectAsync(url, "gina", clientId: first.ClientId);
+        await Until(() => !first.IsConnected, "the connection that was taken over to be closed");
+        Assert.True(second.IsConnected);
+        Assert.Equal("created", (await firstAgain.Join(NewRoom())).Code());
+
+        // The takeover neither used a slot nor freed one: the player still has exactly two.
+        ConnectRefusedException tooMany = await Assert.ThrowsAsync<ConnectRefusedException>(() => TestClient.ConnectAsync(url, "gina"));
+        Assert.Equal(MqttClientConnectResultCode.QuotaExceeded, tooMany.Code);
+        Assert.Equal("Too many connections for this player.", tooMany.Reason);
+
+        // And the count did not drift: when the inherited slot is given back, exactly one connection fits again.
+        await firstAgain.DisposeAsync();
+        TestClient? third = null;
+        for (int attempt = 0; third is null; attempt++)
+        {
+            try
+            {
+                third = await TestClient.ConnectAsync(url, "gina");
+            }
+            catch (ConnectRefusedException) when (attempt < 50)
+            {
+                await Task.Delay(100);
+            }
+        }
+
+        await using TestClient thirdAgain = third;
+        tooMany = await Assert.ThrowsAsync<ConnectRefusedException>(() => TestClient.ConnectAsync(url, "gina"));
+        Assert.Equal(MqttClientConnectResultCode.QuotaExceeded, tooMany.Code);
+        first.Abort();
+    }
+
+    [Fact]
+    public async Task A_client_id_that_is_open_for_another_player_is_refused()
+    {
+        string room = NewRoom();
+        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
+        await alice.Join(room);
+
+        ConnectRefusedException refused = await Assert.ThrowsAsync<ConnectRefusedException>(() => TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "mallory", clientId: alice.ClientId));
+        Assert.Equal(MqttClientConnectResultCode.ClientIdentifierNotValid, refused.Code);
+        Assert.Equal("The client id is in use.", refused.Reason);
+
+        // Alice was not cut off: her connection and her place in the room are as they were.
+        Assert.True(alice.IsConnected);
+        JsonElement reply = await alice.Command(room, "add", new { amount = 1 });
+        Assert.Equal("ok", reply.Status());
+        Assert.DoesNotContain(alice.Inbox(), m => m.Str("t") == "$closed");
+    }
+
+    [Fact]
+    public async Task A_gateway_capped_at_QoS_1_grants_the_inbox_at_1_and_delivers_at_1()
+    {
+        await using TestClient ivan = await TestClient.ConnectAsync(cluster.Strict.MqttUrl, "ivan", inboxQoS: 2);   // the strict gateway's MaxQoS is 1
+        Assert.Equal(1, ivan.GrantedInboxQoS);
+
+        string room = NewRoom();
+        Assert.Equal("created", (await ivan.Join(room)).Code());
+        Assert.Equal([1], ivan.ReceivedQoS());
+    }
+
+    [Fact]
+    public async Task A_connection_that_unsubscribes_from_its_inbox_gets_nothing_more()
+    {
+        string room = NewRoom();
+        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
+        await using TestClient bob = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "bob");
+        await alice.Join(room);
+        await bob.Join(room, create: false);
+        int before = bob.Inbox().Count;
+
+        await bob.Unsubscribe(bob.InboxTopic);
+        await alice.Command(room, "add", new { amount = 1 });
+        await alice.WaitForType(room, "changed");
+        await Task.Delay(300);
+
+        Assert.Equal(before, bob.Inbox().Count);
     }
 
     [Fact]

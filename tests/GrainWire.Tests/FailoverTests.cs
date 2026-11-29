@@ -1,5 +1,6 @@
 ﻿using System.Text.Json;
 using GrainWire.Tests.Support;
+using MqttWire;
 
 namespace GrainWire.Tests;
 
@@ -117,41 +118,143 @@ public class FailoverTests
     [Fact]
     public async Task A_client_that_cannot_keep_up_is_disconnected_and_cleaned_up_and_can_come_back()
     {
+        // Each burst below is 100 events of about 2 KB: it fits what may wait for one connection (200 messages,
+        // 1 MiB), so a client that reads is never near the limit, however many bursts follow each other.
+        const int BurstEvents = 100;
         TestClusterInfo info = new();
-        await using TestNode node = await TestNode.StartSiloWithGateway(info, primary: true, options => options.MaxOutgoingQueue = 2);
+        await using TestNode node = await TestNode.StartSiloWithGateway(info, primary: true, options => options.MaxOutgoingQueue = 200);
         string room = $"counter/{Guid.NewGuid():N}";
-        TestClient alice = await TestClient.ConnectAsync(node.MqttUrl, "alice");
-        TestClient bob = await TestClient.ConnectAsync(node.MqttUrl, "bob");
+        await using TestClient alice = await TestClient.ConnectAsync(node.MqttUrl, "alice");
+        await using TestClient bob = await TestClient.ConnectAsync(node.MqttUrl, "bob");
         await alice.Join(room);
         await bob.Join(room, create: false);
 
-        // Thousands of events from one command: far more than two can wait for one connection.
-        await alice.Publish($"rooms/{room}/cmd/burst", """{"noreply":true,"d":{"amount":5000}}""");
-        DateTime deadline = DateTime.UtcNow.AddSeconds(20);
-        while (alice.IsConnected || bob.IsConnected)
+        // The slow client is one that has stopped reading: its message handler does not return, and MqttWire's
+        // client reads nothing more from its socket until it does.
+        string slowId = TestClient.NewClientId();
+        using ManualResetEventSlim readAgain = new(false);
+        TaskCompletionSource slowJoined = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using MqttWireClient slow = new(new MqttWireClientOptions
         {
-            Assert.True(DateTime.UtcNow < deadline, "the overflowing connections were never disconnected");
-            await Task.Delay(50);
+            Uri = new Uri(node.MqttUrl),
+            ClientId = slowId,
+            UserName = "slow",
+            Password = "token",
+            KeepAlive = TimeSpan.FromMinutes(10),   // nothing but the outgoing limit may end this connection
+            OnMessage = (in MqttPublish message) =>
+            {
+                if (message.Payload.IndexOf("\"t\":\"$reply\""u8) >= 0)
+                {
+                    slowJoined.TrySetResult();
+                }
+                else if (message.Payload.IndexOf("\"t\":\"noise\""u8) >= 0)
+                {
+                    readAgain.Wait();
+                }
+            },
+        });
+
+        try
+        {
+            Assert.True((await slow.ConnectAsync()).IsConnected);
+            Assert.True((await slow.SubscribeAsync($"clients/{slowId}/inbox", MqttQoS.AtMostOnce)).IsSuccess);
+            Assert.True((await slow.PublishAsync($"rooms/{room}/sys/join", """{"cmd":"join-1","create":false}"""u8.ToArray(), MqttQoS.AtLeastOnce)).IsSuccess);
+            await slowJoined.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // Burst after burst. What the slow client does not read fills its socket, then what may wait for it at
+            // the gateway, and then it is disconnected; the room hears of it and tells the others.
+            bool disconnected = false;
+            for (int round = 1; round <= 400 && !disconnected; round++)
+            {
+                JsonElement reply = await alice.Command(room, "burst", new { amount = BurstEvents, pad = 2000 });
+                Assert.Equal("ok", reply.Status());
+
+                // The clients that read get every event of every burst, in time, whatever the slow one does.
+                int expected = round * BurstEvents;
+                await alice.WaitFor(all => all.Count(m => m.Str("t") == "noise") >= expected);
+                await bob.WaitFor(all => all.Count(m => m.Str("t") == "noise") >= expected);
+                disconnected = alice.Inbox().Any(m => IsPresence(m, "slow", "reconnecting"));
+            }
+
+            Assert.True(disconnected, "the client that stopped reading was never disconnected");
+            Assert.True(alice.IsConnected);
+            Assert.True(bob.IsConnected);
+
+            // No event was lost or reordered for the clients that read.
+            foreach (TestClient reader in new[] { alice, bob })
+            {
+                List<long> seqs = [.. reader.Of(room).Where(m => m.TryGetProperty("seq", out _)).Select(m => m.Num("seq"))];
+                Assert.Equal(Enumerable.Range(1, seqs.Count).Select(i => (long)i), seqs);
+            }
+        }
+        finally
+        {
+            readAgain.Set();
         }
 
-        // The gateway forgets them and tells the room. A new member sees both as reconnecting: either already in
-        // its snapshot, or in a presence event shortly after (the room hears about a disconnect a moment later).
+        // The gateway forgot the slow client and told the room. A new member sees it as reconnecting: either
+        // already in its snapshot, or in a presence event shortly after.
         await using TestClient carol = await TestClient.ConnectAsync(node.MqttUrl, "carol");
         await carol.Join(room, create: false);
         Dictionary<string, string?> snapshot = carol.Of(room, "$snapshot").Single().GetProperty("members").EnumerateArray().ToDictionary(m => m.Str("player")!, m => m.Str("status"));
-        foreach (string? player in new[] { "alice", "bob" })
+        Assert.Equal("online", snapshot["alice"]);
+        Assert.Equal("online", snapshot["bob"]);
+        if (snapshot["slow"] != "reconnecting")
         {
-            if (snapshot[player] != "reconnecting")
-            {
-                await carol.WaitFor(all => all.Any(m => IsPresence(m, player, "reconnecting")));
-            }
+            await carol.WaitFor(all => all.Any(m => IsPresence(m, "slow", "reconnecting")));
         }
 
-        await using TestClient aliceAgain = await TestClient.ConnectAsync(node.MqttUrl, "alice", clientId: alice.ClientId);
-        Assert.Equal("joined", (await aliceAgain.Join(room, create: false)).Code());
-        await carol.WaitFor(all => all.Any(m => IsPresence(m, "alice", "online")));
-        alice.Abort();
-        bob.Abort();
+        await slow.DisposeAsync();
+        await using TestClient slowAgain = await TestClient.ConnectAsync(node.MqttUrl, "slow", clientId: slowId);
+        Assert.Equal("joined", (await slowAgain.Join(room, create: false)).Code());
+        await carol.WaitFor(all => all.Any(m => IsPresence(m, "slow", "online")));
+    }
+
+    [Fact]
+    public async Task A_gateway_stops_within_its_bound_while_a_room_handler_does_not_return()
+    {
+        TestClusterInfo info = new();
+        await using TestNode silo = await TestNode.StartSiloOnly(info, primary: true);
+        TestNode gateway = await TestNode.StartGatewayOnly(info);
+        string roomId = Guid.NewGuid().ToString("N");
+        string room = $"counter/{roomId}";
+        TestClient alice = await TestClient.ConnectAsync(gateway.MqttUrl, "alice");
+        try
+        {
+            await alice.Join(room);
+
+            // The gateway accepts the request, and the room's handler does not return.
+            Assert.True((await alice.Publish($"rooms/{room}/cmd/hold", """{"cmd":"held"}""")).IsSuccess);
+            DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!CounterRoomBase.Held.ContainsKey(roomId))
+            {
+                Assert.True(DateTime.UtcNow < deadline, "the hold command never reached the room");
+                await Task.Delay(20);
+            }
+
+            // The stop gives accepted requests 5 s in total, then goes on without them. The handler is still held
+            // when the stop completes, so nothing but that bound can have ended the wait.
+            await gateway.App.StopAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.False(CounterRoomBase.Held[roomId].Task.IsCompleted);
+
+            // Every connection was closed by the stop.
+            deadline = DateTime.UtcNow.AddSeconds(10);
+            while (alice.IsConnected)
+            {
+                Assert.True(DateTime.UtcNow < deadline, "the connection was not closed by the stop");
+                await Task.Delay(20);
+            }
+        }
+        finally
+        {
+            if (CounterRoomBase.Held.TryRemove(roomId, out TaskCompletionSource? held))
+            {
+                held.TrySetResult();
+            }
+
+            alice.Abort();
+            await gateway.DisposeAsync();
+        }
     }
 
     [Fact]

@@ -5,6 +5,7 @@ public class HeapAttributionTests
     [Theory]
     [InlineData("MQTTnet.Server.Internal.MqttSession", HeapAttribution.MqttNet)]
     [InlineData("MQTTnet.AspNetCore.MqttConnectionContext", HeapAttribution.MqttNet)]
+    [InlineData("MqttWire.Server.MqttWireConnection", HeapAttribution.MqttWire)]
     [InlineData("System.IO.Pipelines.Pipe", HeapAttribution.ConnectionsLayer)]
     [InlineData("Microsoft.AspNetCore.Http.Connections.Internal.HttpConnectionContext", HeapAttribution.ConnectionsLayer)]
     [InlineData("Microsoft.AspNetCore.Connections.ConnectionItems", HeapAttribution.ConnectionsLayer)]
@@ -31,7 +32,7 @@ public class HeapAttributionTests
         IReadOnlyDictionary<string, long> buckets = HeapAttribution.Parse(File.ReadAllText("gcdump-report-sample.txt"));
         Assert.Equal(15_392, buckets[HeapAttribution.MqttNet]);
         Assert.Equal(4_197_008, buckets[HeapAttribution.Other]);
-        Assert.Equal(6, buckets.Count);   // every bucket is present, with 0 if nothing fell into it
+        Assert.Equal(HeapAttribution.Buckets.Length, buckets.Count);   // every bucket is present, with 0 if nothing fell into it
     }
 
     [Fact]
