@@ -176,25 +176,33 @@ with the old code first measured against itself.
 |---|---|---|
 | An idle connection that has joined a room (the floor is 11,921 bytes; the target 14,993) | 34,101 bytes | **14,053 bytes** |
 | The same after it has sent and received | 35,671 bytes | **14,312 bytes** |
-| Many small rooms: request to reply, p50 and p95 | 16.2 and 44.8 ms (4.7 and 19.9 ms in a second set) | **1.1 and 2.7 ms** |
-| Big room: command to event at every member, p50 and p95 | 19.3 and 31.3 ms (11.6 and 24.0 ms) | **7.1 and 14.5 ms** |
-| Many small rooms: the gateways' CPU time, bytes allocated, collections | 66.2 s, 17,809 MB, 736 | **13.3 s, 412 MB, 2** |
-| Failed commands, missing deliveries, connections that ended, at 1, 2 and 4 times the rate | none | none |
+| Many small rooms: request to reply, p50 and p95 | 4.3 and 10.4 ms (4.8 and 9.8 ms in a second set) | **1.3 and 5.0 ms** |
+| Big room: command to event at every member, p50 and p95 | 16.8 and 29.9 ms (19.3 and 31.4 ms) | **9.1 and 17.5 ms** |
+| Many small rooms: the gateways' CPU time, bytes allocated, collections | 71.8 s, 17,811 MB, 1,030 | **13.0 s, 413 MB, 2** |
+| Failed commands, missing or duplicated deliveries, connections that ended, at 1 and 2 times the rate | none | none |
+| The same at 4 times the rate | deliveries missing in two runs of three | none |
+| Presence messages that do not arrive while a room of 1,000 fills (of 499,500) | 10 (2) | 298 |
 
 - **The target of step 0 is met** in states 2 and 3: the floor + 2,132 bytes and the floor +
   2,391 bytes, against the floor + 3 KB. The choices made for memory in the gateway step hold.
-- **Latency is not worse**: every p50 and p95 of the new code, in each run, is below the lowest
-  run of the old code.
-- **The limits stay as they are.** In the big room no connection had more than 7 messages or
+- **Latency is not worse**: every p50 and p95 that decides, in each run of the new code, is
+  below the lowest run of the old code.
+- **The limits stay as they are.** In the big room no connection had more than 31 messages or
   96 KiB waiting, where `MaxOutgoingQueue` allows 1,000 and `MaxOutgoingBytes` 1 MiB.
-- **QoS has a price**, reported and not part of success: the big room with every inbox at QoS 1
-  costs about 3 ms more "command to event" and half more gateway CPU time; at QoS 2 about 5 ms
-  and twice the CPU time. An idle connection that has received at QoS 2 costs what one at QoS 0
-  costs.
+- **QoS has a price**, reported and not part of success: with every inbox of the big room at
+  QoS 1 or 2, "command to event" and the gateways' CPU time go up. An idle connection that has
+  received at QoS 2 costs what one at QoS 0 costs.
 
 ## Not done, or not verified
 
-- **What the measurement left open** is in section 9 of [the report](../step-7-measure-again.md):
+- **A member that joins while others join can miss their presence messages.** The gateway
+  attaches a member to a room when the room's reply to its join is back; a presence message the
+  room sends before that is not delivered to that member, and its client repairs the gap with a
+  sync. The old gateway delivered presence seconds late, which hid the window; this one delivers
+  at once, and about 300 of the 499,500 presence messages of a filling room of 1,000 did not
+  arrive, against 1 to 16 before. Whether the gateway should attach earlier, or keep what
+  arrives in between, is open.
+- **What else the measurement left open** is in section 9 of [the report](../step-7-measure-again.md):
   about 300 bytes per connection that stay after activity and were not attributed (they are
   not pooled buffers, and state 3 is inside the target with them); the silo's CPU time, which
   is higher with the new gateways although the gateways and the silo together use less than a

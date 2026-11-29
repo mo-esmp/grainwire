@@ -26,8 +26,8 @@ were measured on the same machine on the same day: `main` at `962ae71`, on MqttW
 
 **Machine:** the one of 2026-11-15 (below). Three runs of each workload in fresh processes; the
 figures are **medians of three runs**. The MQTTnet gateway was measured twice that day, and the
-median of its second three runs is in brackets: on this machine its figures move a lot from one
-set to the next, so small differences are not results.
+median of its second three runs is in brackets. Small differences are not results on this
+machine.
 
 ### Many small rooms
 
@@ -35,19 +35,21 @@ set to the next, so small differences are not results.
 
 | Measure | 2026-11-15, MQTTnet (one run) | 2026-11-29, MQTTnet | 2026-11-29, MqttWire |
 |---|---|---|---|
-| Setup: 10,000 connections, 5,000 rooms created and joined | 5.2 s | 4.8 s (4.8 s) | **2.6 s** |
-| Throughput | 997 commands/s, 0 failed | 994 (997) commands/s, 0 failed | 998 commands/s, 0 failed |
-| Request to reply, p50 | 5.0 ms | 16.2 ms (4.7 ms) | **1.1 ms** |
-| Request to reply, p95 | 14.8 ms | 44.8 ms (19.9 ms) | **2.7 ms** |
-| Request to reply, p99 | 33.6 ms | 84.3 ms (59.4 ms) | 5.6 ms |
-| Request to reply, max | 63 ms | 216 ms (121 ms) | 27 ms |
-| Command to event at both players, p50 | 5.0 ms | 16.2 ms (4.8 ms) | **1.2 ms** |
-| Command to event at both players, p95 | 15.2 ms | 44.7 ms (19.7 ms) | **2.9 ms** |
-| Command to event at both players, p99 | 34.8 ms | 88.4 ms (61.4 ms) | 5.9 ms |
-| Command to event at both players, max | 64 ms | 238 ms (132 ms) | 27 ms |
-| Gateways, CPU time for the 30 seconds | | 66.2 s (66.5 s) | **13.3 s** |
-| Gateways, bytes allocated | | 17,809 MB | **412 MB** |
-| Gateways, garbage collections and their pauses | | 736 (767), 820 ms (927 ms) | 2, 15 ms |
+| Setup: 10,000 connections, 5,000 rooms created and joined | 5.2 s | 4.5 s (4.2 s) | **2.4 s** |
+| Throughput | 997 commands/s, 0 failed | 997 (997) commands/s, 0 failed | 998 commands/s, 0 failed |
+| Request to reply, p50 | 5.0 ms | 4.3 ms (4.8 ms) | **1.3 ms** |
+| Request to reply, p95 | 14.8 ms | 10.4 ms (9.8 ms) | **5.0 ms** |
+| Request to reply, p99 | 33.6 ms | 16.0 ms (14.1 ms) | 11.2 ms |
+| Request to reply, max | 63 ms | 41 ms (36 ms) | 37 ms |
+| Command to event at both players, p50 | 5.0 ms | 4.3 ms (4.8 ms) | **1.4 ms** |
+| Command to event at both players, p95 | 15.2 ms | 10.1 ms (9.8 ms) | **5.2 ms** |
+| Command to event at both players, p99 | 34.8 ms | 16.0 ms (14.8 ms) | 13.2 ms |
+| Command to event at both players, max | 64 ms | 42 ms (42 ms) | 48 ms |
+| Deliveries missing or duplicated, each player compared with its room's commands | | 0 (0), 0 (0) | 0, 0 |
+| Gateways, CPU time for the 30 seconds | | 71.8 s (76.2 s) | **13.0 s** |
+| Gateways, bytes allocated | | 17,811 MB | **413 MB** |
+| Gateways, garbage collections | | 1,030 (984) | 2 |
+| Gateways, time paused by them | | 938 ms (916 ms) | 19 ms |
 | Memory, silo | about 10 KB per room | 9.5 KB per room | 9.5 KB per room |
 | Memory, gateways | about 33 KB per connection | 33.3 KB per connection | **13.7 KB per connection** |
 
@@ -61,21 +63,27 @@ snapshots, for 30 seconds.
 
 | Measure | 2026-11-15, MQTTnet (one run) | 2026-11-29, MQTTnet | 2026-11-29, MqttWire | Starting target |
 |---|---|---|---|---|
-| Command to event at every member, p50 | 10.5 ms | 19.3 ms (11.6 ms) | **7.1 ms** | |
-| Command to event at every member, p95 | 23.0 ms | 31.3 ms (24.0 ms) | **14.5 ms** | p95 < 250 ms |
-| Command to event at every member, p99 | 27.3 ms | 38.9 ms (29.5 ms) | 21.9 ms | |
-| Command to event at every member, max | 53 ms | 58 ms (50 ms) | 24 ms | |
-| Deliveries | 145,000 of 145,000 | all, in every run | all, in every run | |
-| Request to reply, p50 | 2.4 ms | 8.5 ms (3.0 ms) | 4.6 ms | |
-| Request to reply, p95 | 16.9 ms | 13.6 ms (9.1 ms) | 10.1 ms | |
-| Request to reply, p99 | 23.4 ms | 17.5 ms (17.8 ms) | 20.2 ms | |
-| 1,000 members join (each gets a 50 KB snapshot) | 1.3 s | 1.0 s (1.1 s) | 1.2 s | |
-| Presence messages from those joins (about 500,000) all delivered | 5.1 s after the last join | 7.9 s (4.9 s) after it | **with the last join** | |
-| A gateway is killed: its 500 members reconnect to the other gateway and have a fresh snapshot | 0.7 s | 0.7 s (0.6 s) | 0.6 s | < 30 s |
-| Gateways, CPU time while the room fills | | 54.0 s (35.1 s) | **6.3 s** | |
-| Gateways, CPU time for the 30 seconds of events | | 18.4 s (15.6 s) | **4.8 s** | |
-| Memory, silo | about 6 MB for the room | 5.7 MB (5.1 MB) | 6.0 MB | |
-| Memory, gateways | about 38 KB per connection | 34.8 KB (34.4 KB) | 22.9 KB | |
+| Command to event at every member, p50 | 10.5 ms | 16.8 ms (19.3 ms) | **9.1 ms** | |
+| Command to event at every member, p95 | 23.0 ms | 29.9 ms (31.4 ms) | **17.5 ms** | p95 < 250 ms |
+| Command to event at every member, p99 | 27.3 ms | 35.2 ms (35.5 ms) | 21.8 ms | |
+| Command to event at every member, max | 53 ms | 46 ms (44 ms) | 36 ms | |
+| Deliveries | 145,000 of 145,000 | all, at every member, none twice | all, at every member, none twice | |
+| Request to reply, p50 | 2.4 ms | 6.5 ms (8.0 ms) | 6.1 ms | |
+| Request to reply, p95 | 16.9 ms | 11.1 ms (11.5 ms) | 13.7 ms | |
+| Request to reply, p99 | 23.4 ms | 21.3 ms (18.2 ms) | 18.9 ms | |
+| 1,000 members join (the snapshot grows from 50,251 to 89,106 bytes with the roster) | 1.3 s | 1.1 s (1.2 s) | 1.3 s | |
+| The last presence message of those joins arrives | 5.1 s after the last join | 7.3 s (4.7 s) after it | **with the last join** | |
+| Presence messages of those joins (499,500) that do not arrive | | 10 (2) | 298 | |
+| A gateway is killed: its 500 members reconnect to the other gateway and have a fresh snapshot | 0.7 s | 0.6 s (0.7 s) | 0.6 s | < 30 s |
+| Gateways, CPU time until the last join returns | | 5.7 s (6.3 s) | 5.9 s | |
+| Gateways, CPU time after that, until the presence messages are in | | 37.8 s (29.2 s) | **0.2 s** | |
+| Gateways, CPU time for the 30 seconds of events | | 19.4 s (20.5 s) | **6.5 s** | |
+| Memory, silo | about 6 MB for the room | 5.9 MB (5.3 MB) | 5.3 MB | |
+| Memory, gateways | about 38 KB per connection | 33.7 KB (33.0 KB) | 17.2 KB | |
+
+A presence message that does not arrive is one the room sent between a member's join and the
+moment the gateway attached that member. A client sees the gap in its sequence numbers and
+syncs; the benchmark's client counts it instead.
 
 ### An idle connection
 
@@ -94,15 +102,19 @@ Each further room adds about 850 bytes to a connection (about 1,400 before).
 
 ### More load, and QoS 1 and 2
 
-- **At 2 and 4 times the command rate** of "many small rooms", neither gateway failed a command,
-  lost a delivery or lost a connection. At 4 times (about 3,800 commands per second completed on
-  both) the p95 of "request to reply" is 52 ms on MqttWire against 261 ms on MQTTnet, and the p99
-  77 ms against 1,118 ms.
-- **The big room with every inbox at QoS 1** costs about 3 ms more "command to event" (p50
-  13.9 ms to 17.0 ms, in a run of the big room alone) and about half more gateway CPU time; **at
-  QoS 2**, about 5 ms more and twice the CPU time. Every delivery arrived at each QoS.
+- **At 2 times the command rate** of "many small rooms" neither gateway failed a command, lost a
+  delivery or lost a connection; the p95 of "request to reply" is 8.4 ms on MqttWire against
+  94.6 ms on MQTTnet.
+- **At 4 times** the gateway on MQTTnet no longer kept up: it completed 2977 commands per second
+  of the 4,000 asked for, at a p50 of 147.0 ms, and deliveries went missing in two runs of three.
+  The gateway on MqttWire completed 3870 per second with nothing missing, at a p50 of
+  23.1 ms and a p95 of 94.1 ms.
+- **The big room with every inbox at QoS 1 or QoS 2** costs latency and gateway CPU time: the
+  p50 of "command to event" is 7.8 ms at QoS 0, 15.5 ms at QoS 1 and 19.8 ms at QoS 2 in runs of the
+  big room alone, and the gateways' CPU time for the events 5.2, 8.0 and 12.3 s. Every
+  delivery arrived at each QoS, and none twice. These runs differed a lot from one another.
 - **What waits for one connection** in the big room stayed far below the gateway's limits: no
-  member had more than 7 messages or 96 KiB waiting, where `MaxOutgoingQueue` allows 1,000 and
+  member had more than 31 messages or 96 KiB waiting, where `MaxOutgoingQueue` allows 1,000 and
   `MaxOutgoingBytes` 1 MiB. The clients read at once, over loopback.
 
 ## Results (2026-11-15): the gateway on MQTTnet
@@ -157,7 +169,7 @@ Memory figures are the growth of the managed heap after a full garbage collectio
   members are outside v1.
 - **The gateways are no longer where most of the time goes.** In the small rooms the two
   gateways together use 13 seconds of CPU time for 30,000 commands, and the silo 9; before, the
-  gateways used 66.
+  gateways used 72.
 - **Delivery in a big room is one message per member.** The cost of an event grows with the
   number of members, as the design accepts for this room size.
 
