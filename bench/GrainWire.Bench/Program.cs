@@ -29,6 +29,7 @@ using GrainWire.Server;
 // "idle" measures what an idle connection costs the gateways, as the slope between two connection counts, each in
 // fresh processes. With --gcdump it also dumps the first gateway's heap (dotnet-gcdump must be installed) and attributes
 // the bytes to their owners: in state 2, or in the state --gcdump-state names (2, 3 or 4, after that state's sample).
+// The files are gateway-<connections>-state<n>.gcdump and .txt, so the dumps of several states fit in one directory.
 // --churn-wait is how many seconds after everyone has gone state 4 is sampled. See docs/specs/2026-11-19-grainwire-on-mqttwire-design.md, section 6.
 //
 //   dotnet run -c Release --project bench/GrainWire.Bench -- floor-run [--connections 3000] [--factor 4] [--tls] [--out <file>]
@@ -286,6 +287,7 @@ static async Task<IReadOnlyList<Figure>> ManySmallRooms(LoadOptions options, str
 
     Stats requests = new();
     int failed = 0;
+    int[] accepted = new int[rooms];   // one task sends all the commands of a room, so no two threads count for it
     string pad = new('p', 64);
     int dropped = BenchClient.Dropped;
     ProcessCounters[] before = await Counters(stats);
@@ -305,10 +307,16 @@ static async Task<IReadOnlyList<Figure>> ManySmallRooms(LoadOptions options, str
                 if (ok)
                 {
                     requests.Record(Stopwatch.GetElapsedTime(started));
+                    accepted[room]++;
                 }
                 else
                 {
                     Interlocked.Increment(ref failed);
+                }
+
+                if (stop.Elapsed.TotalMilliseconds + period >= seconds * 1000.0)
+                {
+                    break;   // the next command would come after the end: nothing to wait for
                 }
 
                 await Task.Delay(period);
@@ -316,30 +324,53 @@ static async Task<IReadOnlyList<Figure>> ManySmallRooms(LoadOptions options, str
         }));
     }
 
+    // The counters are read when the declared time is over, so that they cover the same span at every rate. What the
+    // processes do after that, until the last reply and the last delivery are in, is reported apart.
+    TimeSpan left = TimeSpan.FromSeconds(seconds) - stop.Elapsed;
+    if (left > TimeSpan.Zero)
+    {
+        await Task.Delay(left);
+    }
+
+    ProcessCounters[] atEnd = await Counters(stats);
+    double window = stop.Elapsed.TotalSeconds;
     await Task.WhenAll(tasks);
     await Task.Delay(1000);
-    ProcessCounters[] used = Used(before, await Counters(stats));
+    ProcessCounters[] afterwards = await Counters(stats);
+    double tail = stop.Elapsed.TotalSeconds - window;
+    ProcessCounters[] used = Used(before, atEnd);
+    ProcessCounters[] drain = Used(atEnd, afterwards);
     dropped = BenchClient.Dropped - dropped;
     (double P50, double P95, double P99, double Max) r = requests.Percentiles();
     (double P50, double P95, double P99, double Max) d = delivery.Percentiles();
-    long expected = 2L * requests.Count;   // every command that was answered goes to both players
+
+    // Every command that was answered makes one event for each of the two players of its room. Each player is compared
+    // with what its own room should have sent it.
+    DeliveryTally deliveries = DeliveryTally.Of(clients.Select((client, i) => ((long)accepted[i / 2], client.SaidDistinct, client.SaidDuplicates)));
     line($"- Commands: {requests.Count:N0} completed ({requests.Count / (double)seconds:F0}/s), {failed} failed");
     line($"- Request to reply: p50 {r.P50:F1} ms, p95 {r.P95:F1} ms, p99 {r.P99:F1} ms, max {r.Max:F0} ms");
-    line($"- Command to event at both players: p50 {d.P50:F1} ms, p95 {d.P95:F1} ms, p99 {d.P99:F1} ms, max {d.Max:F0} ms ({delivery.Count:N0} of {expected:N0} deliveries)");
-    line($"- Gateways, while the commands ran: {Describe(used[1] + used[2])}");
-    line($"- Silo, while the commands ran: {Describe(used[0])}");
+    line($"- Command to event at both players: p50 {d.P50:F1} ms, p95 {d.P95:F1} ms, p99 {d.P99:F1} ms, max {d.Max:F0} ms; {deliveries}");
+    line($"- Gateways, while the commands ran ({window:F1} s): {Describe(used[1] + used[2])}");
+    line($"- Silo, while the commands ran ({window:F1} s): {Describe(used[0])}");
+    line($"- Afterwards, until a second after the last reply ({tail:F1} s): gateways {Describe(drain[1] + drain[2])}; silo {Describe(drain[0])}");
     line($"- Connections that ended while the commands ran: {dropped:N0}");
     line("");
 
     figures.Add(new Figure("Commands completed", requests.Count, "N0"));
     figures.Add(new Figure("Commands per second", requests.Count / (double)seconds, "F0"));
     figures.Add(new Figure("Commands failed", failed, "N0"));
-    figures.Add(new Figure("Deliveries missing", expected - delivery.Count, "N0"));
+    figures.Add(new Figure("Deliveries missing", deliveries.Missing, "N0"));
+    figures.Add(new Figure("Deliveries duplicated", deliveries.Duplicates, "N0"));
+    figures.Add(new Figure("Deliveries not expected", deliveries.Unexpected, "N0"));
     figures.Add(new Figure("Connections ended", dropped, "N0"));
     AddLatency(figures, "Request to reply", r);
     AddLatency(figures, "Command to event", d);
     AddCounters(figures, "Gateways", used[1] + used[2]);
     AddCounters(figures, "Silo", used[0]);
+    figures.Add(new Figure("Counters read after (s)", window));
+    figures.Add(new Figure("Gateways, afterwards: CPU (s)", (drain[1] + drain[2]).CpuMs / 1000));
+    figures.Add(new Figure("Silo, afterwards: CPU (s)", drain[0].CpuMs / 1000));
+    figures.Add(new Figure("Afterwards (s)", tail));
     figures.Add(new Figure("Silo memory per room (KB)", siloPerRoom));
     figures.Add(new Figure("Gateway memory per connection (KB)", gatewaysPerConnection));
 
@@ -358,33 +389,62 @@ static async Task<IReadOnlyList<Figure>> BigRoom(LoadOptions options, string[] u
     string room = $"bench/big-{Guid.NewGuid().ToString("N")[..8]}";
     BenchClient[] clients = new BenchClient[members];
     int dropped = BenchClient.Dropped;
+    long presenceBefore = BenchClient.PresenceReceived;
+    int joinedSoFar = 0;
     ProcessCounters[] before = await Counters(stats);
     Stopwatch setup = Stopwatch.StartNew();
     clients[0] = new BenchClient("big-0", delivery, options.InboxQos);
     await clients[0].ConnectAsync(urls[0]);
     await clients[0].JoinAsync(room, create: true, snapshotBytes: 50_000);
-    await Parallel.ForAsync(1, members, new ParallelOptions { MaxDegreeOfParallelism = 32 }, async (i, _) =>
+    long firstSnapshot = clients[0].SnapshotBytes;
+    joinedSoFar = 1;
+    try
     {
-        clients[i] = new BenchClient($"big-{i}", delivery, options.InboxQos);
-        await clients[i].ConnectAsync(urls[i % 2]);
-        await clients[i].JoinAsync(room, create: false, snapshotBytes: 0);
-    });
+        await Parallel.ForAsync(1, members, new ParallelOptions { MaxDegreeOfParallelism = 32 }, async (i, _) =>
+        {
+            clients[i] = new BenchClient($"big-{i}", delivery, options.InboxQos);
+            await clients[i].ConnectAsync(urls[i % 2]);
+            await clients[i].JoinAsync(room, create: false, snapshotBytes: 0);
+            Interlocked.Increment(ref joinedSoFar);
+        });
+    }
+    catch (Exception e)
+    {
+        // A snapshot carries the roster, so it grows with every member. Say how far the room got and how large it was.
+        long largestSoFar = clients.Max(client => client is null ? 0 : client.SnapshotBytes);
+        throw new InvalidOperationException(
+            $"the room stopped filling at {Volatile.Read(ref joinedSoFar):N0} of {members:N0} members. The snapshot was {firstSnapshot:N0} bytes on the wire for the first member and {largestSoFar:N0} bytes for the largest that arrived. {e.Message}", e);
+    }
+
     TimeSpan joined = setup.Elapsed;
-    TimeSpan drained = await BenchClient.WaitForQuietAsync();
-    ProcessCounters[] joining = Used(before, await Counters(stats));
-    line($"- Setup: {members:N0} members joined in {joined.TotalSeconds:F1} s. Every join sends a 50 KB snapshot and tells every earlier member, about {(long)members * members / 2:N0} presence messages in total; the last of them arrived {drained.TotalSeconds:F1} s later");
-    line($"- Gateways, while the members joined: {Describe(joining[1] + joining[2])}");
-    line($"- Silo, while the members joined: {Describe(joining[0])}");
+    ProcessCounters[] atJoined = await Counters(stats);
+
+    // Every join tells every member that was there before it, so the joins make n(n-1)/2 "$presence" events in all,
+    // whatever their order. They are counted: a quiet inbox does not show that they arrived. One that the room sends
+    // between a member's join and the moment the gateway attaches that member is not delivered to it; a real client
+    // sees the gap in its sequence numbers and syncs, and this one counts it as missing.
+    long presenceExpected = (long)members * (members - 1) / 2;
+    Stopwatch sinceJoined = Stopwatch.StartNew();
+    PresenceWait presence = await BenchClient.WaitForPresenceAsync(presenceBefore, presenceExpected, quiet: TimeSpan.FromSeconds(3), limit: TimeSpan.FromMinutes(2));
+    ProcessCounters[] atPresence = await Counters(stats);
+    double presenceTail = sinceJoined.Elapsed.TotalSeconds;
+    ProcessCounters[] joining = Used(before, atJoined);
+    ProcessCounters[] catchingUp = Used(atJoined, atPresence);
+    long largestSnapshot = clients.Max(client => client.SnapshotBytes);
+    line($"- Setup: {members:N0} members joined in {joined.TotalSeconds:F1} s. A snapshot carries the room's 50 KB and its roster: {firstSnapshot:N0} bytes on the wire for the first member, {largestSnapshot:N0} bytes for the largest");
+    line($"- Presence: every join tells every earlier member, {presenceExpected:N0} messages in all; {presence}");
+    line($"- Gateways, while the members joined ({joined.TotalSeconds:F1} s): {Describe(joining[1] + joining[2])}");
+    line($"- Silo, while the members joined ({joined.TotalSeconds:F1} s): {Describe(joining[0])}");
+    line($"- Afterwards, until the wait for the presence messages ended ({presenceTail:F1} s): gateways {Describe(catchingUp[1] + catchingUp[2])}; silo {Describe(catchingUp[0])}");
 
     long[] after = await Heaps(stats);
     double siloMb = (after[0] - baseline[0]) / 1024.0 / 1024.0;
     double gatewaysPerConnection = (after[1] + after[2] - baseline[1] - baseline[2]) / 1024.0 / members;
     line($"- Memory: silo {siloMb:F1} MB for the room; gateways {gatewaysPerConnection:F1} KB per connection");
 
-    int joinNoise = delivery.Count; // none expected: presence events are not "said"
     Stats requests = new();
     string pad = new('p', 440);   // makes the event about 512 bytes on the wire
-    before = await Counters(stats);
+    ProcessCounters[] beforeEvents = await Counters(stats);
     Stopwatch stop = Stopwatch.StartNew();
     int sent = 0;
     List<Task<bool>> answers = [];
@@ -405,39 +465,63 @@ static async Task<IReadOnlyList<Figure>> BigRoom(LoadOptions options, string[] u
         await Task.Delay(200);
     }
 
+    // The counters are read when the declared time is over; what follows is reported apart.
+    ProcessCounters[] atEnd = await Counters(stats);
+    double window = stop.Elapsed.TotalSeconds;
+
     // Every command is waited for, for a bounded time. One that is still without a reply then has failed: it would
     // otherwise be in neither the failures nor the latencies.
     await Task.WhenAny(Task.WhenAll(answers), Task.Delay(TimeSpan.FromSeconds(10)));
     int accepted = answers.Count(answer => answer.IsCompletedSuccessfully && answer.Result);
     int failed = sent - accepted;
     await Task.Delay(2000);
-    ProcessCounters[] used = Used(before, await Counters(stats));
+    ProcessCounters[] afterwards = await Counters(stats);
+    double tail = stop.Elapsed.TotalSeconds - window;
+    ProcessCounters[] used = Used(beforeEvents, atEnd);
+    ProcessCounters[] drain = Used(atEnd, afterwards);
     dropped = BenchClient.Dropped - dropped;   // read before the gateway is killed, which ends half of them on purpose
+    long presenceLate = BenchClient.PresenceReceived - presenceBefore - presence.Arrived;
     (double P50, double P95, double P99, double Max) r = requests.Percentiles();
     (double P50, double P95, double P99, double Max) d = delivery.Percentiles();
-    // Only a command the room accepted makes an event, as in the small rooms. A command that failed is counted once,
-    // as a failure; if its event was delivered all the same, more arrive than are expected, and that shows here.
-    long expected = (long)accepted * members;
-    long arrived = delivery.Count - joinNoise;
-    line($"- Events: {sent:N0} commands ({failed} failed), {arrived:N0} of {expected:N0} deliveries arrived ({100.0 * arrived / expected:F2}%)");
+
+    // Only a command the room accepted makes an event, and it makes one for every member. Each member is compared
+    // with that number: a copy at one member does not stand in for an event another member never had.
+    DeliveryTally deliveries = DeliveryTally.Of(clients.Select(client => ((long)accepted, client.SaidDistinct, client.SaidDuplicates)));
+    line($"- Events: {sent:N0} commands ({failed} failed); {deliveries}");
     line($"- Request to reply: p50 {r.P50:F1} ms, p95 {r.P95:F1} ms, p99 {r.P99:F1} ms, max {r.Max:F0} ms");
     line($"- Command to event at every member: p50 {d.P50:F1} ms, p95 {d.P95:F1} ms, p99 {d.P99:F1} ms, max {d.Max:F0} ms");
-    line($"- Gateways, while the events ran: {Describe(used[1] + used[2])}");
-    line($"- Silo, while the events ran: {Describe(used[0])}");
+    line($"- Gateways, while the events ran ({window:F1} s): {Describe(used[1] + used[2])}");
+    line($"- Silo, while the events ran ({window:F1} s): {Describe(used[0])}");
+    line($"- Afterwards, until the replies and deliveries were in ({tail:F1} s): gateways {Describe(drain[1] + drain[2])}; silo {Describe(drain[0])}");
+    if (presenceLate != 0)
+    {
+        line($"- Presence messages that arrived after they were counted, where none is expected: {presenceLate:N0}");
+    }
+
     line($"- Connections that ended before the gateway was killed: {dropped:N0}");
 
     figures.Add(new Figure("Members joined (s)", joined.TotalSeconds));
-    figures.Add(new Figure("Presence all delivered, after the last join (s)", drained.TotalSeconds));
+    figures.Add(new Figure("Last presence message, after the last join (s)", presence.LastArrival.TotalSeconds));
+    figures.Add(new Figure("Presence messages missing", presence.Missing, "N0"));
+    figures.Add(new Figure("First snapshot (bytes)", firstSnapshot, "N0"));
+    figures.Add(new Figure("Largest snapshot (bytes)", largestSnapshot, "N0"));
     figures.Add(new Figure("Commands sent", sent, "N0"));
     figures.Add(new Figure("Commands failed", failed, "N0"));
-    figures.Add(new Figure("Deliveries missing", expected - arrived, "N0"));
+    figures.Add(new Figure("Deliveries missing", deliveries.Missing, "N0"));
+    figures.Add(new Figure("Deliveries duplicated", deliveries.Duplicates, "N0"));
+    figures.Add(new Figure("Deliveries not expected", deliveries.Unexpected, "N0"));
     figures.Add(new Figure("Connections ended", dropped, "N0"));
     AddLatency(figures, "Request to reply", r);
     AddLatency(figures, "Command to event", d);
     AddCounters(figures, "Gateways, events", used[1] + used[2]);
     AddCounters(figures, "Silo, events", used[0]);
+    figures.Add(new Figure("Events: counters read after (s)", window));
+    figures.Add(new Figure("Gateways, after the events: CPU (s)", (drain[1] + drain[2]).CpuMs / 1000));
+    figures.Add(new Figure("Silo, after the events: CPU (s)", drain[0].CpuMs / 1000));
     AddCounters(figures, "Gateways, joining", joining[1] + joining[2]);
     AddCounters(figures, "Silo, joining", joining[0]);
+    figures.Add(new Figure("Gateways, after the joins: CPU (s)", (catchingUp[1] + catchingUp[2]).CpuMs / 1000));
+    figures.Add(new Figure("Silo, after the joins: CPU (s)", catchingUp[0].CpuMs / 1000));
     figures.Add(new Figure("Silo memory for the room (MB)", siloMb));
     figures.Add(new Figure("Gateway memory per connection (KB)", gatewaysPerConnection));
 
@@ -486,12 +570,13 @@ static async Task<IReadOnlyList<Figure>> BigRoom(LoadOptions options, string[] u
     figures.Add(new Figure("Back after the kill (s)", resync.Elapsed.TotalSeconds));
 
     // The room still works for everyone.
-    int reached = delivery.Count;
+    long[] had = [.. clients.Select(client => client.SaidDistinct)];
     await clients[0].SayAsync(room, pad);
     await Task.Delay(2000);
-    line($"- After recovery one more event reached {delivery.Count - reached:N0} of {members:N0} members");
+    int reached = clients.Where((client, i) => client.SaidDistinct > had[i]).Count();   // members, not messages: a copy is not a second member
+    line($"- After recovery one more event reached {reached:N0} of {members:N0} members");
     line("");
-    figures.Add(new Figure("Members the event after recovery reached", delivery.Count - reached, "N0"));
+    figures.Add(new Figure("Members the event after recovery reached", reached, "N0"));
 
     await Parallel.ForEachAsync(clients, new ParallelOptions { MaxDegreeOfParallelism = 64 }, async (client, _) => await client.DisposeAsync());
     return figures;
@@ -566,8 +651,8 @@ static async Task<int> RunIdle(int connections, int factor, int roomsPerConnecti
 
     if (gcdump is not null)
     {
-        string smallText = Path.Combine(gcdump, $"gateway-{small.Connections}.txt");
-        string largeText = Path.Combine(gcdump, $"gateway-{large.Connections}.txt");
+        string smallText = Path.Combine(gcdump, DumpName(small.Connections, gcdumpState, "txt"));
+        string largeText = Path.Combine(gcdump, DumpName(large.Connections, gcdumpState, "txt"));
         Line();
         if (dumpFailures.Count > 0 || !File.Exists(smallText) || !File.Exists(largeText))
         {
@@ -637,7 +722,7 @@ static async Task<IdleStates> IdleRun(int connections, int roomsPerConnection, i
             int firstGateway = processes[1].Process.Id;
             afterSample = async state =>
             {
-                if (state == gcdumpState && await DumpHeap(firstGateway, gcdump, connections, log) is string failure)
+                if (state == gcdumpState && await DumpHeap(firstGateway, gcdump, connections, state, log) is string failure)
                 {
                     dumpFailures.Add(failure);
                 }
@@ -658,13 +743,19 @@ static async Task<IdleStates> IdleRun(int connections, int roomsPerConnection, i
 }
 
 /// <summary>
+/// The file of a heap dump or of its report. The state is in the name, so that the dumps of two states can be kept in
+/// one directory and compared: taking one never deletes another's.
+/// </summary>
+static string DumpName(int connections, int state, string extension) => $"gateway-{connections}-state{state}.{extension}";
+
+/// <summary>
 /// Takes a heap dump of a gateway with dotnet-gcdump and saves its report beside it. Returns what failed, or null.
 /// A failure never stops the idle run: the report then says there is no attribution.
 /// </summary>
-static async Task<string?> DumpHeap(int pid, string directory, int connections, Action<string> log)
+static async Task<string?> DumpHeap(int pid, string directory, int connections, int state, Action<string> log)
 {
     Directory.CreateDirectory(directory);
-    string dump = Path.Combine(directory, $"gateway-{connections}.gcdump");
+    string dump = Path.Combine(directory, DumpName(connections, state, "gcdump"));
     string text = Path.ChangeExtension(dump, ".txt");
     File.Delete(dump);
     File.Delete(text);
