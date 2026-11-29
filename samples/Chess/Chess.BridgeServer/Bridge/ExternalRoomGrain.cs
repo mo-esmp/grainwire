@@ -25,6 +25,13 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
     public const string EveryoneElse = "*";
 
     /// <summary>
+    /// Deadline names starting with this belong to the bridge. A rules service may not schedule or cancel them.
+    /// </summary>
+    public const string ReservedDeadlinePrefix = "bridge.";
+
+    private const string DeliverDepartures = ReservedDeadlinePrefix + "departures";
+
+    /// <summary>
     /// True to send presence changes (online, reconnecting) to the rules service. Off by default: each one is a call.
     /// </summary>
     protected virtual bool ForwardPresence => false;
@@ -66,14 +73,39 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
             ? DecideAsync(new RulesInput("presence") { Player = player.Value, Status = Presence(status) })
             : Task.CompletedTask;
 
-    protected override Task OnPlayerLeft(PlayerId player, LeaveReason reason) =>
-        DecideAsync(new RulesInput("left")
-        {
-            Player = player.Value,
-            Reason = reason == LeaveReason.GraceExpired ? "grace-expired" : "removed",
-        });
+    /// <summary>
+    /// Records the departure and hands it to the rules service through a deadline, not with a call from this hook.
+    /// </summary>
+    /// <remarks>
+    /// GrainWire removes the member even when <see cref="RoomGrain{TState}.OnPlayerLeft"/> fails, so a call from here
+    /// that timed out would be lost for good: the rules would never hear that the player left (in chess, their seat
+    /// would stay taken and the game would never end). This hook cannot fail, since it makes no call. The deadline
+    /// it sets is due at once, and GrainWire retries a deadline whose hook fails until it succeeds.
+    /// </remarks>
+    protected override Task OnPlayerLeft(PlayerId player, LeaveReason reason)
+    {
+        State.PendingDepartures.Add(new PendingDeparture(player.Value, reason == LeaveReason.GraceExpired ? "grace-expired" : "removed"));
+        Schedule(DeliverDepartures, Now);
+        return Task.CompletedTask;
+    }
 
-    protected override Task OnDeadline(string name) => DecideAsync(new RulesInput("deadline") { Name = name });
+    protected override async Task OnDeadline(string name)
+    {
+        if (name != DeliverDepartures)
+        {
+            await DecideAsync(new RulesInput("deadline") { Name = name });
+            return;
+        }
+
+        // All or nothing: if one call fails, the deadline's rollback undoes the decisions already applied, and the
+        // retry sends every departure again. The rules are a pure function of the state, so that is safe.
+        foreach (PendingDeparture departure in State.PendingDepartures.ToList())
+        {
+            await DecideAsync(new RulesInput("left") { Player = departure.Player, Reason = departure.Reason });
+        }
+
+        State.PendingDepartures.Clear();
+    }
 
     /// <summary>
     /// Sends the view the rules service made for this viewer (or for everyone else). <see cref="GetSnapshot"/> cannot
@@ -122,13 +154,20 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
             return decision;
         }
 
-        Apply(decision);
+        // Checked before anything changes. A decision with no state would be stored as "no game", and the next
+        // request would then ask the rules to start a new one: a malformed answer must not silently reset the room.
+        if (decision.State is null)
+        {
+            throw new RulesServiceException("The rules service sent a decision with no state.");
+        }
+
+        Apply(decision.State, decision);
         return decision;
     }
 
-    private void Apply(RulesDecision decision)
+    private void Apply(JsonNode state, RulesDecision decision)
     {
-        State.Game = decision.State?.ToJsonString();
+        State.Game = state.ToJsonString();
         if (decision.Views is not null)
         {
             State.Views = decision.Views
@@ -156,10 +195,10 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
                     RemoveMember(new PlayerId(Required(effect.Player, effect)));
                     break;
                 case "schedule":
-                    Schedule(Required(effect.Name, effect), effect.At ?? throw Invalid(effect));
+                    Schedule(RulesDeadline(effect), effect.At ?? throw Invalid(effect));
                     break;
                 case "cancelSchedule":
-                    CancelSchedule(Required(effect.Name, effect));
+                    CancelSchedule(RulesDeadline(effect));
                     break;
                 case "close":
                     CloseRoom(effect.Reason);
@@ -172,6 +211,12 @@ public abstract class ExternalRoomGrain(RulesClient rules) : RoomGrain<ExternalR
     }
 
     private static string Required(string? value, RulesEffect effect) => value ?? throw Invalid(effect);
+
+    private static string RulesDeadline(RulesEffect effect)
+    {
+        string name = Required(effect.Name, effect);
+        return name.StartsWith(ReservedDeadlinePrefix, StringComparison.Ordinal) ? throw Invalid(effect) : name;
+    }
 
     private static RulesServiceException Invalid(RulesEffect effect) =>
         new($"The rules service sent an invalid effect: {effect}");
@@ -195,4 +240,15 @@ public sealed class ExternalRoomState
 
     /// <summary>The snapshot views, keyed by player id, with <see cref="ExternalRoomGrain.EveryoneElse"/> for everyone else.</summary>
     [Id(1)] public Dictionary<string, string> Views { get; set; } = [];
+
+    /// <summary>Players who left and whom the rules service has not been told about yet, oldest first.</summary>
+    [Id(2)] public List<PendingDeparture> PendingDepartures { get; set; } = [];
 }
+
+/// <summary>
+/// A departure waiting to be sent to the rules service as a <c>left</c> input.
+/// </summary>
+/// <param name="Player">The player who left.</param>
+/// <param name="Reason"><c>grace-expired</c> or <c>removed</c>.</param>
+[GenerateSerializer, Immutable]
+public sealed record PendingDeparture([property: Id(0)] string Player, [property: Id(1)] string Reason);

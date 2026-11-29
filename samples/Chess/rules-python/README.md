@@ -85,7 +85,7 @@ The C# side of it is [`RulesContract.cs`](../Chess.BridgeServer/Bridge/RulesCont
 | `rejoin` | A member comes back | `player`, `data` | `reject` turns them away; their role is kept |
 | `command` | A member sends any command | `player`, `name`, `data` | `reject` refuses it (the player gets `rejected`); the code `unknown-command` gives GrainWire's own unknown-command error |
 | `deadline` | A deadline set with `schedule` is due | `name` | |
-| `left` | A member's grace period ran out, or they were removed | `player`, `reason` (`grace-expired` or `removed`) | |
+| `left` | A member's grace period ran out. Sent just after the member was removed, and sent again until this service answers, so no departure is lost to a failed call | `player`, `reason` (`grace-expired`) | |
 | `presence` | A member went online or is reconnecting (only if the grain sets `ForwardPresence`) | `player`, `status` | |
 
 The grain declares no commands: every command name a member sends reaches this service, with no role check.
@@ -98,7 +98,7 @@ Times are ISO 8601. .NET writes seven fraction digits; parse with that in mind.
 
 ```json
 {
-  "state": { "...": "the room's new state, any JSON" },
+  "state": { "...": "the room's new state: required, any JSON but null" },
   "role": "white",
   "views": { "*": { "...": "what everyone sees" }, "alice": { "...": "what only alice sees" } },
   "effects": [
@@ -126,7 +126,9 @@ Or, to refuse: `{ "reject": { "reason": "That move is not legal", "code": "illeg
 | `cancelSchedule` | `name` | `CancelSchedule` |
 | `close` | `reason` | `CloseRoom` |
 
-An effect of an unknown kind, or one with a missing field, undoes the whole operation.
+A decision that is not a rejection must carry a `state`: a missing or `null` one is an error, so a malformed answer
+can never reset the room. That, an effect of an unknown kind, an effect with a missing field, or a deadline name
+starting with `bridge.` (those belong to the bridge) undoes the whole operation.
 
 ## In another language
 
