@@ -106,9 +106,12 @@ test("a third visitor watches, and a link to a game that does not exist says so"
   await expect(carol.page.locator("#moves li")).toHaveCount(1);
   await expect(carol.page.locator("#moves")).toContainText("c5");
 
-  // Resigning ends the game for everyone.
+  // Resigning ends the game for everyone: the one who resigned, the opponent and the watcher.
   await bob.page.getByRole("button", { name: "Resign" }).click();
-  await expect(carol.page.locator("#status")).toHaveText("White wins (resignation).");
+  for (const page of [alice.page, bob.page, carol.page]) {
+    await expect(page.locator("#status")).toHaveText("White wins (resignation).");
+    await expect(page.locator("#resign")).toHaveCount(0);
+  }
 
   await carol.page.goto("/g/00000000000000000000000000000000");
   await expect(carol.page.locator(".status")).toHaveText("This game does not exist.");

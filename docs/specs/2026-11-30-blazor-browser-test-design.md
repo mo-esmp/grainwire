@@ -116,7 +116,7 @@ context so that it also covers a reloaded page.
    seat, the position and the move list again, and plays `2. g4` from the reloaded page. Bob's connection
    drops: alice sees "reconnecting…", bob the banner. He comes back without a reload and mates with `Qh4#`.
 2. *Chess: a third visitor watches, and a link to a game that does not exist says so.* The watcher's role, a
-   move seen by the watcher, a resignation, and the `room-not-found` answer.
+   move seen by the watcher, a resignation that all three pages show, and the `room-not-found` answer.
 3. *Chat: two users chat both ways, one reloads and one drops, and both get the chat back.* Two users sign
    up. Alice finds bob and writes; bob, with no chat open, gets the chat and its unread count through his
    inbox room, opens it and answers. Bob reloads: he is still signed in and has the history, receives a
@@ -153,7 +153,12 @@ Three Chromium processes and seven pages, each with its own .NET runtime, run at
 local run died of memory when the machine had about 6 GB left to commit; `npx playwright test --workers 1`
 runs the tests one after another on such a machine.
 
-The CI job's time is in the pull request, and is added here once it has run.
+In CI (`ubuntu-latest`, the first run of
+[pull request 25](https://github.com/mo-esmp/grainwire/pull/25), commit `bc30aa2`) the `blazor-samples` job
+took 1 min 40 s: 14 s to install the headless shell, 42 s to build the four projects, and 34 s for the tests
+(3 passed in 33.0 s, in two workers). The `chess-sample` job of the same run took 1 min 3 s, `dotnet`
+1 min 16 s and `typescript` 1 min 9 s, and the jobs run side by side, so the pull request waits about 25 s
+longer than before.
 
 ## 7. Proposed by Claude (owner to check)
 
