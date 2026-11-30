@@ -363,6 +363,113 @@ describe("GrainWire client against a real server", () => {
     expect(room.closed).toBe(false);
   });
 
+  // ---------------------------------------------------------------- kept events (message retention)
+
+  /** What a room's "said" events told the app, in order: the text, with "(replayed)" behind one that came in a catch-up. */
+  function watchSaid(room: Room<CounterView>): { said: string[]; positions: number[] } {
+    const seen = { said: [] as string[], positions: [] as number[] };
+    room.on<{ text: string }>("said", (data, meta) => {
+      seen.said.push(meta.replayed ? `${data.text} (replayed)` : data.text);
+      seen.positions.push(meta.h ?? 0);
+    });
+    return seen;
+  }
+
+  it("gets every kept event once and in order across a reconnect, and pages back to older ones", async () => {
+    const id = newId();
+    const alice = await open("alice");
+    const bob = await open("bob");
+    const aliceRoom = await alice.join<CounterView>("counter", id, { create: true });
+    await aliceRoom.request("say", { text: "before bob" });
+    const bobRoom = await bob.join<CounterView>("counter", id);
+    const seen = watchSaid(bobRoom);
+    const states: string[] = [];
+    bob.onStateChange((s) => states.push(s));
+
+    await aliceRoom.request("say", { text: "one" });
+    await until(() => seen.said.length === 1, "bob receives the first kept event");
+    await control(`disconnect?clientId=${bob.clientId}`);
+    await until(() => states.includes("reconnecting"), "bob notices the drop");
+    await aliceRoom.request("say", { text: "two" }); // bob misses these, or gets them right after rejoining
+    await aliceRoom.request("typing");
+    await aliceRoom.request("say", { text: "three" });
+    await until(() => states.at(-1) === "connected", "bob reconnects");
+    await aliceRoom.request("say", { text: "four" });
+    await until(() => seen.said.length === 4, "bob has every kept event");
+
+    // Each one once and in order, whether it arrived live or with the snapshot of the rejoin.
+    expect(seen.said.map((text) => text.replace(" (replayed)", ""))).toEqual(["one", "two", "three", "four"]);
+    expect(seen.positions).toEqual([2, 3, 4, 5]);
+    expect(seen.said.at(-1)).toBe("four");
+
+    // What was kept before bob joined is one page back. It was sent to every member, so he can read it.
+    const page = await bobRoom.history<{ text: string }>();
+    expect(page.events.map((kept) => [kept.name, kept.h, kept.data.text])).toEqual([["said", 1, "before bob"]]);
+    expect(page.more).toBe(false);
+    expect((await bobRoom.history()).events).toEqual([]);
+
+    // A named position reads from there, however often.
+    const named = await bobRoom.history({ limit: 2, before: 5 });
+    expect(named.events.map((kept) => kept.h)).toEqual([3, 4]);
+    expect(named.more).toBe(true);
+  });
+
+  it("replays kept events that were lost on the way before the snapshot that repairs the gap", async () => {
+    const id = newId();
+    const alice = await open("alice");
+    const bob = await open("bob");
+    const aliceRoom = await alice.join<CounterView>("counter", id, { create: true });
+    const bobRoom = await bob.join<CounterView>("counter", id);
+    const seen: string[] = [];
+    bobRoom.onSnapshot((_, info) => seen.push(info.historyGap ? "snapshot with a gap" : "snapshot"));
+    bobRoom.on<{ text: string }>("said", (data, meta) => seen.push(meta.replayed ? `${data.text} (replayed)` : data.text));
+
+    // The first two never arrive. The third shows the gap; the sync that follows it brings a snapshot, and the room's
+    // answer to bob's place brings the two that were lost, and the third again, which is not given twice.
+    await control(`drop?clientId=${bob.clientId}&type=said&count=2`);
+    await aliceRoom.request("say", { text: "one" });
+    await aliceRoom.request("say", { text: "two" });
+    await aliceRoom.request("say", { text: "three" });
+    await until(() => seen.filter((entry) => entry.endsWith("(replayed)")).length === 3, "bob has the kept events that were lost");
+    await aliceRoom.request("say", { text: "four" });
+    await until(() => seen.includes("four"), "bob receives the next kept event");
+
+    // The replayed events come before the snapshot that carries them, and live events after it.
+    expect(seen).toEqual(["snapshot", "one (replayed)", "two (replayed)", "three (replayed)", "snapshot", "four"]);
+  });
+
+  // The fault of design 5.7, seen from the client: its snapshot after the new join must not be older than where it is.
+  it("follows the room again after it was removed while away", async () => {
+    const id = newId();
+    const alice = await open("alice");
+
+    // Bob stays away longer than the grace period of this room type (half a second).
+    const bob = await open("bob", { reconnectDelayMs: 1_500, maxReconnectDelayMs: 2_000 });
+    const aliceRoom = await alice.join<CounterView>("quick", id, { create: true });
+    const aliceSees = watch(aliceRoom);
+    const bobRoom = await bob.join<CounterView>("quick", id);
+    const bobSees = watch(bobRoom);
+    const said = watchSaid(bobRoom);
+    for (let i = 1; i <= 3; i++) await aliceRoom.request("add", { amount: 1 });
+    await until(() => bobSees.values.at(-1) === 3, "bob receives three events");
+
+    await control(`disconnect?clientId=${bob.clientId}`);
+    await until(() => aliceSees.presence.some((p) => p.player === "bob" && p.status === "left"), "bob is removed");
+    await aliceRoom.request("add", { amount: 10 });
+    await aliceRoom.request("say", { text: "while bob was out" });
+
+    // Bob joins anew in the room's same stream. He gets the state as it is now and what was kept meanwhile,
+    await until(() => aliceSees.presence.filter((p) => p.player === "bob" && p.status === "online").length === 2, "bob is back", 15_000);
+    await until(() => bobSees.snapshots.at(-1) === 13, "bob has the state as it is now");
+    await until(() => said.said.length === 1, "bob has what was kept while he was out");
+    expect(said.said).toEqual(["while bob was out (replayed)"]);
+
+    // and the events after it, none of them dropped as one he already has.
+    await aliceRoom.request("add", { amount: 1 });
+    await until(() => bobSees.values.at(-1) === 14, "bob receives the next event");
+    expect(bobRoom.closed).toBe(false);
+  });
+
   it("stops following a room after leave()", async () => {
     const id = newId();
     const alice = await open("alice");

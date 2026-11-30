@@ -15,6 +15,32 @@ function snapshot(at: number, se = "e1", ri = "i1"): SnapshotEnvelope {
   return { t: "$snapshot", room, ri, se, at, d: { at }, members: [], you: { player: "p", status: "online" } };
 }
 
+/** An event the room keeps: one with a history position. */
+function kept(seq: number, h: number, se = "e1"): EventEnvelope {
+  return { ...event(seq, se), h };
+}
+
+/** A snapshot of a room that keeps events: its history position, and the catch-up when `after` is given. */
+function keptSnapshot(at: number, h: number, catchUp: { after?: number; missed?: number[]; gap?: boolean; se?: string; ri?: string } = {}): SnapshotEnvelope {
+  const base: SnapshotEnvelope = { ...snapshot(at, catchUp.se, catchUp.ri), h };
+  if (catchUp.after !== undefined) base.after = catchUp.after;
+  if (catchUp.missed) base.missed = catchUp.missed.map((position) => ({ t: "said", h: position }));
+  if (catchUp.gap) base.gap = true;
+  return base;
+}
+
+/** Like seqs, with what a snapshot replays before it: ["R3", "R4", "S9!"] replays 3 and 4 before a snapshot at 9 that tells of a gap. */
+function replays(actions: OrderingAction[]): (number | string)[] {
+  const shown: (number | string)[] = [];
+  for (const a of actions) {
+    if (a.kind === "event") shown.push(a.event.seq);
+    else if (a.kind === "snapshot") shown.push(...a.replayed.map((r) => `R${r.h}`), `S${a.snapshot.at}${a.historyGap ? "!" : ""}`);
+    else shown.push("sync");
+  }
+
+  return shown;
+}
+
 function seqs(actions: OrderingAction[]): (number | string)[] {
   return actions.map((a) => (a.kind === "event" ? a.event.seq : a.kind === "snapshot" ? `S${a.snapshot.at}` : "sync"));
 }
@@ -360,5 +386,126 @@ describe("OrderingEngine under an unreliable network", () => {
       ),
       { numRuns: 300 },
     );
+  });
+});
+
+// Mirrors the kept-event tests of tests/GrainWire.Tests/Client/OrderingEngineTests.cs (docs/protocol.md, section 5).
+describe("OrderingEngine and kept events", () => {
+  it("names no place in history until it has seen a kept event", () => {
+    // A room that keeps nothing never sees a place: the client sends what it sent before rooms kept events.
+    const engine = new OrderingEngine(options, 0);
+    expect(engine.current.h).toBeUndefined();
+    engine.receiveSnapshot(snapshot(0), 0);
+    engine.receiveEvent(event(1), 1);
+    expect(engine.current.h).toBeUndefined();
+
+    engine.receiveEvent(kept(2, 7), 2);
+    expect(engine.current.h).toBe(7);
+
+    // An event that is not kept leaves the place where it was, and a snapshot moves it to the room's.
+    engine.receiveEvent(event(3), 3);
+    expect(engine.current.h).toBe(7);
+    engine.receiveSnapshot(keptSnapshot(3, 9, { after: 7 }), 4);
+    expect(engine.current.h).toBe(9);
+  });
+
+  it("gives the missed kept events before the snapshot that carries them, and none twice", () => {
+    const engine = new OrderingEngine(options, 0);
+    engine.receiveSnapshot(keptSnapshot(0, 2), 0);
+    expect(replays(engine.receiveEvent(kept(1, 3), 1))).toEqual([1]);
+
+    // The catch-up of a new epoch was computed from an older place than the client has reached: 3 is not given again.
+    expect(replays(engine.receiveSnapshot(keptSnapshot(0, 6, { after: 2, missed: [3, 4, 6], se: "e2" }), 10))).toEqual(["R4", "R6", "S0"]);
+    expect(engine.current.h).toBe(6);
+
+    // A copy of the same snapshot is an older baseline by now and replays nothing.
+    engine.receiveEvent(kept(1, 7, "e2"), 11);
+    expect(engine.receiveSnapshot(keptSnapshot(0, 6, { after: 2, missed: [3, 4, 6], se: "e2" }), 12)).toEqual([]);
+    expect(engine.current.h).toBe(7);
+  });
+
+  it("tells of a gap when the room says so, or the catch-up starts after the client's place", () => {
+    const engine = new OrderingEngine(options, 0);
+    engine.receiveSnapshot(keptSnapshot(0, 2), 0);
+    expect(replays(engine.receiveSnapshot(keptSnapshot(0, 9, { after: 2, missed: [8, 9], gap: true, se: "e2" }), 1))).toEqual(["R8", "R9", "S0!"]);
+
+    // An answer that names a later place than the client's: what lies between was not sent.
+    expect(replays(engine.receiveSnapshot(keptSnapshot(0, 15, { after: 12, missed: [15], se: "e3" }), 2))).toEqual(["R15", "S0!"]);
+    expect(replays(engine.receiveSnapshot(keptSnapshot(0, 15, { after: 15, se: "e4" }), 3))).toEqual(["S0"]);
+  });
+
+  it("holds back a snapshot that could hide kept events, and asks with its place", () => {
+    // The room restarted and a gateway's renewal attached this connection: the snapshot knows nothing of the client's place.
+    const engine = new OrderingEngine(options, 0);
+    engine.receiveSnapshot(keptSnapshot(0, 2), 0);
+    engine.receiveEvent(kept(1, 3), 1);
+    expect(replays(engine.receiveSnapshot(keptSnapshot(0, 5, { se: "e2" }), 10))).toEqual(["sync"]);
+
+    // The client still stands where it stood, so the room finds it behind and answers with a catch-up.
+    expect(engine.current).toEqual({ ri: "i1", se: "e1", seq: 1, h: 3 });
+    expect(engine.tick(1_000)).toEqual([]);
+    expect(replays(engine.tick(2_010))).toEqual(["sync"]); // no answer: asked again, like any sync that is waited for
+    expect(replays(engine.receiveSnapshot(keptSnapshot(0, 5, { after: 3, missed: [4, 5], se: "e2" }), 2_020))).toEqual(["R4", "R5", "S0"]);
+    expect(engine.current).toEqual({ ri: "i1", se: "e2", seq: 0, h: 5 });
+    expect(engine.tick(5_000)).toEqual([]);
+  });
+
+  it("holds back a snapshot of its own stream that is ahead of it", () => {
+    // A gateway that lost its lease attaches the connection again: same epoch, and events were missed meanwhile.
+    const engine = new OrderingEngine(options, 0);
+    engine.receiveSnapshot(keptSnapshot(0, 2), 0);
+    expect(replays(engine.receiveSnapshot(keptSnapshot(3, 4), 10))).toEqual(["sync"]);
+    expect(engine.current).toEqual({ ri: "i1", se: "e1", seq: 0, h: 2 });
+    expect(replays(engine.receiveSnapshot(keptSnapshot(3, 4, { after: 2, missed: [4] }), 20))).toEqual(["R4", "S3"]);
+  });
+
+  it("applies a snapshot without a catch-up when it cannot hide a kept event", () => {
+    // At the client's own position in its own stream: every event sent to this player is here. The history position
+    // moved for events that were sent to others.
+    const engine = new OrderingEngine(options, 0);
+    engine.receiveSnapshot(keptSnapshot(0, 2), 0);
+    engine.receiveEvent(kept(1, 3), 1);
+    expect(replays(engine.receiveSnapshot(keptSnapshot(1, 8), 2))).toEqual(["S1"]);
+    expect(engine.current.h).toBe(8);
+
+    // A room created again under the same id starts its history over; the old place says nothing about it.
+    expect(replays(engine.receiveSnapshot(keptSnapshot(0, 1, { se: "e9", ri: "i2" }), 3))).toEqual(["S0"]);
+    expect(engine.current.h).toBe(1);
+
+    // And a first snapshot is never held back.
+    const fresh = new OrderingEngine(options, 0);
+    expect(replays(fresh.receiveSnapshot(keptSnapshot(4, 100), 0))).toEqual(["S4"]);
+    expect(fresh.current.h).toBe(100);
+  });
+
+  it("takes the held snapshot when the server says the client is in sync", () => {
+    // The snapshot was ahead of the client, and the events in between arrived while the sync was on its way.
+    const engine = new OrderingEngine(options, 0);
+    engine.receiveSnapshot(keptSnapshot(0, 2), 0);
+    expect(replays(engine.receiveSnapshot(keptSnapshot(2, 5), 10))).toEqual(["sync"]);
+    expect(replays(engine.receiveEvent(kept(1, 4), 11))).toEqual([1]);
+    expect(replays(engine.receiveEvent(event(2), 12))).toEqual([2]);
+    expect(replays(engine.confirmInSync(20))).toEqual(["S2"]);
+    expect(engine.current).toEqual({ ri: "i1", se: "e1", seq: 2, h: 5 });
+    expect(engine.tick(5_000)).toEqual([]);
+
+    // When the client is past the held snapshot by then, only its history position is taken.
+    expect(replays(engine.receiveSnapshot(keptSnapshot(3, 9), 6_000))).toEqual(["sync"]);
+    engine.receiveEvent(event(3), 6_001);
+    engine.receiveEvent(event(4), 6_002);
+    expect(engine.confirmInSync(6_010)).toEqual([]);
+    expect(engine.current).toEqual({ ri: "i1", se: "e1", seq: 4, h: 9 });
+    expect(engine.confirmInSync(6_020)).toEqual([]);
+  });
+
+  it("leaves out kept events it cannot place, and ignores history fields that are not numbers", () => {
+    const engine = new OrderingEngine(options, 0);
+    engine.receiveSnapshot(keptSnapshot(0, 2), 0);
+    const odd = { ...snapshot(0, "e2"), h: 9, after: 2, missed: [{ t: "said" }, { h: 3 }, 7, null, { t: "said", h: 4 }, { t: 5, h: 5 }, { t: "said", h: 1.5 }] } as unknown as SnapshotEnvelope;
+    expect(replays(engine.receiveSnapshot(odd, 1))).toEqual(["R4", "S0"]);
+
+    const notNumbers = { ...snapshot(0, "e3"), h: "12", after: "9", missed: { t: "said", h: 11 }, gap: "yes" } as unknown as SnapshotEnvelope;
+    expect(replays(engine.receiveSnapshot(notNumbers, 2))).toEqual(["S0"]);
+    expect(engine.current.h).toBe(9);
   });
 });

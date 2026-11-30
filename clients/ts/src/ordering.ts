@@ -1,4 +1,4 @@
-import type { EventEnvelope, SnapshotEnvelope } from "./protocol.js";
+import type { EventEnvelope, KeptEvent, SnapshotEnvelope } from "./protocol.js";
 
 export interface OrderingOptions {
   /** How long to wait for a missing event before asking the server for a snapshot. */
@@ -19,7 +19,14 @@ export const defaultOrderingOptions: OrderingOptions = {
 };
 
 export type OrderingAction =
-  | { kind: "snapshot"; snapshot: SnapshotEnvelope }
+  | {
+      kind: "snapshot";
+      snapshot: SnapshotEnvelope;
+      /** The kept events of the snapshot's catch-up that the app has not been given, oldest first. They come before the snapshot. */
+      replayed: KeptEvent[];
+      /** True when kept events may have been missed that are not in `replayed`. */
+      historyGap: boolean;
+    }
   | { kind: "event"; event: EventEnvelope }
   | { kind: "sync" };
 
@@ -27,6 +34,11 @@ export interface StreamPosition {
   ri: string | undefined;
   se: string | undefined;
   seq: number;
+  /**
+   * The client's place in the room's history: the position of the last kept event the app was given. Undefined when
+   * there is nothing to tell the room: the client has seen no kept event and is not asking for a catch-up.
+   */
+  h?: number | undefined;
 }
 
 /** Which snapshot the server sent just before a reply, as that reply names it. Fields the reply lacks are undefined. */
@@ -53,6 +65,13 @@ export class OrderingEngine {
   private waitingSince: number | undefined;
   private lastSyncAt = Number.NEGATIVE_INFINITY;
   private lastActivityAt: number;
+  /**
+   * The client's place in the room's history: the position of the newest kept event applied, or of the newest
+   * snapshot applied, whichever is later. It belongs to the incarnation the client follows.
+   */
+  private history = 0;
+  /** A snapshot that was held back because applying it could have skipped kept events (see receiveSnapshot). */
+  private held: SnapshotEnvelope | undefined;
 
   constructor(
     private readonly options: OrderingOptions,
@@ -63,7 +82,8 @@ export class OrderingEngine {
 
   /** What the client has processed so far; sent with a sync request. */
   get current(): StreamPosition {
-    return { ri: this.ri, se: this.se, seq: this.position };
+    // A room that keeps nothing never sees a place: the client then sends what it sent before rooms kept events.
+    return { ri: this.ri, se: this.se, seq: this.position, h: this.history > 0 || this.held ? this.history : undefined };
   }
 
   get ready(): boolean {
@@ -89,6 +109,21 @@ export class OrderingEngine {
         this.refused = snapshot;
         return [];
       }
+
+      // The room did not know this client's place, and its history has moved past it. Kept events may have been
+      // missed, unless the snapshot is of the stream the client follows, at the very position the client has
+      // reached: then every event sent to this player is here already. Otherwise the snapshot is held back and the
+      // room is asked with the place; its answer carries the catch-up (see confirmInSync for the other answer).
+      if (
+        snapshot.ri === this.ri &&
+        typeof snapshot.after !== "number" &&
+        historyOf(snapshot) > this.history &&
+        !(snapshot.se === this.se && snapshot.at === this.position)
+      ) {
+        this.held = snapshot;
+        this.lastSyncAt = now;
+        return [{ kind: "sync" }];
+      }
     }
 
     return this.accept(snapshot, now);
@@ -108,6 +143,7 @@ export class OrderingEngine {
 
     if (event.seq === this.position + 1) {
       this.position = event.seq;
+      this.reached(event);
       const actions: OrderingAction[] = [{ kind: "event", event }];
       this.drain(actions);
       this.updateWaiting(now);
@@ -120,15 +156,31 @@ export class OrderingEngine {
     return [];
   }
 
-  /** The server answered a sync with "in-sync": this stream is the current one and nothing up to `seq` is missing. */
-  confirmInSync(now: number): void {
+  /**
+   * The server answered a sync with "in-sync": this stream is the current one and nothing up to `seq` is missing.
+   * Returns what to apply: nothing, unless a snapshot was held back for the answer to this sync and can be applied now.
+   */
+  confirmInSync(now: number): OrderingAction[] {
     this.lastActivityAt = now;
 
     // Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is
     // current. Keeping it would make the client ask for a sync again and again. Later events of this stream were sent
     // after the server answered, so they stay: the ones before them arrive, or the next sync brings a snapshot.
     this.buffer = this.buffer.filter((e) => e.ri === this.ri && e.se === this.se && e.seq > this.position);
+
+    // A snapshot was held back because kept events might have been missed. The server says the client has every
+    // event sent to it, so none was: the events in between arrived while the sync was on its way. The snapshot's
+    // history position is then the client's place, and the snapshot is applied unless it is older than where the
+    // client is by now.
+    const held = this.held;
+    this.held = undefined;
+    if (held && held.ri === this.ri && held.se === this.se) {
+      if (held.at >= this.position) return this.accept(held, now);
+      this.history = Math.max(this.history, historyOf(held));
+    }
+
     this.updateWaiting(now);
+    return [];
   }
 
   /**
@@ -148,14 +200,35 @@ export class OrderingEngine {
 
   /** Call regularly. Returns a sync action when the client should check itself against the server. */
   tick(now: number): OrderingAction[] {
-    const behind = this.waitingSince !== undefined && now - this.waitingSince >= this.options.gapWaitMs && now - this.lastSyncAt >= this.options.syncRetryMs;
+    const waiting = this.held !== undefined || (this.waitingSince !== undefined && now - this.waitingSince >= this.options.gapWaitMs);
+    const behind = waiting && now - this.lastSyncAt >= this.options.syncRetryMs;
     const idle = this.hasBaseline && now - this.lastActivityAt >= this.options.syncIntervalMs && now - this.lastSyncAt >= this.options.syncIntervalMs;
     if (!behind && !idle) return [];
     this.lastSyncAt = now;
     return [{ kind: "sync" }];
   }
 
+  private reached(event: EventEnvelope): void {
+    if (typeof event.h === "number" && event.h > this.history) this.history = event.h;
+  }
+
   private accept(snapshot: SnapshotEnvelope, now: number): OrderingAction[] {
+    // The place belongs to an incarnation: a room created again under the same id starts its history over.
+    const known = this.hasBaseline && snapshot.ri === this.ri;
+    const place = known ? this.history : 0;
+
+    // Of the catch-up, the app gets what it does not have yet. Events may be missing between the place and the
+    // catch-up when the room says so, or when the catch-up was computed from a later place than the client's.
+    let replayed: KeptEvent[] = [];
+    let historyGap = false;
+    if (typeof snapshot.after === "number") {
+      historyGap = snapshot.gap === true || snapshot.after > place;
+      replayed = keptEvents(snapshot.missed).filter((kept) => kept.h > place);
+    }
+
+    this.history = Math.max(known ? this.history : 0, historyOf(snapshot));
+    this.held = undefined;
+
     if (this.hasBaseline && (snapshot.ri !== this.ri || snapshot.se !== this.se)) {
       // The stream the client leaves here is over. Only the last few are remembered: a snapshot is not on its way for
       // as long as it takes a room to restart that often.
@@ -171,7 +244,7 @@ export class OrderingEngine {
     this.hasBaseline = true;
     this.buffer = this.buffer.filter((e) => e.ri === this.ri && e.se === this.se && e.seq > this.position);
 
-    const actions: OrderingAction[] = [{ kind: "snapshot", snapshot }];
+    const actions: OrderingAction[] = [{ kind: "snapshot", snapshot, replayed, historyGap }];
     this.drain(actions);
     this.updateWaiting(now);
     return actions;
@@ -189,6 +262,7 @@ export class OrderingEngine {
       if (index < 0) return;
       const [event] = this.buffer.splice(index, 1);
       this.position = event!.seq;
+      this.reached(event!);
       actions.push({ kind: "event", event: event! });
     }
   }
@@ -197,4 +271,18 @@ export class OrderingEngine {
     if (this.buffer.length === 0) this.waitingSince = undefined;
     else this.waitingSince ??= now;
   }
+}
+
+/** A snapshot's history position, or 0 when it names none. */
+function historyOf(snapshot: SnapshotEnvelope): number {
+  return typeof snapshot.h === "number" ? snapshot.h : 0;
+}
+
+/** The kept events of a message (a snapshot's `missed`, a reply's `events`), without the entries that have no name or no history position. */
+export function keptEvents(value: unknown): KeptEvent[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((kept): kept is KeptEvent => {
+    const entry = kept as { t?: unknown; h?: unknown } | null;
+    return typeof entry === "object" && entry !== null && typeof entry.t === "string" && Number.isSafeInteger(entry.h);
+  });
 }
