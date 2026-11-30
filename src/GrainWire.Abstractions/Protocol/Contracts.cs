@@ -448,15 +448,21 @@ public sealed class RoomReply
     [Id(5)] public string? Incarnation { get; set; }
 
     /// <summary>
-    /// The page of kept events, oldest first, when the request asked for one.
+    /// The page of kept events, when the request asked for one. One reference, so that a reply to anything else
+    /// is no larger for it.
     /// </summary>
-    [Id(6)] public List<KeptEvent>? Events { get; set; }
+    [Id(6)] public KeptPage? Page { get; set; }
+
+    /// <summary>
+    /// The kept events of <see cref="Page"/>, oldest first, or null when the reply is not a page of history.
+    /// </summary>
+    public List<KeptEvent>? Events => Page?.Events;
 
     /// <summary>
     /// With <see cref="Events"/>: the position to ask before for the page that precedes this one, or null when no
     /// older kept event can be read.
     /// </summary>
-    [Id(7)] public long? Next { get; set; }
+    public long? Next => Page?.Next;
 
     /// <summary>
     /// Creates a successful reply.
@@ -531,21 +537,66 @@ public sealed class SnapshotData
     [Id(6)] public long History { get; set; }
 
     /// <summary>
-    /// The history position the catch-up was computed from: the one the client sent. Null when the client sent
-    /// none, or sent it for another incarnation.
+    /// What the viewer's client missed of the room's kept events, when it said how far it had got. Null when it
+    /// did not, or said it for another incarnation.
     /// </summary>
-    [Id(7)] public long? After { get; set; }
+    [Id(7)] public KeptCatchUp? CatchUp { get; set; }
+
+    /// <summary>
+    /// The history position the catch-up was computed from: the one the client sent. Null without a catch-up.
+    /// </summary>
+    public long? After => CatchUp?.After;
 
     /// <summary>
     /// The kept events addressed to the viewer after <see cref="After"/>, oldest first: the newest page of them.
     /// </summary>
-    [Id(8)] public List<KeptEvent>? Missed { get; set; }
+    public List<KeptEvent>? Missed => CatchUp?.Missed;
 
     /// <summary>
     /// True when kept events between <see cref="After"/> and the first of <see cref="Missed"/> may exist and are not
     /// in this snapshot.
     /// </summary>
-    [Id(9)] public bool Gap { get; set; }
+    public bool Gap => CatchUp is { Gap: true };
+}
+
+/// <summary>
+/// The catch-up of a snapshot: the kept events a client missed after the history position it named.
+/// </summary>
+[GenerateSerializer]
+public sealed class KeptCatchUp
+{
+    /// <summary>
+    /// The history position the catch-up was computed from.
+    /// </summary>
+    [Id(0)] public long After { get; set; }
+
+    /// <summary>
+    /// The kept events addressed to the viewer after <see cref="After"/>, oldest first, or null when there are none.
+    /// </summary>
+    [Id(1)] public List<KeptEvent>? Missed { get; set; }
+
+    /// <summary>
+    /// True when kept events between <see cref="After"/> and the first of <see cref="Missed"/> may exist and are not
+    /// here.
+    /// </summary>
+    [Id(2)] public bool Gap { get; set; }
+}
+
+/// <summary>
+/// A page of a room's kept events, as the answer to a <see cref="HistoryRequest"/>.
+/// </summary>
+[GenerateSerializer]
+public sealed class KeptPage
+{
+    /// <summary>
+    /// The kept events addressed to the reader, oldest first.
+    /// </summary>
+    [Id(0)] public List<KeptEvent> Events { get; set; } = [];
+
+    /// <summary>
+    /// The position to ask before for the page that precedes this one, or null when no older kept event can be read.
+    /// </summary>
+    [Id(1)] public long? Next { get; set; }
 }
 
 /// <summary>

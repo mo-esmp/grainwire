@@ -489,7 +489,7 @@ ignore fields they do not know. Its four findings changed the draft:
 
 ## 13. What the build changed
 
-Four things were settled while this was built. Where they differ from sections 5.6 and 5.8, this
+Five things were settled while this was built. Where they differ from sections 5.6 and 5.8, this
 section holds, and `docs/protocol.md` says the same.
 
 1. **`next` instead of `more` (amends 5.6).** A page of history says where the page before it
@@ -511,3 +511,16 @@ section holds, and `docs/protocol.md` says the same.
    block's worth in one go commits in one save, so the whole open block is sealed as one block.
    Deleting a block reads it first, because storage providers check the version on a clear as
    on a write: a trimmed block costs a read and a clear.
+5. **What a room that keeps nothing pays, measured (goal 5).** It stores nothing more, sends
+   nothing more, and makes no extra storage call. In memory it is not quite nothing: the objects
+   made for every request and delivery each grew by one reference or one number (the history
+   position of a delivered event, the page of a reply, the catch-up of a snapshot, the history
+   numbers of a client message). `bench/GrainWire.Bench run --runs 3` on 2026-11-30, on one
+   machine in one session, `origin/main` twice and then this work: in "many small rooms" the
+   gateways allocated 415.3 MB against 413.2 MB and 413.4 MB, which is 0.5% more and more than
+   the 0.2 MB between the two baseline medians. A first version that added the fields one by
+   one measured 418.9 MB; packing them behind single references took most of it back. Every
+   other figure (latency at p50 and p95, CPU time, silo allocation, memory per room and per
+   connection, the big room) is inside the spread of the two baseline sets. The runs used the
+   default collector, so by the rule in AGENTS.md the allocation figure is an indication and
+   not a comparison; the pull request has the tables.

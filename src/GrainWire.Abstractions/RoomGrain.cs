@@ -822,7 +822,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // A read: no operation, nothing to commit, and the connection is not attached by it.
         RoomReply reply = RoomReply.Ok(Wire.Codes.History);
         reply.Incarnation = Record.Incarnation;
-        reply.Events = [];
+        reply.Page = new KeptPage();
         if (Record.History is not { } history)
         {
             return reply;
@@ -836,8 +836,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             return RoomReply.Error(Wire.Codes.Unavailable, "The room's history could not be read.");
         }
 
-        reply.Events = read.Events ?? [];
-        reply.Next = read.CoveredFrom > read.Floor ? read.CoveredFrom : null;
+        reply.Page = new KeptPage
+        {
+            Events = read.Events ?? [], Next = read.CoveredFrom > read.Floor ? read.CoveredFrom : null
+        };
         return reply;
     }
 
@@ -1886,9 +1888,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
         // A place above the head cannot be right; the head is the most a client can have.
         place = Math.Clamp(place, 0, history.Head);
-        snapshot.After = place;
         if (place == history.Head)
         {
+            snapshot.CatchUp = new KeptCatchUp { After = place };
             return snapshot;
         }
 
@@ -1896,8 +1898,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // for it.
         HistoryRead read = await HistoryLog().ReadAsync(history, snapshot.Incarnation, player, place, long.MaxValue,
             RoomHistoryLog.PageEvents, Now.UtcTicks);
-        snapshot.Missed = read.Events;
-        snapshot.Gap = read.CoveredFrom > place + 1;
+        snapshot.CatchUp = new KeptCatchUp
+        {
+            After = place, Missed = read.Events, Gap = read.CoveredFrom > place + 1
+        };
         return snapshot;
     }
 

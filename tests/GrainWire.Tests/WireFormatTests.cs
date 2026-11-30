@@ -103,19 +103,20 @@ public class WireFormatTests
             Members = [alice, new MemberInfo { Player = "bob", Status = PresenceStatus.Reconnecting }],
             You = alice,
             History = 1010,
-            After = 1004,
-            Missed = [new KeptEvent { Type = "said", History = 1005, Data = Json("""{"text":"a"}""") }, new KeptEvent { Type = "cleared", History = 1009 }],
-            Gap = true,
+            CatchUp = new KeptCatchUp
+            {
+                After = 1004,
+                Missed = [new KeptEvent { Type = "said", History = 1005, Data = Json("""{"text":"a"}""") }, new KeptEvent { Type = "cleared", History = 1009 }],
+                Gap = true,
+            },
         };
         Assert.Equal(Golden("snapshot-missed.json"), Encoding.UTF8.GetString(Envelopes.Snapshot(Room, snapshot)));
 
         // A room that keeps events names its history position in every snapshot, and nothing more when the client
         // did not say where it is. A client that missed nothing gets its place back and no events.
-        snapshot.After = null;
-        snapshot.Missed = null;
-        snapshot.Gap = false;
+        snapshot.CatchUp = null;
         Assert.Contains("\"at\":0,\"h\":1010,\"d\":", Encoding.UTF8.GetString(Envelopes.Snapshot(Room, snapshot)));
-        snapshot.After = 1010;
+        snapshot.CatchUp = new KeptCatchUp { After = 1010 };
         Assert.Contains("\"at\":0,\"h\":1010,\"after\":1010,\"d\":", Encoding.UTF8.GetString(Envelopes.Snapshot(Room, snapshot)));
     }
 
@@ -124,13 +125,15 @@ public class WireFormatTests
     {
         RoomReply page = RoomReply.Ok(Wire.Codes.History);
         page.Incarnation = "c1a0";
-        page.Events = [new KeptEvent { Type = "said", History = 998, Data = Json("""{"text":"a"}""") }, new KeptEvent { Type = "cleared", History = 1001 }];
-        page.Next = 998;
+        page.Page = new KeptPage
+        {
+            Events = [new KeptEvent { Type = "said", History = 998, Data = Json("""{"text":"a"}""") }, new KeptEvent { Type = "cleared", History = 1001 }],
+            Next = 998,
+        };
         Assert.Equal(Golden("reply-history.json"), Encoding.UTF8.GetString(Envelopes.Reply(Room, "0b6e", page)));
 
         // The last page names no next one, and an empty page is still a page.
-        page.Events = [];
-        page.Next = null;
+        page.Page = new KeptPage();
         Assert.EndsWith("\"ri\":\"c1a0\",\"events\":[]}", Encoding.UTF8.GetString(Envelopes.Reply(Room, "0b6e", page)));
     }
 
