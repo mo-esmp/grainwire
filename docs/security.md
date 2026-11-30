@@ -3,6 +3,8 @@
 ## Before you go live
 
 - [ ] **Replace the development authenticator.** It trusts any user name. See below.
+- [ ] **If your authenticator trusts a cookie, allow only your own origins** for WebSocket
+      requests. See [Cookies, headers and the signed-in user](#cookies-headers-and-the-signed-in-user).
 - [ ] **Serve over TLS** (`wss://`), so tokens and messages are not readable on the network.
 - [ ] **Use unguessable room ids** for private rooms (128 random bits, like the chess sample).
       Anyone who knows a room's id can ask to join it.
@@ -41,7 +43,8 @@
 ## Authentication
 
 Implement `IConnectionAuthenticator` and register it. It receives what the client sent when
-connecting (`token` arrives in the MQTT password field) and returns the player's identity.
+connecting (`token` arrives in the MQTT password field) and the WebSocket request the connection
+was made with, and returns the player's identity.
 
 A JWT example, using `Microsoft.IdentityModel.JsonWebTokens`:
 
@@ -89,6 +92,81 @@ const client = await connect({ url, token: () => getAccessToken() });
 A token is checked when the connection is made. A connection that is already open stays open
 after its token expires; close connections yourself if you need to cut someone off sooner
 (kick them from their rooms, and refuse the next connect).
+
+### Cookies, headers and the signed-in user
+
+An authenticator also gets the WebSocket request itself: `context.HttpContext`. Use it when the
+request already says who the user is: a cookie from your app's own sign-in, a header your
+reverse proxy sets, or a service of your app. The client then needs no token.
+
+An app that signs its users in with a cookie:
+
+```csharp
+public sealed class CookieAuthenticator : IConnectionAuthenticator
+{
+    public ValueTask<AuthenticationResult> AuthenticateAsync(ConnectionAuthContext context, CancellationToken cancellationToken)
+    {
+        ClaimsPrincipal user = context.HttpContext.User;
+        string? id = user.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (user.Identity is not { IsAuthenticated: true } || string.IsNullOrEmpty(id))
+        {
+            return ValueTask.FromResult(AuthenticationResult.Fail("Sign in first."));
+        }
+
+        return ValueTask.FromResult(AuthenticationResult.Success(new PlayerId(id)));
+    }
+}
+```
+
+```csharp
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie();
+// Only pages of your own app may open the connection; see below. (Microsoft.AspNetCore.WebSockets)
+builder.Services.AddWebSockets(options => options.AllowedOrigins.Add("https://app.example.com"));
+builder.Services.AddSingleton<IConnectionAuthenticator, CookieAuthenticator>();
+builder.Services.AddGrainWireGateway();
+```
+
+`HttpContext.User` is set by ASP.NET Core's authentication middleware, from the default scheme.
+A `WebApplication` adds that middleware itself when authentication is registered. For another
+scheme, ask for it: `await context.HttpContext.AuthenticateAsync("my-scheme")`.
+
+In the browser, connect without a token. The browser sends the cookie with the WebSocket
+request:
+
+```ts
+const client = await connect({ url });
+```
+
+The .NET client sends cookies and headers through `ConfigureWebSocket`.
+
+What an authenticator that reads the request must take care of:
+
+- **Allow only your own origins.** The same-origin policy does not cover WebSockets: a page of
+  any site can open one to your server, and the browser may send your cookie with it. A cookie
+  with `SameSite=Lax` or `Strict` is kept away from other sites, but not from another origin of
+  your own site, such as another subdomain, and not at all with `SameSite=None`. So list the
+  origins that may connect, as in the example. ASP.NET Core then answers a WebSocket request
+  from any other origin with HTTP 403, before GrainWire sees it. Write each origin exactly as the
+  browser sends it: scheme, host, and the port when it is not the default one, with no slash at
+  the end. A request without an `Origin` header is let through: every browser sends one, and a
+  client that sends none carries nobody's cookies either. The list holds for every WebSocket
+  endpoint of the app. GrainWire has no origin check of its own, and an authenticator that
+  trusts only a token in the MQTT password does not need one, because another site cannot read
+  the token.
+- **Trust a header only when nobody but your proxy can set it.** Clients must not be able to
+  reach the gateway past the proxy, and the proxy must remove the header from what clients send.
+  Otherwise anyone can send it.
+- **Use the context only inside `AuthenticateAsync`.** It belongs to the request, and the web
+  server uses it again for another request later. GrainWire takes it away when the authenticator
+  returns; reading it after that throws `InvalidOperationException`. Pass what rooms need on in
+  the claims.
+- **A scoped service lives as long as the connection.** `HttpContext.RequestServices` is the
+  scope of the WebSocket request, and that request lasts until the connection ends. A scoped
+  service taken from it, such as a `DbContext`, is released then, not when the authenticator
+  returns. For anything that should be released sooner, create a scope of your own
+  (`IServiceScopeFactory`) and dispose of it before you return.
+- **The user is checked once.** As with a token, a connection that is open stays open after the
+  user signs out or the cookie expires.
 
 ### The development authenticator
 
