@@ -305,7 +305,7 @@ public abstract class Room
             string? incarnation = _engine.Current.Incarnation;
 
             // Sent like a command: again under the same id until it is answered, and held back while the room is not joined.
-            bool continues = before is null && _pageIncarnation == incarnation;
+            bool continues = before is null && incarnation is not null && _pageIncarnation == incarnation;
             long? from = continues ? _pageBefore : before;
             pending = Client.RequestLocked(RequestKind.Command, Key, Wire.History,
                 commandId => ClientPayload.History(commandId, incarnation, from, limit), null,

@@ -714,7 +714,7 @@ export class Room<TView = unknown> {
 
     // Sent like a command: again under the same id until it is answered, and held back while the room is not joined.
     const ri = this.engine.current.ri;
-    const continues = before === undefined && this.pageIncarnation === ri;
+    const continues = before === undefined && ri !== undefined && this.pageIncarnation === ri;
     const reply = await this.client.request("command", this.key, "sys/history", { ri, before: continues ? this.pageBefore : before, limit });
     this.interpret(reply);
     const events = keptEvents(reply.events);
