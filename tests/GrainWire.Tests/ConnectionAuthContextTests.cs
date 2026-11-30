@@ -35,6 +35,19 @@ public sealed class ConnectionAuthContextTests
     }
 
     [Fact]
+    public void The_http_context_cannot_be_read_once_the_call_is_cancelled()
+    {
+        using CancellationTokenSource cancellation = new();
+        DefaultHttpContext http = new();
+        ConnectionAuthContext context = new() { ClientId = "c1", HttpContext = http, Cancellation = cancellation.Token };
+        Assert.Same(http, context.HttpContext);
+
+        cancellation.Cancel();
+
+        Assert.Throws<InvalidOperationException>(() => context.HttpContext);
+    }
+
+    [Fact]
     public void A_null_http_context_is_refused()
     {
         // The null is the point of the test: a caller without nullable checks can pass one.

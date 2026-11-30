@@ -161,10 +161,15 @@ What an authenticator that reads the request must take care of:
 - **Trust a header only when nobody but your proxy can set it.** Clients must not be able to
   reach the gateway past the proxy, and the proxy must remove the header from what clients send.
   Otherwise anyone can send it.
-- **Use the context only inside `AuthenticateAsync`.** It belongs to the request, and the web
-  server uses it again for another request later. GrainWire takes it away when the authenticator
-  returns; reading it after that throws `InvalidOperationException`. Pass what rooms need on in
-  the claims.
+- **Use the context only inside `AuthenticateAsync`, and only until its token is cancelled.** It
+  belongs to the request, and the web server uses it again for another request later. GrainWire
+  takes it away when the authenticator returns, and already when the cancellation token of the
+  call is cancelled: the client has gone, the time to authenticate is over or the server is
+  stopping, and the request then ends without waiting for an authenticator that goes on. Reading
+  `context.HttpContext` after either throws `InvalidOperationException`. A reference that was
+  read before cannot be taken back. So pass the token to everything you await, and after an
+  `await` read `context.HttpContext` again instead of using a variable from before it. Pass what
+  rooms need on in the claims.
 - **A scoped service lives as long as the connection.** `HttpContext.RequestServices` is the
   scope of the WebSocket request, and that request lasts until the connection ends. A scoped
   service taken from it, such as a `DbContext`, is released then, not when the authenticator

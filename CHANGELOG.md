@@ -43,8 +43,8 @@ First preview.
     connections.
   - New: `ConnectionAuthContext.HttpContext`, the HTTP context of the WebSocket request. An authenticator
     can now use a cookie, a header, `HttpContext.User` or a service of the request, so an app that signs in
-    with a cookie needs no token. It can be read only while the authenticator runs; reading it later throws
-    `InvalidOperationException`. An authenticator that trusts a cookie must allow only its own origins for
+    with a cookie needs no token. It can be read only while the authenticator runs and its cancellation token
+    is not cancelled; reading it later throws `InvalidOperationException`. An authenticator that trusts a cookie must allow only its own origins for
     WebSocket requests: see [Security](docs/security.md#cookies-headers-and-the-signed-in-user).
 - `GrainWire.Abstractions`: **Breaking:** `Wire.GatewaySender` is removed; the gateway no longer publishes
   through a broker under a sender id.

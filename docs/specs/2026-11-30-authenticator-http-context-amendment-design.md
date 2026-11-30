@@ -3,6 +3,9 @@
 Date: 2026-11-30
 Status: approved by the owner on 2026-11-30, for [issue #12](https://github.com/mo-esmp/grainwire/issues/12).
 The owner decided section 4 (the origin check is documented, not built); the rest was proposed by Claude.
+Changed on 2026-11-30 after the owner's review of
+[pull request 24](https://github.com/mo-esmp/grainwire/pull/24): the context is also taken away when the
+call is cancelled (sections 2, 5 and 7), and section 5 says what a CONNECT allocates.
 Plan: [The WebSocket request's HttpContext for authenticators](../plans/2026-11-30-authenticator-http-context-plan.md)
 Amends: [GrainWire on MqttWire](2026-11-19-grainwire-on-mqttwire-design.md), section 5.10 (the row of
 `GrainWire.Server`) and point 10 of section 10, which left this for later.
@@ -17,7 +20,8 @@ cookies, its headers, its `User`, and the services of its scope.
 **Goals**
 
 - `ConnectionAuthContext` gives the authenticator the `HttpContext` of the WebSocket request.
-- It can be used only while the authenticator runs, and a use after that fails loudly.
+- It can be used only while the authenticator runs and the gateway still waits for it, and a use after that
+  fails loudly.
 - An authenticator that does not use it is not slowed down, and an open connection holds nothing more.
 - `docs/security.md` says what an authenticator that trusts cookies or headers must check.
 
@@ -34,9 +38,16 @@ once its request has ended, so a kept one can show another user's request.
 
 ## 2. Constraints
 
-- `MqttWire.Server 0.1.0-preview.3`, the pinned version, already passes the context to the gateway as
-  `MqttConnectRequest.HttpContext`, and holds the request until `OnConnectAsync` returns. No new MqttWire
-  release and no new package are needed.
+- `MqttWire.Server`, at the pinned version (`0.1.0-preview.4`; `0.1.0-preview.3` when this was written, and
+  the same in this respect), already passes the context to the gateway as `MqttConnectRequest.HttpContext`.
+  No new MqttWire release and no new package are needed.
+- MqttWire holds the request until `OnConnectAsync` returns **or the token it gave the call is cancelled**,
+  whichever comes first. The token is cancelled when the request is aborted (the client has gone), at the
+  authentication deadline and when the server stops. MqttWire then closes the connection and only observes
+  the call's late result
+  ([the code](https://github.com/mo-esmp/mqttwire/blob/v0.1.0-preview.4/src/MqttWire.Server/MqttWireConnection.Connect.cs)).
+  An authenticator that awaits work that does not take the token therefore goes on after the request has
+  ended.
 - `GrainWire.Server` already has ASP.NET Core on its public surface (`MapGrainWire(WebApplication)`), so
   `HttpContext` adds no dependency. No MqttWire type becomes public.
 - Nothing has been published, so the change needs only its entry in `CHANGELOG.md`.
@@ -45,7 +56,7 @@ once its request has ended, so a kept one can show another user's request.
 
 1. **The `HttpContext` itself, taken away when the authenticator returns (chosen).** One property. Everything
    ASP.NET Core offers works: `User`, `AuthenticateAsync` for a named scheme, `RequestServices`, forwarded
-   headers. Cost: one reference on an object that already exists for the call.
+   headers. Cost: two references on an object that already exists for the call (section 5).
 2. **A narrow view** (headers, cookies, user, services) on GrainWire's own type. It keeps authenticators away
    from the response and from `Abort`, but it is a second API to design, document and keep in step, and it
    cannot offer `AuthenticateAsync` or features without growing into `HttpContext`. A copy would also allocate
@@ -70,6 +81,14 @@ would break apps that sign in with a token from another origin, which a cross-si
 - The gateway takes it away as soon as `AuthenticateAsync` has returned, whether it succeeded, failed or
   threw. From then on the getter throws `InvalidOperationException`, with a message that says the context may
   be used only during the call.
+- The getter throws in the same way from the moment the call's cancellation token is cancelled, also while
+  the authenticator still runs (section 2). The context carries the token (internal), and the getter asks it
+  on every read. A callback registered on the token would not do: the callbacks of a cancellation run one
+  after another, and the one that makes MqttWire end the request can run before ours. The token's own state
+  changes before any of them runs. A registration would also be allocated for every CONNECT.
+- A reference the getter returned before the cancellation cannot be taken back. The documentation says so,
+  and what follows from it: pass the token to everything the authenticator awaits, and read the property
+  again after an `await`.
 - The getter also throws `InvalidOperationException` on a context that was created without one. That is the
   case only in a test that builds a `ConnectionAuthContext` by hand; such a test sets
   `HttpContext = new DefaultHttpContext()` when its authenticator reads it. The property is not `required`, so
@@ -80,11 +99,19 @@ would break apps that sign in with a token from another origin, which a cross-si
 
 Everything else in `ConnectionAuthContext`, `IConnectionAuthenticator` and `AuthenticationResult` is unchanged.
 
-**What it costs.** `ConnectionAuthContext` gets one reference field. It is the object the gateway already
-creates for each CONNECT, and it is garbage once the call returns. The gateway writes the field twice (set,
-clear). Nothing is allocated and nothing is added to `GatewayConnection`, so an open connection is the size it
-was. MqttWire holds the request's `HttpContext` for as long as the connection lives in any case, so passing it
-keeps nothing alive longer.
+**What it costs.** Two different things:
+
+- *For each CONNECT that reaches authentication, refused ones included:* no new object, but the
+  `ConnectionAuthContext` the gateway already allocates is 16 bytes larger. It gets two fields of one
+  reference each, the `HttpContext` and the cancellation token: 8 bytes each in a 64-bit process. Measured
+  on .NET 10.0.15, ARM64, as the bytes the thread allocated over 100,000 instances after a warm-up
+  (`GC.GetAllocatedBytesForCurrentThread`): 56 bytes for an instance before this change, 72 bytes now. With
+  the `HttpContext` alone it was 64 (the owner's measurement, same method). The object is garbage once the
+  call returns. The gateway writes the `HttpContext` field twice (set, clear), and the getter reads the
+  token's state once for each read of the property.
+- *For an established connection:* nothing. No field is added to `GatewayConnection`, which is what a
+  connection holds while it is open, so an open connection is the size it was. MqttWire holds the request's
+  `HttpContext` for as long as the connection lives in any case, so passing it keeps nothing alive longer.
 
 ## 6. Documentation
 
@@ -118,16 +145,20 @@ authenticator that takes the player from the request), with MQTTnet's client as 
    not asked; one from the allowed origin, and one with no `Origin` header, connect.
 6. The context is also taken away when the authenticator throws, and when the client leaves while the
    authenticator is still waiting.
+7. An authenticator that awaits work that does not take its token is held while the client leaves: reading
+   `HttpContext` throws before the authenticator has returned, and also for the authenticator itself when it
+   goes on.
 
-Without a server: a `ConnectionAuthContext` created without an `HttpContext` throws when it is read, and one
-created with a `DefaultHttpContext` returns it.
+Without a server: a `ConnectionAuthContext` created without an `HttpContext` throws when it is read, one
+created with a `DefaultHttpContext` returns it, and one whose token is cancelled throws from then on.
 
 ## 8. Proposed by Claude (owner to check)
 
 1. The getter throws after the call instead of returning `null`. A nullable property would make every
    authenticator handle a `null` that cannot happen while it runs.
-2. No run of `bench/GrainWire.Bench`. The change makes no claim that a run could show: nothing is allocated
-   and a connection's state is untouched. `idle` can be run before and after if the owner wants the numbers.
+2. No run of `bench/GrainWire.Bench`. The change makes no claim that a run could show: a CONNECT allocates
+   16 bytes more in an object it allocates already (section 5), and a connection's state is untouched. `idle`
+   can be run before and after if the owner wants the numbers.
 3. The samples keep signing in as they do. The cookie example lives in `docs/security.md` only.
 4. Test 5 checks ASP.NET Core's origin check through `MapGrainWire`, because `docs/security.md` promises that
    the recipe works with it.

@@ -128,6 +128,31 @@ public sealed class AuthenticatorHttpContextTests(RequestAuthFixture fixture) : 
         await UntilTakenAwayAsync(fixture.Authenticator.Kept(clientId));
     }
 
+    [Fact]
+    public async Task The_http_context_is_taken_away_when_the_client_leaves_although_the_authenticator_goes_on()
+    {
+        string clientId = TestClient.NewClientId();
+        HeldCall held = fixture.Authenticator.Hold(clientId);
+        try
+        {
+            // The authenticator awaits work that does not take its token; the client gives up after a second.
+            await Assert.ThrowsAnyAsync<Exception>(() =>
+                TestClient.ConnectAsync(Url, "x", clientId, options => options.WithTimeout(TimeSpan.FromSeconds(1))));
+            await held.Entered.WaitAsync(s_bound);
+
+            // The gateway no longer waits and the request ends, while the authenticator has not returned.
+            await UntilTakenAwayAsync(fixture.Authenticator.Kept(clientId));
+            Assert.False(held.ContextRefusedAfterwards.IsCompleted);
+        }
+        finally
+        {
+            held.Release();
+        }
+
+        // When it goes on at last, the authenticator cannot read the request either.
+        Assert.True(await held.ContextRefusedAfterwards.WaitAsync(s_bound));
+    }
+
     // Another site, and the allowed one written in ways a browser does not send it: the whole value is compared.
     [Theory]
     [InlineData("https://evil.example")]
@@ -208,7 +233,19 @@ public sealed class RequestAuthenticator : IConnectionAuthenticator
     public const string WaitHeader = "X-Test-Wait";
 
     private readonly ConcurrentDictionary<string, ConnectionAuthContext> _kept = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, HeldCall> _held = new(StringComparer.Ordinal);
     private int _calls;
+
+    /// <summary>
+    /// Makes the authenticator hold the connect of this client id until the test lets it go, whatever happens to
+    /// the call's token meanwhile.
+    /// </summary>
+    public HeldCall Hold(string clientId)
+    {
+        HeldCall held = new();
+        _held[clientId] = held;
+        return held;
+    }
 
     /// <summary>How often the gateway has asked.</summary>
     public int Calls => Volatile.Read(ref _calls);
@@ -221,6 +258,11 @@ public sealed class RequestAuthenticator : IConnectionAuthenticator
         Interlocked.Increment(ref _calls);
         _kept[context.ClientId] = context;
         HttpContext http = context.HttpContext;
+        if (_held.TryGetValue(context.ClientId, out HeldCall? held))
+        {
+            return await held.RunAsync(context);
+        }
+
         if (http.Request.Headers.ContainsKey(ThrowHeader))
         {
             throw new InvalidOperationException("The test asked the authenticator to fail.");
@@ -240,5 +282,47 @@ public sealed class RequestAuthenticator : IConnectionAuthenticator
         return player is { Length: > 0 }
             ? AuthenticationResult.Success(new PlayerId(player))
             : AuthenticationResult.Fail("Sign in first.");
+    }
+}
+
+/// <summary>
+/// One call of the <see cref="RequestAuthenticator"/> that waits for the test and not for its token, as an
+/// authenticator does that awaits work it cannot cancel.
+/// </summary>
+public sealed class HeldCall
+{
+    private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<bool> _refusedAfterwards = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes when the authenticator has been asked and waits.</summary>
+    public Task Entered => _entered.Task;
+
+    /// <summary>
+    /// Completes when the authenticator has gone on after <see cref="Release"/>: whether the HTTP context refused
+    /// to be read then.
+    /// </summary>
+    public Task<bool> ContextRefusedAfterwards => _refusedAfterwards.Task;
+
+    /// <summary>Lets the authenticator go on.</summary>
+    public void Release() => _released.TrySetResult();
+
+    internal async ValueTask<AuthenticationResult> RunAsync(ConnectionAuthContext context)
+    {
+        _entered.TrySetResult();
+
+        // Not bounded here and not cancelled: the test that holds the call lets it go in a finally.
+        await _released.Task;
+        try
+        {
+            _ = context.HttpContext;
+            _refusedAfterwards.TrySetResult(false);
+        }
+        catch (InvalidOperationException)
+        {
+            _refusedAfterwards.TrySetResult(true);
+        }
+
+        return AuthenticationResult.Fail("The test held this call.");
     }
 }

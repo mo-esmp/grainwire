@@ -19,7 +19,8 @@ the tests.
 
 - No new package, no new gateway option, no MqttWire type on the public API.
 - No change to `clients/ts`, `src/GrainWire.Client`, the wire format or the samples.
-- Nothing is allocated for a CONNECT that was not allocated before, and `GatewayConnection` gets no field.
+- No object is allocated for a CONNECT that was not allocated before (the context itself grows; see the
+  design, section 5), and `GatewayConnection` gets no field.
 - `AGENTS.md` and `.editorconfig`: no `var`, target-typed `new`, braces everywhere, XML documentation on every
   public member, test names are sentences, every wait in a test is bounded.
 - `dotnet build -c Release` with 0 warnings and `dotnet test -c Release` green before every commit. A commit

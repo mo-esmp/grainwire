@@ -85,6 +85,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             RemoteEndPoint = request.RemoteEndPoint,
             IsSecureConnection = request.IsSecure,
             HttpContext = request.HttpContext,
+
+            // MqttWire stops waiting for this call when the token is cancelled, and the request can end while
+            // the authenticator still runs: from the cancellation on the context must not give the request out.
+            Cancellation = cancellationToken,
         };
         AuthenticationResult result;
         try
