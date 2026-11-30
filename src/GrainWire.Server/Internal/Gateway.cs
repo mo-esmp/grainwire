@@ -38,7 +38,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private readonly MqttQoS _maxQoS;
 
     // What one join may hold of its room's messages until its snapshot has gone out: a quarter of what may wait to
-    // be sent to the connection, so that sending it all at once, behind a snapshot, stays inside those limits.
+    // be sent to the connection. That bounds the memory of a join. Whether what is held may also be sent, behind a
+    // snapshot of any size, is decided when it is sent (see SendHeld).
     private readonly int _maxHeldMessages;
     private readonly int _maxHeldBytes;
 
@@ -332,6 +333,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             return;
         }
 
+        // What this request has handed over for the connection, and may all still be waiting for the client when the
+        // events held for a join are sent behind it.
+        int sentMessages = 0;
+        long sentBytes = 0;
         try
         {
             RoomReply reply;
@@ -378,12 +383,18 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             int budget = _options.MaxOutgoingBytes - connection.InboxTopicLength;
             if (reply.Snapshot is not null)
             {
-                SendToClient(connection, Envelopes.Snapshot(roomKey, reply.Snapshot, budget), roomKey);
+                byte[] snapshot = Envelopes.Snapshot(roomKey, reply.Snapshot, budget);
+                SendToClient(connection, snapshot, roomKey);
+                sentMessages++;
+                sentBytes += (long)connection.InboxTopicLength + snapshot.Length;
             }
 
             if (!message.NoReply)
             {
-                SendToClient(connection, Envelopes.Reply(roomKey, message.CommandId, reply, budget), roomKey);
+                byte[] answer = Envelopes.Reply(roomKey, message.CommandId, reply, budget);
+                SendToClient(connection, answer, roomKey);
+                sentMessages++;
+                sentBytes += (long)connection.InboxTopicLength + answer.Length;
             }
         }
         finally
@@ -391,7 +402,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             // Only a join the room accepted leaves anything to do here: what the room sent the connection while the
             // join was answered goes out now, behind the snapshot those events continue from. In a finally, because
             // a join that stayed open would hold the room's events back from this connection for good.
-            SendHeld(connection, roomKey);
+            SendHeld(connection, roomKey, _options.MaxOutgoingQueue - sentMessages, _options.MaxOutgoingBytes - sentBytes);
         }
     }
 
@@ -714,10 +725,23 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// Ends the connection's join, if it has one, by sending what was held for it, oldest first. Events that arrive
     /// while these are sent are still held, and the next round sends them, so the order the room gave them is kept.
     /// The join ends in the round that finds nothing; from then on delivery sends to the connection itself.
+    /// <para>
+    /// A message that would pass <see cref="GrainWireGatewayOptions.MaxOutgoingQueue"/> or
+    /// <see cref="GrainWireGatewayOptions.MaxOutgoingBytes"/> disconnects the client it is for, and what is sent
+    /// here goes out at once, behind a snapshot that may still be waiting whole. So the held events are sent only
+    /// as far as they fit in those limits together with the join's snapshot and reply; the first that does not
+    /// fit and every later one of the join are dropped, and the client catches up with a sync. What else waits for
+    /// the connection, from its other rooms, is known to MqttWire only: a client that far behind is disconnected
+    /// by the next message for it, held or not.
+    /// </para>
     /// </summary>
-    private void SendHeld(GatewayConnection connection, string room)
+    /// <param name="connection">The connection whose request has been answered.</param>
+    /// <param name="room">The room's address as <c>type/id</c>.</param>
+    /// <param name="messagesLeft">The messages the connection's limit leaves after what the request sent.</param>
+    /// <param name="bytesLeft">The bytes the connection's limit leaves after what the request sent.</param>
+    private void SendHeld(GatewayConnection connection, string room, int messagesLeft, long bytesLeft)
     {
-        while (connection.TakeHeld() is { } held)
+        while (connection.TakeHeld(ref messagesLeft, ref bytesLeft) is { } held)
         {
             foreach (byte[] payload in held)
             {

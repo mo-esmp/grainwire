@@ -29,6 +29,14 @@ public class JoinHoldTests
 
     private static int Number(byte[] message) => BitConverter.ToInt32(message);
 
+    /// <summary>Takes what is held as a caller with all the room it could want.</summary>
+    private static List<byte[]>? Take(GatewayConnection connection)
+    {
+        int messagesLeft = int.MaxValue;
+        long bytesLeft = long.MaxValue;
+        return connection.TakeHeld(ref messagesLeft, ref bytesLeft);
+    }
+
     [Fact]
     public void A_connection_that_is_joining_is_in_the_room_and_its_messages_are_held_until_they_are_taken()
     {
@@ -43,17 +51,17 @@ public class JoinHoldTests
 
         Assert.True(connection.TryHold(room, Message(1), MaxMessages, MaxBytes));
         Assert.True(connection.TryHold(room, Message(2), MaxMessages, MaxBytes));
-        List<byte[]>? held = connection.TakeHeld();
+        List<byte[]>? held = Take(connection);
         Assert.NotNull(held);
         Assert.Equal([1, 2], held.Select(Number));
 
         // Taking does not end the join: what arrives while the first messages are sent is still held behind them.
         Assert.True(connection.IsJoining(room));
         Assert.True(connection.TryHold(room, Message(3), MaxMessages, MaxBytes));
-        Assert.Equal([3], connection.TakeHeld()!.Select(Number));   // Not null: a message was held just above.
+        Assert.Equal([3], Take(connection)!.Select(Number));   // Not null: a message was held just above.
 
         // Finding nothing ends it, and from then on the caller sends for itself.
-        Assert.Null(connection.TakeHeld());
+        Assert.Null(Take(connection));
         Assert.False(connection.IsJoining(room));
         Assert.False(connection.TryHold(room, Message(4), MaxMessages, MaxBytes));
         Assert.True(connection.IsIn(room.Key));
@@ -68,7 +76,7 @@ public class JoinHoldTests
 
         Assert.False(connection.IsJoining(room));
         Assert.False(connection.TryHold(room, Message(1), MaxMessages, MaxBytes));
-        Assert.Null(connection.TakeHeld());
+        Assert.Null(Take(connection));
     }
 
     [Fact]
@@ -83,7 +91,7 @@ public class JoinHoldTests
         Assert.False(connection.IsJoining(joined));
         Assert.False(connection.TryHold(joined, Message(1), MaxMessages, MaxBytes));
         Assert.True(connection.TryHold(joining, Message(2), MaxMessages, MaxBytes));
-        Assert.Equal([2], connection.TakeHeld()!.Select(Number));   // Not null: a message was held just above.
+        Assert.Equal([2], Take(connection)!.Select(Number));   // Not null: a message was held just above.
     }
 
     [Fact]
@@ -99,7 +107,7 @@ public class JoinHoldTests
         connection.EndJoin();
 
         Assert.False(connection.IsJoining(room));
-        Assert.Null(connection.TakeHeld());
+        Assert.Null(Take(connection));
         Assert.False(connection.IsIn(room.Key));
         Assert.True(room.TryRetire());
     }
@@ -130,11 +138,11 @@ public class JoinHoldTests
             Assert.True(connection.TryHold(room, Message(number), maxMessages: 3, MaxBytes));
         }
 
-        Assert.Equal([1, 2, 3], connection.TakeHeld()!.Select(Number));   // Not null: messages were held just above.
+        Assert.Equal([1, 2, 3], Take(connection)!.Select(Number));   // Not null: messages were held just above.
 
         // Still dropped after the first were taken: the client must not get a later event behind a hole.
         Assert.True(connection.TryHold(room, Message(6), maxMessages: 3, MaxBytes));
-        Assert.Null(connection.TakeHeld());
+        Assert.Null(Take(connection));
         Assert.False(connection.TryHold(room, Message(7), maxMessages: 3, MaxBytes));
     }
 
@@ -151,7 +159,74 @@ public class JoinHoldTests
 
         // A small one that would have fit behind the one that did not is dropped too.
         Assert.True(connection.TryHold(room, Message(4, length: 0), MaxMessages, maxBytes: 100));
-        Assert.Equal([1, 2], connection.TakeHeld()!.Select(Number));   // Not null: messages were held just above.
+        Assert.Equal([1, 2], Take(connection)!.Select(Number));   // Not null: messages were held just above.
+    }
+
+    /// <summary>
+    /// What is taken is sent at once, behind a snapshot that may still be waiting whole, and a message that would
+    /// pass the connection's limits disconnects the client. So no more is taken than the caller has room for.
+    /// </summary>
+    [Fact]
+    public void What_is_taken_fits_the_room_the_caller_has_left_and_the_rest_of_the_join_is_dropped()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection connection = Connection();
+        Assert.True(room.TryAdd(connection, joining: true));
+        for (int number = 1; number <= 4; number++)
+        {
+            Assert.True(connection.TryHold(room, Message(number, length: 100), MaxMessages, MaxBytes));
+        }
+
+        // A message counts with the inbox topic, as the server counts what waits: room for two, and not for a third.
+        int cost = connection.InboxTopicLength + 100;
+        int messagesLeft = 10;
+        long bytesLeft = (3 * cost) - 1;
+        List<byte[]>? taken = connection.TakeHeld(ref messagesLeft, ref bytesLeft);
+        Assert.NotNull(taken);
+        Assert.Equal([1, 2], taken.Select(Number));
+        Assert.Equal((8, cost - 1L), (messagesLeft, bytesLeft));
+
+        // The join is still on, and it holds nothing more: an event behind the hole must not reach the client.
+        Assert.True(connection.IsJoining(room));
+        Assert.True(connection.TryHold(room, Message(5, length: 1), MaxMessages, MaxBytes));
+        Assert.Null(connection.TakeHeld(ref messagesLeft, ref bytesLeft));
+        Assert.False(connection.IsJoining(room));
+        Assert.Equal((8, cost - 1L), (messagesLeft, bytesLeft));
+    }
+
+    [Fact]
+    public void What_is_taken_is_also_bounded_in_messages()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection connection = Connection();
+        Assert.True(room.TryAdd(connection, joining: true));
+        for (int number = 1; number <= 3; number++)
+        {
+            Assert.True(connection.TryHold(room, Message(number), MaxMessages, MaxBytes));
+        }
+
+        int messagesLeft = 1;
+        long bytesLeft = long.MaxValue;
+        Assert.Equal([1], connection.TakeHeld(ref messagesLeft, ref bytesLeft)!.Select(Number));   // Not null: messages were held just above.
+        Assert.Equal(0, messagesLeft);
+        Assert.Null(connection.TakeHeld(ref messagesLeft, ref bytesLeft));
+    }
+
+    [Fact]
+    public void A_caller_with_no_room_left_takes_nothing_and_the_join_still_ends()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection connection = Connection();
+        Assert.True(room.TryAdd(connection, joining: true));
+        Assert.True(connection.TryHold(room, Message(1), MaxMessages, MaxBytes));
+
+        // A snapshot that took all there was: over the limit in messages, and nothing left in bytes.
+        int messagesLeft = -1;
+        long bytesLeft = 0;
+        Assert.Empty(connection.TakeHeld(ref messagesLeft, ref bytesLeft)!);   // Not null: a message was held just above.
+        Assert.Null(connection.TakeHeld(ref messagesLeft, ref bytesLeft));
+        Assert.False(connection.IsJoining(room));
+        Assert.True(connection.IsIn(room.Key));
     }
 
     /// <summary>
@@ -205,7 +280,7 @@ public class JoinHoldTests
                 barrier.SignalAndWait();
 
                 // As the gateway ends a join.
-                while (connection.TakeHeld() is { } held)
+                while (Take(connection) is { } held)
                 {
                     held.ForEach(Send);
                 }
@@ -213,7 +288,7 @@ public class JoinHoldTests
                 barrier.SignalAndWait();
 
                 // Delivery has finished the round, and the join has ended: nothing is held any more.
-                if (connection.TakeHeld() is not null || !sent.SequenceEqual(Enumerable.Range(0, Events)))
+                if (Take(connection) is not null || !sent.SequenceEqual(Enumerable.Range(0, Events)))
                 {
                     wrong++;
                 }

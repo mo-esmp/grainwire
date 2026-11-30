@@ -51,8 +51,9 @@ First preview.
     member as soon as it has handled the join, which is before its answer is back at the gateway. The gateway
     now puts the connection in the room when it asks, holds what the room sends it meanwhile, and sends that
     behind the join's snapshot and reply. One join holds at most a quarter of `MaxOutgoingQueue` messages and
-    a quarter of `MaxOutgoingBytes` bytes; what comes after that is dropped, and the client catches up with a
-    sync, as it did for every such event before.
+    a quarter of `MaxOutgoingBytes` bytes, and sends no more than fits in those two limits together with its
+    snapshot and reply; what is over is dropped, and the client catches up with a sync, as it did for every
+    such event before.
 - `GrainWire.Abstractions`: **Breaking:** `Wire.GatewaySender` is removed; the gateway no longer publishes
   through a broker under a sender id.
 - `@grainwire/client`: the browser client. Ordering, catching up by snapshot, idle sync,

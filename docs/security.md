@@ -241,7 +241,7 @@ These bounds are fixed:
 | Payload bytes in one catch-up or one page | 32 KiB, and always at least one event | The same. |
 | Stored blocks read for one request | 4 | The same. |
 | `limit` of a page request | 1 to 100, 50 when left out | Both clients throw before anything is sent. The gateway rejects such a request from another client (`bad-payload`). |
-| Events a gateway holds for one join, from asking the room until the join's snapshot and reply are sent | A quarter of `MaxOutgoingQueue` (250 messages) and a quarter of `MaxOutgoingBytes` (256 KiB) | The event that does not fit and every later one of that join are dropped. The client gets the earlier ones, sees the gap in the sequence numbers and catches up with a sync. A connection has one join at a time. |
+| Events a gateway holds for one join, from asking the room until the join's snapshot and reply are sent | A quarter of `MaxOutgoingQueue` (250 messages) and a quarter of `MaxOutgoingBytes` (256 KiB) | The event that does not fit and every later one of that join are dropped. The client gets the earlier ones, sees the gap in the sequence numbers and catches up with a sync. A connection has one join at a time. The same happens to held events that, sent together with the join's snapshot and reply, would pass `MaxOutgoingQueue` or `MaxOutgoingBytes`: they are dropped, where sending them could disconnect a client that has not read its snapshot yet. |
 
 A request for a page of history is a request like any other: it counts against
 `CommandsPerSecond` and `MaxPendingRequests`.

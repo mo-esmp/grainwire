@@ -61,6 +61,41 @@ public sealed class GatewayJoinTests(JoinGateFixture fixture) : IClassFixture<Jo
         Assert.Equal(at + 3, (await bob.WaitForType(room, "changed", count: 2))[1].Num("seq"));
     }
 
+    /// <summary>
+    /// A tab reconnects while its join is answered. The join's snapshot and reply are for the client id, and go to
+    /// the same player's new connection. The events held for the join are not: they continue a stream the new
+    /// connection has not joined, and it gets its own when it joins.
+    /// </summary>
+    [Fact]
+    public async Task What_was_held_for_a_join_does_not_go_to_the_connection_that_took_its_place()
+    {
+        string room = NewRoom();
+        await using TestClient alice = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "alice");
+        await using TestClient bob = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "bob");
+        await using TestClient carol = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "carol");
+        await alice.Join(room);
+
+        HeldJoin held = fixture.Gate.HoldAnswer(bob.Player);
+        await SendJoin(bob, room, "bob-joins");
+        await held.Reached.WaitAsync(s_limit);
+
+        // The same tab again, before the answer is back: the first connection is closed, with its join under way.
+        await using TestClient bobAgain = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "bob", clientId: bob.ClientId);
+        await carol.Join(room, create: false);
+        Assert.Equal("ok", (await carol.Command(room, "add", new { amount = 1 })).Status());
+        await alice.WaitForType(room, "changed");
+
+        held.Release();
+        await bobAgain.WaitFor(all => all.Any(m => IsReply(m, "bob-joins")));
+
+        // What the gateway sent before this answer has arrived before it: the held events would be here by now.
+        JsonElement notJoined = await bobAgain.Command(room, "add", new { amount = 1 });
+        Assert.Equal(("error", "not-joined"), (notJoined.Status(), notJoined.Code()));
+        string?[] types = ["$snapshot", "$reply", "$reply"];
+        Assert.Equal(types, bobAgain.Of(room).Select(m => m.Str("t")));
+        Assert.Empty(bob.Of(room));
+    }
+
     [Fact]
     public async Task A_lease_renewal_while_a_join_is_on_its_way_to_the_room_leaves_the_connection_alone()
     {

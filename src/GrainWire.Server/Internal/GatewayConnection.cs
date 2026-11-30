@@ -220,9 +220,23 @@ internal sealed class GatewayConnection(
     /// Takes the messages held for the join, oldest first, for the caller to send. Finding none and ending the join
     /// are one step under the lock, so a message that arrives at that moment is either held and returned by the next
     /// call, or sent by delivery after everything that was held: never before it, and never lost between the two.
+    /// <para>
+    /// The caller sends what it takes at once, behind the join's snapshot and reply, and all of that may still be
+    /// waiting for the client then. So only what fits in the room the caller has left is returned. The first message
+    /// that does not fit is dropped with every later one, held already or still to come before the join ends, as
+    /// at the bound of <see cref="TryHold"/>; the join then ends at the next call.
+    /// </para>
     /// </summary>
-    /// <returns>The held messages, or <see langword="null"/> when none is held and the join, if there was one, has ended.</returns>
-    public List<byte[]>? TakeHeld()
+    /// <param name="messagesLeft">How many messages the caller may still send for this join; lowered by those returned.</param>
+    /// <param name="bytesLeft">
+    /// How many bytes the caller may still send for this join, a message counting with its payload and the inbox
+    /// topic, as the server counts what waits; lowered by those returned.
+    /// </param>
+    /// <returns>
+    /// The held messages to send, which can be none of those held, or <see langword="null"/> when none is held and
+    /// the join, if there was one, has ended.
+    /// </returns>
+    public List<byte[]>? TakeHeld(ref int messagesLeft, ref long bytesLeft)
     {
         // Every request ends by asking, and nearly none is a join. Only the connection's own requests start a join,
         // one at a time, so none can start between this read and the return.
@@ -248,6 +262,20 @@ internal sealed class GatewayConnection(
 
             join.Messages = null;
             join.Bytes = 0;
+            int fit = 0;
+            while (fit < held.Count && messagesLeft > 0 && (long)InboxTopicLength + held[fit].Length <= bytesLeft)
+            {
+                messagesLeft--;
+                bytesLeft -= (long)InboxTopicLength + held[fit].Length;
+                fit++;
+            }
+
+            if (fit < held.Count)
+            {
+                held.RemoveRange(fit, held.Count - fit);
+                join.Full = true;
+            }
+
             return held;
         }
     }
