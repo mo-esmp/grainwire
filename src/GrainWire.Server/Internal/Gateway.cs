@@ -37,6 +37,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private readonly RequestPump _requests;
     private readonly MqttQoS _maxQoS;
 
+    // What one join may hold of its room's messages until its snapshot has gone out: a quarter of what may wait to
+    // be sent to the connection, so that sending it all at once, behind a snapshot, stays inside those limits.
+    private readonly int _maxHeldMessages;
+    private readonly int _maxHeldBytes;
+
     // Open connections per player. The lock is held for a lookup and an update, never across a call into the server.
     private readonly Dictionary<string, int> _connectionsPerPlayer = new(StringComparer.Ordinal);
     private readonly Lock _slotGate = new();
@@ -58,6 +63,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         _server = server;
         _log = log;
         _maxQoS = (MqttQoS)options.MaxQoS;
+        _maxHeldMessages = Math.Max(1, options.MaxOutgoingQueue / 4);
+        _maxHeldBytes = options.MaxOutgoingBytes / 4;
         _creations = new PerMinuteLimiter(options.RoomCreationsPerMinute);
         _sequencer = new BatchSequencer(PublishBatchAsync, TimeSpan.FromMilliseconds(250), BatchSequencer.DefaultMaxBacklog, room =>
             _log.LogWarning("Dropping batches from room {Room}: they arrive faster than they can be published. Its clients catch up with a sync.", room));
@@ -325,62 +332,82 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             return;
         }
 
-        RoomReply reply;
-        if (!RoomTypeExists(room.Type))
+        try
         {
-            reply = RoomReply.Error(Wire.Codes.UnknownRoomType, $"There is no room type '{room.Type}'.");
-        }
-        else if (topic.Kind == TopicKind.System && message.BadHistoryNumber)
-        {
-            reply = RoomReply.Rejected(Wire.Codes.BadPayload, "h, before and limit must be whole numbers in range.");
-        }
-        else if (topic.Kind == TopicKind.System)
-        {
-            reply = topic.Name switch
+            RoomReply reply;
+            if (!RoomTypeExists(room.Type))
             {
-                Wire.Sys.Join => await JoinAsync(connection, room, roomKey, message),
-                Wire.Sys.Leave => await LeaveAsync(connection, room, roomKey),
-                Wire.Sys.Sync => await SyncAsync(connection, room, roomKey, message),
-                Wire.Sys.History => await HistoryAsync(connection, room, roomKey, message),
-                _ => RoomReply.Error(Wire.Codes.UnknownCommand, $"There is no system command '{topic.Name}'."),
-            };
-        }
-        else if (!connection.IsIn(roomKey))
-        {
-            reply = RoomReply.Error(Wire.Codes.NotJoined, "Join the room before sending commands.");
-        }
-        else
-        {
-            reply = await CallAsync(room, grain => grain.Command(new CommandRequest
+                reply = RoomReply.Error(Wire.Codes.UnknownRoomType, $"There is no room type '{room.Type}'.");
+            }
+            else if (topic.Kind == TopicKind.System && message.BadHistoryNumber)
             {
-                Gateway = Ref,
-                Connection = connection.Id,
-                Player = connection.Player,
-                Name = topic.Name,
-                CommandId = message.CommandId,
-                Incarnation = message.Incarnation,
-                Data = message.Data,
-            }));
-            ForgetRoomIfGone(connection, roomKey, reply);
-        }
+                reply = RoomReply.Rejected(Wire.Codes.BadPayload, "h, before and limit must be whole numbers in range.");
+            }
+            else if (topic.Kind == TopicKind.System)
+            {
+                reply = topic.Name switch
+                {
+                    Wire.Sys.Join => await JoinAsync(connection, room, roomKey, message),
+                    Wire.Sys.Leave => await LeaveAsync(connection, room, roomKey),
+                    Wire.Sys.Sync => await SyncAsync(connection, room, roomKey, message),
+                    Wire.Sys.History => await HistoryAsync(connection, room, roomKey, message),
+                    _ => RoomReply.Error(Wire.Codes.UnknownCommand, $"There is no system command '{topic.Name}'."),
+                };
+            }
+            else if (!connection.IsIn(roomKey))
+            {
+                reply = RoomReply.Error(Wire.Codes.NotJoined, "Join the room before sending commands.");
+            }
+            else
+            {
+                reply = await CallAsync(room, grain => grain.Command(new CommandRequest
+                {
+                    Gateway = Ref,
+                    Connection = connection.Id,
+                    Player = connection.Player,
+                    Name = topic.Name,
+                    CommandId = message.CommandId,
+                    Incarnation = message.Incarnation,
+                    Data = message.Data,
+                }));
+                ForgetRoomIfGone(connection, roomKey, reply);
+            }
 
-        // A catch-up or a page of history is cut to what one message to this connection may hold, by the gateway's
-        // own limit. A client that accepts less than that is known only to MqttWire, which refuses the message.
-        int budget = _options.MaxOutgoingBytes - connection.InboxTopicLength;
-        if (reply.Snapshot is not null)
-        {
-            SendToClient(connection, Envelopes.Snapshot(roomKey, reply.Snapshot, budget), roomKey);
-        }
+            // A catch-up or a page of history is cut to what one message to this connection may hold, by the gateway's
+            // own limit. A client that accepts less than that is known only to MqttWire, which refuses the message.
+            int budget = _options.MaxOutgoingBytes - connection.InboxTopicLength;
+            if (reply.Snapshot is not null)
+            {
+                SendToClient(connection, Envelopes.Snapshot(roomKey, reply.Snapshot, budget), roomKey);
+            }
 
-        if (!message.NoReply)
+            if (!message.NoReply)
+            {
+                SendToClient(connection, Envelopes.Reply(roomKey, message.CommandId, reply, budget), roomKey);
+            }
+        }
+        finally
         {
-            SendToClient(connection, Envelopes.Reply(roomKey, message.CommandId, reply, budget), roomKey);
+            // Only a join the room accepted leaves anything to do here: what the room sent the connection while the
+            // join was answered goes out now, behind the snapshot those events continue from. In a finally, because
+            // a join that stayed open would hold the room's events back from this connection for good.
+            SendHeld(connection, roomKey);
         }
     }
 
+    /// <summary>
+    /// Asks the room to let the connection in. A connection that is not in the room yet is put in the room's table
+    /// before the room is asked, as one that is joining. The room may send to a member from the moment it has
+    /// handled the join, which is before its answer is back here: the join of the next member, with that member's
+    /// presence event, can overtake the answer. With the connection in the table, such an event is held for it,
+    /// and <see cref="HandleAsync"/> sends it behind the snapshot. Were the connection put in the table only when
+    /// the answer is back, the event would find nobody to go to, and the client would have to notice the gap and
+    /// ask for a snapshot.
+    /// </summary>
     private async Task<RoomReply> JoinAsync(GatewayConnection connection, RoomAddress room, string roomKey, ClientMessage message)
     {
-        if (!connection.IsIn(roomKey) && connection.RoomCount >= _options.MaxRoomsPerConnection)
+        bool alreadyIn = connection.IsIn(roomKey);
+        if (!alreadyIn && connection.RoomCount >= _options.MaxRoomsPerConnection)
         {
             return RoomReply.Rejected(Wire.Codes.TooManyRooms, "This connection is in too many rooms.");
         }
@@ -389,42 +416,60 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         // the room is asked, so requests that arrive together cannot all pass, and given back below if nothing was created.
         long creationTicket = 0;
         bool mayCreate = message.Create && _creations.TryReserve(connection.Player.Value, out creationTicket);
-        RoomReply reply = await CallAsync(room, grain => grain.Join(new JoinRequest
-        {
-            Gateway = Ref,
-            Connection = connection.Id,
-            Player = connection.Player,
-            Claims = connection.Claims.Count == 0 ? null : new Dictionary<string, string>(connection.Claims),
-            Create = mayCreate,
-            Options = message.Options,
-            Data = message.JoinData,
-            Known = _sequencer.Known(roomKey),
-            Incarnation = message.Incarnation,
-            History = message.History,
-        }));
 
-        // Keep the slot when the room was created, and also when the call failed without an answer: the room may
-        // have been created all the same.
-        if (mayCreate && reply.Code is not (Wire.Codes.Created or Wire.Codes.Unavailable))
+        // A connection that is in the room already gets the room's events as they come, and goes on getting them.
+        RoomAttachments? joining = alreadyIn ? null : Attach(connection, roomKey, room, joining: true);
+        bool joined = false;
+        try
         {
-            _creations.Release(connection.Player.Value, creationTicket);
-        }
-
-        if (reply.Status == ReplyStatus.Ok)
-        {
-            RoomAttachments attachments = Attach(connection, roomKey, room);
-            if (connection.IsClosed)
+            RoomReply reply = await CallAsync(room, grain => grain.Join(new JoinRequest
             {
-                // The join completed after the connection ended: undo it.
-                await DropRoomAsync(connection, attachments, detach: true);
+                Gateway = Ref,
+                Connection = connection.Id,
+                Player = connection.Player,
+                Claims = connection.Claims.Count == 0 ? null : new Dictionary<string, string>(connection.Claims),
+                Create = mayCreate,
+                Options = message.Options,
+                Data = message.JoinData,
+                Known = _sequencer.Known(roomKey),
+                Incarnation = message.Incarnation,
+                History = message.History,
+            }));
+
+            // Keep the slot when the room was created, and also when the call failed without an answer: the room may
+            // have been created all the same.
+            if (mayCreate && reply.Code is not (Wire.Codes.Created or Wire.Codes.Unavailable))
+            {
+                _creations.Release(connection.Player.Value, creationTicket);
+            }
+
+            if (reply.Status == ReplyStatus.Ok)
+            {
+                joined = true;
+                RoomAttachments attachments = joining ?? Attach(connection, roomKey, room);
+                if (connection.IsClosed)
+                {
+                    // The join completed after the connection ended: undo it.
+                    await DropRoomAsync(connection, attachments, detach: true);
+                }
+            }
+            else if (message.Create && !mayCreate && reply.Code == Wire.Codes.RoomNotFound)
+            {
+                reply = RoomReply.Rejected(Wire.Codes.RateLimited, "You are creating rooms too quickly.");
+            }
+
+            return reply;
+        }
+        finally
+        {
+            if (joining is not null && !joined)
+            {
+                // The room did not let the connection in. Out of the table first and only then the end of the join:
+                // the lease renewal must never find the connection in the table as one the room knows.
+                DropRoom(connection, joining);
+                connection.EndJoin();
             }
         }
-        else if (message.Create && !mayCreate && reply.Code == Wire.Codes.RoomNotFound)
-        {
-            reply = RoomReply.Rejected(Wire.Codes.RateLimited, "You are creating rooms too quickly.");
-        }
-
-        return reply;
     }
 
     private async Task<RoomReply> LeaveAsync(GatewayConnection connection, RoomAddress room, string roomKey)
@@ -567,7 +612,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                     byte[] notice = Envelopes.Notice(batch, item);
                     foreach (DeliveryTarget target in item.Targets)
                     {
-                        if (!members.TryGetValue(target.ClientId, out GatewayConnection? connection))
+                        // A notice has no sequence number to place it by, and one that arrives while the room is
+                        // asked may be about an earlier stay of this client id. It is not held for the join and
+                        // the connection stays, as when it was not in the table yet: a client whose room is gone
+                        // is told by the next lease renewal.
+                        if (!members.TryGetValue(target.ClientId, out GatewayConnection? connection) || connection.IsJoining(attachments))
                         {
                             continue;
                         }
@@ -587,7 +636,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 {
                     if (members.TryGetValue(target.ClientId, out GatewayConnection? connection))
                     {
-                        SendEvent(connection, template, target.Seq, batch.Room);
+                        SendEvent(connection, template, target.Seq, attachments);
                     }
                 }
             }
@@ -633,13 +682,23 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// MqttWire would refuse every copy, one for each member, after it was made. What the member sees is the same
     /// as when MqttWire refuses: its connection is closed with 0x95, and an error is logged. A copy that fits the
     /// gateway's limit and not the client's own is still refused by MqttWire, which knows what the client accepts.
+    /// <para>
+    /// The copy of a member whose join is still being answered is held, and sent behind the join's snapshot
+    /// (<see cref="SendHeld"/>). For every other member that costs one read.
+    /// </para>
     /// </summary>
-    private void SendEvent(GatewayConnection connection, in EventTemplate template, long seq, string room)
+    private void SendEvent(GatewayConnection connection, in EventTemplate template, long seq, RoomAttachments attachments)
     {
+        string room = attachments.Key;
         int length = template.Length(seq);
         if ((long)connection.InboxTopicLength + length <= _options.MaxOutgoingBytes)
         {
-            SendToConnection(connection, template.Render(seq), room);
+            byte[] payload = template.Render(seq);
+            if (!connection.IsJoining(attachments) || !connection.TryHold(attachments, payload, _maxHeldMessages, _maxHeldBytes))
+            {
+                SendToConnection(connection, payload, room);
+            }
+
             return;
         }
 
@@ -648,6 +707,22 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         {
             transport.Close(MqttReasonCode.PacketTooLarge);
             LogTooLarge(connection, length, room);
+        }
+    }
+
+    /// <summary>
+    /// Ends the connection's join, if it has one, by sending what was held for it, oldest first. Events that arrive
+    /// while these are sent are still held, and the next round sends them, so the order the room gave them is kept.
+    /// The join ends in the round that finds nothing; from then on delivery sends to the connection itself.
+    /// </summary>
+    private void SendHeld(GatewayConnection connection, string room)
+    {
+        while (connection.TakeHeld() is { } held)
+        {
+            foreach (byte[] payload in held)
+            {
+                SendToConnection(connection, payload, room);
+            }
         }
     }
 
@@ -747,7 +822,17 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
     private async Task RenewRoomAsync(RoomAttachments attachments, CancellationToken cancellationToken)
     {
-        List<GatewayConnection> listed = [.. attachments.Connections.Values];
+        // A connection whose join is still with the room is not the room's yet. Listed, a new member would be
+        // answered as "not a member" and closed here while the room lets it in.
+        List<GatewayConnection> listed = new(attachments.Connections.Count);
+        foreach (KeyValuePair<string, GatewayConnection> entry in attachments.Connections)
+        {
+            if (!entry.Value.IsJoining(attachments))
+            {
+                listed.Add(entry.Value);
+            }
+        }
+
         if (listed.Count == 0)
         {
             return;
@@ -826,12 +911,16 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// table that is empty; a table it has retired takes no connection, so a join at that moment starts a new one
     /// instead of landing in a table nobody reads.
     /// </summary>
-    private RoomAttachments Attach(GatewayConnection connection, string roomKey, RoomAddress room)
+    /// <param name="connection">The connection.</param>
+    /// <param name="roomKey">The room's address as <c>type/id</c>.</param>
+    /// <param name="room">The room's address.</param>
+    /// <param name="joining">True when the room has not answered the connection's join yet: see <see cref="RoomAttachments.TryAdd"/>.</param>
+    private RoomAttachments Attach(GatewayConnection connection, string roomKey, RoomAddress room, bool joining = false)
     {
         while (true)
         {
             RoomAttachments attachments = _directory.GetOrAdd(roomKey, static (key, address) => new RoomAttachments(key, address), room);
-            if (attachments.TryAdd(connection))
+            if (attachments.TryAdd(connection, joining))
             {
                 return attachments;
             }

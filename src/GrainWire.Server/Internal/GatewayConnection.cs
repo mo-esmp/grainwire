@@ -37,6 +37,10 @@ internal sealed class GatewayConnection(
     private bool _draining;
     private volatile bool _closed;
 
+    // The join that is with its room now, if any. A connection's requests are handled one at a time, so there is
+    // at most one. Written under the gate; delivery reads it without, for every event it sends.
+    private volatile JoinHold? _join;
+
     // The rate limit. Only the connection's read path takes from it, one call at a time, so it needs no lock.
     private double _tokens = commandBurst;
     private long _lastRefill = Environment.TickCount64;
@@ -146,6 +150,114 @@ internal sealed class GatewayConnection(
         lock (_gate)
         {
             return _rooms is null ? [] : [.. _rooms];
+        }
+    }
+
+    // ---------------------------------------------------------------- a join that is with its room
+
+    /// <summary>
+    /// True from <see cref="BeginJoin"/> until the join has ended: the room is being asked, or its answer is on the
+    /// way to the client. Until then the room's events for this connection are held (<see cref="TryHold"/>), and
+    /// the connection is not yet one the room's lease is renewed for. Read without a lock.
+    /// </summary>
+    public bool IsJoining(RoomAttachments room) => ReferenceEquals(_join?.Room, room);
+
+    /// <summary>
+    /// Starts a join: from here on <see cref="TryHold"/> keeps what the room sends. Only
+    /// <see cref="RoomAttachments.TryAdd"/> calls it, inside the room table's lock and before the connection is in
+    /// the table, so that delivery never finds the connection there without finding the join.
+    /// </summary>
+    internal void BeginJoin(RoomAttachments room)
+    {
+        lock (_gate)
+        {
+            _join = new JoinHold(room);
+        }
+    }
+
+    /// <summary>
+    /// Keeps a message of the room the connection is joining, to be sent once the join's snapshot has gone out.
+    /// At the bound the message is dropped, and so is every later one until the join has ended: what the client
+    /// gets is what came first, without a hole in it, and the sequence numbers show it what is missing, as for a
+    /// batch lost on the way.
+    /// </summary>
+    /// <param name="room">The room the message is from.</param>
+    /// <param name="message">The message, as it would be sent.</param>
+    /// <param name="maxMessages">How many messages one join may hold.</param>
+    /// <param name="maxBytes">How many bytes of messages one join may hold.</param>
+    /// <returns>
+    /// True when the message was taken, kept or dropped. False when no join of <paramref name="room"/> is under
+    /// way: the caller sends the message itself, and everything held before it has been sent by then.
+    /// </returns>
+    public bool TryHold(RoomAttachments room, byte[] message, int maxMessages, int maxBytes)
+    {
+        lock (_gate)
+        {
+            JoinHold? join = _join;
+            if (join is null || !ReferenceEquals(join.Room, room))
+            {
+                return false;
+            }
+
+            if (join.Full)
+            {
+                return true;
+            }
+
+            if ((join.Messages?.Count ?? 0) >= maxMessages || message.Length > maxBytes - join.Bytes)
+            {
+                join.Full = true;
+                return true;
+            }
+
+            (join.Messages ??= []).Add(message);
+            join.Bytes += message.Length;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Takes the messages held for the join, oldest first, for the caller to send. Finding none and ending the join
+    /// are one step under the lock, so a message that arrives at that moment is either held and returned by the next
+    /// call, or sent by delivery after everything that was held: never before it, and never lost between the two.
+    /// </summary>
+    /// <returns>The held messages, or <see langword="null"/> when none is held and the join, if there was one, has ended.</returns>
+    public List<byte[]>? TakeHeld()
+    {
+        // Every request ends by asking, and nearly none is a join. Only the connection's own requests start a join,
+        // one at a time, so none can start between this read and the return.
+        if (_join is null)
+        {
+            return null;
+        }
+
+        lock (_gate)
+        {
+            JoinHold? join = _join;
+            if (join is null)
+            {
+                return null;
+            }
+
+            List<byte[]>? held = join.Messages;
+            if (held is null)
+            {
+                _join = null;
+                return null;
+            }
+
+            join.Messages = null;
+            join.Bytes = 0;
+            return held;
+        }
+    }
+
+    /// <summary>Ends a join the room did not accept: what was held is dropped.</summary>
+    public void EndJoin()
+    {
+        lock (_gate)
+        {
+            _join = null;
         }
     }
 
@@ -334,6 +446,22 @@ internal sealed class GatewayConnection(
         inbox = _inbox;
         qos = (MqttQoS)granted;
         return true;
+    }
+
+    /// <summary>
+    /// A join that is with its room: the room's table, and what the room has sent the connection since. Made for
+    /// the join and dropped with it, so a connection that is not joining pays one reference for it.
+    /// </summary>
+    private sealed class JoinHold(RoomAttachments room)
+    {
+        public readonly RoomAttachments Room = room;
+
+        /// <summary>The held messages, oldest first; made when the first one arrives, which for most joins is never.</summary>
+        public List<byte[]>? Messages;
+        public int Bytes;
+
+        /// <summary>True once a message did not fit: nothing more is held.</summary>
+        public bool Full;
     }
 
     /// <summary>Generations grow with time so that a newer connection of the same tab always wins, on any gateway.</summary>

@@ -41,12 +41,19 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     /// decides the same way, by generation.
     /// </para>
     /// </summary>
+    /// <param name="connection">The connection.</param>
+    /// <param name="joining">
+    /// True when the room has not answered the connection's join yet. The connection is put in the room all the
+    /// same, so that nothing the room sends it from its join on finds it missing; what the room sends is held
+    /// (<see cref="GatewayConnection.TryHold"/>) until the join has ended. The caller ends the join, and takes the
+    /// connection out again if the room refuses it.
+    /// </param>
     /// <returns>
     /// False when the table was retired, and nothing changed; the caller gets the room's new table from the
     /// directory and adds there. True when the table is in use, also when a newer connection kept its place and
     /// nothing changed.
     /// </returns>
-    public bool TryAdd(GatewayConnection connection)
+    public bool TryAdd(GatewayConnection connection, bool joining = false)
     {
         lock (_gate)
         {
@@ -58,6 +65,13 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
             if (Connections.TryGetValue(connection.ClientId, out GatewayConnection? listed) && listed.Generation > connection.Generation)
             {
                 return true;
+            }
+
+            if (joining)
+            {
+                // Before the connection is in the table: delivery, which reads the table without a lock, then
+                // never finds the connection without finding its join.
+                connection.BeginJoin(this);
             }
 
             Connections[connection.ClientId] = connection;
