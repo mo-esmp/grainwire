@@ -1036,18 +1036,28 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 // saved state; nothing from this operation has been sent, so clients never saw it.
                 _log.LogError(ex, "Room {Room} could not save; the operation was rolled back.", RoomId);
 
-                // A block of kept events that this operation stored is named by no record now.
+                // Reload first. A block of kept events that this operation stored is taken away only when the record
+                // that is in storage does not name it: a provider can save the record and still report a failure,
+                // and that record then points at the block for every event in it. When the record cannot be read
+                // either, nothing is known and the block is left alone.
+                bool reloaded = await ReloadAsync();
                 if (_history is not null)
                 {
-                    await _history.DiscardSealAsync();
+                    if (reloaded)
+                    {
+                        await _history.DiscardSealAsync(Record.History);
+                    }
+                    else
+                    {
+                        _history.SealSettled();
+                    }
                 }
 
-                await ReloadAsync();
                 return false;
             }
         }
 
-        _history?.SealSaved();
+        _history?.SealSettled();
 
         // Committed. From here on nothing can fail the operation.
 
@@ -1129,10 +1139,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         else
         {
             Send(batches);
-            if (record.History is { Dropped.Count: > 0 } trimmed)
+            if (record.History is { } trimmed && RoomHistoryLog.HasDropped(trimmed))
             {
                 // Blocks the limits pushed out of the index: their stored states go now that the record no longer
-                // names them, and after the events of this operation have left.
+                // names them, and after the events of this operation have left. A few at a time; what is left
+                // waits for the next operation.
                 await HistoryLog().DeleteDroppedAsync(trimmed);
             }
 
@@ -1315,8 +1326,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// <summary>
     /// Replaces the in-memory record with the last saved one, then realigns presence and timers with it.
     /// </summary>
-    private async Task ReloadAsync()
+    /// <returns>False when the saved state could not be read: the record in memory is then not the stored one.</returns>
+    private async Task<bool> ReloadAsync()
     {
+        bool reloaded = true;
         try
         {
             await _storage!.ReadStateAsync();
@@ -1326,11 +1339,13 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             // What is in memory was never saved and the saved state cannot be read: start over on the next call.
             _log.LogError(ex, "Room {Room} could not reload its saved state; deactivating.", RoomId);
             DeactivateOnIdle();
+            reloaded = false;
         }
 
         // Deadlines that are already due wait a second instead of firing at once, so a reload caused by a failing
         // deadline hook cannot turn into a tight retry loop.
         ReconcileRuntime(retryDelay: TimeSpan.FromSeconds(1));
+        return reloaded;
     }
 
     /// <summary>

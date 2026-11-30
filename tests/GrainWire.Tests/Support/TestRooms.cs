@@ -220,6 +220,10 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
     public void Note(PlayerId player, WhisperRequest request) =>
         SendTo(new PlayerId(request.To), "noted", new { text = request.Text, by = player.Value }, keep: true);
 
+    /// <summary>Makes the room's view larger: the text, padded, goes into the log every snapshot shows.</summary>
+    [OnMessage("remember")]
+    public void Remember(PlayerId player, SayRequest request) => State.Log.Add(request.Text + new string('x', request.Pad));
+
     /// <summary>Tells everyone something that is not kept.</summary>
     [OnMessage("typing")]
     public void Typing(PlayerId player) => Broadcast("typing", new { by = player.Value });
@@ -383,6 +387,9 @@ public sealed class SharedTestStorage(Serializer serializer) : IGrainStorage
     /// <summary>Room ids for which the writes of the room record fail, while blocks of kept events are stored.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailRecordWrites = new();
 
+    /// <summary>Room ids for which a write of the room record is saved and then reported as failed, as after a timeout.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailAfterRecordWrites = new();
+
     /// <summary>Room ids for which a block of kept events cannot be deleted.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailBlockClears = new();
 
@@ -436,6 +443,11 @@ public sealed class SharedTestStorage(Serializer serializer) : IGrainStorage
         grainState.ETag = etag;
         grainState.RecordExists = true;
         Interlocked.Increment(ref WriteCount);
+        if (!isBlock && FailAfterRecordWrites.ContainsKey(room))
+        {
+            throw new TimeoutException("Simulated: the write was saved, and its answer was lost.");
+        }
+
         return Task.CompletedTask;
     }
 

@@ -352,14 +352,17 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             ForgetRoomIfGone(connection, roomKey, reply);
         }
 
+        // A catch-up or a page of history is cut to what one message to this connection may hold, by the gateway's
+        // own limit. A client that accepts less than that is known only to MqttWire, which refuses the message.
+        int budget = _options.MaxOutgoingBytes - connection.InboxTopicLength;
         if (reply.Snapshot is not null)
         {
-            SendToClient(connection, Envelopes.Snapshot(roomKey, reply.Snapshot), roomKey);
+            SendToClient(connection, Envelopes.Snapshot(roomKey, reply.Snapshot, budget), roomKey);
         }
 
         if (!message.NoReply)
         {
-            SendToClient(connection, Envelopes.Reply(roomKey, message.CommandId, reply), roomKey);
+            SendToClient(connection, Envelopes.Reply(roomKey, message.CommandId, reply, budget), roomKey);
         }
     }
 

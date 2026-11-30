@@ -609,6 +609,13 @@ export class Room<TView = unknown> {
    */
   private pageBefore = 0;
   private pageIncarnation: string | undefined;
+  /** Counts the times a snapshot set pageBefore anew. A page asked for before such a reset does not move it afterwards. */
+  private pageResets = 0;
+  /**
+   * The end of the line of history() calls that page without a position. Each one waits for the one before it, so
+   * that it reads pageBefore after that one has moved it: two at once would ask for the same page.
+   */
+  private paging: Promise<unknown> = Promise.resolve();
   /** Whether the last snapshot applied told of a gap in the kept events. A handler added later is told too. */
   private historyGap = false;
   /**
@@ -723,14 +730,31 @@ export class Room<TView = unknown> {
     if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) throw new RangeError("before must be a whole number, 1 or more.");
     this.ensureOpen();
 
+    // A page from a position the app names depends on no other page.
+    if (before !== undefined) return this.readPage<TData>(limit, before);
+
+    // Pages without a position follow one another, so the calls take turns: each starts when the one before it is
+    // over, whatever its outcome.
+    const turn = this.paging.then(() => this.readPage<TData>(limit, undefined));
+    this.paging = turn.catch(() => undefined);
+    return turn;
+  }
+
+  private async readPage<TData>(limit: number | undefined, before: number | undefined): Promise<HistoryPage<TData>> {
+    this.ensureOpen();
+
     // Sent like a command: again under the same id until it is answered, and held back while the room is not joined.
     const ri = this.engine.current.ri;
     const continues = before === undefined && ri !== undefined && this.pageIncarnation === ri;
+    const resets = this.pageResets;
     const reply = await this.client.request("command", this.key, "sys/history", { ri, before: continues ? this.pageBefore : before, limit });
     this.interpret(reply);
     const events = keptEvents(reply.events);
     const next = typeof reply.next === "number" ? reply.next : undefined;
-    if (continues && this.pageIncarnation === ri) this.pageBefore = next ?? events[0]?.h ?? this.pageBefore;
+
+    // A snapshot that set the starting point anew while this page was on its way wins: the page is returned, and
+    // does not move where the next ones continue.
+    if (continues && this.pageResets === resets) this.pageBefore = next ?? events[0]?.h ?? this.pageBefore;
     return { events: events.map((kept) => ({ name: kept.t, h: kept.h, data: kept.d as TData })), more: next !== undefined };
   }
 
@@ -951,6 +975,7 @@ export class Room<TView = unknown> {
         // Pages of history asked for without a position end before what the app has been given: after a first
         // snapshot, a new incarnation or a gap, that is where this snapshot's events begin.
         if (this.pageIncarnation !== snapshot.ri || action.historyGap) {
+          this.pageResets++;
           this.pageIncarnation = snapshot.ri;
           this.pageBefore = action.replayed[0]?.h ?? (typeof snapshot.h === "number" ? snapshot.h : 0) + 1;
         }

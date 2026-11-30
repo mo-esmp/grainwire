@@ -148,11 +148,13 @@ public class RoomHistoryLogTests
         await fixture.Keep();
         Assert.Equal(65, fixture.History.First);
         Assert.Equal(1, Assert.Single(fixture.History.Blocks).Number);
-        Assert.Equal(Of(0), fixture.History.Dropped);
+        Assert.True(RoomHistoryLog.HasDropped(fixture.History));
+        Assert.Equal(0, fixture.History.StoredFrom);
         Assert.Equal(2, fixture.Blocks.Stored.Count);
 
         await fixture.Log.DeleteDroppedAsync(fixture.History);
-        Assert.Empty(fixture.History.Dropped);
+        Assert.False(RoomHistoryLog.HasDropped(fixture.History));
+        Assert.Equal(1, fixture.History.StoredFrom);
         Assert.Single(fixture.Blocks.Stored);
         Assert.Equal(Range(65, 144), await fixture.ReadPositions());
     }
@@ -176,13 +178,14 @@ public class RoomHistoryLogTests
         await fixture.KeepMany(10, size: 5000);
         Assert.Equal(2, fixture.History.Blocks.Count);
         Assert.Equal(1, fixture.History.First);
-        Assert.Empty(fixture.History.Dropped);
+        Assert.False(RoomHistoryLog.HasDropped(fixture.History));
 
         // The open block is never cut for bytes: the oldest sealed block goes, whole.
         await fixture.Keep(size: 5000);
         Assert.Equal([1L], fixture.History.Blocks.Select(b => b.Number));
         Assert.Equal(5, fixture.History.First);
-        Assert.Equal([0L], fixture.History.Dropped);
+        Assert.True(RoomHistoryLog.HasDropped(fixture.History));
+        Assert.Equal(0, fixture.History.StoredFrom);
         Assert.Equal(Range(6, 11), await fixture.ReadPositions());
     }
 
@@ -225,7 +228,7 @@ public class RoomHistoryLogTests
 
         await fixture.Keep();
         Assert.Empty(fixture.History.Blocks);
-        Assert.Equal([0L], fixture.History.Dropped);
+        Assert.True(RoomHistoryLog.HasDropped(fixture.History));
         Assert.Equal(Of(67L, 68L, 69L), await fixture.ReadPositions());
     }
 
@@ -350,23 +353,36 @@ public class RoomHistoryLogTests
     }
 
     [Fact]
-    public async Task A_block_whose_record_was_not_saved_is_discarded_and_one_whose_record_was_saved_is_not()
+    public async Task A_block_whose_record_was_not_saved_is_deleted_unless_the_stored_record_names_it()
     {
         Fixture fixture = new();
         await fixture.KeepMany(64);
         Assert.Single(fixture.Blocks.Stored);
 
-        // The record was saved: nothing is left to discard.
-        fixture.Log.SealSaved();
-        await fixture.Log.DiscardSealAsync();
+        // The record was saved: nothing is left to decide.
+        fixture.Log.SealSettled();
+        await fixture.Log.DiscardSealAsync(null);
         Assert.Single(fixture.Blocks.Stored);
 
-        // The next seal's record is not saved. Its block goes, and is not read from memory afterwards either.
+        // The save of the next seal's record was reported as failed, and the record that was reloaded names the
+        // block all the same: storage had saved it. The block holds 64 committed events and stays.
         await fixture.KeepMany(64);
+        await fixture.Log.DiscardSealAsync(fixture.History);
         Assert.Equal(2, fixture.Blocks.Stored.Count);
-        await fixture.Log.DiscardSealAsync();
-        Assert.Equal(0, Assert.Single(fixture.Blocks.Stored).Key);
-        HistoryRead read = await fixture.Read(after: 64);
+        Assert.Equal(Range(29, 128), await fixture.ReadPositions());
+
+        // A reloaded record that names a block of that number with another seal does not name this one.
+        await fixture.KeepMany(64);
+        RoomHistory other = new() { Blocks = [new HistoryBlockInfo { Number = 2, Seal = fixture.History.Blocks[2].Seal + 1 }] };
+        await fixture.Log.DiscardSealAsync(other);
+        Assert.Equal(Of(0, 1), fixture.Blocks.Stored.Keys.Order());
+
+        // Nor does a record without a history: the commit was the room's first to keep anything.
+        Fixture first = new();
+        await first.KeepMany(64);
+        await first.Log.DiscardSealAsync(null);
+        Assert.Empty(first.Blocks.Stored);
+        HistoryRead read = await first.Read();
         Assert.True(read.Failed);
         Assert.Null(read.Events);
 
@@ -374,8 +390,112 @@ public class RoomHistoryLogTests
         Fixture stuck = new();
         await stuck.KeepMany(64);
         stuck.Blocks.FailDeletes = true;
-        await stuck.Log.DiscardSealAsync();
+        await stuck.Log.DiscardSealAsync(null);
         Assert.Single(stuck.Blocks.Stored);
+    }
+
+    // However many blocks a limit pushes out at once, each stays reachable until it is deleted.
+    [Fact]
+    public async Task Three_hundred_blocks_that_expire_together_are_all_deleted_a_few_at_a_time()
+    {
+        // 300 blocks of four events of 5,000 bytes: 6 MB, under the limit of 8 MiB. Then all of it is past MaxAge.
+        Fixture fixture = new(new RoomHistoryOptions { MaxEvents = 100_000, MaxBytes = 8 * 1024 * 1024, MaxAge = TimeSpan.FromHours(1) });
+        await fixture.KeepMany(1200, size: 5000);
+        Assert.Equal(300, fixture.History.Blocks.Count);
+        Assert.Equal(300, fixture.Blocks.Stored.Count);
+
+        fixture.Now += TimeSpan.FromHours(2).Ticks;
+        await fixture.Keep();
+        Assert.Empty(fixture.History.Blocks);
+        Assert.Equal(300, fixture.Blocks.Stored.Count);
+        Assert.Equal(0, fixture.History.StoredFrom);
+
+        // One call takes a bounded number, oldest first, and the rest stay on record.
+        await fixture.Log.DeleteDroppedAsync(fixture.History);
+        Assert.Equal(300 - RoomHistoryLog.MaxDeletesPerCommit, fixture.Blocks.Stored.Count);
+        Assert.Equal(RoomHistoryLog.MaxDeletesPerCommit, fixture.History.StoredFrom);
+        Assert.Equal(RoomHistoryLog.MaxDeletesPerCommit, fixture.Blocks.Stored.Keys.Min());
+
+        int calls = 1;
+        while (RoomHistoryLog.HasDropped(fixture.History))
+        {
+            await fixture.Log.DeleteDroppedAsync(fixture.History);
+            Assert.True(++calls <= 300, "The deletes do not end.");
+        }
+
+        Assert.Empty(fixture.Blocks.Stored);
+        Assert.Equal(300, fixture.History.StoredFrom);
+        Assert.Equal(19, calls);
+
+        // A delete that fails part of the way leaves that block and every later one on record.
+        Fixture failing = new(new RoomHistoryOptions { MaxEvents = 100_000, MaxAge = TimeSpan.FromHours(1) });
+        await failing.KeepMany(40, size: 5000);
+        failing.Now += TimeSpan.FromHours(2).Ticks;
+        await failing.Keep();
+        failing.Blocks.FailDeletes = true;
+        await failing.Log.DeleteDroppedAsync(failing.History);
+        Assert.Equal((0L, 10), (failing.History.StoredFrom, failing.Blocks.Stored.Count));
+        failing.Blocks.FailDeletes = false;
+        await failing.Log.DeleteDroppedAsync(failing.History);
+        Assert.Empty(failing.Blocks.Stored);
+
+        // Closing deletes what is left, also the blocks that had left the index.
+        Fixture closing = new(new RoomHistoryOptions { MaxEvents = 100_000, MaxAge = TimeSpan.FromHours(1) });
+        await closing.KeepMany(400, size: 5000);
+        closing.Now += TimeSpan.FromHours(2).Ticks;
+        await closing.KeepMany(8, size: 5000);
+        Assert.Equal(102, closing.Blocks.Stored.Count);
+        await closing.Log.DeleteAllAsync(closing.History);
+        Assert.Empty(closing.Blocks.Stored);
+    }
+
+    [Fact]
+    public async Task A_page_that_is_full_reads_no_further()
+    {
+        // Six blocks of events for bob alone, then one event for everyone, read by a log that holds no block.
+        Fixture fixture = new(new RoomHistoryOptions { MaxEvents = 10_000 });
+        for (int i = 0; i < 64 * 6; i++)
+        {
+            await fixture.Keep(only: "bob");
+        }
+
+        await fixture.Keep();
+        RoomHistoryLog restarted = new(fixture.Blocks, new RoomHistoryOptions { MaxEvents = 10_000 }, NullLogger.Instance);
+        HistoryRead page = await restarted.ReadAsync(fixture.History, Incarnation, "alice", 0, long.MaxValue, limit: 1, fixture.Now);
+        Assert.Equal(Of(385), Positions(page));
+        Assert.Equal(0, fixture.Blocks.Reads);
+
+        // What lies below was not looked at, and the next page starts there.
+        Assert.Equal(385, page.CoveredFrom);
+        Assert.True(page.CoveredFrom > page.Floor);
+
+        // A page whose last slot is filled by the oldest event there is ends at the floor: there is no next page.
+        Fixture small = new();
+        await small.KeepMany(3);
+        HistoryRead last = await small.Read(limit: 3);
+        Assert.Equal((1L, 1L), (last.CoveredFrom, last.Floor));
+        Assert.Equal(Of(1, 2, 3), Positions(last));
+    }
+
+    [Fact]
+    public async Task A_page_far_back_reads_only_the_block_it_starts_in()
+    {
+        Fixture fixture = new(new RoomHistoryOptions { MaxEvents = 100_000 });
+        await fixture.KeepMany(64 * 40);
+        RoomHistoryLog restarted = new(fixture.Blocks, new RoomHistoryOptions { MaxEvents = 100_000 }, NullLogger.Instance);
+
+        // Positions 198 to 202 are in the fourth of forty blocks.
+        HistoryRead page = await restarted.ReadAsync(fixture.History, Incarnation, "alice", 0, before: 203, limit: 5, fixture.Now);
+        Assert.Equal(Range(198, 202), Positions(page));
+        Assert.Equal(1, fixture.Blocks.Reads);
+
+        // Across a block boundary the block before is the next one read, and a position in no block is not found.
+        page = await restarted.ReadAsync(fixture.History, Incarnation, "alice", 0, before: 195, limit: 5, fixture.Now);
+        Assert.Equal(Range(190, 194), Positions(page));
+        Assert.Equal(2, fixture.Blocks.Reads);
+        page = await restarted.ReadAsync(fixture.History, Incarnation, "alice", 0, before: 2, limit: 5, fixture.Now);
+        Assert.Equal(Of(1), Positions(page));
+        Assert.Equal((1L, 1L), (page.CoveredFrom, page.Floor));
     }
 
     [Fact]
@@ -413,12 +533,13 @@ public class RoomHistoryLogTests
         await fixture.KeepMany(144);
         fixture.Blocks.FailDeletes = true;
         await fixture.Log.DeleteDroppedAsync(fixture.History);
-        Assert.Equal([0L], fixture.History.Dropped);
+        Assert.True(RoomHistoryLog.HasDropped(fixture.History));
+        Assert.Equal(0, fixture.History.StoredFrom);
         Assert.Equal(2, fixture.Blocks.Stored.Count);
 
         fixture.Blocks.FailDeletes = false;
         await fixture.Log.DeleteDroppedAsync(fixture.History);
-        Assert.Empty(fixture.History.Dropped);
+        Assert.False(RoomHistoryLog.HasDropped(fixture.History));
         Assert.Single(fixture.Blocks.Stored);
     }
 
@@ -429,7 +550,7 @@ public class RoomHistoryLogTests
         fixture.Blocks.FailDeletes = true;
         await fixture.KeepMany(64 * 4);
         await fixture.Log.DeleteDroppedAsync(fixture.History);
-        Assert.NotEmpty(fixture.History.Dropped);
+        Assert.True(RoomHistoryLog.HasDropped(fixture.History));
         Assert.Equal(4, fixture.Blocks.Stored.Count);
 
         // A block that no record names can be stored under the next number: its seal went through, and the save of

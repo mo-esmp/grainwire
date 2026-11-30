@@ -1495,6 +1495,114 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => room.GetHistoryAsync(before: 0));
     }
 
+    private Task HistoryReply(GrainWireClient client, Published request, (long History, int Value)[] events, long? next)
+    {
+        JsonObject reply = new()
+        {
+            ["t"] = "$reply", ["room"] = ScriptedGateway.Room, ["cmd"] = request.CommandId, ["status"] = "ok", ["code"] = "history", ["ri"] = "i1",
+            ["events"] = Kept(events),
+        };
+        if (next is { } position)
+        {
+            reply["next"] = position;
+        }
+
+        return _gateway.Send(client.ClientId, reply);
+    }
+
+    private int HistoryRequests() => _gateway.All().Count(published => published.Topic.EndsWith("/sys/history", StringComparison.Ordinal));
+
+    [Fact]
+    public async Task Pages_asked_for_at_the_same_time_follow_one_another_and_none_is_returned_twice()
+    {
+        GrainWireClient client = await Connect();
+        Room<Counter> room = await JoinKept(client, history: 10);
+
+        // Three calls at once, none naming a position. Only the first is sent: the others wait for where it ends.
+        Task<HistoryPage> first = room.GetHistoryAsync(limit: 1);
+        Task<HistoryPage> second = room.GetHistoryAsync(limit: 1);
+        Task<HistoryPage> named = room.GetHistoryAsync(limit: 1, before: 4);
+        Task<HistoryPage> third = room.GetHistoryAsync(limit: 1);
+        Published firstRequest = await _gateway.Next("sys/history");
+        Assert.Equal(11, firstRequest.Body.GetProperty("before").GetInt64());
+
+        // A call that names its position does not wait in that line.
+        Published namedRequest = await _gateway.Next("sys/history");
+        Assert.Equal(4, namedRequest.Body.GetProperty("before").GetInt64());
+        await Task.Delay(200);
+        Assert.Equal(2, HistoryRequests());
+
+        await HistoryReply(client, firstRequest, [(10, 100)], next: 10);
+        Assert.Equal(10, Assert.Single((await first.WaitAsync(s_patience)).Events).Position);
+        Published secondRequest = await _gateway.Next("sys/history");
+        Assert.Equal(10, secondRequest.Body.GetProperty("before").GetInt64());
+        await HistoryReply(client, secondRequest, [(9, 90)], next: 9);
+        Assert.Equal(9, Assert.Single((await second.WaitAsync(s_patience)).Events).Position);
+
+        // The named page did not move where the others continue.
+        await HistoryReply(client, namedRequest, [(3, 30)], next: 3);
+        Assert.Equal(3, Assert.Single((await named.WaitAsync(s_patience)).Events).Position);
+        Published thirdRequest = await _gateway.Next("sys/history");
+        Assert.Equal(9, thirdRequest.Body.GetProperty("before").GetInt64());
+        await HistoryReply(client, thirdRequest, [(8, 80)], next: null);
+        Assert.Equal((8L, false), (Assert.Single((await third.WaitAsync(s_patience)).Events).Position, (await third).More));
+    }
+
+    [Fact]
+    public async Task A_page_that_fails_or_is_given_up_lets_the_next_one_go_and_does_not_let_it_overtake()
+    {
+        GrainWireClient client = await Connect();
+        Room<Counter> room = await JoinKept(client, history: 10);
+
+        // The first is on its way; the second gives up while it waits; the third must still wait for the first.
+        using CancellationTokenSource givesUp = new();
+        Task<HistoryPage> first = room.GetHistoryAsync(limit: 1);
+        Published firstRequest = await _gateway.Next("sys/history");
+        Task<HistoryPage> second = room.GetHistoryAsync(limit: 1, cancellationToken: givesUp.Token);
+        Task<HistoryPage> third = room.GetHistoryAsync(limit: 1);
+        await givesUp.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.WaitAsync(s_patience));
+        await Task.Delay(200);
+        Assert.Equal(1, HistoryRequests());
+
+        // The first is refused. The third goes now, from where the pages stood: a failed page moves nothing.
+        await _gateway.Reply(client.ClientId, firstRequest.CommandId, "rejected", "bad-payload");
+        await Assert.ThrowsAsync<RejectedException>(() => first.WaitAsync(s_patience));
+        Published thirdRequest = await _gateway.Next("sys/history");
+        Assert.Equal(11, thirdRequest.Body.GetProperty("before").GetInt64());
+        await HistoryReply(client, thirdRequest, [(10, 100)], next: 10);
+        Assert.Equal(10, Assert.Single((await third.WaitAsync(s_patience)).Events).Position);
+    }
+
+    [Fact]
+    public async Task A_page_that_arrives_after_a_gap_set_the_starting_point_anew_does_not_move_it_back()
+    {
+        GrainWireClient client = await Connect();
+        Room<Counter> room = await JoinKept(client, history: 10);
+        ConcurrentQueue<string> seen = WatchHistory(room);
+
+        Task<HistoryPage> early = room.GetHistoryAsync(limit: 2);
+        Published earlyRequest = await _gateway.Next("sys/history");
+        Assert.Equal(11, earlyRequest.Body.GetProperty("before").GetInt64());
+
+        // While that page is on its way the room falls behind and catches up with a gap: pages now start before 499.
+        Task syncing = room.SyncAsync();
+        Published sync = await _gateway.Next("sys/sync");
+        await KeptSnapshot(client, at: 300, value: 300, history: 500, after: 10, missed: [(499, 1), (500, 2)], gap: true);
+        await _gateway.Reply(client.ClientId, sync.CommandId, code: "resynced");
+        await syncing.WaitAsync(s_patience);
+        await Until(() => seen.Contains("S300!"), "the snapshot with the gap");
+
+        // The early page is returned as it is, and the next page still starts before the catch-up.
+        await HistoryReply(client, earlyRequest, [(9, 90), (10, 100)], next: 9);
+        Assert.Equal([9L, 10L], (await early.WaitAsync(s_patience)).Events.Select(kept => kept.Position));
+        Task<HistoryPage> late = room.GetHistoryAsync(limit: 2);
+        Published lateRequest = await _gateway.Next("sys/history");
+        Assert.Equal(499, lateRequest.Body.GetProperty("before").GetInt64());
+        await HistoryReply(client, lateRequest, [(497, 7), (498, 8)], next: 497);
+        Assert.Equal([497L, 498L], (await late.WaitAsync(s_patience)).Events.Select(kept => kept.Position));
+    }
+
     [Fact]
     public async Task Kept_events_whose_handler_calls_were_skipped_are_replayed_with_the_snapshot_the_room_carries_on_from()
     {

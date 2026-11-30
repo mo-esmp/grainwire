@@ -50,6 +50,14 @@ public abstract class Room
     private long _pageBefore;
     private string? _pageIncarnation;
 
+    // Counts the times a snapshot set _pageBefore anew. A page that was asked for before such a reset says nothing
+    // about where the pages continue after it.
+    private int _pageResets;
+
+    // The end of the line of GetHistoryAsync calls that page without a position. Each one waits for the one before
+    // it, so that it reads _pageBefore after that one has moved it: two at once would ask for the same page.
+    private Task _paging = Task.CompletedTask;
+
     // The engine asked for a sync while this connection was not joined (a snapshot was held back in the middle of a
     // join). The sync goes out as soon as the join is over.
     private bool _syncOnceJoined;
@@ -304,6 +312,38 @@ public abstract class Room
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        if (before is not null)
+        {
+            // A page from a position the app names depends on no other page.
+            return await ReadHistoryAsync(limit, before, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Pages without a position follow one another, so the calls take turns. This call's turn is over when its
+        // own request is, and the turn before it: a call that gives up while it waits must not let the one behind it
+        // go ahead of a request that is still on its way.
+        TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task previous;
+        lock (Client.Gate)
+        {
+            previous = _paging;
+            _paging = turn.Task;
+        }
+
+        try
+        {
+            await previous.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return await ReadHistoryAsync(limit, null, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ = previous.ContinueWith(
+                static (_, state) => ((TaskCompletionSource)state!).TrySetResult(), turn, CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+    }
+
+    private async Task<HistoryPage> ReadHistoryAsync(int? limit, long? before, CancellationToken cancellationToken)
+    {
         TaskCompletionSource<HistoryPage> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         PendingRequest pending;
         lock (Client.Gate)
@@ -314,6 +354,7 @@ public abstract class Room
             // Sent like a command: again under the same id until it is answered, and held back while the room is not joined.
             bool continues = before is null && incarnation is not null && _pageIncarnation == incarnation;
             long? from = continues ? _pageBefore : before;
+            int resets = _pageResets;
             pending = Client.RequestLocked(RequestKind.Command, Key, Wire.History,
                 commandId => ClientPayload.History(commandId, incarnation, from, limit), null,
                 (reply, error) =>
@@ -332,8 +373,10 @@ public abstract class Room
                     }
 
                     // reply is not null here: a null reply always comes with its error, which was handled above.
+                    // A snapshot that set the starting point anew while this page was on its way wins: the page
+                    // is returned, and does not move where the next ones continue.
                     IReadOnlyList<HistoryEvent> events = reply!.Events ?? [];
-                    if (continues && _pageIncarnation == incarnation)
+                    if (continues && _pageResets == resets)
                     {
                         _pageBefore = reply.Next ?? (events.Count > 0 ? events[0].Position : _pageBefore);
                     }
@@ -882,6 +925,7 @@ public abstract class Room
                     // first snapshot, a new incarnation or a gap, that is where this snapshot's events begin.
                     if (_pageIncarnation != snapshot.Incarnation || snapshotAction.HistoryGap)
                     {
+                        _pageResets++;
                         _pageIncarnation = snapshot.Incarnation;
                         _pageBefore = snapshotAction.Replayed.Count > 0
                             ? snapshotAction.Replayed[0].Position

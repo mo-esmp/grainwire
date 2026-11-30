@@ -680,6 +680,83 @@ describe("a room that keeps events", () => {
     expect(seen).toEqual(["S0", "E1#1h3", "E7#0h4r", "E9#0h5r", "S9"]);
   });
 
+  /** Answers a history request with a page of "changed" events at the given positions. */
+  function page(to: Published, positions: number[], next?: number): Promise<void> {
+    const events = positions.map((h) => ({ t: "changed", h, d: { value: h * 10 } }));
+    return deliver({ t: "$reply", room: key, cmd: to.cmd, status: "ok", code: "history", ri: "i1", events, ...(next === undefined ? {} : { next }) });
+  }
+
+  it("lets pages asked for at the same time follow one another, so none is returned twice", async () => {
+    const { room } = await joined(keptSnapshot(0, 0, 10));
+
+    // Three calls at once, none naming a position. Only the first is sent: the others wait for where it ends.
+    const first = room.history<Counter>({ limit: 1 });
+    const second = room.history<Counter>({ limit: 1 });
+    const named = room.history<Counter>({ limit: 1, before: 4 });
+    const third = room.history<Counter>({ limit: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // A call that names its position does not wait in that line.
+    const firstRequest = sent("sys/history").find((p) => p.body.before === 11)!;
+    const namedRequest = sent("sys/history").find((p) => p.body.before === 4)!;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sent("sys/history").length).toBe(2);
+
+    await page(firstRequest, [10], 10);
+    expect((await first).events.map((kept) => kept.h)).toEqual([10]);
+    const secondRequest = await untilSent("sys/history", 3);
+    expect(secondRequest.body.before).toBe(10);
+    await page(secondRequest, [9], 9);
+    expect((await second).events.map((kept) => kept.h)).toEqual([9]);
+
+    // The named page did not move where the others continue.
+    await page(namedRequest, [3], 3);
+    expect((await named).events.map((kept) => kept.h)).toEqual([3]);
+    const thirdRequest = await untilSent("sys/history", 4);
+    expect(thirdRequest.body.before).toBe(9);
+    await page(thirdRequest, [8]);
+    expect(await third).toEqual({ events: [{ name: "changed", h: 8, data: { value: 80 } }], more: false });
+  });
+
+  it("lets the next page go when one fails, from where the pages stood", async () => {
+    const { room } = await joined(keptSnapshot(0, 0, 10));
+    const first = room.history<Counter>({ limit: 1 });
+    void first.catch(() => undefined);
+    const second = room.history<Counter>({ limit: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent("sys/history").length).toBe(1);
+
+    await reply(sent("sys/history")[0]!, { status: "rejected", code: "bad-payload" });
+    await expect(first).rejects.toBeInstanceOf(RejectedError);
+    const secondRequest = await untilSent("sys/history", 2);
+    expect(secondRequest.body.before).toBe(11);
+    await page(secondRequest, [10], 10);
+    expect((await second).events.map((kept) => kept.h)).toEqual([10]);
+  });
+
+  it("does not move the starting point back when a page arrives after a gap set it anew", async () => {
+    const { room } = await joined(keptSnapshot(0, 0, 10));
+    const early = room.history<Counter>({ limit: 2 });
+    const earlyRequest = await untilSent("sys/history", 1);
+    expect(earlyRequest.body.before).toBe(11);
+
+    // While that page is on its way the room falls behind and catches up with a gap: pages now start before 499.
+    const syncing = room.sync();
+    const sync = await untilSent("sys/sync", 1);
+    await deliver(keptSnapshot(300, 300, 500, { after: 10, missed: [[499, 1], [500, 2]], gap: true }));
+    await reply(sync, { status: "ok", code: "resynced" });
+    await syncing;
+
+    // The early page is returned as it is, and the next page still starts before the catch-up.
+    await page(earlyRequest, [9, 10], 9);
+    expect((await early).events.map((kept) => kept.h)).toEqual([9, 10]);
+    const late = room.history<Counter>({ limit: 2 });
+    const lateRequest = await untilSent("sys/history", 2);
+    expect(lateRequest.body.before).toBe(499);
+    await page(lateRequest, [497, 498], 497);
+    expect((await late).events.map((kept) => kept.h)).toEqual([497, 498]);
+  });
+
   it("pages history backwards from what the app has been given", async () => {
     const { room } = await joined(keptSnapshot(0, 0, 10));
     await deliver(keptEvent(1, 11, 11));

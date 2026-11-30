@@ -438,6 +438,17 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
 
     private sealed record Said(string Text, string By);
 
+    /// <summary>
+    /// A client that stays away for longer than it takes the "quick" and "quiet" rooms to remove a member. That is half
+    /// a second of grace after the room hears of the lost connection, which it does at once or, when that call is
+    /// lost, when the gateway's lease runs out 0.9 s later. The first reconnect comes after 0.75 to 1.25 times the delay.
+    /// </summary>
+    private static void AwayForLong(GrainWireClientOptions options)
+    {
+        options.ReconnectDelay = TimeSpan.FromMilliseconds(3000);
+        options.MaxReconnectDelay = TimeSpan.FromMilliseconds(4000);
+    }
+
     /// <summary>What a room's "said" events told the app, in order: the text, with "(replayed)" behind one that came in a catch-up.</summary>
     private static ConcurrentQueue<string> WatchSaid(Room<CounterView> room, ConcurrentQueue<long>? positions = null)
     {
@@ -553,11 +564,7 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
-        GrainWireClient bob = await Open("bob", options =>
-        {
-            options.ReconnectDelay = TimeSpan.FromMilliseconds(1500);
-            options.MaxReconnectDelay = TimeSpan.FromMilliseconds(2000);
-        });
+        GrainWireClient bob = await Open("bob", AwayForLong);
 
         // In this room type nothing is sent when a member is removed, so bob's stream ends where his client stands.
         Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("quiet", id, new JoinOptions { Create = true });
@@ -587,12 +594,7 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
         string id = NewId();
         GrainWireClient alice = await Open("alice");
 
-        // Bob stays away longer than the grace period of this room type (half a second).
-        GrainWireClient bob = await Open("bob", options =>
-        {
-            options.ReconnectDelay = TimeSpan.FromMilliseconds(1500);
-            options.MaxReconnectDelay = TimeSpan.FromMilliseconds(2000);
-        });
+        GrainWireClient bob = await Open("bob", AwayForLong);
         Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("quick", id, new JoinOptions { Create = true });
         Seen aliceSees = Seen.Watch(aliceRoom);
         Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("quick", id);

@@ -97,7 +97,9 @@ First preview.
     signatures of `Broadcast` and `SendTo`, and `IRoomGrain` has a new method, `History`.
   - `GrainWire.Server`: the new request `sys/history` returns a page of kept events. A kept event carries `h`
     on the wire, and a snapshot of a room that keeps events carries `h` and, when the client named its place,
-    the catch-up (`after`, `missed`, `gap`). Nothing changes on the wire for a room that keeps nothing.
+    the catch-up (`after`, `missed`, `gap`). Nothing changes on the wire for a room that keeps nothing. A
+    catch-up or a page that would make a message larger than `MaxOutgoingBytes` is cut to fit, with `gap` or
+    `next` set, and does not close the connection.
   - `GrainWire.Client`: kept events a client missed reach the app through its event handlers, before the
     snapshot that carries them, with `EventMeta.Replayed`. New: `EventMeta.History`, `SnapshotInfo.HistoryGap`,
     `Room.GetHistoryAsync`, `HistoryPage`, `HistoryEvent`. Kept events whose handler calls were skipped because

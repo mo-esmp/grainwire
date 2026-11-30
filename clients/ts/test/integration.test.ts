@@ -365,6 +365,11 @@ describe("GrainWire client against a real server", () => {
 
   // ---------------------------------------------------------------- kept events (message retention)
 
+  // A client that stays away for longer than it takes the "quick" and "quiet" rooms to remove a member. That is half a
+  // second of grace after the room hears of the lost connection, which it does at once or, when that call is lost,
+  // when the gateway's lease runs out 0.9 s later. The first reconnect comes after 0.75 to 1.25 times the delay.
+  const awayForLong = { reconnectDelayMs: 3_000, maxReconnectDelayMs: 4_000 };
+
   /** What a room's "said" events told the app, in order: the text, with "(replayed)" behind one that came in a catch-up. */
   function watchSaid(room: Room<CounterView>): { said: string[]; positions: number[] } {
     const seen = { said: [] as string[], positions: [] as number[] };
@@ -443,7 +448,7 @@ describe("GrainWire client against a real server", () => {
   it("gets what was kept while it was out, after it was removed before anything was kept", async () => {
     const id = newId();
     const alice = await open("alice");
-    const bob = await open("bob", { reconnectDelayMs: 1_500, maxReconnectDelayMs: 2_000 });
+    const bob = await open("bob", awayForLong);
 
     // In this room type nothing is sent when a member is removed, so bob's stream ends where his client stands.
     const aliceRoom = await alice.join<CounterView>("quiet", id, { create: true });
@@ -471,8 +476,7 @@ describe("GrainWire client against a real server", () => {
     const id = newId();
     const alice = await open("alice");
 
-    // Bob stays away longer than the grace period of this room type (half a second).
-    const bob = await open("bob", { reconnectDelayMs: 1_500, maxReconnectDelayMs: 2_000 });
+    const bob = await open("bob", awayForLong);
     const aliceRoom = await alice.join<CounterView>("quick", id, { create: true });
     const aliceSees = watch(aliceRoom);
     const bobRoom = await bob.join<CounterView>("quick", id);

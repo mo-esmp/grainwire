@@ -150,7 +150,9 @@ client missed ([`snapshot-missed.json`](protocol-golden/snapshot-missed.json)):
 | `missed` | The kept events sent to this player with `after < h <= snapshot.h`, oldest first: at most the newest 100 of them, and at most 32 KiB of payload (always at least one). Each has `t`, `h` and, when it has a payload, `d`. Absent when there are none. |
 | `gap` | `true` when kept events between `after` and the first of `missed` (or `h`, without `missed`) may exist and are not in this snapshot: more were missed than one catch-up carries, or the room no longer keeps them. |
 
-The catch-up is inside the snapshot, so the two arrive together or not at all.
+The catch-up is inside the snapshot, so the two arrive together or not at all. A gateway sends no
+snapshot that is larger than it may send to the connection only because of its catch-up: it
+leaves the oldest events of `missed` out until the snapshot fits, and sets `gap`.
 
 ### 4.3 Replies
 
@@ -285,7 +287,11 @@ before a position, `before`; the reply (code `history`) has `events`, oldest fir
 when an older page may exist. The request changes nothing in the room, is refused like a
 command (`not-joined`, `not-member`, `stale-room`, `room-not-found`), counts against the same
 limits, and can be sent again with the same `cmd`. A page holds only events that were sent to
-the player, so it can be empty and still name a `next`.
+the player, so it can be empty and still name a `next`. A gateway that may not send a page of
+that size leaves its oldest events out and names the first one that is left as `next`.
+
+A client that pages by remembering `next` sends one such request at a time: two at once would
+both ask from the same position and get the same page.
 
 A member reads the kept events that were sent to them: a broadcast that did not leave them out,
 or an event sent to them alone. That includes broadcasts kept before they joined.

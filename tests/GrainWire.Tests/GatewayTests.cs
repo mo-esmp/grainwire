@@ -693,4 +693,42 @@ public class GatewayTests(GatewayClusterFixture cluster)
         Assert.Equal("bad-payload", (await alice.Request(room, "sys/sync", new() { ["h"] = -1 })).Code());
         Assert.Equal("stale-room", (await alice.Request(room, "sys/history", new() { ["ri"] = "another" })).Code());
     }
+
+    // A snapshot and a kept event can each fit a connection while the two together do not.
+    [Fact]
+    public async Task A_catch_up_too_large_for_the_connection_is_cut_and_the_connection_stays_open()
+    {
+        // A gateway at the smallest limit it supports: 64 KiB for one message.
+        await using TestNode small = await TestNode.StartGatewayOnly(cluster.Info, options =>
+        {
+            options.MaxOutgoingBytes = 64 * 1024;
+            options.RoomCreationsPerMinute = 1000;
+        });
+        string room = NewRoom();
+        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
+        string ri = (await alice.Join(room)).Str("ri")!;
+
+        // The view is 40 KiB and fits; the kept event is 30 KiB and fits; a snapshot with both is over 70 KiB.
+        Assert.Equal("ok", (await alice.Command(room, "remember", new { text = "big", pad = 40_000 })).Status());
+        await using TestClient bob = await TestClient.ConnectAsync(small.MqttUrl, "bob");
+        await bob.Join(room, create: false);
+        Assert.True(Assert.Single(bob.Of(room, "$snapshot")).GetRawText().Length > 40_000);
+        Assert.Equal("ok", (await alice.Command(room, "say", new { text = "large", pad = 30_000 })).Status());
+        System.Text.Json.JsonElement live = (await bob.WaitForType(room, "said")).Single();
+        Assert.Equal(1, live.Num("h"));
+
+        // Bob asks again from the start of the history. The gateway leaves the event out and says there is a gap.
+        System.Text.Json.JsonElement synced = await bob.Request(room, "sys/sync", new() { ["ri"] = ri, ["seq"] = -1, ["h"] = 0 });
+        Assert.Equal(("ok", "resynced"), (synced.Status(), synced.Code()));
+        System.Text.Json.JsonElement snapshot = bob.Of(room, "$snapshot")[^1];
+        Assert.Equal((1L, 0L), (snapshot.Num("h"), snapshot.Num("after")));
+        Assert.True(snapshot.GetProperty("gap").GetBoolean());
+        Assert.False(snapshot.TryGetProperty("missed", out _));
+        Assert.True(bob.IsConnected);
+
+        // The event is one page back, and a page fits.
+        System.Text.Json.JsonElement page = await bob.Request(room, "sys/history", new() { ["ri"] = ri });
+        Assert.Equal("large", page.GetProperty("events").EnumerateArray().Single().GetProperty("d").Str("text"));
+        Assert.True(bob.IsConnected);
+    }
 }

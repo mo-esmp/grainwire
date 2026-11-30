@@ -43,17 +43,20 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
     /// <summary>The most sealed blocks one read takes from the store.</summary>
     internal const int MaxBlockReads = 4;
 
-    /// <summary>The most block numbers that wait for their delete. Beyond it the oldest is given up.</summary>
-    internal const int MaxDropped = 256;
+    /// <summary>
+    /// The most blocks one call of <see cref="DeleteDroppedAsync"/> deletes. A delete is a read and a clear in the
+    /// room's turn, and a limit can push hundreds of blocks out at once; the rest wait for the next commits.
+    /// </summary>
+    internal const int MaxDeletesPerCommit = 16;
 
     // The sealed block that was written or read last. Paging through one block then reads the store once, and a
     // catch-up that reaches just past the open block reads it not at all.
     private HistoryBlock? _cached;
     private long _cachedNumber = -1;
 
-    // The number of a block that was stored by a commit whose record is not saved yet, or null. Until the record
-    // is saved nothing names that block (see SealSaved and DiscardSealAsync).
-    private long? _unsavedSeal;
+    // The number and the seal of a block that was stored by a commit whose record is not saved yet, or null. Until
+    // the record is saved nothing names that block (see SealSaved and DiscardSealAsync).
+    private (long Number, long Seal)? _unsavedSeal;
 
     /// <summary>
     /// Adds one event to the open block and returns its history position.
@@ -103,32 +106,50 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
             openBytes = 0;
             _cached = block;
             _cachedNumber = number;
-            _unsavedSeal = number;
+            _unsavedSeal = (number, block.Seal);
         }
 
         Trim(history, openBytes, now);
     }
 
     /// <summary>
-    /// Says that the record was saved after <see cref="SealAndTrimAsync"/>: a block it sealed is now named by the record.
+    /// Says that nothing is to be done about the block <see cref="SealAndTrimAsync"/> stored: the record that names it
+    /// was saved, or whether it was saved cannot be told.
     /// </summary>
-    public void SealSaved() => _unsavedSeal = null;
+    public void SealSettled() => _unsavedSeal = null;
 
     /// <summary>
-    /// Deletes the block that <see cref="SealAndTrimAsync"/> stored, when the save of the record that would have
-    /// named it failed. Without this the block would stay in storage with no record naming it; when the failed
+    /// Deletes the block that <see cref="SealAndTrimAsync"/> stored when the save of the record failed, unless the
+    /// record that is in storage names it. Call with the history of the record as it was reloaded after the failure.
+    /// </summary>
+    /// <remarks>
+    /// A storage provider can save the record and still report a failure, a timeout for one. The reloaded record then
+    /// names the block, with every event it holds, and the block must stay. Only a block that the stored record does
+    /// not name is taken away: it would otherwise stay in storage with nothing pointing at it, and when the failed
     /// commit was the room's first to keep anything, not even a later close would find it. A delete that fails is
     /// logged: the block is then written over by the next seal, or deleted when the room closes.
-    /// </summary>
-    public async ValueTask DiscardSealAsync()
+    /// </remarks>
+    /// <param name="saved">The history of the reloaded record, or null when that record has none.</param>
+    public async ValueTask DiscardSealAsync(RoomHistory? saved)
     {
-        if (_unsavedSeal is not { } number)
+        if (_unsavedSeal is not { } stored)
         {
             return;
         }
 
         _unsavedSeal = null;
-        if (_cachedNumber == number)
+        if (saved is not null)
+        {
+            foreach (HistoryBlockInfo info in saved.Blocks)
+            {
+                if (info.Number == stored.Number && info.Seal == stored.Seal)
+                {
+                    return;
+                }
+            }
+        }
+
+        if (_cachedNumber == stored.Number)
         {
             _cached = null;
             _cachedNumber = -1;
@@ -136,23 +157,28 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
 
         try
         {
-            await blocks.DeleteAsync(number);
+            await blocks.DeleteAsync(stored.Number);
         }
         catch (Exception ex)
         {
-            log.LogWarning(ex, "A block of kept events ({Block}) of a commit that was not saved could not be deleted.", number);
+            log.LogWarning(ex, "A block of kept events ({Block}) of a commit that was not saved could not be deleted.", stored.Number);
         }
     }
 
+    /// <summary>Whether blocks have left the index of <paramref name="history"/> and still wait for their delete.</summary>
+    public static bool HasDropped(RoomHistory history) => history.StoredFrom < FirstIndexed(history);
+
     /// <summary>
-    /// Deletes the stored blocks that left the index. Call after the record that dropped them is saved. A block
-    /// whose delete fails stays listed and is tried again at the next call.
+    /// Deletes stored blocks that left the index, oldest first, at most <see cref="MaxDeletesPerCommit"/> of them.
+    /// Call after the record that dropped them is saved. A block whose delete fails, and every block after it, stays
+    /// reachable through <see cref="RoomHistory.StoredFrom"/> and is tried again at the next call.
     /// </summary>
     public async ValueTask DeleteDroppedAsync(RoomHistory history)
     {
-        while (history.Dropped.Count > 0)
+        long end = FirstIndexed(history);
+        for (int deleted = 0; deleted < MaxDeletesPerCommit && history.StoredFrom < end; deleted++)
         {
-            long number = history.Dropped[0];
+            long number = history.StoredFrom;
             try
             {
                 await blocks.DeleteAsync(number);
@@ -163,7 +189,7 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
                 return;
             }
 
-            history.Dropped.Remove(number);
+            history.StoredFrom = number + 1;
         }
     }
 
@@ -173,9 +199,9 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
     /// </summary>
     public async ValueTask DeleteAllAsync(RoomHistory history)
     {
-        // The number the next block would get is deleted too. A block can be stored under it that no record names:
-        // one sealed by a commit whose save of the record then failed.
-        foreach (long number in history.Blocks.Select(block => block.Number).Concat(history.Dropped).Append(history.NextBlock).ToArray())
+        // From the oldest block that may still be stored up to the number the next block would get. A block can be
+        // stored under that last number which no record names: one sealed by a commit whose save of the record failed.
+        for (long number = history.StoredFrom; number <= history.NextBlock; number++)
         {
             try
             {
@@ -205,7 +231,7 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
         int reads = 0;
         bool failed = false;
         HistoryBlock? block = null;
-        int index = history.Blocks.Count;
+        int index = -1;
 
         // Newest first, so that what does not fit is the oldest part.
         while (position >= lower)
@@ -219,13 +245,10 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
             {
                 if (block is null || position < block.First)
                 {
-                    do
-                    {
-                        index--;
-                    }
-                    while (index >= 0 && history.Blocks[index].First > position);
-
-                    if (index < 0 || position >= history.Blocks[index].First + history.Blocks[index].Count)
+                    // The first sealed block a read needs is found by its position; after it, each block is the
+                    // one before the last. A page far back in a long history does not walk the index to get there.
+                    index = block is null ? FindBlock(history.Blocks, position) : index - 1;
+                    if (index < 0 || position < history.Blocks[index].First || position >= history.Blocks[index].First + history.Blocks[index].Count)
                     {
                         // The index has no block for this position. It cannot be read, whatever the reason.
                         failed = true;
@@ -268,13 +291,20 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
             if (entry.IsFor(player))
             {
                 int size = entry.Data?.Length ?? 0;
-                if (events is not null && (events.Count >= limit || bytes + size > PageBytes))
+                if (events is not null && bytes + size > PageBytes)
                 {
                     break;
                 }
 
                 (events ??= []).Add(new KeptEvent { Type = entry.Type, History = position, Data = entry.Data });
                 bytes += size;
+                if (events.Count >= limit)
+                {
+                    // The page is full. The read ends here and not at the next event for this reader, which could
+                    // be several blocks further back: what lies below is left for the next page.
+                    position--;
+                    break;
+                }
             }
 
             position--;
@@ -283,6 +313,35 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
         events?.Reverse();
         return new HistoryRead(events, position + 1, floor, failed);
     }
+
+    /// <summary>
+    /// The index of the sealed block that holds <paramref name="position"/>: the last one that starts at or before
+    /// it. -1 when every block starts after it.
+    /// </summary>
+    private static int FindBlock(List<HistoryBlockInfo> sealedBlocks, long position)
+    {
+        int low = 0;
+        int high = sealedBlocks.Count - 1;
+        int found = -1;
+        while (low <= high)
+        {
+            int middle = low + ((high - low) / 2);
+            if (sealedBlocks[middle].First <= position)
+            {
+                found = middle;
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>The number of the oldest block the index still names, or the next block's number when it names none.</summary>
+    private static long FirstIndexed(RoomHistory history) => history.Blocks.Count > 0 ? history.Blocks[0].Number : history.NextBlock;
 
     private async ValueTask<HistoryBlock?> LoadAsync(HistoryBlockInfo info, string incarnation)
     {
@@ -347,22 +406,11 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
 
         if (drop > 0)
         {
+            // The blocks leave the index and stay reachable: StoredFrom still names the oldest of them, and moves
+            // up only as each one is deleted (DeleteDroppedAsync). However many go at once, none is forgotten.
             HistoryBlockInfo last = sealedBlocks[drop - 1];
             first = Math.Max(first, last.First + last.Count);
-            for (int i = 0; i < drop; i++)
-            {
-                history.Dropped.Add(sealedBlocks[i].Number);
-            }
-
             sealedBlocks.RemoveRange(0, drop);
-            if (history.Dropped.Count > MaxDropped)
-            {
-                // Deletes have failed for a long time. The list must not grow without end, so the oldest blocks are
-                // given up: they stay in storage, unread.
-                int giveUp = history.Dropped.Count - MaxDropped;
-                log.LogWarning("Giving up the delete of {Count} block(s) of kept events: too many are waiting.", giveUp);
-                history.Dropped.RemoveRange(0, giveUp);
-            }
         }
 
         history.First = first;

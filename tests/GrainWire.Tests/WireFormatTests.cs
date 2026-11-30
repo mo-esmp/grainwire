@@ -138,6 +138,82 @@ public class WireFormatTests
     }
 
     [Fact]
+    public void A_catch_up_that_does_not_fit_the_connection_loses_its_oldest_events_and_says_so()
+    {
+        MemberInfo alice = new() { Player = "alice", Status = PresenceStatus.Online };
+        SnapshotData Snapshot(params int[] sizes) => new()
+        {
+            Incarnation = "c1a0",
+            Epoch = "9b21",
+            At = 7,
+            View = Json("\"" + new string('v', 48 * 1024) + "\""),
+            Members = [alice],
+            You = alice,
+            History = 100 + sizes.Length,
+            CatchUp = new KeptCatchUp
+            {
+                After = 100,
+                Missed = [.. sizes.Select((size, i) => new KeptEvent { Type = "said", History = 101 + i, Data = Json("\"" + new string('m', size) + "\"") })],
+            },
+        };
+        const int budget = 64 * 1024;
+
+        // A view of 48 KiB fits, and so does an event of 24 KiB. Together they do not: the event is left out, the
+        // snapshot says there is a gap, and it is the size of a snapshot that had nothing to catch up with.
+        Assert.True(Envelopes.Snapshot(Room, Snapshot(24 * 1024)).Length > budget);
+        string trimmed = Encoding.UTF8.GetString(Envelopes.Snapshot(Room, Snapshot(24 * 1024), budget));
+        Assert.True(trimmed.Length <= budget);
+        Assert.Contains("\"at\":7,\"h\":101,\"after\":100,\"gap\":true,\"d\":", trimmed);
+        Assert.DoesNotContain("\"missed\"", trimmed);
+
+        // Of several, the newest that fit stay.
+        trimmed = Encoding.UTF8.GetString(Envelopes.Snapshot(Room, Snapshot(6000, 6000, 6000, 6000), budget));
+        Assert.True(trimmed.Length <= budget);
+        Assert.Contains("\"gap\":true", trimmed);
+        Assert.DoesNotContain("\"h\":101,\"d\"", trimmed);
+        Assert.DoesNotContain("\"h\":102,\"d\"", trimmed);
+        Assert.Contains("\"missed\":[{\"t\":\"said\",\"h\":103,", trimmed);
+        Assert.Contains("{\"t\":\"said\",\"h\":104,", trimmed);
+
+        // A catch-up that fits is sent whole, and a snapshot that does not fit even alone is sent as it always was.
+        string whole = Encoding.UTF8.GetString(Envelopes.Snapshot(Room, Snapshot(1000, 1000), budget));
+        Assert.DoesNotContain("\"gap\"", whole);
+        Assert.Contains("\"h\":101,\"d\"", whole);
+        Assert.DoesNotContain("\"missed\"", Encoding.UTF8.GetString(Envelopes.Snapshot(Room, Snapshot(1000), 1024)));
+    }
+
+    [Fact]
+    public void A_page_of_history_that_does_not_fit_the_connection_loses_its_oldest_events_and_names_where_to_go_on()
+    {
+        RoomReply Page(long? next, params int[] sizes)
+        {
+            RoomReply page = RoomReply.Ok(Wire.Codes.History);
+            page.Page = new KeptPage
+            {
+                Events = [.. sizes.Select((size, i) => new KeptEvent { Type = "said", History = 50 + i, Data = Json("\"" + new string('m', size) + "\"") })],
+                Next = next,
+            };
+            return page;
+        }
+
+        // Four events of 3,000 bytes for a connection that takes 8,192: the two newest stay, and the page before
+        // this one now ends at the first of them, whatever the room had named.
+        string trimmed = Encoding.UTF8.GetString(Envelopes.Reply(Room, "0b6e", Page(next: null, 3000, 3000, 3000, 3000), 8192));
+        Assert.True(trimmed.Length <= 8192);
+        Assert.Contains("\"events\":[{\"t\":\"said\",\"h\":52,", trimmed);
+        Assert.Contains("{\"t\":\"said\",\"h\":53,", trimmed);
+        Assert.EndsWith("],\"next\":52}", trimmed);
+
+        // An event the connection can never take is passed over, or the same request would be answered so for ever.
+        trimmed = Encoding.UTF8.GetString(Envelopes.Reply(Room, "0b6e", Page(next: 40, 9000), 8192));
+        Assert.EndsWith("\"events\":[],\"next\":50}", trimmed);
+
+        // A page that fits keeps what the room said.
+        Assert.EndsWith("],\"next\":40}", Encoding.UTF8.GetString(Envelopes.Reply(Room, "0b6e", Page(next: 40, 3000, 3000), 8192)));
+        Assert.EndsWith("]}", Encoding.UTF8.GetString(Envelopes.Reply(Room, "0b6e", Page(next: null, 3000), 8192)));
+    }
+
+    [Fact]
     public void Closure_notices_match_the_golden_file()
     {
         DeliveryItem item = new() { Type = Wire.Types.Closed, Sequenced = false, Data = FrameworkJson.Serialize(new ClosedNotice("kicked", "bye")) };

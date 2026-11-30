@@ -157,6 +157,14 @@ These bounds are fixed:
 A request for a page of history is a request like any other: it counts against
 `CommandsPerSecond` and `MaxPendingRequests`.
 
+A catch-up and a page are also bounded by `MaxOutgoingBytes`. A snapshot that would pass it
+because of its catch-up is sent with the oldest events of the catch-up left out and the gap
+flag set; a page that would pass it is sent with its oldest events left out and continues from
+there. Neither closes the connection, as a single message over the limit does.
+
+When a limit pushes many stored blocks out at once, a room deletes at most 16 of them with each
+operation that commits, and all that are left when it closes.
+
 ## Reporting a vulnerability
 
 Please do not open a public issue. Use GitHub's "Report a vulnerability" button on the

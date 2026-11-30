@@ -492,7 +492,8 @@ ignore fields they do not know. Its four findings changed the draft:
 ## 13. What the build changed
 
 Five things were settled while this was built, and a review of the finished branch changed six more
-(items 6 to 11). Items 12 to 14 come from the review of the pull request. Where they differ from sections 5.6 and 5.8, this
+(items 6 to 11). Items 12 to 14 come from the review of the pull request,
+and items 15 to 20 from the owner's review of it; where they differ from earlier items, they hold. Where they differ from sections 5.6 and 5.8, this
 section holds, and `docs/protocol.md` says the same.
 
 1. **`next` instead of `more` (amends 5.6).** A page of history says where the page before it
@@ -567,3 +568,37 @@ section holds, and `docs/protocol.md` says the same.
     the docs and pinned by a test. The reviewer of the pull request proposed not to keep such
     an event; that would lose a member's private kept events whenever they are away for longer
     than the grace period. The owner decided on 2026-11-30 that it stays as built.
+15. **Blocks that left the index stay on record until they are deleted (amends 5.5 and item 4).**
+    The record held a list of block numbers waiting for their delete, capped at 256; a limit
+    that pushed more than that out at once (300 blocks past `MaxAge`, say) lost the rest without
+    one failed delete. Block numbers are consecutive and blocks leave the index oldest first, so
+    the record now holds one number, the oldest block that may still be stored. Everything from
+    it up to the first block of the index waits for its delete, and the number moves up only
+    when a delete has succeeded. A commit deletes at most 16 blocks, since each delete is a read
+    and a clear in the room's turn; the rest follow with the next commits, and closing the room
+    deletes them all.
+16. **A block is deleted after a failed save only when the stored record does not name it
+    (amends item 12).** Item 12 deleted the block before the reload. A provider can save the
+    record and still report a failure; the stored record then names the block for every event in
+    it, and the delete lost up to 64 committed events. The room now reloads first and compares
+    the block's number and seal with the reloaded index. When the record cannot be reloaded
+    either, nothing is known and the block is left alone.
+17. **A catch-up and a page are cut to what the connection takes (amends 5.4 and 5.6).** A
+    snapshot and a kept event can each fit a connection while the snapshot with that event in
+    its catch-up does not. The connection was closed, and the join after the reconnect, from the
+    same place, closed the next one. The gateway now leaves the oldest events of a catch-up out
+    until the snapshot fits its `MaxOutgoingBytes`, and sets `gap`. It cuts a page of history
+    the same way and sets `next` to the first event that is still in it; an event that can never
+    fit is passed over. A client that announces a smaller Maximum Packet Size than the gateway's
+    limit is known only to MqttWire, so a catch-up over that size still closes its connection.
+18. **A page ends when its last slot is filled (amends 5.4).** The read went on to the next
+    event for the reader before it stopped, which could cost the whole allowance of four block
+    reads for a page that was already full. `next` then names the first position not looked at.
+19. **The first block of a page is found by its position.** The read walked the index back from
+    its end to the block that holds `before`; paging through a long history a block at a time
+    was quadratic in the number of blocks, on the room's turn.
+20. **Pages without a position take turns in a client (amends 5.8).** Two calls at once both
+    read the starting point before either reply moved it, and returned the same page. In both
+    clients such a call now waits for the one before it. A call that names `before` does not
+    wait. A page that arrives after a snapshot set the starting point anew (a gap, another
+    incarnation) is returned and does not move it.

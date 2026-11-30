@@ -495,6 +495,41 @@ public class RoomHistoryTests(ClusterFixture fixture)
         Assert.Equal([1L], Positions(page.Events));
     }
 
+    // A storage provider can save the record and then report a failure, a timeout for one. The block the record
+    // names must not be taken away for it.
+    [Fact]
+    public async Task A_block_is_kept_when_the_save_that_named_it_was_reported_as_failed_but_had_been_saved()
+    {
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers("pcounter");
+        await Say(gateway, room, "1", pad: 6000);
+        await Say(gateway, room, "2", pad: 6000);
+
+        // The third event fills the block. The block is stored, the record that names it is stored, and then the
+        // provider says the write failed.
+        SharedTestStorage.FailAfterRecordWrites[room.Id] = true;
+        try
+        {
+            RoomReply failed = await gateway.Command(room, "alice", "a1", "say", new SayRequest("3", 6000));
+            Assert.Equal(Wire.Codes.NotCommitted, failed.Code);
+        }
+        finally
+        {
+            SharedTestStorage.FailAfterRecordWrites.TryRemove(room.Id, out _);
+        }
+
+        // The room reloaded the record that is in storage. It names the block, so the block is still there, with the
+        // two events that were committed before and the one whose save the room was told had failed.
+        Assert.Equal(1, SharedTestStorage.BlockCount("pcounter", room.Id));
+        RoomReply page = await gateway.History(room, "bob");
+        Assert.Equal(["1", "2", "3"], Texts(page.Events));
+
+        await Reactivate(gateway, room);
+        await Say(gateway, room, "4", pad: 6000);
+        page = await gateway.History(room, "bob");
+        Assert.Equal(["1", "2", "3", "4"], Texts(page.Events));
+        Assert.Equal([1L, 2L, 3L, 4L], Positions(page.Events));
+    }
+
     // A kept event for one player is theirs also when they are not in the room at the moment: a member who was
     // removed while away reads it when they come back. Nobody else ever does.
     [Fact]
