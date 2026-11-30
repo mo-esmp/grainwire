@@ -29,6 +29,9 @@ try {
 - **Catching up.** After a reconnect, a lost message, or a server restart, the room gets a fresh
   snapshot (`onSnapshot`) and events continue from there. A quiet room is checked against the
   server every 15 seconds, so a lost last event cannot leave you stuck.
+- **Kept events.** When the room keeps events (`keep: true` on the server), the ones you missed
+  are replayed to your `on(...)` handlers before the snapshot, in order, each once. Older ones
+  can be read page by page with `room.history()`. See [Kept events](#kept-events).
 - **Safe retries.** A request without a reply is re-sent with the same command id, so it never
   runs twice. If no reply arrives in time you get `OutcomeUnknownError`, never a false "rejected".
 - **Reconnecting.** With back-off; rooms are re-joined and requests in flight are re-sent.
@@ -37,6 +40,43 @@ try {
 
 Events are not applied to `room.view` for you: `view` is the latest snapshot. Apply events to
 your own state in the `on(...)` handlers, and replace it in `onSnapshot`.
+
+## Kept events
+
+A room can keep events, for example the messages of a chat. After a reconnect, a lost message, a
+server restart, or joining again when you were removed, the kept events you missed arrive first,
+then the snapshot, then live events.
+
+```ts
+room.on<Message>("message", (message, meta) => {
+  // meta.h: the event's position in the room's history, when the room keeps the event
+  // meta.replayed: true for an event you missed; meta.seq is then 0
+  append(message, meta.h);
+});
+
+room.onSnapshot((view, info) => {
+  render(view);
+  if (info.historyGap) showLoadEarlier(); // kept events were missed and not replayed
+});
+
+const page = await room.history<Message>({ limit: 20 }); // { events: [{ name, h, data }], more }
+for (const kept of page.events) showEarlier(kept.data, kept.h); // oldest first
+if (page.more) showLoadEarlier();
+```
+
+- One catch-up carries at most 100 events and 32 KiB of payload. If you missed more than that,
+  or more than the room still keeps, you get the newest ones and `info.historyGap` is `true`.
+- `room.history()` returns a page. It does not call your `on(...)` handlers.
+- `limit` is 1 to 100; without it the server returns 50, and fewer when their payloads are large.
+  `before` returns the events before that history position.
+- Without `before`, the calls follow one another: the first returns the kept events just before
+  those the room has given you since you joined, and each further call the page before that, so
+  nothing is returned twice.
+- `more` is `true` when older kept events may still be read.
+- `history()` throws `RangeError` for a `limit` outside 1 to 100 or a `before` below 1.
+  Otherwise it fails like `request()`.
+
+You read the kept events that were sent to you, including public ones kept before you joined.
 
 ## Errors from `request()`
 

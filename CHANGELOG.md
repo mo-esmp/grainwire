@@ -85,3 +85,34 @@ First preview.
 - `RoomGrain<TState>.OnCommand`: an optional fallback for commands with no `[OnMessage]` handler, for rooms whose
   commands are not known when the class is written. It runs through the same pipeline as a handler. With
   `UnknownCommand(name)` and `RoomPayload.Raw`.
+- **Message retention**: a room can keep events, and a client that comes back gets the ones it missed
+  ([the design](docs/specs/2026-11-30-message-retention-design.md)).
+  - `GrainWire.Abstractions`: `Broadcast` and `SendTo` take `keep: true`. A kept event gets a history position
+    that is saved with the room, and stays readable within `RoomOptions.History` (`MaxEvents` 1,000, `MaxBytes`
+    1 MiB, `MaxAge` none). A member reads the kept events that were sent to them, also broadcasts from before
+    they joined. With a storage provider the newest kept events are saved in the room record by the same write
+    as before, and every full block of 64 events or 16 KiB once as a stored state of its own,
+    `grainwire-history-{number}`. Without one, the history lives in memory and ends with the room. A room that
+    keeps nothing stores and sends nothing more than before. **Breaking:** the new parameter changes the
+    signatures of `Broadcast` and `SendTo`, and `IRoomGrain` has a new method, `History`.
+  - `GrainWire.Server`: the new request `sys/history` returns a page of kept events. A kept event carries `h`
+    on the wire, and a snapshot of a room that keeps events carries `h` and, when the client named its place,
+    the catch-up (`after`, `missed`, `gap`). Nothing changes on the wire for a room that keeps nothing. A
+    catch-up or a page that would make a message larger than `MaxOutgoingBytes` is cut to fit, with `gap` or
+    `next` set, and does not close the connection.
+  - `GrainWire.Client`: kept events a client missed reach the app through its event handlers, before the
+    snapshot that carries them, with `EventMeta.Replayed`. New: `EventMeta.History`, `SnapshotInfo.HistoryGap`,
+    `Room.GetHistoryAsync`, `HistoryPage`, `HistoryEvent`. Kept events whose handler calls were skipped because
+    the app had fallen behind are replayed with the snapshot the room carries on from. **Breaking:**
+    `OrderingEngine.ConfirmInSync` returns the actions to apply, `StreamPosition` has a fourth member, and
+    `SnapshotAction` carries the replayed events.
+  - `@grainwire/client`: the same behaviour, with `meta.h`, `meta.replayed`, `info.historyGap` and
+    `room.history({ limit, before })`. **Breaking:** `SnapshotInfo` has the new member `historyGap`,
+    `OrderingEngine.confirmInSync` returns the actions to apply, and a snapshot action carries `replayed` and
+    `historyGap`.
+- `GrainWire.Abstractions`: a member who was removed, for example when their grace period ran out, and joins
+  again while the room is still active now gets a snapshot their client applies. Before, the snapshot said
+  `at: 0` in the stream the client was still following, both clients ignored it as an old one, and the client
+  showed a stale state and dropped the next events as duplicates. A new member's sequence numbers now start
+  one above the highest a removed member had reached, so `at` is no longer always 0 for a member who joins
+  later.

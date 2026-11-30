@@ -30,4 +30,13 @@ public sealed record ReplyEnvelope : InboxEnvelope
 
     /// <summary>The handler's return value (<c>d</c>). <see cref="JsonValueKind.Undefined"/> when there is none.</summary>
     public JsonElement Data { get; init; }
+
+    /// <summary>A page of kept events (<c>events</c>), oldest first. Null when the reply is not a page of history.</summary>
+    public IReadOnlyList<HistoryEvent>? Events { get; init; }
+
+    /// <summary>
+    /// With <see cref="Events"/>: the history position to ask before for the page that precedes this one
+    /// (<c>next</c>). Null when no older kept event can be read.
+    /// </summary>
+    public long? Next { get; init; }
 }

@@ -45,6 +45,23 @@ public abstract class Room
     private bool _skipping;
     private long? _snapshotAskedAt;
 
+    // Where GetHistoryAsync continues without a position: the page ends before this history position. It is the
+    // oldest kept event the app has been given in the incarnation named beside it.
+    private long _pageBefore;
+    private string? _pageIncarnation;
+
+    // Counts the times a snapshot set _pageBefore anew. A page that was asked for before such a reset says nothing
+    // about where the pages continue after it.
+    private int _pageResets;
+
+    // The end of the line of GetHistoryAsync calls that page without a position. Each one waits for the one before
+    // it, so that it reads _pageBefore after that one has moved it: two at once would ask for the same page.
+    private Task _paging = Task.CompletedTask;
+
+    // The engine asked for a sync while this connection was not joined (a snapshot was held back in the middle of a
+    // join). The sync goes out as soon as the join is over.
+    private bool _syncOnceJoined;
+
     private protected Room(GrainWireClient client, string type, string id, byte[]? joinData)
     {
         Client = client;
@@ -111,6 +128,9 @@ public abstract class Room
     private protected IReadOnlyList<Member> MembersLocked => _members;
 
     private protected Member? YouLocked => _you;
+
+    /// <summary>Whether the last snapshot applied told of a gap in the kept events. A handler added later is told too.</summary>
+    private protected bool HistoryGapLocked { get; private set; }
 
     /// <summary>Calls <paramref name="handler"/> for every app event with this name, in order. Dispose the result to stop.</summary>
     public IDisposable On<TData>(string name, Action<TData, EventMeta> handler)
@@ -259,6 +279,119 @@ public abstract class Room
         }
     }
 
+    /// <summary>
+    /// Reads a page of the events the room keeps (<c>keep: true</c> on the server), backwards. A page holds the kept
+    /// events that were sent to this player, oldest first; they are returned, not passed to the event handlers.
+    /// </summary>
+    /// <remarks>
+    /// Without <paramref name="before"/> the pages follow one another: the first call returns the kept events just
+    /// before the ones this room has given the app since it joined, and each further call the page before that, so
+    /// nothing is returned twice. After a snapshot with <see cref="SnapshotInfo.HistoryGap"/> the calls start again
+    /// just before the events that were replayed with it.
+    /// </remarks>
+    /// <param name="limit">The most events to return, 1 to 100. The server returns 50 when it is null, and fewer when their payloads are large.</param>
+    /// <param name="before">Return events before this history position (<see cref="EventMeta.History"/>, <see cref="HistoryEvent.Position"/>). Null continues where the last call without it ended.</param>
+    /// <param name="cancellationToken">Stops waiting for the reply.</param>
+    /// <returns>The page, and whether older kept events may still be read.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="limit"/> is not 1 to 100, or <paramref name="before"/> is less than 1.</exception>
+    /// <exception cref="RoomClosedException">The room is closed for this client.</exception>
+    /// <exception cref="NotConnectedException">There is no connection.</exception>
+    /// <exception cref="RoomException">The room could not answer.</exception>
+    /// <exception cref="OutcomeUnknownException">No reply arrived in time.</exception>
+    public async Task<HistoryPage> GetHistoryAsync(int? limit = null, long? before = null, CancellationToken cancellationToken = default)
+    {
+        if (limit is { } count)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(count, 1, nameof(limit));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(count, 100, nameof(limit));
+        }
+
+        if (before is { } position)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(position, 1, nameof(before));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (before is not null)
+        {
+            // A page from a position the app names depends on no other page.
+            return await ReadHistoryAsync(limit, before, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Pages without a position follow one another, so the calls take turns. This call's turn is over when its
+        // own request is, and the turn before it: a call that gives up while it waits must not let the one behind it
+        // go ahead of a request that is still on its way.
+        TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task previous;
+        lock (Client.Gate)
+        {
+            previous = _paging;
+            _paging = turn.Task;
+        }
+
+        try
+        {
+            await previous.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return await ReadHistoryAsync(limit, null, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ = previous.ContinueWith(
+                static (_, state) => ((TaskCompletionSource)state!).TrySetResult(), turn, CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+    }
+
+    private async Task<HistoryPage> ReadHistoryAsync(int? limit, long? before, CancellationToken cancellationToken)
+    {
+        TaskCompletionSource<HistoryPage> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PendingRequest pending;
+        lock (Client.Gate)
+        {
+            EnsureOpenLocked();
+            string? incarnation = _engine.Current.Incarnation;
+
+            // Sent like a command: again under the same id until it is answered, and held back while the room is not joined.
+            bool continues = before is null && incarnation is not null && _pageIncarnation == incarnation;
+            long? from = continues ? _pageBefore : before;
+            int resets = _pageResets;
+            pending = Client.RequestLocked(RequestKind.Command, Key, Wire.History,
+                commandId => ClientPayload.History(commandId, incarnation, from, limit), null,
+                (reply, error) =>
+                {
+                    Exception? failure = reply is null ? error : InterpretLocked(reply);
+                    if (failure is OperationCanceledException cancelled)
+                    {
+                        completion.TrySetCanceled(cancelled.CancellationToken);
+                        return;
+                    }
+
+                    if (failure is not null)
+                    {
+                        completion.TrySetException(failure);
+                        return;
+                    }
+
+                    // reply is not null here: a null reply always comes with its error, which was handled above.
+                    // A snapshot that set the starting point anew while this page was on its way wins: the page
+                    // is returned, and does not move where the next ones continue.
+                    IReadOnlyList<HistoryEvent> events = reply!.Events ?? [];
+                    if (continues && _pageResets == resets)
+                    {
+                        _pageBefore = reply.Next ?? (events.Count > 0 ? events[0].Position : _pageBefore);
+                    }
+
+                    completion.TrySetResult(new HistoryPage(events, reply.Next is not null));
+                }, this)!;
+        }
+
+        using (cancellationToken.Register(() =>
+                   Client.Abandon(pending, new OperationCanceledException(cancellationToken))))
+        {
+            return await completion.Task.ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Checks this room against the server now, instead of waiting for the next automatic check.</summary>
     public async Task SyncAsync(CancellationToken cancellationToken = default)
     {
@@ -315,6 +448,11 @@ public abstract class Room
         _rejoinDelay = Client.Options.ReconnectDelay;
         _nextRejoinAt = null;
         _engine.ExpectBaseline(now);
+        if (_syncOnceJoined)
+        {
+            _syncOnceJoined = false;
+            RunSyncLocked(null);
+        }
     }
 
     /// <summary>
@@ -366,6 +504,7 @@ public abstract class Room
 
     internal void DisconnectedLocked()
     {
+        _syncOnceJoined = false; // the reconnect joins again, and that join names the place
         _attached = false;
         _syncing = false;
         _nextRejoinAt = null; // the reconnect joins again
@@ -402,8 +541,12 @@ public abstract class Room
         }
 
         _rejoinWaiters = waiters;
+
+        // The room is told where this client is in its history, so that the snapshot of the join carries the kept
+        // events it missed. A client that has seen no kept event names no place.
+        StreamPosition position = _engine.Current;
         PendingRequest? pending = Client.RequestLocked(RequestKind.Join, Key, Wire.Join,
-            commandId => ClientPayload.Join(commandId, create: false, null, _joinData), null, (reply, error) =>
+            commandId => ClientPayload.Join(commandId, create: false, null, _joinData, position.Incarnation, position.History), null, (reply, error) =>
             {
                 if (error is NotSentException)
                 {
@@ -553,8 +696,47 @@ public abstract class Room
         }
     }
 
-    /// <summary>Called with every snapshot the ordering engine accepts, after the member list has been replaced.</summary>
-    private protected abstract void SnapshotAppliedLocked(SnapshotEnvelope snapshot, SnapshotInfo info);
+    /// <summary>
+    /// Called with every snapshot the ordering engine accepts, after the member list has been replaced. The
+    /// implementation calls <see cref="BeginSnapshotCallsLocked"/> before it queues its snapshot handlers.
+    /// </summary>
+    private protected abstract void SnapshotAppliedLocked(SnapshotAction action, SnapshotInfo info);
+
+    /// <summary>
+    /// Whether the handler calls of a snapshot may be queued, together with those of the kept events that are replayed
+    /// before it. When they may, the replayed events' calls are queued here, so they run before the snapshot's. When
+    /// they may not, the room keeps skipping, and the replayed events count as not given to the app: the next
+    /// snapshot brings them again.
+    /// </summary>
+    /// <param name="snapshotHandlers">How many snapshot handlers the caller is about to queue.</param>
+    /// <param name="action">The snapshot and what is replayed before it.</param>
+    private protected bool BeginSnapshotCallsLocked(int snapshotHandlers, SnapshotAction action)
+    {
+        int calls = snapshotHandlers;
+        foreach (HistoryEvent replayed in action.Replayed)
+        {
+            calls += _eventHandlers.GetValueOrDefault(replayed.Name, []).Length + _anyHandlers.Length;
+        }
+
+        if (!CanCallSnapshotHandlersLocked(calls))
+        {
+            // Only what this snapshot brought and the app did not get is owed. A snapshot that replayed nothing and
+            // told of no gap leaves no debt: naming an older place for it would replay events the client never missed.
+            if (action.Replayed.Count > 0 || action.HistoryGap)
+            {
+                _engine.HistoryNotGiven(action.Place + 1);
+            }
+
+            return false;
+        }
+
+        foreach (HistoryEvent replayed in action.Replayed)
+        {
+            QueueEventHandlersLocked(replayed.Name, replayed.Data, new EventMeta(0, replayed.Position, Replayed: true));
+        }
+
+        return true;
+    }
 
     private async Task<JsonElement> RequestCoreAsync(string name, object? data, TimeSpan? timeout,
         CancellationToken cancellationToken)
@@ -643,7 +825,7 @@ public abstract class Room
         StreamPosition position = _engine.Current;
         long seq = _engine.Ready && !fresh ? position.Seq : -1;
         PendingRequest? pending = Client.RequestLocked(RequestKind.Sync, Key, Wire.Sync,
-            commandId => ClientPayload.Sync(commandId, position.Incarnation, position.Epoch, seq),
+            commandId => ClientPayload.Sync(commandId, position.Incarnation, position.Epoch, seq, position.History),
             s_housekeepingTimeout, (reply, _) =>
             {
                 if (reply is not null)
@@ -652,7 +834,7 @@ public abstract class Room
                     {
                         if (reply.Code == Wire.InSync)
                         {
-                            _engine.ConfirmInSync(GrainWireClient.Now);
+                            ApplyLocked(_engine.ConfirmInSync(GrainWireClient.Now));
                         }
                         else if (reply.Code == Wire.Resynced)
                         {
@@ -729,7 +911,7 @@ public abstract class Room
         {
             switch (action)
             {
-                case SnapshotAction { Snapshot: { } snapshot }:
+                case SnapshotAction { Snapshot: { } snapshot } snapshotAction:
                     _members = Array.AsReadOnly(snapshot.Members.ToArray());
                     _you = snapshot.You;
                     ReadyWaiter[] waiters = [.. _readyWaiters];
@@ -739,10 +921,36 @@ public abstract class Room
                         waiter.Done(null);
                     }
 
-                    SnapshotAppliedLocked(snapshot, new SnapshotInfo(_members, _you));
+                    // Pages of history asked for without a position end before what the app has been given: after a
+                    // first snapshot, a new incarnation or a gap, that is where this snapshot's events begin.
+                    if (_pageIncarnation != snapshot.Incarnation || snapshotAction.HistoryGap)
+                    {
+                        _pageResets++;
+                        _pageIncarnation = snapshot.Incarnation;
+                        _pageBefore = snapshotAction.Replayed.Count > 0
+                            ? snapshotAction.Replayed[0].Position
+                            : (snapshot.History ?? 0) + 1;
+                    }
+
+                    HistoryGapLocked = snapshotAction.HistoryGap;
+                    SnapshotAppliedLocked(snapshotAction, new SnapshotInfo(_members, _you, snapshotAction.HistoryGap));
                     break;
                 case EventAction { Event: { } @event }:
                     DeliverLocked(@event);
+                    break;
+                case SyncAction:
+                    // The engine held a snapshot back and wants the room asked now. If a sync is already on its way,
+                    // the engine asks again on a later tick. In the middle of a join the gateway would refuse a sync,
+                    // so it waits for the join to end.
+                    if (_attached)
+                    {
+                        RunSyncLocked(null);
+                    }
+                    else
+                    {
+                        _syncOnceJoined = true;
+                    }
+
                     break;
             }
         }
@@ -786,15 +994,24 @@ public abstract class Room
         }
 
         string name = @event.Type;
-        JsonElement data = @event.Data;
-        EventMeta meta = new(@event.Seq);
-        ImmutableArray<Action<JsonElement, EventMeta>> handlers = _eventHandlers.GetValueOrDefault(name, []);
-        if (!CanCallHandlersLocked(handlers.Length + _anyHandlers.Length))
+        if (!CanCallHandlersLocked(_eventHandlers.GetValueOrDefault(name, []).Length + _anyHandlers.Length))
         {
+            // The app does not get this event. If the room keeps it, the app is owed it: the engine then names a
+            // place before it, and the snapshot the room carries on from replays it.
+            if (@event.History is { } position)
+            {
+                _engine.HistoryNotGiven(position);
+            }
+
             return;
         }
 
-        foreach (Action<JsonElement, EventMeta> handler in handlers)
+        QueueEventHandlersLocked(name, @event.Data, new EventMeta(@event.Seq, @event.History));
+    }
+
+    private void QueueEventHandlersLocked(string name, JsonElement data, EventMeta meta)
+    {
+        foreach (Action<JsonElement, EventMeta> handler in _eventHandlers.GetValueOrDefault(name, []))
         {
             Client.Callbacks.Enqueue(() => handler(data, meta));
         }

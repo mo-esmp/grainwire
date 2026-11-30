@@ -26,7 +26,8 @@ of both clients read those files, so they cannot drift from this document unnoti
 **A higher QoS adds no guarantee across reconnects.** An MQTT QoS level holds inside one
 connection: nothing is stored for a client that is away, and nothing is sent a second time on a
 new connection. What survives a reconnect comes from this protocol at every level: the command id
-(section 6), the sequence number and sync.
+(section 6), the sequence number, sync, and the history position of the events a room keeps
+(section 5.1).
 
 The gateway's MQTT layer is [MqttWire](https://github.com/mo-esmp/mqttwire). What it implements
 of MQTT 5, packet by packet and property by property, is in its
@@ -51,7 +52,7 @@ Any other subscription (another inbox, wildcards, shared subscriptions) is refus
 A client may **publish** only to:
 
 ```
-rooms/{type}/{id}/sys/{join|leave|sync}     framework requests
+rooms/{type}/{id}/sys/{join|leave|sync|history}     framework requests
 rooms/{type}/{id}/cmd/{name}                 app commands
 ```
 
@@ -67,16 +68,23 @@ The payload is a JSON object. Every field is optional; an empty payload means `{
 |---|---|---|
 | `cmd` | all | Command id chosen by the client (a UUID). Echoed in the reply. A retry **must reuse it** (section 6). |
 | `noreply` | commands | `true`: do not send a reply (fire-and-forget). |
-| `ri` | commands, `sync` | The room incarnation the client believes it is talking to. |
+| `ri` | commands, `sync`, `history`, a `join` with `h` | The room incarnation the client believes it is talking to. |
 | `d` | commands | The command payload (any JSON). |
 | `create` | `join` | `true`: create the room if it does not exist. |
 | `options` | `join` | Room settings for creation (any JSON). |
 | `data` | `join` | App-defined join data, such as a requested role or an invite code. |
 | `se`, `seq` | `sync` | The stream epoch and position the client has processed. |
+| `h` | `join`, `sync` | The client's place in the room's history: the history position of the last kept event it gave its app (section 5.1). A whole number, 0 or more. |
+| `before` | `history` | The page holds kept events before this history position. A whole number, 1 or more. Without it the page ends at the newest kept event. |
+| `limit` | `history` | The most events in the page: 1 to 100, 50 when left out. |
+
+`h`, `before` and `limit` that are not whole numbers in their range get `bad-payload`.
 
 Examples: [`client-join.json`](protocol-golden/client-join.json),
 [`client-command.json`](protocol-golden/client-command.json),
-[`client-sync.json`](protocol-golden/client-sync.json).
+[`client-sync.json`](protocol-golden/client-sync.json),
+[`client-rejoin.json`](protocol-golden/client-rejoin.json),
+[`client-history.json`](protocol-golden/client-history.json).
 
 ## 4. Messages from server to client (the inbox)
 
@@ -94,7 +102,14 @@ Types starting with `$` belong to the framework; every other `t` is an app event
 | `ri` | **Room incarnation.** Created with the room, stable for its lifetime. It changes only when a room is destroyed and another is created under the same id. |
 | `se` | **Stream epoch.** Changes whenever the room is restarted on the server. |
 | `seq` | Position in **this player's** event stream for this room, within the epoch. It counts every event the player is entitled to (public, private, presence), with no gaps. All of a player's tabs see the same numbers. |
+| `h` | **History position.** Present only when the room keeps the event (section 5.1). One counter per room incarnation, from 1; the same for every member; it only grows. A member does not see every value: an event sent to someone else has one too. |
 | `d` | Event payload. Absent when the event has none. |
+
+An event the room keeps ([`event-kept.json`](protocol-golden/event-kept.json)):
+
+```json
+{"t":"said","room":"chess/abc123","ri":"c1a0","se":"7f30","seq":42,"h":1007,"d":{"text":"hi"}}
+```
 
 `$presence` is an ordinary sequenced event about another member (or about yourself, when your
 role changes):
@@ -118,6 +133,27 @@ A snapshot is a **baseline**: the state as this player may see it (`d`), the mem
 `at`, the `seq` it corresponds to. A snapshot does **not** consume a sequence number: the next
 event after it has `seq = at + 1`.
 
+A snapshot of a room that keeps events also says where the room's history stands, and, when the
+request carried the client's place (`h`) for this incarnation, carries the kept events the
+client missed ([`snapshot-missed.json`](protocol-golden/snapshot-missed.json)):
+
+```json
+{"t":"$snapshot","room":"chess/abc123","ri":"c1a0","se":"9b21","at":0,"h":1010,"after":1004,
+ "missed":[{"t":"said","h":1005,"d":{"text":"a"}},{"t":"cleared","h":1009}],"gap":true,
+ "d":{"value":3},"members":[…],"you":{…}}
+```
+
+| Field | Meaning |
+|---|---|
+| `h` | The history position of the room's newest kept event when the snapshot was made. The next kept event has a higher one. Absent when the room has kept none. |
+| `after` | The place the catch-up was computed from: the `h` the client sent, or the room's newest position when the client named a higher one. Present whenever the request carried `h` for this incarnation and the room has kept an event. |
+| `missed` | The kept events sent to this player with `after < h <= snapshot.h`, oldest first: at most the newest 100 of them, and at most 32 KiB of payload (always at least one). Each has `t`, `h` and, when it has a payload, `d`. Absent when there are none. |
+| `gap` | `true` when kept events between `after` and the first of `missed` (or `h`, without `missed`) may exist and are not in this snapshot: more were missed than one catch-up carries, or the room no longer keeps them. |
+
+The catch-up is inside the snapshot, so the two arrive together or not at all. A gateway sends no
+snapshot that is larger than it may send to the connection only because of its catch-up: it
+leaves the oldest events of `missed` out until the snapshot fits, and sets `gap`.
+
 ### 4.3 Replies
 
 ```json
@@ -132,6 +168,8 @@ event after it has `seq = at + 1`.
 | `reason` | Human-readable text, when there is one. |
 | `se`, `at` | Present when a snapshot was sent just before this reply (a join, or a sync answered `resynced`): the `se` and `at` of that snapshot. The snapshot can be lost on the way while the reply arrives, so this is how a client tells which snapshot the reply speaks of. |
 | `d` | The handler's return value (commands only, when it returns one). |
+| `events` | A page of kept events, oldest first (`sys/history` only). Each has `t`, `h` and, when it has a payload, `d`. |
+| `next` | With `events`: the history position to send as `before` for the page that precedes this one. Absent when no older kept event can be read. |
 
 Replies are not part of the `seq` stream. A reply and the events caused by the same command
 may arrive in either order.
@@ -142,10 +180,11 @@ may arrive in either order.
 | ok | `in-sync` | Sync: the client is up to date. |
 | ok | `resynced` | Sync: the client was behind; a snapshot was sent just before. |
 | ok | `left` | Leave succeeded. |
+| ok | `history` | The reply carries a page of kept events (`events`). |
 | rejected | `rejected` or an app-defined code | A handler refused the command. |
 | rejected | `create-denied`, `join-rejected`, `room-full` | Join refused. |
 | rejected | `forbidden` | The player's role may not send this command. |
-| rejected | `bad-payload` | The payload could not be read. |
+| rejected | `bad-payload` | The payload could not be read, or `h`, `before` or `limit` is not a whole number in its range. |
 | rejected | `rate-limited`, `too-many-requests`, `too-many-rooms` | A limit was hit. Try again later. |
 | error | `room-not-found` | The room does not exist (any more). |
 | error | `unknown-room-type` | No such room type. |
@@ -204,6 +243,59 @@ what catches a lost final event.
 **Reconnecting.** After the connection is re-established, publish `sys/join` again for every
 room, and re-send every request that has no reply yet, **with its original `cmd`**.
 
+### 5.1 Kept events
+
+A room can keep events (`keep: true` in its handlers). A kept event carries a history position
+`h`. A client that follows these rules gives its app every kept event that was sent to its
+player and is still kept: in order, once, and before any newer event.
+
+1. **Remember the place.** Per room, keep the `h` of the last kept event given to the app, or
+   of the last snapshot applied, whichever is later. Before the first kept event it is 0. The
+   place belongs to the incarnation (`ri`): a snapshot of another incarnation starts it over.
+2. **Name the place.** Once the place is above 0, send it as `h`, with `ri`, on every
+   `sys/join` that joins a room again and on every `sys/sync`. A client whose place is 0 sends
+   no `h`, except in the sync of rule 4. So a room that keeps nothing never sees one.
+3. **A snapshot with `after`.** Give the app the events of `missed` whose `h` is above the
+   place, in order, marked as replayed; then apply the snapshot; then set the place to the
+   snapshot's `h`. Tell the app of a gap when `gap` is `true` or `after` is above the place.
+4. **A snapshot without `after`, of the incarnation the client follows, whose `h` is above the
+   place.** The room did not know the client's place.
+   - If it is of the stream the client follows (`se`) and its `at` is the client's position,
+     the client has every event sent to its player: apply it and set the place to its `h`.
+   - Otherwise kept events may have been missed. Hold the snapshot back, unapplied, and publish
+     `sys/sync` with the position the client still has and its place (also when it is 0). The
+     room finds the client behind and answers `resynced` with a snapshot that has `after`;
+     apply that one and drop the held one. Repeat the sync while no answer comes. A snapshot
+     held back in the middle of a join waits for the join's reply before its sync is sent: a
+     gateway refuses a sync from a connection that has not joined.
+   - If the answer is `in-sync`, the events in between arrived meanwhile and nothing was
+     missed: set the place to the held snapshot's `h`, and apply the held snapshot if its `at`
+     is not below the client's position.
+
+   Only the last snapshot held back is kept. Any other snapshot is applied as rule 1 of
+   section 5 says.
+5. **A live event with `h`.** Apply it in `seq` order as always, and move the place to its `h`.
+6. **The place is what the app was given.** A client that drops events it has applied without
+   giving them to its app (the .NET client does, when the app's handlers fall far behind) does
+   not move the place for a kept event it dropped. Its next sync then names the place before
+   those events, and they come in the `missed` of the snapshot it carries on from. While it
+   owes its app such events, it does not apply a held snapshot on `in-sync` (rule 4): it drops
+   it and asks for a snapshot with its place.
+
+**Pages.** `sys/history` reads older kept events, backwards. Publish it with `ri` and, to read
+before a position, `before`; the reply (code `history`) has `events`, oldest first, and `next`
+when an older page may exist. The request changes nothing in the room, is refused like a
+command (`not-joined`, `not-member`, `stale-room`, `room-not-found`), counts against the same
+limits, and can be sent again with the same `cmd`. A page holds only events that were sent to
+the player, so it can be empty and still name a `next`. A gateway that may not send a page of
+that size leaves its oldest events out and names the first one that is left as `next`.
+
+A client that pages by remembering `next` sends one such request at a time: two at once would
+both ask from the same position and get the same page.
+
+A member reads the kept events that were sent to them: a broadcast that did not leave them out,
+or an event sent to them alone. That includes broadcasts kept before they joined.
+
 ## 6. Requests and retries
 
 - Every request without `noreply` gets exactly one of `ok`, `rejected`, `error`.
@@ -221,4 +313,8 @@ room, and re-send every request that has no reply yet, **with its original `cmd`
 2. **Eventual state convergence.** Every attached client converges to the room's current state
    within about one sync interval, even if events were lost.
 3. **Not guaranteed: delivery of every individual event.** Lost events are repaired by a
-   snapshot, which carries their effects. Apps that need every message put it in room state.
+   snapshot, which carries their effects. Apps that need every message keep it (`keep: true`).
+4. **Kept events are caught up.** An event a room keeps reaches every member it was sent to who
+   is attached, or who comes back while it is still kept: in order, once, and before any newer
+   event. If more was missed than is kept, or than one catch-up carries, the client is told
+   (`gap`) and can page back.

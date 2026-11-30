@@ -53,6 +53,12 @@ internal static class InboxParser
         string? epoch = null;
         long? at = null;
         long? seq = null;
+        long? history = null;
+        long? after = null;
+        long? next = null;
+        bool gap = false;
+        List<HistoryEvent>? missed = null;
+        List<HistoryEvent>? events = null;
         ReplyStatus status = ReplyStatus.Error;
         JsonElement data = default;
         List<Member>? members = null;
@@ -108,6 +114,32 @@ internal static class InboxParser
             {
                 members = ReadMembers(ref reader);
             }
+            else if (reader.ValueTextEquals("h"u8))
+            {
+                history = ReadNumber(ref reader);
+            }
+            else if (reader.ValueTextEquals("after"u8))
+            {
+                after = ReadNumber(ref reader);
+            }
+            else if (reader.ValueTextEquals("next"u8))
+            {
+                next = ReadNumber(ref reader);
+            }
+            else if (reader.ValueTextEquals("gap"u8))
+            {
+                reader.Read();
+                gap = reader.TokenType == JsonTokenType.True;
+                reader.Skip();
+            }
+            else if (reader.ValueTextEquals("missed"u8))
+            {
+                missed = ReadKept(ref reader);
+            }
+            else if (reader.ValueTextEquals("events"u8))
+            {
+                events = ReadKept(ref reader);
+            }
             else if (reader.ValueTextEquals("you"u8))
             {
                 reader.Read();
@@ -146,6 +178,8 @@ internal static class InboxParser
                     Epoch = epoch,
                     At = at,
                     Data = data,
+                    Events = events,
+                    Next = next,
                 };
 
             case Wire.Closed:
@@ -175,6 +209,10 @@ internal static class InboxParser
                     Data = data,
                     Members = members ?? [],
                     You = you,
+                    History = history,
+                    After = after,
+                    Missed = missed ?? [],
+                    Gap = gap,
                 };
 
             default:
@@ -191,6 +229,7 @@ internal static class InboxParser
                     Epoch = epoch,
                     Seq = sequence,
                     Data = data,
+                    History = history,
                 };
         }
     }
@@ -268,6 +307,60 @@ internal static class InboxParser
         }
 
         return reader.ValueTextEquals("rejected"u8) ? ReplyStatus.Rejected : ReplyStatus.Error;
+    }
+
+    /// <summary>
+    /// Kept events (a snapshot's <c>missed</c>, a reply's <c>events</c>), without the entries that have no name or no
+    /// history position. Null when the value is not an array.
+    /// </summary>
+    private static List<HistoryEvent>? ReadKept(ref Utf8JsonReader reader)
+    {
+        reader.Read();
+        if (reader.TokenType != JsonTokenType.StartArray)
+        {
+            reader.Skip();
+            return null;
+        }
+
+        List<HistoryEvent> kept = [];
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            if (reader.TokenType != JsonTokenType.StartObject)
+            {
+                reader.Skip();
+                continue;
+            }
+
+            string? name = null;
+            long? position = null;
+            JsonElement data = default;
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                if (reader.ValueTextEquals("t"u8))
+                {
+                    name = ReadText(ref reader);
+                }
+                else if (reader.ValueTextEquals("h"u8))
+                {
+                    position = ReadNumber(ref reader);
+                }
+                else if (reader.ValueTextEquals("d"u8))
+                {
+                    data = JsonElement.ParseValue(ref reader);
+                }
+                else
+                {
+                    reader.Skip();
+                }
+            }
+
+            if (name is not null && position is { } h)
+            {
+                kept.Add(new HistoryEvent(name, h, data));
+            }
+        }
+
+        return kept;
     }
 
     /// <summary>A snapshot's members, without the entries that are not members. Null when the value is not an array.</summary>

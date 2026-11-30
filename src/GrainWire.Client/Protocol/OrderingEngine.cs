@@ -29,6 +29,16 @@ public sealed class OrderingEngine
     private long? _lastSyncAt;
     private long _lastActivityAt;
 
+    // The client's place in the room's history: the position of the newest kept event applied, or of the newest
+    // snapshot applied, whichever is later. It belongs to the incarnation the client follows.
+    private long _history;
+
+    // The lowest position of a kept event that was applied here but never given to the app (see HistoryNotGiven).
+    private long? _notGivenFrom;
+
+    // A snapshot that was held back because applying it could have skipped kept events (see ReceiveSnapshot).
+    private SnapshotEnvelope? _held;
+
     public OrderingEngine(OrderingOptions options, long now)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -40,7 +50,7 @@ public sealed class OrderingEngine
     }
 
     /// <summary>What the client has processed so far; sent with a sync request.</summary>
-    public StreamPosition Current => new(_incarnation, _epoch, _position);
+    public StreamPosition Current => new(_incarnation, _epoch, _position, HistoryToSend);
 
     /// <summary>True once a snapshot has been processed.</summary>
     public bool Ready => _hasBaseline;
@@ -51,6 +61,20 @@ public sealed class OrderingEngine
     /// clock cannot do for two things that happen within one of its ticks.
     /// </summary>
     public long SnapshotsReceived => _snapshotsReceived;
+
+    /// <summary>
+    /// Says that the app was not given the kept events from history position <paramref name="from"/> on, although
+    /// they were applied here: the caller dropped their handler calls. The place the client names to the server goes
+    /// back to just before them, so the next snapshot's catch-up brings them again.
+    /// </summary>
+    /// <param name="from">The position of the first kept event the app was not given.</param>
+    public void HistoryNotGiven(long from)
+    {
+        if (_notGivenFrom is not { } known || from < known)
+        {
+            _notGivenFrom = from;
+        }
+    }
 
     /// <summary>Call when a snapshot should have arrived (after a successful join) but may have been lost.</summary>
     public void ExpectBaseline(long now)
@@ -85,6 +109,19 @@ public sealed class OrderingEngine
                 _refused = snapshot;
                 return [];
             }
+
+            // The room did not know this client's place, and its history has moved past it. Kept events may have
+            // been missed, unless the snapshot is of the stream the client follows, at the very position the client
+            // has reached, and the app was given all of it: then every event sent to this player is here already.
+            // Otherwise the snapshot is held back and the room is asked with the place; its answer carries the
+            // catch-up (see ConfirmInSync for the other answer).
+            if (snapshot.Incarnation == _incarnation && snapshot.After is null && (snapshot.History ?? 0) > Place
+                && !(snapshot.Epoch == _epoch && snapshot.At == _position && _notGivenFrom is null))
+            {
+                _held = snapshot;
+                _lastSyncAt = now;
+                return [SyncAction.Instance];
+            }
         }
 
         return Accept(snapshot, now);
@@ -111,6 +148,7 @@ public sealed class OrderingEngine
         if (@event.Seq == _position + 1)
         {
             _position = @event.Seq;
+            Reached(@event);
             List<OrderingAction> actions = [new EventAction(@event)];
             Drain(actions);
             UpdateWaiting(now);
@@ -124,7 +162,10 @@ public sealed class OrderingEngine
     }
 
     /// <summary>The server answered a sync with "in-sync": this stream is the current one and nothing up to the position is missing.</summary>
-    public void ConfirmInSync(long now)
+    /// <returns>
+    /// What to apply. Empty, unless a snapshot was held back for the answer to this sync and can be applied now.
+    /// </returns>
+    public IReadOnlyList<OrderingAction> ConfirmInSync(long now)
     {
         _lastActivityAt = now;
 
@@ -132,7 +173,27 @@ public sealed class OrderingEngine
         // current. Keeping it would make the client ask for a sync again and again. Later events of this stream were sent
         // after the server answered, so they stay: the ones before them arrive, or the next sync brings a snapshot.
         DropUnusable();
+
+        // A snapshot was held back because kept events might have been missed. The server says the client has every
+        // event sent to it, so none was: the events in between arrived while the sync was on its way. The snapshot's
+        // history position is then the client's place, and the snapshot is applied unless it is older than where the
+        // client is by now. Not so while the app is owed kept events it was not given (HistoryNotGiven): "in sync"
+        // speaks of what arrived here, not of what reached the app, and applying the snapshot would write the debt
+        // off. The held snapshot is dropped, and the caller's next snapshot, asked for with the place, pays it.
+        SnapshotEnvelope? held = _held;
+        _held = null;
+        if (held is not null && _notGivenFrom is null && IsCurrentStream(held.Incarnation, held.Epoch))
+        {
+            if (held.At >= _position)
+            {
+                return Accept(held, now);
+            }
+
+            _history = Math.Max(_history, held.History ?? 0);
+        }
+
         UpdateWaiting(now);
+        return [];
     }
 
     /// <summary>
@@ -158,7 +219,7 @@ public sealed class OrderingEngine
     /// <summary>Call regularly. Returns a <see cref="SyncAction"/> when the client should check itself against the server.</summary>
     public IReadOnlyList<OrderingAction> Tick(long now)
     {
-        bool behind = _waitingSince is { } since && now - since >= _gapWait && (_lastSyncAt is not { } retried || now - retried >= _syncRetry);
+        bool behind = (_held is not null || (_waitingSince is { } since && now - since >= _gapWait)) && (_lastSyncAt is not { } retried || now - retried >= _syncRetry);
         bool idle = _hasBaseline && now - _lastActivityAt >= _syncInterval && (_lastSyncAt is not { } synced || now - synced >= _syncInterval);
         if (!behind && !idle)
         {
@@ -171,8 +232,49 @@ public sealed class OrderingEngine
 
     private bool IsCurrentStream(string incarnation, string epoch) => incarnation == _incarnation && epoch == _epoch;
 
+    /// <summary>
+    /// The place to name to the server, or null when there is nothing to tell it: the client has seen no kept event
+    /// and waits for no catch-up. A room that keeps nothing therefore never sees a place.
+    /// </summary>
+    private long? HistoryToSend => Place > 0 || _held is not null || _notGivenFrom is not null ? Place : null;
+
+    /// <summary>The position of the last kept event the app was given.</summary>
+    private long Place => _notGivenFrom is { } from ? Math.Min(from - 1, _history) : _history;
+
+    private void Reached(EventEnvelope @event)
+    {
+        if (@event.History is { } position && position > _history)
+        {
+            _history = position;
+        }
+    }
+
     private List<OrderingAction> Accept(SnapshotEnvelope snapshot, long now)
     {
+        // The place belongs to an incarnation: a room created again under the same id starts its history over.
+        bool known = _hasBaseline && snapshot.Incarnation == _incarnation;
+        long place = known ? Place : 0;
+
+        // Of the catch-up, the app gets what it does not have yet. Events may be missing between the place and the
+        // catch-up when the room says so, or when the catch-up was computed from a later place than the client's.
+        List<HistoryEvent>? replayed = null;
+        bool gap = false;
+        if (snapshot.After is { } after)
+        {
+            gap = snapshot.Gap || after > place;
+            foreach (HistoryEvent missed in snapshot.Missed)
+            {
+                if (missed.Position > place)
+                {
+                    (replayed ??= []).Add(missed);
+                }
+            }
+        }
+
+        _history = Math.Max(known ? _history : 0, snapshot.History ?? 0);
+        _notGivenFrom = null;
+        _held = null;
+
         if (_hasBaseline && !IsCurrentStream(snapshot.Incarnation, snapshot.Epoch))
         {
             // The stream the client leaves here is over. Only the last few are remembered: a snapshot is not on its
@@ -193,7 +295,7 @@ public sealed class OrderingEngine
         _hasBaseline = true;
         DropUnusable();
 
-        List<OrderingAction> actions = [new SnapshotAction(snapshot)];
+        List<OrderingAction> actions = [new SnapshotAction(snapshot) { Replayed = replayed ?? [], HistoryGap = gap, Place = place }];
         Drain(actions);
         UpdateWaiting(now);
         return actions;
@@ -231,6 +333,7 @@ public sealed class OrderingEngine
             EventEnvelope next = _buffer[index];
             _buffer.RemoveAt(index);
             _position = next.Seq;
+            Reached(next);
             actions.Add(new EventAction(next));
         }
     }

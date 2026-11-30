@@ -128,8 +128,8 @@ the state is restored and nothing is sent.
 
 | Method | Purpose | In the chess sample |
 |---|---|---|
-| `Broadcast(name, data, except)` | Sends an event to every member. `data` and `except` are optional; `except` leaves one member out, for example the sender. | `started`, `moved` and `finished` events. |
-| `SendTo(player, name, data)` | Sends a private event to one member. | Not used. |
+| `Broadcast(name, data, except, keep)` | Sends an event to every member. `data`, `except` and `keep` are optional; `except` leaves one member out, for example the sender. `keep: true` keeps the event in the room's history (default `false`). See [Keeping events](rooms.md#keeping-events). | `started`, `moved` and `finished` events. None is kept. |
+| `SendTo(player, name, data, keep)` | Sends a private event to one member. `keep: true` keeps it in the room's history, where only that member can read it. | Not used. |
 | `Reject(reason, code)` | Ends the command now. The sender gets the reason and the optional code; nobody else sees anything. | "It's not your turn", with the code `not-your-turn`. |
 | `UnknownCommand(name)` | In `OnCommand`: ends the command as one the room does not have. The sender gets the same `unknown-command` error as for a command with no handler. | Not used. |
 | `SetRole(player, role)` | Changes a member's role, or clears it with `null`. Everyone is told. | Not used. |
@@ -182,6 +182,23 @@ The options of a room type (`RoomOptions`):
 | `LeaseCheckInterval` | 5 s | How often the room looks for gateways that are gone. |
 | `DedupCapacity` | 256 | How many command ids are remembered per player, so a retried command does not run twice. |
 | `DedupWindow` | 10 min | Command ids younger than this are always remembered, even beyond `DedupCapacity`. |
+| `History` | see below | How much of the events the room keeps stays readable (`RoomHistoryOptions`). |
+
+The limits of a room type's kept events (`RoomOptions.History`, a `RoomHistoryOptions`). A room
+type that keeps no event is not affected by them:
+
+| Option | Default | Purpose |
+|---|---|---|
+| `MaxEvents` | 1,000 | The newest this many kept events can be read. The count is exact. |
+| `MaxBytes` | 1 MiB | The payload bytes kept. When the total is above it, the oldest stored block of events goes, so up to one block (64 events or 16 KiB) more can be held. |
+| `MaxAge` | none (`null`) | A kept event older than this cannot be read, and is deleted with its block. |
+
+```csharp
+silo.AddGrainWire(gw => gw.ConfigureRoom("chat", room => room.History.MaxEvents = 5000));
+```
+
+Setting `MaxEvents` or `MaxBytes` below 1, or `MaxAge` to zero or less, throws
+`ArgumentOutOfRangeException`.
 
 The gateway (`AddGrainWireGateway`, `MapGrainWire`) and sign-in (`IConnectionAuthenticator`) are
 covered in [Hosting](hosting.md) and [Security](security.md).
@@ -260,7 +277,7 @@ Connection options:
 | `MaxIncomingMessageBytes` | | 1,048,576 | .NET only. The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view can grow past 1 MiB. |
 | `SerializerOptions` | | web defaults | .NET only. How payloads are turned into JSON and back. The default uses camelCase names, which matches the server's default. |
 | `OnHandlerError` | | | .NET only. Called when one of your handlers throws. Without it, such exceptions are ignored. |
-| `MaxPendingHandlerCalls` | | 1000 | .NET only. How many handler calls may wait. Beyond that, the room skips ahead and carries on from a fresh snapshot. |
+| `MaxPendingHandlerCalls` | | 1000 | .NET only. How many handler calls may wait. Beyond that, the room skips ahead and carries on from a fresh snapshot. Kept events that were skipped are replayed with that snapshot. |
 
 #### QoS
 
@@ -310,8 +327,8 @@ What a room tells you. Each of these takes a handler:
 
 | .NET | TypeScript | Called when |
 |---|---|---|
-| `room.OnSnapshot((view, info) => ...)` | `room.onSnapshot((view, info) => ...)` | A snapshot arrives: after joining, after a reconnect, and whenever the room had to catch up. If the room already has a snapshot, the handler is called with it at once. Replace your whole picture with it. `info` holds `Members` and `You`. |
-| `room.On<TData>(name, data => ...)` | `room.on<TData>(name, (data) => ...)` | An event with this name arrives: one the room sent with `Broadcast` or `SendTo`. A second parameter gives the event's number (`Seq`). |
+| `room.OnSnapshot((view, info) => ...)` | `room.onSnapshot((view, info) => ...)` | A snapshot arrives: after joining, after a reconnect, and whenever the room had to catch up. If the room already has a snapshot, the handler is called with it at once. Replace your whole picture with it. `info` holds `Members`, `You` and `HistoryGap`. |
+| `room.On<TData>(name, data => ...)` | `room.on<TData>(name, (data) => ...)` | An event with this name arrives: one the room sent with `Broadcast` or `SendTo`. A second parameter (an `EventMeta`) gives the event's number (`Seq`) and, for an event the room keeps, its history position and whether it is replayed. See [Kept events](#kept-events). |
 | `room.OnAny((name, data, meta) => ...)` | `room.onAny((name, data, meta) => ...)` | Any event arrives. Useful for logging. |
 | `room.OnPresence(change => ...)` | `room.onPresence((change) => ...)` | A member joins, drops, comes back, leaves or changes role. `change` holds `Player`, `Status` and `Role`. |
 | `room.OnClosed(info => ...)` | `room.onClosed((info) => ...)` | The room ends for this client. Called once. `info` holds `Reason` and `Message`. |
@@ -326,6 +343,7 @@ What you can do with a room:
 | `room.RequestAsync(name, data)` | | The same, when you do not need the return value. |
 | `room.Send(name, data)` | `room.send(name, data)` | Sends a command and does not wait. Nothing tells you whether it was applied. |
 | `room.SyncAsync()` | `room.sync()` | Checks the room against the server now. Use it after an unknown outcome. |
+| `room.GetHistoryAsync(limit, before)` | `room.history({ limit, before })` | Reads a page of the events the room keeps, backwards. See [Kept events](#kept-events). |
 | `room.LeaveAsync()` | `room.leave()` | Stops following the room on this connection. The player stays a member until the server's grace period ends. |
 
 A request takes an optional time limit: `timeout` in .NET, `{ timeoutMs }` in TypeScript. The .NET
@@ -335,6 +353,68 @@ The chess clients use `OnSnapshot` to draw the board, `On` for the `started`, `m
 `finished` events, `OnPresence` to show who is reconnecting, `OnClosed` to say the game is gone,
 and `RequestAsync` / `request` for `move` and `resign`.
 
+### Kept events
+
+A room can keep events (`keep: true` on the server, see
+[Keeping events](rooms.md#keeping-events)). For such a room the clients offer this:
+
+| .NET | TypeScript | Purpose |
+|---|---|---|
+| `EventMeta.History` | `meta.h` | The event's position in the room's history. Set when the room keeps the event; otherwise `null` in .NET and absent in TypeScript. It is the same for every member, and it only grows. |
+| `EventMeta.Replayed` | `meta.replayed` | True for a kept event that this client missed and gets now. `Seq` / `seq` is then 0. |
+| `SnapshotInfo.HistoryGap` | `info.historyGap` | True when kept events may have been missed and were not replayed before this snapshot. |
+| `room.GetHistoryAsync(limit, before, cancellationToken)` | `room.history({ limit, before })` | Reads a page of older kept events. Returns a `HistoryPage`. |
+
+**Replayed events.** A client that comes back gets the kept events it missed: after a reconnect,
+after joining again when it was removed, after lost events, and after the room restarted. They go
+to the same `On` / `on` and `OnAny` / `onAny` handlers as live events, in order, each once, with
+`Replayed` set. Then the snapshot handler is called, then live events follow.
+
+**A gap.** One catch-up carries at most 100 events and 32 KiB of payload, and always at least one
+event. When more was missed than that, or than the room still keeps, the client gets the newest
+ones and the snapshot has `HistoryGap` set. The older ones that are still kept can be read with
+`GetHistoryAsync` / `history`.
+
+**Pages.** `GetHistoryAsync` / `history` returns the kept events that were sent to this player,
+oldest first. A page is returned to the caller. It is not passed to the event handlers.
+
+- `limit` is the most events to return, from 1 to 100. Without it the server returns 50. A page
+  also holds at most 32 KiB of payload, so it can hold fewer events than asked for.
+- `before` returns the events before that history position (`EventMeta.History` / `meta.h`, or
+  the position of an event of an earlier page).
+- Without `before`, the calls follow one another. The first returns the kept events just before
+  those the room has given the app since it joined, and each further call the page before that,
+  so nothing is returned twice. After a snapshot with `HistoryGap` the calls start again just
+  before the events that were replayed with it.
+- `More` / `more` on the page is true when older kept events may still be read with another call.
+- A limit outside 1 to 100 or a `before` below 1 throws `ArgumentOutOfRangeException` in .NET and
+  `RangeError` in TypeScript. Otherwise the call fails as a request does. See [Errors](#errors).
+
+In .NET, when the app's handlers fall behind and the room skips handler calls
+(`MaxPendingHandlerCalls`), the kept events that were skipped are replayed with the snapshot the
+room carries on from.
+
+```csharp
+room.On<Message>("message", (message, meta) => Show(message, meta.Replayed));
+room.OnSnapshot((view, info) => ShowLoadEarlier(info.HistoryGap));
+
+HistoryPage page = await room.GetHistoryAsync(limit: 20);
+foreach (HistoryEvent kept in page.Events)
+{
+    ShowEarlier(kept.Name, kept.Position, kept.Data);   // Data is a JsonElement
+}
+```
+
+```ts
+room.on<Message>("message", (message, meta) => show(message, meta.replayed === true));
+room.onSnapshot((view, info) => showLoadEarlier(info.historyGap));
+
+const page = await room.history<Message>({ limit: 20 });
+for (const kept of page.events) showEarlier(kept.name, kept.h, kept.data);
+```
+
+The messages behind this are in [Wire protocol](protocol.md).
+
 ### Values
 
 | .NET | TypeScript | Values |
@@ -343,13 +423,17 @@ and `RequestAsync` / `request` for `move` and `resign`.
 | `Member` | `Member` | `Player`, `Role`, `Status` |
 | `MemberStatus` | `PresenceStatus` | `Online`, `Reconnecting`, `Left` |
 | `PresenceChange` | `PresenceData` | `Player`, `Status`, `Role` |
-| `SnapshotInfo` | `SnapshotInfo` | `Members`, `You` |
-| `EventMeta` | `EventMeta` | `Seq` |
+| `SnapshotInfo` | `SnapshotInfo` | `Members`, `You`, `HistoryGap` |
+| `EventMeta` | `EventMeta` | `Seq`, `History`, `Replayed` |
+| `HistoryPage` | `HistoryPage` | `Events`, `More` |
+| `HistoryEvent` | `HistoryEvent` | `Name`, `Position`, `Data` |
+| | `HistoryOptions` | `limit`, `before` |
 | `ClosedInfo` | `ClosedInfo` | `Reason`, `Message` |
 | `RoomClosedReason` | `ClosedReason` | See below |
 
 TypeScript writes the names in camelCase (`player`, `status`) and the values as lower-case strings
-(`"online"`, `"reconnecting"`).
+(`"online"`, `"reconnecting"`). Two names differ more: a history position is `h` in TypeScript,
+both for `EventMeta.History` and for `HistoryEvent.Position`.
 
 Why a room ended:
 

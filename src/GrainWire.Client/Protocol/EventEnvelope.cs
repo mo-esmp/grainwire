@@ -16,4 +16,7 @@ public sealed record EventEnvelope : InboxEnvelope
 
     /// <summary>The event payload (<c>d</c>). <see cref="JsonValueKind.Undefined"/> when the event has none.</summary>
     public JsonElement Data { get; init; }
+
+    /// <summary>The event's position in the room's history (<c>h</c>) when the room keeps it, otherwise null.</summary>
+    public long? History { get; init; }
 }

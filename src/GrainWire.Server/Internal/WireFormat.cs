@@ -28,18 +28,39 @@ internal readonly struct EventTemplate
         }
 
         _head = buffer.WrittenSpan.ToArray();
-        if (item.Data is { Length: > 0 } data)
+
+        // What follows the sequence number is the same for every member: the history position of a kept event, the
+        // payload, and the closing brace.
+        Span<byte> digits = stackalloc byte[20];
+        int historyLength = 0;
+        if (item.History > 0)
         {
-            _tail = new byte[data.Length + 6];
-            ",\"d\":"u8.CopyTo(_tail);
-            data.CopyTo(_tail.AsSpan(5));
-            _tail[^1] = (byte)'}';
+            Utf8Formatter.TryFormat(item.History, digits, out int written);
+            historyLength = HistoryName.Length + written;
         }
-        else
+
+        ReadOnlySpan<byte> data = item.Data;
+        _tail = new byte[historyLength + (data.Length > 0 ? DataName.Length + data.Length : 0) + 1];
+        Span<byte> tail = _tail;
+        if (historyLength > 0)
         {
-            _tail = "}"u8.ToArray();
+            HistoryName.CopyTo(tail);
+            digits[..(historyLength - HistoryName.Length)].CopyTo(tail[HistoryName.Length..]);
+            tail = tail[historyLength..];
         }
+
+        if (data.Length > 0)
+        {
+            DataName.CopyTo(tail);
+            data.CopyTo(tail[DataName.Length..]);
+        }
+
+        _tail[^1] = (byte)'}';
     }
+
+    private static ReadOnlySpan<byte> HistoryName => ",\"h\":"u8;
+
+    private static ReadOnlySpan<byte> DataName => ",\"d\":"u8;
 
     /// <summary>
     /// The length of what <see cref="Render"/> returns for this <paramref name="seq"/>. Nothing is copied, so an

@@ -50,6 +50,13 @@ public interface IRoomGrain : IGrainWithStringKey
     /// <param name="request">The connections the gateway holds for this room.</param>
     /// <returns>Which connections are not members, plus snapshots for newly attached ones.</returns>
     Task<RenewReply> Renew(RenewRequest request);
+
+    /// <summary>
+    /// Reads a page of the room's kept events, backwards from a position. Changes nothing in the room.
+    /// </summary>
+    /// <param name="request">Who reads, and where the page ends.</param>
+    /// <returns>The outcome, with the kept events addressed to the player, oldest first.</returns>
+    Task<RoomReply> History(HistoryRequest request);
 }
 
 /// <summary>
@@ -137,6 +144,16 @@ public sealed class JoinRequest
     /// The newest epoch the gateway has seen for this room.
     /// </summary>
     [Id(7)] public KnownEpoch Known { get; set; }
+
+    /// <summary>
+    /// The room incarnation the client followed before, when it joins again.
+    /// </summary>
+    [Id(8)] public string? Incarnation { get; set; }
+
+    /// <summary>
+    /// The history position the client has reached in that incarnation, or null when it did not say.
+    /// </summary>
+    [Id(9)] public long? History { get; set; }
 }
 
 /// <summary>
@@ -221,6 +238,38 @@ public sealed class SyncRequest
     /// The newest epoch the gateway has seen for this room.
     /// </summary>
     [Id(6)] public KnownEpoch Known { get; set; }
+
+    /// <summary>
+    /// The history position the client has reached, or null when it did not say.
+    /// </summary>
+    [Id(7)] public long? History { get; set; }
+}
+
+/// <summary>
+/// A request to read a page of a room's kept events, forwarded by a gateway.
+/// </summary>
+[GenerateSerializer]
+public sealed class HistoryRequest
+{
+    /// <summary>
+    /// The authenticated player.
+    /// </summary>
+    [Id(0)] public PlayerId Player { get; set; }
+
+    /// <summary>
+    /// The room incarnation the client believes it is talking to.
+    /// </summary>
+    [Id(1)] public string? Incarnation { get; set; }
+
+    /// <summary>
+    /// The page holds events before this history position. Null ends the page at the newest kept event.
+    /// </summary>
+    [Id(2)] public long? Before { get; set; }
+
+    /// <summary>
+    /// The most events to return. Null asks for the default page.
+    /// </summary>
+    [Id(3)] public int? Limit { get; set; }
 }
 
 /// <summary>
@@ -399,6 +448,23 @@ public sealed class RoomReply
     [Id(5)] public string? Incarnation { get; set; }
 
     /// <summary>
+    /// The page of kept events, when the request asked for one. One reference, so that a reply to anything else
+    /// is no larger for it.
+    /// </summary>
+    [Id(6)] public KeptPage? Page { get; set; }
+
+    /// <summary>
+    /// The kept events of <see cref="Page"/>, oldest first, or null when the reply is not a page of history.
+    /// </summary>
+    public List<KeptEvent>? Events => Page?.Events;
+
+    /// <summary>
+    /// With <see cref="Events"/>: the position to ask before for the page that precedes this one, or null when no
+    /// older kept event can be read.
+    /// </summary>
+    public long? Next => Page?.Next;
+
+    /// <summary>
     /// Creates a successful reply.
     /// </summary>
     /// <param name="code">Optional outcome code.</param>
@@ -464,6 +530,95 @@ public sealed class SnapshotData
     /// The viewer's own membership.
     /// </summary>
     [Id(5)] public MemberInfo You { get; set; } = null!;
+
+    /// <summary>
+    /// The position of the room's newest kept event when the snapshot was made, or 0 when it has kept none.
+    /// </summary>
+    [Id(6)] public long History { get; set; }
+
+    /// <summary>
+    /// What the viewer's client missed of the room's kept events, when it said how far it had got. Null when it
+    /// did not, or said it for another incarnation.
+    /// </summary>
+    [Id(7)] public KeptCatchUp? CatchUp { get; set; }
+
+    /// <summary>
+    /// The history position the catch-up was computed from: the one the client sent. Null without a catch-up.
+    /// </summary>
+    public long? After => CatchUp?.After;
+
+    /// <summary>
+    /// The kept events addressed to the viewer after <see cref="After"/>, oldest first: the newest page of them.
+    /// </summary>
+    public List<KeptEvent>? Missed => CatchUp?.Missed;
+
+    /// <summary>
+    /// True when kept events between <see cref="After"/> and the first of <see cref="Missed"/> may exist and are not
+    /// in this snapshot.
+    /// </summary>
+    public bool Gap => CatchUp is { Gap: true };
+}
+
+/// <summary>
+/// The catch-up of a snapshot: the kept events a client missed after the history position it named.
+/// </summary>
+[GenerateSerializer]
+public sealed class KeptCatchUp
+{
+    /// <summary>
+    /// The history position the catch-up was computed from.
+    /// </summary>
+    [Id(0)] public long After { get; set; }
+
+    /// <summary>
+    /// The kept events addressed to the viewer after <see cref="After"/>, oldest first, or null when there are none.
+    /// </summary>
+    [Id(1)] public List<KeptEvent>? Missed { get; set; }
+
+    /// <summary>
+    /// True when kept events between <see cref="After"/> and the first of <see cref="Missed"/> may exist and are not
+    /// here.
+    /// </summary>
+    [Id(2)] public bool Gap { get; set; }
+}
+
+/// <summary>
+/// A page of a room's kept events, as the answer to a <see cref="HistoryRequest"/>.
+/// </summary>
+[GenerateSerializer]
+public sealed class KeptPage
+{
+    /// <summary>
+    /// The kept events addressed to the reader, oldest first.
+    /// </summary>
+    [Id(0)] public List<KeptEvent> Events { get; set; } = [];
+
+    /// <summary>
+    /// The position to ask before for the page that precedes this one, or null when no older kept event can be read.
+    /// </summary>
+    [Id(1)] public long? Next { get; set; }
+}
+
+/// <summary>
+/// A kept event as it is sent again: in the catch-up of a snapshot or in a page of history.
+/// </summary>
+[GenerateSerializer]
+public struct KeptEvent
+{
+    /// <summary>
+    /// The event name.
+    /// </summary>
+    [Id(0)] public string Type { get; set; }
+
+    /// <summary>
+    /// The event's history position.
+    /// </summary>
+    [Id(1)] public long History { get; set; }
+
+    /// <summary>
+    /// Serialized event payload.
+    /// </summary>
+    [Id(2)] public byte[]? Data { get; set; }
 }
 
 /// <summary>
@@ -551,6 +706,11 @@ public sealed class DeliveryItem
     /// The clients that receive the event, each with its own sequence number.
     /// </summary>
     [Id(3)] public List<DeliveryTarget> Targets { get; set; } = [];
+
+    /// <summary>
+    /// The event's history position when the room keeps it, or 0 when it does not.
+    /// </summary>
+    [Id(4)] public long History { get; set; }
 }
 
 /// <summary>

@@ -1,0 +1,1 @@
+{"t":"$snapshot","room":"chess/abc123","ri":"c1a0","se":"9b21","at":0,"h":1010,"after":1004,"missed":[{"t":"said","h":1005,"d":{"text":"a"}},{"t":"cleared","h":1009}],"gap":true,"d":{"value":3},"members":[{"player":"alice","role":"white","status":"online"},{"player":"bob","status":"reconnecting"}],"you":{"player":"alice","role":"white","status":"online"}}

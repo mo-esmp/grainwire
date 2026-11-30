@@ -2,7 +2,7 @@
 import mqtt from "mqtt";
 import type { IClientOptions, MqttClient } from "mqtt";
 import { ConnectError, NotConnectedError, NotSentError, OutcomeUnknownError, RejectedError, RoomClosedError, RoomError } from "./errors.js";
-import { defaultOrderingOptions, OrderingEngine } from "./ordering.js";
+import { defaultOrderingOptions, keptEvents, OrderingEngine } from "./ordering.js";
 import type { OrderingAction } from "./ordering.js";
 import { inboxTopic, isClosed, isReply, isSnapshot, Types } from "./protocol.js";
 import type { ClosedEnvelope, ClosedReason, EventEnvelope, Member, PresenceData, ReplyEnvelope, SnapshotEnvelope } from "./protocol.js";
@@ -73,6 +73,37 @@ export interface RequestOptions {
 export interface SnapshotInfo {
   members: readonly Member[];
   you: Member;
+  /**
+   * True when events the room keeps may have been missed and were not replayed before this snapshot: more were missed
+   * than one catch-up carries, or the room no longer keeps them. `room.history()` pages back to the ones still kept.
+   */
+  historyGap: boolean;
+}
+
+export interface HistoryOptions {
+  /** The most events to return, 1 to 100. The server returns 50 when it is left out, and fewer when their payloads are large. */
+  limit?: number;
+  /** Return events before this history position (`meta.h`). Left out: continue where the last call without it ended. */
+  before?: number;
+}
+
+/** An event the room keeps, as a page of history returns it. */
+export interface HistoryEvent<TData = unknown> {
+  name: string;
+  /** The event's position in the room's history. */
+  h: number;
+  /**
+   * The event's payload, as `TData` says it is. Like the `data` of an `on` handler it is not checked, and it is
+   * undefined for an event the room sent without a payload: name a `TData` that allows undefined for such events.
+   */
+  data: TData;
+}
+
+export interface HistoryPage<TData = unknown> {
+  /** The kept events that were sent to this player, oldest first. */
+  events: HistoryEvent<TData>[];
+  /** True when older kept events may still be read with another call. */
+  more: boolean;
 }
 
 export interface ClosedInfo {
@@ -81,7 +112,12 @@ export interface ClosedInfo {
 }
 
 export interface EventMeta {
+  /** The event's position in this player's stream for the room. 0 for a replayed event, which is not part of the stream. */
   seq: number;
+  /** The event's position in the room's history when the room keeps it (`keep: true` on the server). The same for every member, and it only grows. */
+  h?: number;
+  /** True when the event was missed while this client was away and arrives now, with the snapshot that follows it. */
+  replayed?: boolean;
 }
 
 type Unsubscribe = () => void;
@@ -567,6 +603,26 @@ export class Room<TView = unknown> {
   private rejoining: Promise<void> | undefined;
   private rejoinDelay: number;
   private nextRejoinAt: number | undefined;
+  /**
+   * Where history() continues without a position: the page ends before this history position. It is the oldest kept
+   * event the app has been given in the incarnation named beside it.
+   */
+  private pageBefore = 0;
+  private pageIncarnation: string | undefined;
+  /** Counts the times a snapshot set pageBefore anew. A page asked for before such a reset does not move it afterwards. */
+  private pageResets = 0;
+  /**
+   * The end of the line of history() calls that page without a position. Each one waits for the one before it, so
+   * that it reads pageBefore after that one has moved it: two at once would ask for the same page.
+   */
+  private paging: Promise<unknown> = Promise.resolve();
+  /** Whether the last snapshot applied told of a gap in the kept events. A handler added later is told too. */
+  private historyGap = false;
+  /**
+   * The engine asked for a sync while this connection was not joined (a snapshot was held back in the middle of a
+   * join). The sync goes out as soon as the join is over.
+   */
+  private syncOnceJoined = false;
   private readonly readyWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
 
   /** @internal */
@@ -608,7 +664,7 @@ export class Room<TView = unknown> {
   /** Called with every snapshot: after joining, after a reconnect, and whenever the room had to catch up. */
   onSnapshot(handler: (view: TView, info: SnapshotInfo) => void): Unsubscribe {
     this.snapshotHandlers.add(handler);
-    if (this._view !== undefined && this._you) handler(this._view, { members: this._members, you: this._you });
+    if (this._view !== undefined && this._you) handler(this._view, { members: this._members, you: this._you, historyGap: this.historyGap });
     return () => this.snapshotHandlers.delete(handler);
   }
 
@@ -657,6 +713,51 @@ export class Room<TView = unknown> {
     this.client.send(this.key, `cmd/${name}`, { ri: this.engine.current.ri, d: data });
   }
 
+  /**
+   * Reads a page of the events the room keeps (`keep: true` on the server), backwards. A page holds the kept events
+   * that were sent to this player, oldest first; they are returned, not passed to the event handlers.
+   *
+   * Without `before` the pages follow one another: the first call returns the kept events just before the ones this
+   * room has given the app since it joined, and each further call the page before that, so nothing is returned
+   * twice. After a snapshot with `historyGap` the calls start again just before the events that were replayed with it.
+   *
+   * Rejects like `request`: RoomError when the room could not answer, OutcomeUnknownError when no reply arrived in
+   * time. Throws RangeError when `limit` is not 1 to 100 or `before` is less than 1.
+   */
+  async history<TData = unknown>(options: HistoryOptions = {}): Promise<HistoryPage<TData>> {
+    const { limit, before } = options;
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)) throw new RangeError("limit must be a whole number from 1 to 100.");
+    if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) throw new RangeError("before must be a whole number, 1 or more.");
+    this.ensureOpen();
+
+    // A page from a position the app names depends on no other page.
+    if (before !== undefined) return this.readPage<TData>(limit, before);
+
+    // Pages without a position follow one another, so the calls take turns: each starts when the one before it is
+    // over, whatever its outcome.
+    const turn = this.paging.then(() => this.readPage<TData>(limit, undefined));
+    this.paging = turn.catch(() => undefined);
+    return turn;
+  }
+
+  private async readPage<TData>(limit: number | undefined, before: number | undefined): Promise<HistoryPage<TData>> {
+    this.ensureOpen();
+
+    // Sent like a command: again under the same id until it is answered, and held back while the room is not joined.
+    const ri = this.engine.current.ri;
+    const continues = before === undefined && ri !== undefined && this.pageIncarnation === ri;
+    const resets = this.pageResets;
+    const reply = await this.client.request("command", this.key, "sys/history", { ri, before: continues ? this.pageBefore : before, limit });
+    this.interpret(reply);
+    const events = keptEvents(reply.events);
+    const next = typeof reply.next === "number" ? reply.next : undefined;
+
+    // A snapshot that set the starting point anew while this page was on its way wins: the page is returned, and
+    // does not move where the next ones continue.
+    if (continues && this.pageResets === resets) this.pageBefore = next ?? events[0]?.h ?? this.pageBefore;
+    return { events: events.map((kept) => ({ name: kept.t, h: kept.h, data: kept.d as TData })), more: next !== undefined };
+  }
+
   /** Checks this room against the server now, instead of waiting for the next automatic check. */
   async sync(): Promise<void> {
     this.ensureOpen();
@@ -689,6 +790,10 @@ export class Room<TView = unknown> {
     this.rejoinDelay = this.settings.reconnectDelayMs;
     this.nextRejoinAt = undefined;
     this.engine.expectBaseline(now);
+    if (this.syncOnceJoined) {
+      this.syncOnceJoined = false;
+      void this.runSync();
+    }
   }
 
   /**
@@ -722,6 +827,7 @@ export class Room<TView = unknown> {
     this.attached = false;
     this.syncing = false;
     this.nextRejoinAt = undefined; // the reconnect joins again
+    this.syncOnceJoined = false; // and that join names the place
   }
 
   /** @internal Joins again after a reconnect. The server keeps the seat and sends a fresh snapshot. */
@@ -754,7 +860,11 @@ export class Room<TView = unknown> {
 
   private async rejoinOnce(): Promise<void> {
     try {
-      const reply = await this.client.request("join", this.key, "sys/join", { create: false, data: this.joinData });
+      // The room is told where this client is in its history, so that the snapshot of the join carries the kept
+      // events it missed. A client that has seen no kept event names no place.
+      const position = this.engine.current;
+      const place = position.h === undefined ? {} : { ri: position.ri, h: position.h };
+      const reply = await this.client.request("join", this.key, "sys/join", { create: false, data: this.joinData, ...place });
       if (reply.status === "ok") {
         this._joined(Date.now());
       } else if (reply.code === "room-not-found") {
@@ -833,9 +943,9 @@ export class Room<TView = unknown> {
     this.syncing = true;
     try {
       const position = this.engine.current;
-      const reply = await this.client.request("sync", this.key, "sys/sync", { ri: position.ri, se: position.se, seq: this.engine.ready ? position.seq : -1 }, 5_000);
+      const reply = await this.client.request("sync", this.key, "sys/sync", { ri: position.ri, se: position.se, seq: this.engine.ready ? position.seq : -1, h: position.h }, 5_000);
       if (reply.status === "ok") {
-        if (reply.code === "in-sync") this.engine.confirmInSync(Date.now());
+        if (reply.code === "in-sync") this.apply(this.engine.confirmInSync(Date.now()));
         else if (reply.code === "resynced") this.apply(this.engine.confirmResynced({ ri: reply.ri, se: reply.se, at: reply.at }, Date.now()));
       } else if (reply.code === "room-not-found") {
         this._close("lost", undefined, true);
@@ -861,15 +971,33 @@ export class Room<TView = unknown> {
         this._you = snapshot.you;
         for (const waiter of [...this.readyWaiters]) waiter.resolve();
         this.readyWaiters.clear();
-        for (const handler of [...this.snapshotHandlers]) handler(this._view, { members: this._members, you: this._you });
+
+        // Pages of history asked for without a position end before what the app has been given: after a first
+        // snapshot, a new incarnation or a gap, that is where this snapshot's events begin.
+        if (this.pageIncarnation !== snapshot.ri || action.historyGap) {
+          this.pageResets++;
+          this.pageIncarnation = snapshot.ri;
+          this.pageBefore = action.replayed[0]?.h ?? (typeof snapshot.h === "number" ? snapshot.h : 0) + 1;
+        }
+
+        this.historyGap = action.historyGap;
+
+        // The kept events the app missed come first, then the state as it is now.
+        for (const kept of action.replayed) this.dispatch(kept.t, kept.d, { seq: 0, h: kept.h, replayed: true });
+        for (const handler of [...this.snapshotHandlers]) handler(this._view, { members: this._members, you: this._you, historyGap: action.historyGap });
       } else if (action.kind === "event") {
         this.deliver(action.event);
+      } else {
+        // The engine held a snapshot back and wants the room asked now. If a sync is already on its way, the engine
+        // asks again on a later tick. In the middle of a join the gateway would refuse a sync, so it waits for the
+        // join to end.
+        if (this.attached) void this.runSync();
+        else this.syncOnceJoined = true;
       }
     }
   }
 
   private deliver(event: EventEnvelope): void {
-    const meta: EventMeta = { seq: event.seq };
     if (event.t === Types.presence) {
       const presence = event.d as PresenceData;
       const others = this._members.filter((m) => m.player !== presence.player);
@@ -880,8 +1008,12 @@ export class Room<TView = unknown> {
     }
 
     if (event.t.startsWith("$")) return;
-    for (const handler of [...(this.eventHandlers.get(event.t) ?? [])]) handler(event.d, meta);
-    for (const handler of [...this.anyHandlers]) handler(event.t, event.d, meta);
+    this.dispatch(event.t, event.d, typeof event.h === "number" ? { seq: event.seq, h: event.h } : { seq: event.seq });
+  }
+
+  private dispatch(name: string, data: unknown, meta: EventMeta): void {
+    for (const handler of [...(this.eventHandlers.get(name) ?? [])]) handler(data, meta);
+    for (const handler of [...this.anyHandlers]) handler(name, data, meta);
   }
 
   private interpret(reply: ReplyEnvelope): unknown {

@@ -433,4 +433,194 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
         Assert.Equal(RoomClosedReason.Left, left.Reason);
         await bobRoom.LeaveAsync();
     }
+
+    // ---------------------------------------------------------------- kept events (message retention)
+
+    private sealed record Said(string Text, string By);
+
+    /// <summary>
+    /// A client that stays away for longer than it takes the "quick" and "quiet" rooms to remove a member. That is half
+    /// a second of grace after the room hears of the lost connection, which it does at once or, when that call is
+    /// lost, when the gateway's lease runs out 0.9 s later. The first reconnect comes after 0.75 to 1.25 times the delay.
+    /// </summary>
+    private static void AwayForLong(GrainWireClientOptions options)
+    {
+        options.ReconnectDelay = TimeSpan.FromMilliseconds(3000);
+        options.MaxReconnectDelay = TimeSpan.FromMilliseconds(4000);
+    }
+
+    /// <summary>What a room's "said" events told the app, in order: the text, with "(replayed)" behind one that came in a catch-up.</summary>
+    private static ConcurrentQueue<string> WatchSaid(Room<CounterView> room, ConcurrentQueue<long>? positions = null)
+    {
+        ConcurrentQueue<string> said = new();
+        room.On<Said>("said", (data, meta) =>
+        {
+            said.Enqueue(meta.Replayed ? data.Text + " (replayed)" : data.Text);
+            positions?.Enqueue(meta.History ?? 0);
+        });
+        return said;
+    }
+
+    [Fact]
+    public async Task Gets_every_kept_event_once_and_in_order_across_a_reconnect_and_pages_back_to_older_ones()
+    {
+        string id = NewId();
+        GrainWireClient alice = await Open("alice");
+        GrainWireClient bob = await Open("bob");
+        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("counter", id, new JoinOptions { Create = true });
+        await aliceRoom.RequestAsync("say", new { Text = "before bob" });
+        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("counter", id);
+        ConcurrentQueue<long> positions = new();
+        ConcurrentQueue<string> said = WatchSaid(bobRoom, positions);
+        ConcurrentQueue<ConnectionState> states = new();
+        bob.StateChanged += states.Enqueue;
+
+        await aliceRoom.RequestAsync("say", new { Text = "one" });
+        await Until(() => said.Count == 1, "bob receives the first kept event");
+        await server.Disconnect(bob.ClientId);
+        await Until(() => states.Contains(ConnectionState.Reconnecting), "bob notices the drop");
+        await aliceRoom.RequestAsync("say", new { Text = "two" });   // bob misses these, or gets them right after rejoining
+        await aliceRoom.RequestAsync("typing");
+        await aliceRoom.RequestAsync("say", new { Text = "three" });
+        await Until(() => states.LastOrDefault() == ConnectionState.Connected, "bob reconnects");
+        await aliceRoom.RequestAsync("say", new { Text = "four" });
+        await Until(() => said.Count == 4, "bob has every kept event");
+
+        // Each one once and in order, whether it arrived live or with the snapshot of the rejoin.
+        Assert.Equal(["one", "two", "three", "four"], said.Select(text => text.Replace(" (replayed)", "", StringComparison.Ordinal)));
+        Assert.Equal([2L, 3L, 4L, 5L], positions);
+        Assert.Equal("four", said.Last());
+
+        // What was kept before bob joined is one page back. It was sent to every member, so he can read it.
+        HistoryPage page = await bobRoom.GetHistoryAsync();
+        HistoryEvent older = Assert.Single(page.Events);
+        Assert.Equal(("said", 1L, "before bob"), (older.Name, older.Position, older.Data.GetProperty("text").GetString()));
+        Assert.False(page.More);
+        Assert.Empty((await bobRoom.GetHistoryAsync()).Events);
+
+        // A named position reads from there, however often.
+        Assert.Equal([3L, 4L], (await bobRoom.GetHistoryAsync(limit: 2, before: 5)).Events.Select(kept => kept.Position));
+        Assert.True((await bobRoom.GetHistoryAsync(limit: 2, before: 5)).More);
+    }
+
+    [Fact]
+    public async Task Replays_kept_events_that_were_lost_on_the_way_before_the_snapshot_that_repairs_the_gap()
+    {
+        string id = NewId();
+        GrainWireClient alice = await Open("alice");
+        GrainWireClient bob = await Open("bob");
+        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("counter", id, new JoinOptions { Create = true });
+        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("counter", id);
+        List<string> seen = [];
+        bobRoom.OnSnapshot((_, info) =>
+        {
+            lock (seen)
+            {
+                seen.Add(info.HistoryGap ? "snapshot with a gap" : "snapshot");
+            }
+        });
+        bobRoom.On<Said>("said", (data, meta) =>
+        {
+            lock (seen)
+            {
+                seen.Add(meta.Replayed ? data.Text + " (replayed)" : data.Text);
+            }
+        });
+
+        // The first two never arrive. The third shows the gap; the sync that follows it brings a snapshot, and the
+        // room's answer to bob's place brings the two that were lost, and the third again, which is not given twice.
+        server.Drop(bob.ClientId, "said", 2);
+        await aliceRoom.RequestAsync("say", new { Text = "one" });
+        await aliceRoom.RequestAsync("say", new { Text = "two" });
+        await aliceRoom.RequestAsync("say", new { Text = "three" });
+        await Until(() =>
+        {
+            lock (seen)
+            {
+                return seen.Count(entry => entry.EndsWith("(replayed)", StringComparison.Ordinal)) == 3;
+            }
+        }, "bob has the kept events that were lost");
+
+        await aliceRoom.RequestAsync("say", new { Text = "four" });
+        await Until(() =>
+        {
+            lock (seen)
+            {
+                return seen.Contains("four");
+            }
+        }, "bob receives the next kept event");
+
+        // The replayed events come before the snapshot that carries them, and live events after it.
+        lock (seen)
+        {
+            Assert.Equal(["snapshot", "one (replayed)", "two (replayed)", "three (replayed)", "snapshot", "four"], seen);
+        }
+    }
+
+    // The same fault, when the client has seen no kept event and so names no place: a snapshot at exactly its old
+    // position would pass for proof that it missed nothing.
+    [Fact]
+    public async Task A_player_who_was_removed_before_anything_was_kept_gets_what_was_kept_while_they_were_out()
+    {
+        string id = NewId();
+        GrainWireClient alice = await Open("alice");
+        GrainWireClient bob = await Open("bob", AwayForLong);
+
+        // In this room type nothing is sent when a member is removed, so bob's stream ends where his client stands.
+        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("quiet", id, new JoinOptions { Create = true });
+        Seen aliceSees = Seen.Watch(aliceRoom);
+        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("quiet", id);
+        Seen bobSees = Seen.Watch(bobRoom);
+        ConcurrentQueue<string> said = WatchSaid(bobRoom);
+        await aliceRoom.RequestAsync("add", new { Amount = 1 });
+        await Until(() => bobSees.Values.LastOrDefault() == 1, "bob receives an event");
+
+        await server.Disconnect(bob.ClientId);
+        await Until(() => aliceSees.Presence.Any(p => p is { Player: "bob", Status: MemberStatus.Left }), "bob is removed");
+        await aliceRoom.RequestAsync("say", new { Text = "one" });
+        await aliceRoom.RequestAsync("say", new { Text = "two" });
+
+        await Until(() => said.Count == 2, "bob has what was kept while he was out", 15_000);
+        Assert.Equal(["one (replayed)", "two (replayed)"], said);
+        await aliceRoom.RequestAsync("say", new { Text = "three" });
+        await Until(() => said.Count == 3, "bob receives the next kept event");
+        Assert.Equal("three", said.Last());
+    }
+
+    // The fault of design 5.7, seen from the client: its snapshot after the new join must not be older than where it is.
+    [Fact]
+    public async Task A_player_who_was_removed_while_away_follows_the_room_again_after_coming_back()
+    {
+        string id = NewId();
+        GrainWireClient alice = await Open("alice");
+
+        GrainWireClient bob = await Open("bob", AwayForLong);
+        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("quick", id, new JoinOptions { Create = true });
+        Seen aliceSees = Seen.Watch(aliceRoom);
+        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("quick", id);
+        Seen bobSees = Seen.Watch(bobRoom);
+        ConcurrentQueue<string> said = WatchSaid(bobRoom);
+        for (int i = 1; i <= 3; i++)
+        {
+            await aliceRoom.RequestAsync("add", new { Amount = 1 });
+        }
+
+        await Until(() => bobSees.Values.LastOrDefault() == 3, "bob receives three events");
+
+        await server.Disconnect(bob.ClientId);
+        await Until(() => aliceSees.Presence.Any(p => p is { Player: "bob", Status: MemberStatus.Left }), "bob is removed");
+        await aliceRoom.RequestAsync("add", new { Amount = 10 });
+        await aliceRoom.RequestAsync("say", new { Text = "while bob was out" });
+
+        // Bob joins anew in the room's same stream. He gets the state as it is now and what was kept meanwhile,
+        await Until(() => aliceSees.Presence.Count(p => p is { Player: "bob", Status: MemberStatus.Online }) == 2, "bob is back", 15_000);
+        await Until(() => bobSees.Snapshots.LastOrDefault() == 13, "bob has the state as it is now");
+        await Until(() => said.Count == 1, "bob has what was kept while he was out");
+        Assert.Equal("while bob was out (replayed)", said.Single());
+
+        // and the events after it, none of them dropped as one he already has.
+        await aliceRoom.RequestAsync("add", new { Amount = 1 });
+        await Until(() => bobSees.Values.LastOrDefault() == 14, "bob receives the next event");
+        Assert.False(bobRoom.IsClosed);
+    }
 }

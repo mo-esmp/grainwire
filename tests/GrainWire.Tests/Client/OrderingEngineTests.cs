@@ -15,6 +15,21 @@ public class OrderingEngineTests
     private static SnapshotEnvelope Snapshot(long at, string se = "e1", string ri = "i1") =>
         new() { Type = "$snapshot", Room = Room, Incarnation = ri, Epoch = se, At = at, Members = [], You = new Member("p", null, MemberStatus.Online) };
 
+    /// <summary>An event the room keeps: one with a history position.</summary>
+    private static EventEnvelope Kept(long seq, long history, string se = "e1") => Event(seq, se) with { History = history };
+
+    /// <summary>A snapshot of a room that keeps events: its history position, and the catch-up when <paramref name="after"/> is given.</summary>
+    private static SnapshotEnvelope Snapshot(long at, long history, long? after = null, long[]? missed = null, bool gap = false, string se = "e1", string ri = "i1") =>
+        Snapshot(at, se, ri) with { History = history, After = after, Missed = [.. (missed ?? []).Select(position => new HistoryEvent("said", position, default))], Gap = gap };
+
+    /// <summary>Like <see cref="Seqs"/>, with what a snapshot replays before it: "R3,R4,S9!" replays 3 and 4 before a snapshot at 9 that tells of a gap.</summary>
+    private static string Replays(IReadOnlyList<OrderingAction> actions) => string.Join(",", actions.Select(action => action switch
+    {
+        EventAction e => e.Event.Seq.ToString(),
+        SnapshotAction s => string.Concat(s.Replayed.Select(replayed => $"R{replayed.Position},")) + "S" + s.Snapshot.At + (s.HistoryGap ? "!" : ""),
+        _ => "sync",
+    }));
+
     /// <summary>What the engine asked for, in short: "S41,42,43" is a snapshot at 41, then events 42 and 43.</summary>
     private static string Seqs(IReadOnlyList<OrderingAction> actions) => string.Join(",", actions.Select(action => action switch
     {
@@ -243,6 +258,171 @@ public class OrderingEngineTests
         engine.ConfirmInSync(20);
         Assert.Equal("4,5", Seqs(engine.ReceiveEvent(Event(4), 30)));
         Assert.Empty(engine.Tick(5_000));
+    }
+
+    // ---------------------------------------------------------------- kept events (docs/protocol.md, section 5)
+
+    [Fact]
+    public void Names_no_place_in_history_until_it_has_seen_a_kept_event()
+    {
+        // A room that keeps nothing never sees a place: the client sends what it sent before rooms kept events.
+        OrderingEngine engine = new(s_options, 0);
+        Assert.Null(engine.Current.History);
+        engine.ReceiveSnapshot(Snapshot(0), 0);
+        engine.ReceiveEvent(Event(1), 1);
+        Assert.Null(engine.Current.History);
+
+        engine.ReceiveEvent(Kept(2, history: 7), 2);
+        Assert.Equal(7, engine.Current.History);
+
+        // An event that is not kept leaves the place where it was, and a snapshot moves it to the room's.
+        engine.ReceiveEvent(Event(3), 3);
+        Assert.Equal(7, engine.Current.History);
+        engine.ReceiveSnapshot(Snapshot(3, history: 9, after: 7), 4);
+        Assert.Equal(9, engine.Current.History);
+    }
+
+    [Fact]
+    public void Gives_the_missed_kept_events_before_the_snapshot_that_carries_them_and_none_twice()
+    {
+        OrderingEngine engine = new(s_options, 0);
+        engine.ReceiveSnapshot(Snapshot(0, history: 2), 0);
+        Assert.Equal("1", Replays(engine.ReceiveEvent(Kept(1, history: 3), 1)));
+
+        // The catch-up of a new epoch was computed from an older place than the client has reached: 3 is not given again.
+        IReadOnlyList<OrderingAction> actions = engine.ReceiveSnapshot(Snapshot(0, history: 6, after: 2, missed: [3, 4, 6], se: "e2"), 10);
+        Assert.Equal("R4,R6,S0", Replays(actions));
+        Assert.Equal(3, Assert.IsType<SnapshotAction>(actions[0]).Place);
+        Assert.Equal(6, engine.Current.History);
+
+        // A copy of the same snapshot is an older baseline by now and replays nothing.
+        engine.ReceiveEvent(Kept(1, history: 7, se: "e2"), 11);
+        Assert.Empty(engine.ReceiveSnapshot(Snapshot(0, history: 6, after: 2, missed: [3, 4, 6], se: "e2"), 12));
+        Assert.Equal(7, engine.Current.History);
+    }
+
+    [Fact]
+    public void Tells_of_a_gap_when_the_room_says_so_or_the_catch_up_starts_after_the_clients_place()
+    {
+        OrderingEngine engine = new(s_options, 0);
+        engine.ReceiveSnapshot(Snapshot(0, history: 2), 0);
+        Assert.Equal("R8,R9,S0!", Replays(engine.ReceiveSnapshot(Snapshot(0, history: 9, after: 2, missed: [8, 9], gap: true, se: "e2"), 1)));
+
+        // The answer to an earlier question, which named a later place than the client has now been given.
+        engine.HistoryNotGiven(5);
+        Assert.Equal(4, engine.Current.History);
+        Assert.Equal("R12,S0!", Replays(engine.ReceiveSnapshot(Snapshot(0, history: 12, after: 9, missed: [12], se: "e3"), 2)));
+        Assert.Equal("S0", Replays(engine.ReceiveSnapshot(Snapshot(0, history: 12, after: 12, se: "e4"), 3)));
+    }
+
+    [Fact]
+    public void Holds_back_a_snapshot_that_could_hide_kept_events_and_asks_with_its_place()
+    {
+        // The room restarted and a gateway's renewal attached this connection: the snapshot knows nothing of the client's place.
+        OrderingEngine engine = new(s_options, 0);
+        engine.ReceiveSnapshot(Snapshot(0, history: 2), 0);
+        engine.ReceiveEvent(Kept(1, history: 3), 1);
+        Assert.Equal("sync", Replays(engine.ReceiveSnapshot(Snapshot(0, history: 5, se: "e2"), 10)));
+
+        // The client still stands where it stood, so the room finds it behind and answers with a catch-up.
+        Assert.Equal(new StreamPosition("i1", "e1", 1, 3), engine.Current);
+        Assert.Empty(engine.Tick(1_000));
+        Assert.Equal("sync", Replays(engine.Tick(2_010)));   // no answer: asked again, like any sync that is waited for
+        Assert.Equal("R4,R5,S0", Replays(engine.ReceiveSnapshot(Snapshot(0, history: 5, after: 3, missed: [4, 5], se: "e2"), 2_020)));
+        Assert.Equal(new StreamPosition("i1", "e2", 0, 5), engine.Current);
+        Assert.Empty(engine.Tick(5_000));
+    }
+
+    [Fact]
+    public void Holds_back_a_snapshot_of_its_own_stream_that_is_ahead_of_it()
+    {
+        // A gateway that lost its lease attaches the connection again: same epoch, and events were missed meanwhile.
+        OrderingEngine engine = new(s_options, 0);
+        engine.ReceiveSnapshot(Snapshot(0, history: 2), 0);
+        Assert.Equal("sync", Replays(engine.ReceiveSnapshot(Snapshot(3, history: 4), 10)));
+        Assert.Equal(new StreamPosition("i1", "e1", 0, 2), engine.Current);
+        Assert.Equal("R4,S3", Replays(engine.ReceiveSnapshot(Snapshot(3, history: 4, after: 2, missed: [4]), 20)));
+    }
+
+    [Fact]
+    public void Applies_a_snapshot_without_a_catch_up_when_it_cannot_hide_a_kept_event()
+    {
+        // At the client's own position in its own stream: every event sent to this player is here. The history
+        // position moved for events that were sent to others.
+        OrderingEngine engine = new(s_options, 0);
+        engine.ReceiveSnapshot(Snapshot(0, history: 2), 0);
+        engine.ReceiveEvent(Kept(1, history: 3), 1);
+        Assert.Equal("S1", Replays(engine.ReceiveSnapshot(Snapshot(1, history: 8), 2)));
+        Assert.Equal(8, engine.Current.History);
+
+        // A room created again under the same id starts its history over; the old place says nothing about it.
+        Assert.Equal("S0", Replays(engine.ReceiveSnapshot(Snapshot(0, history: 1, se: "e9", ri: "i2"), 3)));
+        Assert.Equal(1, engine.Current.History);
+
+        // And a first snapshot is never held back.
+        OrderingEngine fresh = new(s_options, 0);
+        Assert.Equal("S4", Replays(fresh.ReceiveSnapshot(Snapshot(4, history: 100), 0)));
+        Assert.Equal(100, fresh.Current.History);
+    }
+
+    [Fact]
+    public void Takes_the_held_snapshot_when_the_server_says_the_client_is_in_sync()
+    {
+        // The snapshot was ahead of the client, and the events in between arrived while the sync was on its way.
+        OrderingEngine engine = new(s_options, 0);
+        engine.ReceiveSnapshot(Snapshot(0, history: 2), 0);
+        Assert.Equal("sync", Replays(engine.ReceiveSnapshot(Snapshot(2, history: 5), 10)));
+        Assert.Equal("1", Replays(engine.ReceiveEvent(Kept(1, history: 4), 11)));
+        Assert.Equal("2", Replays(engine.ReceiveEvent(Event(2), 12)));
+        Assert.Equal("S2", Replays(engine.ConfirmInSync(20)));
+        Assert.Equal(new StreamPosition("i1", "e1", 2, 5), engine.Current);
+        Assert.Empty(engine.Tick(5_000));
+
+        // When the client is past the held snapshot by then, only its history position is taken.
+        Assert.Equal("sync", Replays(engine.ReceiveSnapshot(Snapshot(3, history: 9), 6_000)));
+        engine.ReceiveEvent(Event(3), 6_001);
+        engine.ReceiveEvent(Event(4), 6_002);
+        Assert.Empty(engine.ConfirmInSync(6_010));
+        Assert.Equal(new StreamPosition("i1", "e1", 4, 9), engine.Current);
+        Assert.Empty(engine.ConfirmInSync(6_020));
+    }
+
+    [Fact]
+    public void Names_the_place_before_the_kept_events_the_app_was_not_given()
+    {
+        OrderingEngine engine = new(s_options, 0);
+        engine.ReceiveSnapshot(Snapshot(0), 0);
+        engine.ReceiveEvent(Kept(1, history: 1), 1);
+        engine.ReceiveEvent(Kept(2, history: 2), 2);
+        engine.ReceiveEvent(Kept(3, history: 3), 3);
+
+        // The caller dropped the handler calls of 2 and 3.
+        engine.HistoryNotGiven(3);
+        engine.HistoryNotGiven(2);
+        Assert.Equal(1, engine.Current.History);
+
+        // A snapshot at the client's own position would hide them, so it is held back like any other without a catch-up.
+        Assert.Equal("sync", Replays(engine.ReceiveSnapshot(Snapshot(3, history: 3), 4)));
+        IReadOnlyList<OrderingAction> actions = engine.ReceiveSnapshot(Snapshot(3, history: 3, after: 1, missed: [2, 3]), 5);
+        Assert.Equal("R2,R3,S3", Replays(actions));
+        Assert.Equal(1, Assert.IsType<SnapshotAction>(actions[0]).Place);
+        Assert.Equal(3, engine.Current.History);
+
+        // "In sync" says what arrived, not what the app was given. A snapshot held back while the app is owed kept
+        // events is not applied on it: that would write the debt off.
+        engine.ReceiveEvent(Kept(4, history: 4), 6);
+        engine.HistoryNotGiven(4);
+        Assert.Equal("sync", Replays(engine.ReceiveSnapshot(Snapshot(4, history: 4), 7)));
+        Assert.Empty(engine.ConfirmInSync(8));
+        Assert.Equal(new StreamPosition("i1", "e1", 4, 3), engine.Current);
+        Assert.Equal("R4,S4", Replays(engine.ReceiveSnapshot(Snapshot(4, history: 4, after: 3, missed: [4]), 9)));
+
+        // The very first kept event not given: the place is 0, and it is still named, or the room could not tell.
+        OrderingEngine first = new(s_options, 0);
+        first.ReceiveSnapshot(Snapshot(0), 0);
+        first.ReceiveEvent(Kept(1, history: 1), 1);
+        first.HistoryNotGiven(1);
+        Assert.Equal(0, first.Current.History);
     }
 
     [Fact]

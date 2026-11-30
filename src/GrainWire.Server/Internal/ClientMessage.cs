@@ -8,6 +8,9 @@ internal sealed class ClientMessage
 {
     private const int MaxCommandIdLength = 128;
 
+    // The most events a client may ask for in one page of history. The room holds the same bound.
+    private const int MaxHistoryLimit = 100;
+
     public string? CommandId;
     public string? Incarnation;
     public bool NoReply;
@@ -17,6 +20,22 @@ internal sealed class ClientMessage
     public byte[]? JoinData;
     public string? Epoch;
     public long Seq;
+
+    // What a message says about the room's history. Apart from the message, and made only for a message that
+    // names one of them, so that every other message is one reference larger and no more.
+    private HistoryNumbers? _history;
+
+    /// <summary>The history position the client has reached (<c>h</c>), or null when it named none.</summary>
+    public long? History => _history?.Place;
+
+    /// <summary>The position a page of history ends before (<c>before</c>), or null for the newest events.</summary>
+    public long? Before => _history?.Before;
+
+    /// <summary>The most events of a page of history (<c>limit</c>), or null for the default.</summary>
+    public int? Limit => _history?.Limit;
+
+    /// <summary>True when <c>h</c>, <c>before</c> or <c>limit</c> is there and is not a whole number in its range.</summary>
+    public bool BadHistoryNumber => _history is { Bad: true };
 
     public static bool TryParse(ReadOnlyMemory<byte> payload, out ClientMessage message)
     {
@@ -46,6 +65,9 @@ internal sealed class ClientMessage
                     case "noreply": message.NoReply = value.ValueKind == JsonValueKind.True; break;
                     case "create": message.Create = value.ValueKind == JsonValueKind.True; break;
                     case "seq": message.Seq = value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long seq) ? seq : -1; break;
+                    case "h": (message._history ??= new HistoryNumbers()).Place = Whole(value, 0, long.MaxValue, message._history); break;
+                    case "before": (message._history ??= new HistoryNumbers()).Before = Whole(value, 1, long.MaxValue, message._history); break;
+                    case "limit": (message._history ??= new HistoryNumbers()).Limit = (int?)Whole(value, 1, MaxHistoryLimit, message._history); break;
                     case "d": message.Data = Raw(value); break;
                     case "options": message.Options = Raw(value); break;
                     case "data": message.JoinData = Raw(value); break;
@@ -116,6 +138,34 @@ internal sealed class ClientMessage
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Reads a whole number between <paramref name="min"/> and <paramref name="max"/>. A null counts as absent;
+    /// anything else that is not such a number marks <paramref name="numbers"/> as bad.
+    /// </summary>
+    private static long? Whole(JsonElement value, long min, long max, HistoryNumbers numbers)
+    {
+        if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return null;
+        }
+
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long number) && number >= min && number <= max)
+        {
+            return number;
+        }
+
+        numbers.Bad = true;
+        return null;
+    }
+
+    private sealed class HistoryNumbers
+    {
+        public long? Place;
+        public long? Before;
+        public int? Limit;
+        public bool Bad;
     }
 
     private static string? AsString(JsonElement value, int maxLength) =>

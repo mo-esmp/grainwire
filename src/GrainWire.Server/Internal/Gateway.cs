@@ -318,6 +318,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         {
             reply = RoomReply.Error(Wire.Codes.UnknownRoomType, $"There is no room type '{room.Type}'.");
         }
+        else if (topic.Kind == TopicKind.System && message.BadHistoryNumber)
+        {
+            reply = RoomReply.Rejected(Wire.Codes.BadPayload, "h, before and limit must be whole numbers in range.");
+        }
         else if (topic.Kind == TopicKind.System)
         {
             reply = topic.Name switch
@@ -325,6 +329,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 Wire.Sys.Join => await JoinAsync(connection, room, roomKey, message),
                 Wire.Sys.Leave => await LeaveAsync(connection, room, roomKey),
                 Wire.Sys.Sync => await SyncAsync(connection, room, roomKey, message),
+                Wire.Sys.History => await HistoryAsync(connection, room, roomKey, message),
                 _ => RoomReply.Error(Wire.Codes.UnknownCommand, $"There is no system command '{topic.Name}'."),
             };
         }
@@ -347,14 +352,17 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             ForgetRoomIfGone(connection, roomKey, reply);
         }
 
+        // A catch-up or a page of history is cut to what one message to this connection may hold, by the gateway's
+        // own limit. A client that accepts less than that is known only to MqttWire, which refuses the message.
+        int budget = _options.MaxOutgoingBytes - connection.InboxTopicLength;
         if (reply.Snapshot is not null)
         {
-            SendToClient(connection, Envelopes.Snapshot(roomKey, reply.Snapshot), roomKey);
+            SendToClient(connection, Envelopes.Snapshot(roomKey, reply.Snapshot, budget), roomKey);
         }
 
         if (!message.NoReply)
         {
-            SendToClient(connection, Envelopes.Reply(roomKey, message.CommandId, reply), roomKey);
+            SendToClient(connection, Envelopes.Reply(roomKey, message.CommandId, reply, budget), roomKey);
         }
     }
 
@@ -379,6 +387,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             Options = message.Options,
             Data = message.JoinData,
             Known = _sequencer.Known(roomKey),
+            Incarnation = message.Incarnation,
+            History = message.History,
         }));
 
         // Keep the slot when the room was created, and also when the call failed without an answer: the room may
@@ -432,6 +442,26 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             Epoch = message.Epoch,
             Seq = message.Seq,
             Known = _sequencer.Known(roomKey),
+            History = message.History,
+        }));
+        ForgetRoomIfGone(connection, roomKey, reply);
+        return reply;
+    }
+
+    /// <summary>A page of the room's kept events. A read: the room changes nothing and the connection's state stays as it is.</summary>
+    private async Task<RoomReply> HistoryAsync(GatewayConnection connection, RoomAddress room, string roomKey, ClientMessage message)
+    {
+        if (!connection.IsIn(roomKey))
+        {
+            return RoomReply.Error(Wire.Codes.NotJoined, "Join the room first.");
+        }
+
+        RoomReply reply = await CallAsync(room, grain => grain.History(new HistoryRequest
+        {
+            Player = connection.Player,
+            Incarnation = message.Incarnation,
+            Before = message.Before,
+            Limit = message.Limit,
         }));
         ForgetRoomIfGone(connection, roomKey, reply);
         return reply;

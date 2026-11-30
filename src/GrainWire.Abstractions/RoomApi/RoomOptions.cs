@@ -44,4 +44,9 @@ public sealed class RoomOptions
     /// Command ids younger than this are always remembered, even beyond <see cref="DedupCapacity"/>.
     /// </summary>
     public TimeSpan DedupWindow { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// How much of the events a room keeps (<c>Broadcast(..., keep: true)</c>) stays readable.
+    /// </summary>
+    public RoomHistoryOptions History { get; } = new();
 }

@@ -48,4 +48,10 @@ public sealed class RoomRecord<TState> where TState : class, new()
     /// </summary>
     [Id(6)]
     public DateTimeOffset CreatedAt { get; set; }
+
+    /// <summary>
+    /// The room's kept events, or null while it has kept none.
+    /// </summary>
+    [Id(7)]
+    public RoomHistory? History { get; set; }
 }

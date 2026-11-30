@@ -25,12 +25,14 @@ interface Published {
   cmd: string;
   at: number;
   qos: number | undefined;
+  /** The whole payload, as the client published it. */
+  body: Record<string, unknown>;
 }
 
 /** A gateway the test scripts: it records what the client publishes, and the test decides what comes back. */
 const gateway = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => void>();
-  const published: { topic: string; cmd: string; at: number; qos: number | undefined }[] = [];
+  const published: { topic: string; cmd: string; at: number; qos: number | undefined; body: Record<string, unknown> }[] = [];
   const subscribed: { topic: string; qos: number | undefined }[] = [];
   const reconnects: number[] = [];
   const socket = {
@@ -44,7 +46,8 @@ const gateway = vi.hoisted(() => {
       done(null, [{ qos: options.qos ?? 0 }]);
     },
     publish(topic: string, payload: string, options?: { qos?: number }): void {
-      published.push({ topic, cmd: (JSON.parse(payload) as { cmd: string }).cmd, at: Date.now(), qos: options?.qos });
+      const body = JSON.parse(payload) as Record<string, unknown> & { cmd: string };
+      published.push({ topic, cmd: body.cmd, at: Date.now(), qos: options?.qos, body });
     },
     reconnect(): void {
       reconnects.push(Date.now());
@@ -580,5 +583,215 @@ describe("the MQTT quality of service", () => {
     await expect(connect(options({ inboxQos: 3 }))).rejects.toThrow(new RangeError("inboxQos must be 0, 1 or 2."));
     await expect(connect(options({ inboxQos: -1 }))).rejects.toThrow(RangeError);
     expect(gateway.subscribed).toEqual([]);
+  });
+});
+
+// Mirrors the kept-event tests of tests/GrainWire.Tests/Client/ClientProtocolTests.cs.
+describe("a room that keeps events", () => {
+  /** A snapshot of a room that keeps events, with the catch-up when `after` is given. */
+  function keptSnapshot(at: number, value: number, h: number, catchUp: { after?: number; missed?: [h: number, value: number][]; gap?: boolean; se?: string } = {}): SnapshotEnvelope {
+    const envelope: SnapshotEnvelope = { ...snapshotAt(at, value, catchUp.se), h };
+    if (catchUp.after !== undefined) envelope.after = catchUp.after;
+    if (catchUp.missed) envelope.missed = catchUp.missed.map(([position, v]) => ({ t: "changed", h: position, d: { value: v } }));
+    if (catchUp.gap) envelope.gap = true;
+    return envelope;
+  }
+
+  function keptEvent(seq: number, value: number, h: number, se = "e1"): EventEnvelope {
+    return { ...changed(seq, value, se), h };
+  }
+
+  /** Like watch, with the history side of things: "E4#0h5r" is a replayed event at history position 5, "S5!" a snapshot that tells of a gap. */
+  function watchHistory(room: Room<Counter>): string[] {
+    const seen: string[] = [];
+    room.onSnapshot((view, info) => seen.push(`S${view.value}${info.historyGap ? "!" : ""}`));
+    room.on<Counter>("changed", (data, meta) => seen.push(`E${data.value}#${meta.seq}h${meta.h}${meta.replayed ? "r" : ""}`));
+    return seen;
+  }
+
+  async function reconnected(): Promise<void> {
+    gateway.handlers.get("close")?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice" } } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it("names its place after a reconnect, and gets the missed kept events before the snapshot", async () => {
+    const { room } = await joined(keptSnapshot(0, 0, 2));
+    const seen = watchHistory(room);
+    await deliver(keptEvent(1, 1, 3));
+    expect(seen).toEqual(["S0", "E1#1h3"]);
+
+    // The join after the reconnect says which room the client followed and how far it got in its history.
+    await reconnected();
+    const rejoin = await untilSent("sys/join", 2);
+    expect(rejoin.body).toEqual({ cmd: rejoin.cmd, create: false, ri: "i1", h: 3 });
+
+    // The room restarted meanwhile. Its snapshot carries what was kept after position 3, and a copy of 3 itself,
+    // which the app already has.
+    await deliver(keptSnapshot(0, 5, 6, { after: 3, missed: [[3, 1], [5, 4], [6, 5]], se: "e2" }));
+    await reply(rejoin, { status: "ok", code: "joined" });
+    await deliver(keptEvent(1, 6, 7, "e2"));
+
+    // The missed events in order, marked as replayed and without a sequence number; then the state now; then live.
+    expect(seen).toEqual(["S0", "E1#1h3", "E4#0h5r", "E5#0h6r", "S5", "E6#1h7"]);
+  });
+
+  it("joins again with what it always sent when it has seen no kept event", async () => {
+    await joined();
+    await reconnected();
+    const rejoin = await untilSent("sys/join", 2);
+    expect(rejoin.body).toEqual({ cmd: rejoin.cmd, create: false });
+  });
+
+  it("names its place in a sync, and tells the app of a gap in the catch-up with the snapshot", async () => {
+    const { room } = await joined(keptSnapshot(0, 0, 2));
+    const seen = watchHistory(room);
+
+    const syncing = room.sync();
+    const sync = await untilSent("sys/sync", 1);
+    expect(sync.body).toEqual({ cmd: sync.cmd, ri: "i1", se: "e1", seq: 0, h: 2 });
+    await deliver(keptSnapshot(300, 300, 400, { after: 2, missed: [[399, 298], [400, 299]], gap: true }));
+    await reply(sync, { status: "ok", code: "resynced" });
+    await syncing;
+    expect(seen).toEqual(["S0", "E298#0h399r", "E299#0h400r", "S300!"]);
+
+    // A handler added afterwards gets the snapshot the room has, and is told of its gap too.
+    const late: string[] = [];
+    room.onSnapshot((view, info) => late.push(`S${view.value}${info.historyGap ? "!" : ""}`));
+    expect(late).toEqual(["S300!"]);
+  });
+
+  it("holds back a snapshot that could hide kept events until the room has been asked", async () => {
+    const { room } = await joined(keptSnapshot(0, 0, 2));
+    const seen = watchHistory(room);
+    await deliver(keptEvent(1, 1, 3));
+
+    // The room restarted, and its gateway attached this connection again: the snapshot has no catch-up, because the
+    // room was never told where this client is. The client does not apply it; it asks, from where it stands.
+    await deliver(keptSnapshot(0, 9, 5, { se: "e2" }));
+    const sync = await untilSent("sys/sync", 1);
+    expect(sync.body).toEqual({ cmd: sync.cmd, ri: "i1", se: "e1", seq: 1, h: 3 });
+    expect(seen).toEqual(["S0", "E1#1h3"]);
+    expect(room.view).toEqual({ value: 0 });
+
+    await deliver(keptSnapshot(0, 9, 5, { after: 3, missed: [[4, 7], [5, 9]], se: "e2" }));
+    await reply(sync, { status: "ok", code: "resynced" });
+    expect(seen).toEqual(["S0", "E1#1h3", "E7#0h4r", "E9#0h5r", "S9"]);
+  });
+
+  /** Answers a history request with a page of "changed" events at the given positions. */
+  function page(to: Published, positions: number[], next?: number): Promise<void> {
+    const events = positions.map((h) => ({ t: "changed", h, d: { value: h * 10 } }));
+    return deliver({ t: "$reply", room: key, cmd: to.cmd, status: "ok", code: "history", ri: "i1", events, ...(next === undefined ? {} : { next }) });
+  }
+
+  it("lets pages asked for at the same time follow one another, so none is returned twice", async () => {
+    const { room } = await joined(keptSnapshot(0, 0, 10));
+
+    // Three calls at once, none naming a position. Only the first is sent: the others wait for where it ends.
+    const first = room.history<Counter>({ limit: 1 });
+    const second = room.history<Counter>({ limit: 1 });
+    const named = room.history<Counter>({ limit: 1, before: 4 });
+    const third = room.history<Counter>({ limit: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // A call that names its position does not wait in that line.
+    const firstRequest = sent("sys/history").find((p) => p.body.before === 11)!;
+    const namedRequest = sent("sys/history").find((p) => p.body.before === 4)!;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sent("sys/history").length).toBe(2);
+
+    await page(firstRequest, [10], 10);
+    expect((await first).events.map((kept) => kept.h)).toEqual([10]);
+    const secondRequest = await untilSent("sys/history", 3);
+    expect(secondRequest.body.before).toBe(10);
+    await page(secondRequest, [9], 9);
+    expect((await second).events.map((kept) => kept.h)).toEqual([9]);
+
+    // The named page did not move where the others continue.
+    await page(namedRequest, [3], 3);
+    expect((await named).events.map((kept) => kept.h)).toEqual([3]);
+    const thirdRequest = await untilSent("sys/history", 4);
+    expect(thirdRequest.body.before).toBe(9);
+    await page(thirdRequest, [8]);
+    expect(await third).toEqual({ events: [{ name: "changed", h: 8, data: { value: 80 } }], more: false });
+  });
+
+  it("lets the next page go when one fails, from where the pages stood", async () => {
+    const { room } = await joined(keptSnapshot(0, 0, 10));
+    const first = room.history<Counter>({ limit: 1 });
+    void first.catch(() => undefined);
+    const second = room.history<Counter>({ limit: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent("sys/history").length).toBe(1);
+
+    await reply(sent("sys/history")[0]!, { status: "rejected", code: "bad-payload" });
+    await expect(first).rejects.toBeInstanceOf(RejectedError);
+    const secondRequest = await untilSent("sys/history", 2);
+    expect(secondRequest.body.before).toBe(11);
+    await page(secondRequest, [10], 10);
+    expect((await second).events.map((kept) => kept.h)).toEqual([10]);
+  });
+
+  it("does not move the starting point back when a page arrives after a gap set it anew", async () => {
+    const { room } = await joined(keptSnapshot(0, 0, 10));
+    const early = room.history<Counter>({ limit: 2 });
+    const earlyRequest = await untilSent("sys/history", 1);
+    expect(earlyRequest.body.before).toBe(11);
+
+    // While that page is on its way the room falls behind and catches up with a gap: pages now start before 499.
+    const syncing = room.sync();
+    const sync = await untilSent("sys/sync", 1);
+    await deliver(keptSnapshot(300, 300, 500, { after: 10, missed: [[499, 1], [500, 2]], gap: true }));
+    await reply(sync, { status: "ok", code: "resynced" });
+    await syncing;
+
+    // The early page is returned as it is, and the next page still starts before the catch-up.
+    await page(earlyRequest, [9, 10], 9);
+    expect((await early).events.map((kept) => kept.h)).toEqual([9, 10]);
+    const late = room.history<Counter>({ limit: 2 });
+    const lateRequest = await untilSent("sys/history", 2);
+    expect(lateRequest.body.before).toBe(499);
+    await page(lateRequest, [497, 498], 497);
+    expect((await late).events.map((kept) => kept.h)).toEqual([497, 498]);
+  });
+
+  it("pages history backwards from what the app has been given", async () => {
+    const { room } = await joined(keptSnapshot(0, 0, 10));
+    await deliver(keptEvent(1, 11, 11));
+
+    // Without a position the first page ends just before the join: the live event after it is not asked for again.
+    let paging = room.history<Counter>({ limit: 2 });
+    const first = await untilSent("sys/history", 1);
+    expect(first.body).toEqual({ cmd: first.cmd, ri: "i1", before: 11, limit: 2 });
+    await deliver({ t: "$reply", room: key, cmd: first.cmd, status: "ok", code: "history", ri: "i1", events: [{ t: "changed", h: 8, d: { value: 80 } }, { t: "changed", h: 10, d: { value: 100 } }], next: 8 });
+    expect(await paging).toEqual({ events: [{ name: "changed", h: 8, data: { value: 80 } }, { name: "changed", h: 10, data: { value: 100 } }], more: true });
+
+    // A position the app names does not move where the pages without one continue.
+    paging = room.history<Counter>({ before: 5 });
+    const named = await untilSent("sys/history", 2);
+    expect(named.body).toEqual({ cmd: named.cmd, ri: "i1", before: 5 });
+    await deliver({ t: "$reply", room: key, cmd: named.cmd, status: "ok", code: "history", events: [] });
+    expect(await paging).toEqual({ events: [], more: false });
+
+    // The next page without a position ends where the first one began. It is the last: the reply names no next.
+    paging = room.history<Counter>();
+    const second = await untilSent("sys/history", 3);
+    expect(second.body).toEqual({ cmd: second.cmd, ri: "i1", before: 8 });
+    await deliver({ t: "$reply", room: key, cmd: second.cmd, status: "ok", code: "history", events: [{ t: "changed", h: 3, d: { value: 30 } }] });
+    expect(await paging).toEqual({ events: [{ name: "changed", h: 3, data: { value: 30 } }], more: false });
+
+    // A refusal is the same error as for a command, and arguments are checked before anything is sent.
+    paging = room.history<Counter>();
+    void paging.catch(() => undefined);
+    const refused = await untilSent("sys/history", 4);
+    expect(refused.body.before).toBe(3);
+    await reply(refused, { status: "rejected", code: "bad-payload" });
+    await expect(paging).rejects.toBeInstanceOf(RejectedError);
+    await expect(room.history({ limit: 0 })).rejects.toBeInstanceOf(RangeError);
+    await expect(room.history({ limit: 101 })).rejects.toBeInstanceOf(RangeError);
+    await expect(room.history({ before: 0 })).rejects.toBeInstanceOf(RangeError);
+    expect(sent("sys/history").length).toBe(4);
   });
 });

@@ -45,6 +45,10 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
 - **Presence and reconnection.** Others see a dropped player as "reconnecting". When they come
   back, even on another server, they get the current state. A quiet room is checked against the
   server, so a lost last message cannot leave a client stuck.
+- **Kept events.** A handler keeps an event with `Broadcast("message", message, keep: true)`. A
+  client that comes back gets the kept events it missed, in order and each once, before the
+  current state, and can page back through older ones. The history is bounded by count, bytes
+  and age.
 - **Safe retries.** A request without a reply is re-sent with the same id and never runs twice.
 - **Recovery from server failures.** A saved room carries on from another server without
   anyone reconnecting, and nobody loses their seat because a server failed.
@@ -67,7 +71,7 @@ Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 ## Documentation
 
 - [Getting started](docs/getting-started.md): a chat room in fifteen minutes
-- [Rooms](docs/rooms.md): commands, hooks, roles, private state, deadlines, saving
+- [Rooms](docs/rooms.md): commands, hooks, roles, private state, kept events, deadlines, saving
 - [API reference](docs/api-reference.md): every room and client API, with its purpose
 - [Guarantees](docs/guarantees.md): what is promised about ordering, delivery and commands
 - [Security](docs/security.md): authentication, limits, a checklist for going live
@@ -81,7 +85,9 @@ Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 
 - Rooms of up to about 1,000 members.
 - Not for fast action games that need many state updates per second.
-- Events are not stored. A client that missed events catches up from a snapshot of the state.
+- Not an unbounded message log. A room can keep a bounded history of its events (1,000 events
+  and 1 MiB by default); in a room without storage it ends with the room. An event that is not
+  kept is not stored: a client that missed it catches up from a snapshot of the state.
 - Clients for browsers (TypeScript) and .NET only. The [protocol](docs/protocol.md) is
   documented so that clients for other platforms can be written.
 
