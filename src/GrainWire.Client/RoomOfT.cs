@@ -66,15 +66,16 @@ public sealed class Room<TView> : Room
         });
     }
 
-    private protected override void SnapshotAppliedLocked(SnapshotEnvelope snapshot, SnapshotInfo info)
+    private protected override void SnapshotAppliedLocked(SnapshotAction action, SnapshotInfo info)
     {
+        SnapshotEnvelope snapshot = action.Snapshot;
         // The view is read when someone asks for it, outside the client's lock, so a view that does not fit TView fails
         // in the app's own code and not in the middle of the connection's message handling.
         JsonElement data = snapshot.Data;
         JsonSerializerOptions json = Client.Options.SerializerOptions!;
         Lazy<TView?> view = new(() => Payloads.Deserialize<TView>(data, json));
         _view = view;
-        if (!CanCallSnapshotHandlersLocked(_snapshotHandlers.Length))
+        if (!BeginSnapshotCallsLocked(_snapshotHandlers.Length, action))
         {
             return;
         }

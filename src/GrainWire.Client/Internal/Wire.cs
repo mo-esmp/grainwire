@@ -13,6 +13,7 @@ internal static partial class Wire
     public const string Join = "sys/join";
     public const string Leave = "sys/leave";
     public const string Sync = "sys/sync";
+    public const string History = "sys/history";
     public const string CommandPrefix = "cmd/";
 
     public const string InSync = "in-sync";

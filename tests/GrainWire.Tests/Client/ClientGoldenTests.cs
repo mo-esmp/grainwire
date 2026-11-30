@@ -21,6 +21,8 @@ public class ClientGoldenTests
         ["client-join.json"] = () => ClientPayload.Join("0b6e", create: true, Json("""{"minutes":10}"""), Json("""{"role":"player"}""")),
         ["client-command.json"] = () => ClientPayload.Command("0b6e", "c1a0", Json("""{"from":"e2","to":"e4"}"""), noReply: false),
         ["client-sync.json"] = () => ClientPayload.Sync("0b6e", "c1a0", "7f30", 42),
+        ["client-rejoin.json"] = () => ClientPayload.Join("0b6e", create: false, null, Json("""{"role":"player"}"""), "c1a0", 1004),
+        ["client-history.json"] = () => ClientPayload.History("0b6e", "c1a0", 1005, 50),
     };
 
     /// <summary>What the client must read from each server-to-client example.</summary>
@@ -82,6 +84,29 @@ public class ClientGoldenTests
                 (reply.CommandId, reply.Status, reply.Code, reply.Incarnation, reply.Epoch, reply.At));
             Assert.Null(GrainWireClient.ToException(reply));
         },
+        ["event-kept.json"] = envelope =>
+        {
+            EventEnvelope @event = Assert.IsType<EventEnvelope>(envelope);
+            Assert.Equal(("said", 42L, (long?)1007L), (@event.Type, @event.Seq, @event.History));
+            Assert.Equal("hi", @event.Data.GetProperty("text").GetString());
+        },
+        ["snapshot-missed.json"] = envelope =>
+        {
+            SnapshotEnvelope snapshot = Assert.IsType<SnapshotEnvelope>(envelope);
+            Assert.Equal(("c1a0", "9b21", 0L, (long?)1010L, (long?)1004L, true), (snapshot.Incarnation, snapshot.Epoch, snapshot.At, snapshot.History, snapshot.After, snapshot.Gap));
+            Assert.Equal([("said", 1005L), ("cleared", 1009L)], snapshot.Missed.Select(missed => (missed.Name, missed.Position)));
+            Assert.Equal("a", snapshot.Missed[0].Data.GetProperty("text").GetString());
+            Assert.Equal(JsonValueKind.Undefined, snapshot.Missed[1].Data.ValueKind);
+            Assert.Equal(3, snapshot.Data.GetProperty("value").GetInt32());
+            Assert.Equal(2, snapshot.Members.Count);
+        },
+        ["reply-history.json"] = envelope =>
+        {
+            ReplyEnvelope reply = Assert.IsType<ReplyEnvelope>(envelope);
+            Assert.Equal(("0b6e", ReplyStatus.Ok, "history", "c1a0", (long?)998L), (reply.CommandId, reply.Status, reply.Code, reply.Incarnation, reply.Next));
+            Assert.Equal([("said", 998L), ("cleared", 1001L)], reply.Events!.Select(kept => (kept.Name, kept.Position)));
+            Assert.Equal("a", reply.Events![0].Data.GetProperty("text").GetString());
+        },
         ["closed.json"] = envelope =>
         {
             ClosedEnvelope closed = Assert.IsType<ClosedEnvelope>(envelope);
@@ -137,6 +162,11 @@ public class ClientGoldenTests
         Assert.Equal("""{"cmd":"c1"}""", Encoding.UTF8.GetString(ClientPayload.Command("c1", null, null, noReply: false)));
         Assert.Equal("""{"cmd":"c1","noreply":true,"ri":"r","d":5}""", Encoding.UTF8.GetString(ClientPayload.Command("c1", "r", Json("5"), noReply: true)));
         Assert.Equal("""{"cmd":"c1","seq":-1}""", Encoding.UTF8.GetString(ClientPayload.Sync("c1", null, null, -1)));
+
+        // A client that has no place in a room's history names none: what it sends is what it sent before rooms kept events.
+        Assert.Equal("""{"cmd":"c1","create":false}""", Encoding.UTF8.GetString(ClientPayload.Join("c1", create: false, null, null, "r", null)));
+        Assert.Equal("""{"cmd":"c1","ri":"r","se":"e","seq":4,"h":0}""", Encoding.UTF8.GetString(ClientPayload.Sync("c1", "r", "e", 4, 0)));
+        Assert.Equal("""{"cmd":"c1"}""", Encoding.UTF8.GetString(ClientPayload.History("c1", null, null, null)));
         Assert.Equal("""{"cmd":"c1"}""", Encoding.UTF8.GetString(ClientPayload.Leave("c1")));
     }
 
@@ -151,6 +181,25 @@ public class ClientGoldenTests
     [InlineData("""{"t":"$snapshot","room":"chess/abc123","ri":"c1a0","se":"7f30","at":1}""")]
     public void Messages_the_client_cannot_place_are_refused_instead_of_guessed_at(string payload) =>
         Assert.False(InboxEnvelope.TryParse(Json(payload), out _));
+
+    [Fact]
+    public void Kept_events_that_cannot_be_placed_are_left_out_and_odd_history_fields_are_ignored()
+    {
+        const string you = """{"player":"alice","status":"online"}""";
+        Assert.True(InboxEnvelope.TryParse(Json($$"""{"t":"$snapshot","room":"chess/abc123","ri":"c1a0","se":"7f30","at":1,"h":"7","after":1.5,"gap":"yes","missed":[{"t":"said"},{"h":3},7,{"t":"said","h":4,"x":[1,{"t":"y"}]},{"t":5,"h":5}],"you":{{you}}}"""), out InboxEnvelope? envelope));
+        SnapshotEnvelope snapshot = Assert.IsType<SnapshotEnvelope>(envelope);
+        Assert.Equal(((long?)null, (long?)null, false), (snapshot.History, snapshot.After, snapshot.Gap));
+        Assert.Equal(new HistoryEvent("said", 4, default), Assert.Single(snapshot.Missed));
+
+        Assert.True(InboxEnvelope.TryParse(Json($$"""{"t":"$snapshot","room":"chess/abc123","ri":"c1a0","se":"7f30","at":1,"missed":{"t":"said","h":4},"you":{{you}}}"""), out envelope));
+        Assert.Empty(Assert.IsType<SnapshotEnvelope>(envelope).Missed);
+
+        // A reply that is not a page of history has no events, which is not the same as a page with none.
+        Assert.True(InboxEnvelope.TryParse(Json("""{"t":"$reply","room":"chess/abc123","status":"ok"}"""), out envelope));
+        Assert.Null(Assert.IsType<ReplyEnvelope>(envelope).Events);
+        Assert.True(InboxEnvelope.TryParse(Json("""{"t":"$reply","room":"chess/abc123","status":"ok","events":[]}"""), out envelope));
+        Assert.Empty(Assert.IsType<ReplyEnvelope>(envelope).Events!);
+    }
 
     [Fact]
     public void Names_and_client_ids_are_checked_before_anything_is_sent()
