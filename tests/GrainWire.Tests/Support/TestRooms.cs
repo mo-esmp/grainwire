@@ -19,6 +19,7 @@ public sealed record WhisperRequest(string To, string Text);
 public sealed record TargetRequest(string Player, string? Role = null);
 public sealed record DelayRequest(int Ms);
 public sealed record BurstRequest(int Amount, int Pad = 200);
+public sealed record SayRequest(string Text, int Pad = 0);
 public sealed record CounterView(int Value, string Viewer, List<string> Log);
 
 /// <summary>A room with one handler for each behaviour the tests need.</summary>
@@ -193,6 +194,50 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
     [OnMessage("slow")]
     public async Task Slow(PlayerId player, DelayRequest request) => await Task.Delay(request.Ms);
 
+    /// <summary>Tells everyone, and keeps what was said.</summary>
+    [OnMessage("say")]
+    public void Say(PlayerId player, SayRequest request) =>
+        Broadcast("said", new { text = request.Text, by = player.Value, pad = new string('x', request.Pad) }, keep: true);
+
+    /// <summary>Tells everyone but the speaker, and keeps what was said.</summary>
+    [OnMessage("say-to-others")]
+    public void SayToOthers(PlayerId player, SayRequest request) =>
+        Broadcast("said", new { text = request.Text, by = player.Value, pad = "" }, except: player, keep: true);
+
+    /// <summary>Keeps many events from one command. Their texts are the numbers from 0.</summary>
+    [OnMessage("say-many")]
+    public void SayMany(PlayerId player, BurstRequest request)
+    {
+        string pad = new('x', request.Pad);
+        for (int i = 0; i < request.Amount; i++)
+        {
+            Broadcast("said", new { text = i.ToString(System.Globalization.CultureInfo.InvariantCulture), by = player.Value, pad }, keep: true);
+        }
+    }
+
+    /// <summary>Tells one member, and keeps it for them alone.</summary>
+    [OnMessage("note")]
+    public void Note(PlayerId player, WhisperRequest request) =>
+        SendTo(new PlayerId(request.To), "noted", new { text = request.Text, by = player.Value }, keep: true);
+
+    /// <summary>Tells everyone something that is not kept.</summary>
+    [OnMessage("typing")]
+    public void Typing(PlayerId player) => Broadcast("typing", new { by = player.Value });
+
+    [OnMessage("say-then-reject")]
+    public void SayThenReject(PlayerId player, SayRequest request)
+    {
+        Say(player, request);
+        Reject("nope");
+    }
+
+    [OnMessage("say-then-throw")]
+    public void SayThenThrow(PlayerId player, SayRequest request)
+    {
+        Say(player, request);
+        throw new InvalidOperationException("boom");
+    }
+
     [OnMessage("members")]
     public object MembersNow() => Members.Select(m => new { player = m.Player.Value, role = m.Role, presence = m.Presence.ToString() }).ToList();
 }
@@ -219,6 +264,10 @@ public sealed class QuickRoom : CounterRoomBase;
 /// <summary>Persistent with a very short grace period and lease timeout.</summary>
 [RoomType("pquick")]
 public sealed class PersistentQuickRoom : CounterRoomBase;
+
+/// <summary>Persistent, and reads back only its newest ten kept events.</summary>
+[RoomType("pshort")]
+public sealed class ShortHistoryRoom : CounterRoomBase;
 
 /// <summary>Records presence changes in its state through OnPresenceChanged.</summary>
 [RoomType("watcher")]
@@ -292,6 +341,11 @@ public static class TestSilo
             .ConfigureRoom("tiny", o => o.MaxMembers = 2)
             .ConfigureRoom("quick", Quick)
             .ConfigureRoom("watcher", Quick)
+            .ConfigureRoom("pshort", o =>
+            {
+                o.StorageProvider = Storage;
+                o.History.MaxEvents = 10;
+            })
             .ConfigureRoom("pquick", o =>
             {
                 Quick(o);
@@ -315,6 +369,17 @@ public sealed class SharedTestStorage(Serializer serializer) : IGrainStorage
     /// <summary>Room ids whose writes fail.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailWrites = new();
 
+    /// <summary>Room ids for which only the writes of blocks of kept events fail.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailBlockWrites = new();
+
+    /// <summary>Room ids for which the writes of the room record fail, while blocks of kept events are stored.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailRecordWrites = new();
+
+    private const string BlockPrefix = "grainwire-history-";
+
+    // Whether the room record stored under a key holds a history. Kept apart because the stored bytes are opaque here.
+    private static readonly ConcurrentDictionary<string, bool> s_hasHistory = new();
+
     public static int WriteCount;
 
     public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
@@ -337,7 +402,9 @@ public sealed class SharedTestStorage(Serializer serializer) : IGrainStorage
 
     public Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
-        if (FailWrites.ContainsKey(grainId.Key.ToString()!))
+        bool isBlock = stateName.StartsWith(BlockPrefix, StringComparison.Ordinal);
+        string room = grainId.Key.ToString()!;
+        if (FailWrites.ContainsKey(room) || (isBlock ? FailBlockWrites.ContainsKey(room) : FailRecordWrites.ContainsKey(room)))
         {
             throw new IOException("Simulated storage failure.");
         }
@@ -350,6 +417,11 @@ public sealed class SharedTestStorage(Serializer serializer) : IGrainStorage
 
         string etag = Guid.NewGuid().ToString("N");
         s_store[key] = (serializer.SerializeToArray(grainState.State), etag);
+        if (grainState.State is GrainWire.Storage.RoomRecord<CounterState> record)
+        {
+            s_hasHistory[key] = record.History is not null;
+        }
+
         grainState.ETag = etag;
         grainState.RecordExists = true;
         Interlocked.Increment(ref WriteCount);
@@ -363,12 +435,27 @@ public sealed class SharedTestStorage(Serializer serializer) : IGrainStorage
             throw new IOException("Simulated storage failure.");
         }
 
-        s_store.TryRemove(Key(stateName, grainId), out _);
+        // Like a real provider, a clear is refused when the caller has not read the state it clears.
+        string key = Key(stateName, grainId);
+        if (s_store.TryGetValue(key, out (byte[] Data, string ETag) stored) && stored.ETag != grainState.ETag)
+        {
+            throw new InconsistentStateException("ETag mismatch.");
+        }
+
+        s_store.TryRemove(key, out _);
         grainState.State = Activator.CreateInstance<T>();
         grainState.ETag = null;
         grainState.RecordExists = false;
         return Task.CompletedTask;
     }
+
+    /// <summary>Whether the room record last stored for a room holds a history.</summary>
+    public static bool HasHistory(string roomType, string roomId) =>
+        s_hasHistory.Any(entry => entry.Value && entry.Key.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
+
+    /// <summary>How many blocks of kept events are stored for a room.</summary>
+    public static int BlockCount(string roomType, string roomId) =>
+        s_store.Keys.Count(k => k.StartsWith(BlockPrefix, StringComparison.Ordinal) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
 
     public static bool Contains(string roomType, string roomId) => s_store.Keys.Any(k => k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
 

@@ -1,0 +1,338 @@
+﻿using GrainWire.Protocol;
+using GrainWire.Storage;
+using Microsoft.Extensions.Logging;
+
+namespace GrainWire.Internal;
+
+/// <summary>
+/// What a read of a room's kept events found.
+/// </summary>
+/// <param name="Events">The events addressed to the reader, oldest first, or null when there are none.</param>
+/// <param name="CoveredFrom">
+/// The lowest position the read looked at: every kept event addressed to the reader from here up to the end of the
+/// range is in <paramref name="Events"/>.
+/// </param>
+/// <param name="Floor">The position of the oldest kept event that can still be read.</param>
+/// <param name="Failed">True when the read stopped because a sealed block could not be read.</param>
+internal readonly record struct HistoryRead(List<KeptEvent>? Events, long CoveredFrom, long Floor, bool Failed);
+
+/// <summary>
+/// Keeps and reads a room's events. It works on the <see cref="RoomHistory"/> of the room record, which holds the
+/// open block and the index, and on a block store, which holds the sealed blocks.
+/// </summary>
+/// <remarks>
+/// One instance belongs to one activation of one room, and is used from that grain's turns only.
+/// </remarks>
+internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptions options, ILogger log)
+{
+    /// <summary>The open block is sealed once it holds this many events.</summary>
+    internal const int BlockEvents = 64;
+
+    /// <summary>The open block is sealed once its events hold this many payload bytes.</summary>
+    internal const int BlockBytes = 16 * 1024;
+
+    /// <summary>The most events one catch-up or one page of history holds.</summary>
+    internal const int PageEvents = 100;
+
+    /// <summary>The events of a page of history when the client names no limit.</summary>
+    internal const int DefaultPageEvents = 50;
+
+    /// <summary>The most payload bytes one catch-up or one page holds, beyond its first event.</summary>
+    internal const int PageBytes = 32 * 1024;
+
+    /// <summary>The most sealed blocks one read takes from the store.</summary>
+    internal const int MaxBlockReads = 4;
+
+    /// <summary>The most block numbers that wait for their delete. Beyond it the oldest is given up.</summary>
+    internal const int MaxDropped = 256;
+
+    // The sealed block that was written or read last. Paging through one block then reads the store once, and a
+    // catch-up that reaches just past the open block reads it not at all.
+    private HistoryBlock? _cached;
+    private long _cachedNumber = -1;
+
+    /// <summary>
+    /// Adds one event to the open block and returns its history position.
+    /// </summary>
+    public static long Append(RoomHistory history, string type, byte[]? data, string? only, string? except, long now)
+    {
+        history.Open.Add(new HistoryEntry { Type = type, Data = data, At = now, Only = only, Except = except });
+        return history.Head;
+    }
+
+    /// <summary>
+    /// Seals the open block when it is full, then applies the limits. Call once per commit, after the appends and
+    /// before the record is saved.
+    /// </summary>
+    /// <exception cref="Exception">
+    /// The block could not be stored. The history holds the appended events and is otherwise unchanged; the caller
+    /// must not save it.
+    /// </exception>
+    public async ValueTask SealAndTrimAsync(RoomHistory history, string incarnation, long now)
+    {
+        List<HistoryEntry> open = history.Open;
+        long openBytes = PayloadBytes(open);
+        if (open.Count >= BlockEvents || openBytes >= BlockBytes)
+        {
+            // The block takes the list itself: the record gets a new, empty one.
+            long number = history.NextBlock;
+            HistoryBlock block = new() { Incarnation = incarnation, First = history.OpenFirst, Entries = open };
+            await blocks.WriteAsync(number, block);
+            history.Blocks.Add(new HistoryBlockInfo
+            {
+                Number = number,
+                First = block.First,
+                Count = open.Count,
+                Bytes = openBytes,
+                NewestAt = open[^1].At,
+            });
+            history.NextBlock = number + 1;
+            history.OpenFirst += open.Count;
+            history.Open = [];
+            openBytes = 0;
+            _cached = block;
+            _cachedNumber = number;
+        }
+
+        Trim(history, openBytes, now);
+    }
+
+    /// <summary>
+    /// Deletes the stored blocks that left the index. Call after the record that dropped them is saved. A block
+    /// whose delete fails stays listed and is tried again at the next call.
+    /// </summary>
+    public async ValueTask DeleteDroppedAsync(RoomHistory history)
+    {
+        while (history.Dropped.Count > 0)
+        {
+            long number = history.Dropped[0];
+            try
+            {
+                await blocks.DeleteAsync(number);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "A block of kept events ({Block}) could not be deleted; it is tried again later.", number);
+                return;
+            }
+
+            history.Dropped.Remove(number);
+        }
+    }
+
+    /// <summary>
+    /// Deletes every stored block of a room that has been closed. Failures are logged: a block left behind names its
+    /// incarnation, so no later room reads it.
+    /// </summary>
+    public async ValueTask DeleteAllAsync(RoomHistory history)
+    {
+        foreach (long number in history.Blocks.Select(block => block.Number).Concat(history.Dropped).ToArray())
+        {
+            try
+            {
+                await blocks.DeleteAsync(number);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "A block of kept events ({Block}) of a closed room could not be deleted.", number);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads the kept events addressed to <paramref name="player"/> with a position above <paramref name="after"/>
+    /// and below <paramref name="before"/>: the newest of them, up to <paramref name="limit"/> events,
+    /// <see cref="PageBytes"/> of payload and <see cref="MaxBlockReads"/> blocks from the store.
+    /// </summary>
+    /// <returns>What was found. A sealed block that cannot be read ends the read; it does not throw.</returns>
+    public async ValueTask<HistoryRead> ReadAsync(RoomHistory history, string incarnation, string player, long after, long before, int limit, long now)
+    {
+        long cutoff = options.MaxAge is { } age ? now - age.Ticks : long.MinValue;
+        long floor = history.First;
+        long lower = Math.Max(after + 1, floor);
+        long position = Math.Min(before - 1, history.Head);
+        List<KeptEvent>? events = null;
+        int bytes = 0;
+        int reads = 0;
+        bool failed = false;
+        HistoryBlock? block = null;
+        int index = history.Blocks.Count;
+
+        // Newest first, so that what does not fit is the oldest part.
+        while (position >= lower)
+        {
+            HistoryEntry entry;
+            if (position >= history.OpenFirst)
+            {
+                entry = history.Open[(int)(position - history.OpenFirst)];
+            }
+            else
+            {
+                if (block is null || position < block.First)
+                {
+                    do
+                    {
+                        index--;
+                    }
+                    while (index >= 0 && history.Blocks[index].First > position);
+
+                    if (index < 0 || position >= history.Blocks[index].First + history.Blocks[index].Count)
+                    {
+                        // The index has no block for this position. It cannot be read, whatever the reason.
+                        failed = true;
+                        break;
+                    }
+
+                    HistoryBlockInfo info = history.Blocks[index];
+                    if (info.Number == _cachedNumber)
+                    {
+                        block = _cached;
+                    }
+                    else
+                    {
+                        if (reads == MaxBlockReads)
+                        {
+                            break;
+                        }
+
+                        reads++;
+                        block = await LoadAsync(info, incarnation);
+                    }
+
+                    if (block is null)
+                    {
+                        failed = true;
+                        break;
+                    }
+                }
+
+                entry = block.Entries[(int)(position - block.First)];
+            }
+
+            if (entry.At < cutoff)
+            {
+                // Entries are in time order: everything from here down is past the age limit too.
+                floor = position + 1;
+                break;
+            }
+
+            if (entry.IsFor(player))
+            {
+                int size = entry.Data?.Length ?? 0;
+                if (events is not null && (events.Count >= limit || bytes + size > PageBytes))
+                {
+                    break;
+                }
+
+                (events ??= []).Add(new KeptEvent { Type = entry.Type, History = position, Data = entry.Data });
+                bytes += size;
+            }
+
+            position--;
+        }
+
+        events?.Reverse();
+        return new HistoryRead(events, position + 1, floor, failed);
+    }
+
+    private async ValueTask<HistoryBlock?> LoadAsync(HistoryBlockInfo info, string incarnation)
+    {
+        HistoryBlock? block;
+        try
+        {
+            block = await blocks.ReadAsync(info.Number);
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "A block of kept events ({Block}) could not be read.", info.Number);
+            return null;
+        }
+
+        // A block of another incarnation, or one that does not match the index, was left behind by an earlier room
+        // or an earlier, failed commit, and the one the index names is missing.
+        if (block is null || block.Incarnation != incarnation || block.First != info.First || block.Entries.Count != info.Count)
+        {
+            log.LogWarning("A block of kept events ({Block}) is missing or is not the one the room sealed.", info.Number);
+            return null;
+        }
+
+        _cached = block;
+        _cachedNumber = info.Number;
+        return block;
+    }
+
+    private void Trim(RoomHistory history, long openBytes, long now)
+    {
+        List<HistoryBlockInfo> sealedBlocks = history.Blocks;
+        long first = Math.Max(history.First, history.Head - options.MaxEvents + 1);
+
+        // Bytes and age are applied block by block: the oldest sealed blocks go, the open block stays.
+        long total = openBytes;
+        foreach (HistoryBlockInfo info in sealedBlocks)
+        {
+            total += info.Bytes;
+        }
+
+        int drop = 0;
+        while (drop < sealedBlocks.Count && total > options.MaxBytes)
+        {
+            total -= sealedBlocks[drop].Bytes;
+            drop++;
+        }
+
+        if (options.MaxAge is { } age)
+        {
+            long cutoff = now - age.Ticks;
+            while (drop < sealedBlocks.Count && sealedBlocks[drop].NewestAt < cutoff)
+            {
+                drop++;
+            }
+        }
+
+        while (drop < sealedBlocks.Count && sealedBlocks[drop].First + sealedBlocks[drop].Count <= first)
+        {
+            drop++;
+        }
+
+        if (drop > 0)
+        {
+            HistoryBlockInfo last = sealedBlocks[drop - 1];
+            first = Math.Max(first, last.First + last.Count);
+            for (int i = 0; i < drop; i++)
+            {
+                history.Dropped.Add(sealedBlocks[i].Number);
+            }
+
+            sealedBlocks.RemoveRange(0, drop);
+            if (history.Dropped.Count > MaxDropped)
+            {
+                // Deletes have failed for a long time. The list must not grow without end, so the oldest blocks are
+                // given up: they stay in storage, unread.
+                int giveUp = history.Dropped.Count - MaxDropped;
+                log.LogWarning("Giving up the delete of {Count} block(s) of kept events: too many are waiting.", giveUp);
+                history.Dropped.RemoveRange(0, giveUp);
+            }
+        }
+
+        history.First = first;
+
+        // Entries of the open block below the first readable position are let go, so the record does not carry them.
+        if (first > history.OpenFirst)
+        {
+            int remove = (int)Math.Min(first - history.OpenFirst, history.Open.Count);
+            history.Open.RemoveRange(0, remove);
+            history.OpenFirst += remove;
+        }
+    }
+
+    private static long PayloadBytes(List<HistoryEntry> entries)
+    {
+        long bytes = 0;
+        foreach (HistoryEntry entry in entries)
+        {
+            bytes += entry.Data?.Length ?? 0;
+        }
+
+        return bytes;
+    }
+}

@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Orleans.Serialization;
+using Orleans.Storage;
 
 namespace GrainWire;
 
@@ -41,6 +42,11 @@ namespace GrainWire;
 /// <item><description>
 /// <b>Commit, then publish.</b> <c>CommitAsync</c> applies the scope to the record, saves it, and only after a
 /// successful save stamps the events with sequence numbers and pushes them to gateways.
+/// </description></item>
+/// <item><description>
+/// <b>Kept events.</b> An event sent with <c>keep: true</c> gets a history position in <c>CommitAsync</c> and is
+/// added to the record's <see cref="RoomHistory"/> before the save, so it is kept exactly when its command commits.
+/// A room that keeps nothing has no history: the record's field stays null and <c>_history</c> is never created.
 /// </description></item>
 /// <item><description>
 /// <b>Incarnation and epoch.</b> The incarnation is a new id each time the room is created, so a client can tell a
@@ -93,6 +99,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
     // Last batch number sent to each gateway (see Send).
     private readonly Dictionary<string, long> _batchNumbers = new(StringComparer.Ordinal);
+
+    // The highest sequence number a member had reached when they were removed in this activation. A new member's
+    // stream starts here, so that a player who comes back gets a snapshot at or above the position their client
+    // still holds for this epoch, which a client would otherwise ignore as an old one.
+    private long _seqFloor;
+
+    // Keeps and reads the room's events. Created when the room first keeps or reads one, never before.
+    private RoomHistoryLog? _history;
 
     // The operation currently running, or null between operations.
     private Operation? _op;
@@ -258,12 +272,17 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// <param name="name">The event name. It must be a valid segment and may not start with a dollar sign.</param>
     /// <param name="data">The event payload, or <see langword="null"/> for none.</param>
     /// <param name="except">A member who does not get the event, for example the sender.</param>
+    /// <param name="keep">
+    /// True to keep the event in the room's history: a member who was away gets it when they come back, and members
+    /// can page back to it, for as long as <see cref="RoomOptions.History"/> keeps it. A member can read every kept
+    /// broadcast that did not except them, also one from before they joined.
+    /// </param>
     /// <exception cref="InvalidOperationException">Called outside a command, hook or <see cref="ExecuteAsync"/>.</exception>
-    protected void Broadcast(string name, object? data = null, PlayerId? except = null)
+    protected void Broadcast(string name, object? data = null, PlayerId? except = null, bool keep = false)
     {
         CurrentScope().Events.Add(new OutEvent
         {
-            Type = EventName(name), Data = _serializer.Serialize(data), Except = except?.Value
+            Type = EventName(name), Data = _serializer.Serialize(data), Except = except?.Value, Keep = keep
         });
     }
 
@@ -273,11 +292,17 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// <param name="player">The member who gets the event.</param>
     /// <param name="name">The event name. It must be a valid segment and may not start with a dollar sign.</param>
     /// <param name="data">The event payload, or <see langword="null"/> for none.</param>
+    /// <param name="keep">
+    /// True to keep the event in the room's history, where only <paramref name="player"/> can read it. See
+    /// <see cref="Broadcast"/>.
+    /// </param>
     /// <exception cref="InvalidOperationException">Called outside a command, hook or <see cref="ExecuteAsync"/>.</exception>
-    protected void SendTo(PlayerId player, string name, object? data = null)
+    protected void SendTo(PlayerId player, string name, object? data = null, bool keep = false)
     {
-        CurrentScope().Events
-            .Add(new OutEvent { Type = EventName(name), Data = _serializer.Serialize(data), Only = player.Value });
+        CurrentScope().Events.Add(new OutEvent
+        {
+            Type = EventName(name), Data = _serializer.Serialize(data), Only = player.Value, Keep = keep
+        });
     }
 
     /// <summary>
@@ -489,7 +514,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 }
 
                 Record.Members[player] = new MemberRecord { Player = player, Role = join!.Role, JoinedAt = Now };
-                _runtime[player] = new MemberRuntime { Status = PresenceStatus.Online };
+                _runtime[player] = new MemberRuntime { Status = PresenceStatus.Online, Seq = _seqFloor };
 
                 // Tells the other members (not the joiner) that someone arrived.
                 op.Current.Events.Add(PresenceEvent(player, PresenceStatus.Online, join.Role));
@@ -504,9 +529,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             }
 
             // The joiner gets a full snapshot; its stream position (At) is where the events it receives next continue.
+            // A client that followed this incarnation before says how far it got in the room's history, and the
+            // snapshot then carries what it missed.
             RoomReply reply = RoomReply.Ok(created ? Wire.Codes.Created : Wire.Codes.Joined);
             reply.Incarnation = Record.Incarnation;
-            reply.Snapshot = BuildSnapshot(player);
+            reply.Snapshot = await BuildSnapshotAsync(player,
+                request.Incarnation == Record.Incarnation ? request.History : null);
             return reply;
         }
         finally
@@ -607,7 +635,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             if (attached && Record.Exists && Record.Members.ContainsKey(player))
             {
                 reply = reply.WithoutSnapshot();
-                reply.Snapshot = BuildSnapshot(player);
+                reply.Snapshot = await BuildSnapshotAsync(player, after: null);
             }
 
             return reply;
@@ -653,7 +681,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
             RoomReply reply = RoomReply.Ok(Wire.Codes.Resynced);
             reply.Incarnation = Record.Incarnation;
-            reply.Snapshot = BuildSnapshot(player);
+            reply.Snapshot = await BuildSnapshotAsync(player,
+                request.Incarnation == Record.Incarnation ? request.History : null);
             return reply;
         }
         finally
@@ -752,9 +781,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                     // Re-checked after the commit: a presence hook may have removed the member meanwhile.
                     if (Record.Members.ContainsKey(player))
                     {
+                        // The room does not know how far these clients got in its history. A client that finds
+                        // the snapshot ahead of its own place asks with a sync.
                         reply.Snapshots.Add(new ConnectionSnapshot
                         {
-                            Connection = connection, Snapshot = BuildSnapshot(player)
+                            Connection = connection, Snapshot = await BuildSnapshotAsync(player, after: null)
                         });
                     }
                 }
@@ -766,6 +797,48 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         {
             End();
         }
+    }
+
+    /// <inheritdoc />
+    async Task<RoomReply> IRoomGrain.History(HistoryRequest request)
+    {
+        string player = request.Player.Value;
+        if (!Record.Exists)
+        {
+            DeactivateOnIdle();
+            return RoomReply.Error(Wire.Codes.RoomNotFound);
+        }
+
+        if (request.Incarnation is { } incarnation && incarnation != Record.Incarnation)
+        {
+            return RoomReply.Error(Wire.Codes.StaleRoom);
+        }
+
+        if (!Record.Members.ContainsKey(player))
+        {
+            return RoomReply.Error(Wire.Codes.NotMember);
+        }
+
+        // A read: no operation, nothing to commit, and the connection is not attached by it.
+        RoomReply reply = RoomReply.Ok(Wire.Codes.History);
+        reply.Incarnation = Record.Incarnation;
+        reply.Events = [];
+        if (Record.History is not { } history)
+        {
+            return reply;
+        }
+
+        int limit = Math.Clamp(request.Limit ?? RoomHistoryLog.DefaultPageEvents, 1, RoomHistoryLog.PageEvents);
+        HistoryRead read = await HistoryLog().ReadAsync(history, Record.Incarnation ?? "", player, after: 0,
+            request.Before ?? long.MaxValue, limit, Now.UtcTicks);
+        if (read.Failed && read.Events is null)
+        {
+            return RoomReply.Error(Wire.Codes.Unavailable, "The room's history could not be read.");
+        }
+
+        reply.Events = read.Events ?? [];
+        reply.Next = read.CoveredFrom > read.Floor ? read.CoveredFrom : null;
+        return reply;
     }
 
     // ---------------------------------------------------------------- the pipeline
@@ -929,6 +1002,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             (removed ??= []).Add(removal);
         }
 
+        // Kept events get their history positions now: the handler has succeeded, and the save below commits the
+        // positions together with everything else. A room that is closing keeps nothing; its history goes with it.
+        RoomHistory? history = record.History;
+        if (!scope.Close && !await KeepEventsAsync(scope.Events, op))
+        {
+            return false;
+        }
+
         // Save. Closing the room deletes its stored record instead. In-memory rooms have nothing to save, and
         // operations that only touched non-durable data (presence, attaches) skip the write.
         if (_storage is not null && op.NeedsSave)
@@ -986,6 +1067,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                     continue;
                 }
 
+                _seqFloor = Math.Max(_seqFloor, runtime.Seq);
                 runtime.GraceTimer?.Dispose();
 
                 // Kicked/removed members are told why on each of their connections. The notice is addressed to the
@@ -1021,11 +1103,25 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             }
 
             Send(batches);
+            if (history is not null && _storage is not null)
+            {
+                // The record is gone from storage; the sealed blocks follow it. An in-memory room's blocks are
+                // dropped with the log in Teardown.
+                await HistoryLog().DeleteAllAsync(history);
+            }
+
             Teardown();
         }
         else
         {
             Send(batches);
+            if (record.History is { Dropped.Count: > 0 } trimmed)
+            {
+                // Blocks the limits pushed out of the index: their stored states go now that the record no longer
+                // names them, and after the events of this operation have left.
+                await HistoryLog().DeleteDroppedAsync(trimmed);
+            }
+
             if (_storage is null && record.Exists && record.Members.Count == 0)
             {
                 // An in-memory room with nobody in it ceases to exist.
@@ -1035,6 +1131,64 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
         return true;
     }
+
+    /// <summary>
+    /// Adds the events of this operation that are to be kept to the room's history, and seals and trims it. Returns
+    /// false when a block of history could not be stored: the record is then reloaded, as after a failed save, and the
+    /// operation must not commit.
+    /// </summary>
+    private async ValueTask<bool> KeepEventsAsync(List<OutEvent> events, Operation op)
+    {
+        RoomHistory? history = null;
+        long now = 0;
+        foreach (OutEvent outgoing in events)
+        {
+            if (!outgoing.Keep)
+            {
+                continue;
+            }
+
+            if (history is null)
+            {
+                history = Record.History ??= new RoomHistory();
+                now = Now.UtcTicks;
+            }
+
+            outgoing.History = RoomHistoryLog.Append(history, outgoing.Type, outgoing.Data, outgoing.Only,
+                outgoing.Except, now);
+        }
+
+        if (history is null)
+        {
+            return true;
+        }
+
+        op.NeedsSave = true;
+        try
+        {
+            await HistoryLog().SealAndTrimAsync(history, Record.Incarnation ?? "", now);
+            return true;
+        }
+        catch (Exception ex) when (_storage is not null)
+        {
+            // Only a persistent room's block store can fail. The record in memory holds entries that are not saved.
+            _log.LogError(ex, "Room {Room} could not store a block of kept events; the operation was rolled back.",
+                RoomId);
+            await ReloadAsync();
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The room's history log, created on first use: over the room type's storage provider when it has one, in
+    /// memory otherwise.
+    /// </summary>
+    private RoomHistoryLog HistoryLog() => _history ??= new RoomHistoryLog(
+        _options.StorageProvider is { } provider
+            ? new StoredHistoryBlocks(
+                GrainContext.ActivationServices.GetRequiredKeyedService<IGrainStorage>(provider), GrainContext.GrainId)
+            : new MemoryHistoryBlocks(),
+        _options.History, _log);
 
     /// <summary>
     /// Gives each event its per-player sequence numbers and sorts it into the batch of each gateway involved.
@@ -1054,7 +1208,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 {
                     item = new DeliveryItem
                     {
-                        Type = outgoing.Type, Data = outgoing.Data, Sequenced = outgoing.Sequenced
+                        Type = outgoing.Type,
+                        Data = outgoing.Data,
+                        Sequenced = outgoing.Sequenced,
+                        History = outgoing.History,
                     };
                     items[gateway] = item;
                     if (!batches.TryGetValue(gateway, out DeliveryBatch? batch))
@@ -1177,6 +1334,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 continue;
             }
 
+            _seqFloor = Math.Max(_seqFloor, runtime.Seq);
             runtime.GraceTimer?.Dispose();
             foreach (string clientId in runtime.Connections.Keys)
             {
@@ -1201,7 +1359,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         {
             if (!_runtime.TryGetValue(player, out MemberRuntime? runtime))
             {
-                _runtime[player] = runtime = new MemberRuntime { Status = PresenceStatus.Reconnecting };
+                _runtime[player] = runtime = new MemberRuntime
+                {
+                    Status = PresenceStatus.Reconnecting, Seq = _seqFloor
+                };
             }
 
             if (runtime.Connections.Count == 0 && runtime.GraceTimer is null)
@@ -1242,9 +1403,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     {
         foreach (MemberRuntime runtime in _runtime.Values)
         {
+            _seqFloor = Math.Max(_seqFloor, runtime.Seq);
             runtime.GraceTimer?.Dispose();
         }
 
+        // With the log go an in-memory room's sealed blocks.
+        _history = null;
         _runtime.Clear();
         _connectionOwner.Clear();
         _deadlineFailures.Clear();
@@ -1672,7 +1836,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// Builds what a connection needs to (re)start following the room: the viewer's own view of the state, the member
     /// list, and the stream position (incarnation, epoch, At) that the next events continue from.
     /// </summary>
-    private SnapshotData BuildSnapshot(string player)
+    /// <param name="player">The viewer.</param>
+    /// <param name="after">
+    /// The history position the viewer's client has reached in this incarnation, or null when the room was not told.
+    /// With it, the snapshot carries the kept events the client missed.
+    /// </param>
+    private async ValueTask<SnapshotData> BuildSnapshotAsync(string player, long? after)
     {
         RoomRecord<TState> record = Record;
         List<MemberInfo> members = new(record.Members.Count);
@@ -1694,7 +1863,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             }
         }
 
-        return new SnapshotData
+        SnapshotData snapshot = new()
         {
             Incarnation = record.Incarnation ?? "",
             Epoch = _epoch,
@@ -1703,6 +1872,33 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             Members = members,
             You = you!,
         };
+
+        if (record.History is not { } history)
+        {
+            return snapshot;
+        }
+
+        snapshot.History = history.Head;
+        if (after is not { } place)
+        {
+            return snapshot;
+        }
+
+        // A place above the head cannot be right; the head is the most a client can have.
+        place = Math.Clamp(place, 0, history.Head);
+        snapshot.After = place;
+        if (place == history.Head)
+        {
+            return snapshot;
+        }
+
+        // A block that cannot be read ends the read early, which shows as a gap: the join or sync itself never fails
+        // for it.
+        HistoryRead read = await HistoryLog().ReadAsync(history, snapshot.Incarnation, player, place, long.MaxValue,
+            RoomHistoryLog.PageEvents, Now.UtcTicks);
+        snapshot.Missed = read.Events;
+        snapshot.Gap = read.CoveredFrom > place + 1;
+        return snapshot;
     }
 
     /// <summary>
@@ -1822,6 +2018,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         public string? Only;
         public string? Except;
         public bool Sequenced = true;
+
+        // Keep: the room keeps this event. History: the position it got when its operation committed, 0 until then.
+        public bool Keep;
+        public long History;
         public List<(string Gateway, string ClientId)>? Targets;
     }
 

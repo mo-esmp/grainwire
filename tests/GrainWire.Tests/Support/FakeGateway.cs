@@ -32,7 +32,7 @@ public sealed class ClusterCollection : ICollectionFixture<ClusterFixture>
     public const string Name = "cluster";
 }
 
-public sealed record Delivered(string ClientId, string Type, long Seq, bool Sequenced, string Epoch, string? Json, (int Epoch, long Batch, int Item) Order = default)
+public sealed record Delivered(string ClientId, string Type, long Seq, bool Sequenced, string Epoch, string? Json, (int Epoch, long Batch, int Item) Order = default, long History = 0)
 {
     public JsonElement Data => JsonDocument.Parse(Json ?? "null").RootElement;
 }
@@ -78,7 +78,7 @@ public sealed class FakeGateway : IGatewayObserver
                 DeliveryItem item = batch.Items[i];
                 foreach (DeliveryTarget target in item.Targets)
                 {
-                    _delivered.Add(new Delivered(target.ClientId, item.Type, target.Seq, item.Sequenced, batch.Epoch, item.Data is null ? null : Encoding.UTF8.GetString(item.Data), (epoch, batch.Number, i)));
+                    _delivered.Add(new Delivered(target.ClientId, item.Type, target.Seq, item.Sequenced, batch.Epoch, item.Data is null ? null : Encoding.UTF8.GetString(item.Data), (epoch, batch.Number, i), item.History));
                 }
             }
         }
@@ -124,7 +124,7 @@ public sealed class FakeGateway : IGatewayObserver
 
     public IRoomGrain Room(RoomAddress room) => _grains.GetGrain<IRoomGrain>(room.ToGrainId());
 
-    public Task<RoomReply> Join(RoomAddress room, string player, string clientId, bool create = true, object? options = null, object? data = null, long generation = 1) =>
+    public Task<RoomReply> Join(RoomAddress room, string player, string clientId, bool create = true, object? options = null, object? data = null, long generation = 1, string? incarnation = null, long? history = null) =>
         Room(room).Join(new JoinRequest
         {
             Gateway = Ref,
@@ -134,6 +134,8 @@ public sealed class FakeGateway : IGatewayObserver
             Options = Bytes(options),
             Data = Bytes(data),
             Known = Known,
+            Incarnation = incarnation,
+            History = history,
         });
 
     public Task<RoomReply> Command(RoomAddress room, string player, string clientId, string name, object? payload = null, string? commandId = null, string? incarnation = null, long generation = 1) =>
@@ -148,7 +150,7 @@ public sealed class FakeGateway : IGatewayObserver
             Data = Bytes(payload),
         });
 
-    public Task<RoomReply> Sync(RoomAddress room, string player, string clientId, string? incarnation, string? epoch, long seq, long generation = 1) =>
+    public Task<RoomReply> Sync(RoomAddress room, string player, string clientId, string? incarnation, string? epoch, long seq, long generation = 1, long? history = null) =>
         Room(room).Sync(new SyncRequest
         {
             Gateway = Ref,
@@ -158,7 +160,11 @@ public sealed class FakeGateway : IGatewayObserver
             Epoch = epoch,
             Seq = seq,
             Known = Known,
+            History = history,
         });
+
+    public Task<RoomReply> History(RoomAddress room, string player, long? before = null, int? limit = null, string? incarnation = null) =>
+        Room(room).History(new HistoryRequest { Player = new PlayerId(player), Incarnation = incarnation, Before = before, Limit = limit });
 
     public Task Detach(RoomAddress room, string clientId, long generation = 1) =>
         Room(room).Detach(new DetachRequest { Gateway = Ref.Id, Connections = [new ConnectionId(clientId, generation)] });

@@ -57,6 +57,11 @@ public static class Wire
         /// Catch up with the room's event stream.
         /// </summary>
         public const string Sync = "sync";
+
+        /// <summary>
+        /// Read a page of the room's kept events.
+        /// </summary>
+        public const string History = "history";
     }
 
     /// <summary>
@@ -109,6 +114,11 @@ public static class Wire
         /// The player left the room.
         /// </summary>
         public const string Left = "left";
+
+        /// <summary>
+        /// The reply carries a page of kept events.
+        /// </summary>
+        public const string History = "history";
 
         /// <summary>
         /// A handler rejected the command.
