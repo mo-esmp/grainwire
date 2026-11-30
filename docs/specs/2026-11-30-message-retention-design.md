@@ -1,7 +1,8 @@
 # Message retention: kept room events for clients that come back (design)
 
 Date: 2026-11-30
-Status: draft, for the owner's approval
+Status: approved by the owner on 2026-11-30. Section 13 lists what the build changed.
+Plan: [Message retention](../plans/2026-11-30-message-retention-plan.md)
 Issue: [#11](https://github.com/mo-esmp/grainwire/issues/11)
 Builds on: [the GrainWire design](2026-11-15-grainwire-design.md), [the wire protocol](../protocol.md),
 [the guarantees](../guarantees.md)
@@ -485,3 +486,28 @@ ignore fields they do not know. Its four findings changed the draft:
    holds back a snapshot that cannot hide a missed event.
 4. A stored block that no record names cannot simply be overwritten, because storage providers
    check versions. 5.5 now says how a block write is retried and what a failed one does.
+
+## 13. What the build changed
+
+Four things were settled while this was built. Where they differ from sections 5.6 and 5.8, this
+section holds, and `docs/protocol.md` says the same.
+
+1. **`next` instead of `more` (amends 5.6).** A page of history says where the page before it
+   ends: `"next": 998`, to be sent as `before`. Without `next` there is no older page. A page
+   holds only events that were sent to the player, so it can be empty although older events
+   remain (the blocks read held only events sent to others); `more` alone would have left such
+   a client with no position to continue from. The clients' APIs still say `more`.
+2. **A client whose place is 0 sends no `h` (amends 5.8, rule 1).** A client that has seen no
+   kept event names no place on a rejoin or a sync, so that what it sends to a room that keeps
+   nothing is byte for byte what it sent before (goal 5). The case this could miss, a client
+   that joined before the room's first kept event and was away for it, is caught by rule 3: the
+   snapshot it gets has an `h` above 0 and no `after`, so it is held back, and the sync that
+   follows names the place, also when it is 0.
+3. **A snapshot with `after` can tell of a gap the room did not name (amends 5.8, rule 2).**
+   When `after` is above the client's place, the events between were not sent, and the client
+   reports the gap itself. This happens when the answer was computed for an earlier question:
+   the .NET client's place can go back when it drops handler calls (rule 6).
+4. **A block can hold more than 64 events (amends 5.5).** A command that keeps more than a
+   block's worth in one go commits in one save, so the whole open block is sealed as one block.
+   Deleting a block reads it first, because storage providers check the version on a clear as
+   on a write: a trimmed block costs a read and a clear.

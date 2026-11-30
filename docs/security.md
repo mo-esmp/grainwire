@@ -25,6 +25,10 @@
   and so is a CONNECT that carries a Will message.
 - **The room is the authority.** It re-checks membership, role and room identity on every
   command. A kicked player's commands are refused even if a gateway has not caught up yet.
+- **A kept event is read only by a member it was addressed to.** That is a member a `Broadcast`
+  did not except, or the member a `SendTo` named. A member who joins later can read the public
+  events kept before they joined, so do not keep (`keep: true`) a broadcast that later members
+  must not see. The room checks membership and room identity on every request for history.
 - **Client ids are not shared.** A client id names an inbox, so the server never sends one
   player's client id to another. A player who learns another player's client id all the same
   cannot use it to cut that player off: a client id that is open for another player is refused.
@@ -126,6 +130,32 @@ members of its rooms.
 
 The options are checked when the gateway is mapped and when the host starts. A gateway with an
 invalid value does not start.
+
+### Kept events
+
+A room that keeps events (`keep: true`, see [Keeping events](rooms.md#keeping-events)) holds a
+bounded history. Three limits are set per room type, on `RoomOptions.History`:
+
+| Option | Default | When it is exceeded |
+|---|---|---|
+| `MaxEvents` | 1,000 | Only the newest this many kept events can be read. The count is exact. |
+| `MaxBytes` | 1 MiB of payload | The oldest stored block of events is deleted. A block holds up to 64 events or 16 KiB, so up to one block more than the limit can be held. |
+| `MaxAge` | none | A kept event older than this cannot be read, and is deleted with its block. |
+
+Setting `MaxEvents` or `MaxBytes` below 1, or `MaxAge` to zero or less, throws
+`ArgumentOutOfRangeException`. The limits hold with and without a storage provider.
+
+These bounds are fixed:
+
+| Bound | Value | At the bound |
+|---|---|---|
+| Events in one catch-up or one page | 100 | A catch-up carries the newest ones, and the snapshot says there is a gap (`HistoryGap` / `historyGap`). A page ends there and says that older events may still be read (`More` / `more`). |
+| Payload bytes in one catch-up or one page | 32 KiB, and always at least one event | The same. |
+| Stored blocks read for one request | 4 | The same. |
+| `limit` of a page request | 1 to 100, 50 when left out | Both clients throw before anything is sent. The gateway rejects such a request from another client (`bad-payload`). |
+
+A request for a page of history is a request like any other: it counts against
+`CommandsPerSecond` and `MaxPendingRequests`.
 
 ## Reporting a vulnerability
 

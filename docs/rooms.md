@@ -76,8 +76,8 @@ protected override async Task<object?> OnCommand(string name, PlayerId player, R
 
 | Call | Effect, once the command commits |
 |---|---|
-| `Broadcast(name, data, except: player)` | Sends an event to every member, optionally all but one. |
-| `SendTo(player, name, data)` | Sends a private event to one member. It is ordered together with public events. |
+| `Broadcast(name, data, except: player)` | Sends an event to every member, optionally all but one. With `keep: true` the room also keeps it. See [Keeping events](#keeping-events). |
+| `SendTo(player, name, data)` | Sends a private event to one member. It is ordered together with public events. With `keep: true` the room also keeps it, for that member only. |
 | `Reject(reason, code)` | Ends the command now. Nothing is kept or sent. The caller gets `RejectedError`. |
 | `UnknownCommand(name)` | In `OnCommand`: ends the command as one the room does not have. Nothing is kept or sent. The caller gets the `unknown-command` error. |
 | `SetRole(player, role)` | Changes a member's role. Everyone is told. |
@@ -131,6 +131,85 @@ period running) or gone. When the grace period ends, `OnPlayerLeft` runs and the
 removed. Other members are told at each step.
 
 A player may have several tabs open. They stay online while any tab is connected.
+
+## Keeping events
+
+An event is sent and then gone: a client that was away gets the state as it is now (a snapshot),
+not the events it missed. In a chat the events are the content, so a room can keep them. Pass
+`keep: true`:
+
+```csharp
+[OnMessage("send")]
+public MessageDto Send(PlayerId player, SendRequest request)
+{
+    MessageDto message = new(player.Value, request.Text, Now);
+    Broadcast("message", message, keep: true);   // kept
+    Broadcast("typing-stopped", player.Value);    // not kept
+    return message;
+}
+```
+
+- `Broadcast` and `SendTo` both take `keep`. It is `false` by default.
+- A room has a history from its first kept event. There is no switch to turn on, and a room type
+  that keeps nothing pays nothing.
+- An event is kept when its command commits. A command that is rejected, throws or cannot be
+  saved keeps nothing.
+- The framework's own events (presence, the room closing) are never kept.
+
+A client that comes back gets the kept events it missed through its ordinary event handlers: in
+order, each once, marked as replayed. Then it gets the snapshot, then live events. This holds
+after a reconnect, after lost events, after the room restarted, and for a player who was removed
+and joins again. So a long absence needs no long `GracePeriod`: the member is removed when the
+grace period ends, and when they join again their client is caught up with what was kept while
+they were out.
+
+One catch-up carries at most 100 events and 32 KiB of payload, and always at least one event. If
+more was missed than that, or than is still kept, the client gets the newest ones and its
+snapshot says there is a gap. A client can also read older kept events page by page. Both are in
+the [client API](api-reference.md#kept-events); the messages are in the
+[wire protocol](protocol.md).
+
+### Who can read a kept event
+
+A member can read a kept event when it was addressed to them: a `Broadcast` that did not except
+them, or a `SendTo` to them.
+
+- A member who joins later can read the public events kept before they joined. A room that must
+  not allow that does not keep those events.
+- A `Broadcast(..., except: sender, keep: true)` is not in the sender's history. A chat that
+  wants the sender's own messages in their history broadcasts to everyone.
+- A player who was removed and joins again is a member again and reads by the same rule.
+
+### How much is kept
+
+Three limits bound the history of a room type. They are set under `History` in the room's
+[options](#options):
+
+```csharp
+silo.AddGrainWire(gw => gw.ConfigureRoom("chat", room => room.History.MaxEvents = 5000));
+```
+
+- `MaxEvents` (default 1,000): the newest this many kept events can be read. The count is exact.
+- `MaxBytes` (default 1 MiB): the payload bytes kept. When the total is above it, the oldest
+  stored block goes, so up to one block (64 events or 16 KiB) more can be held.
+- `MaxAge` (default none): a kept event older than this cannot be read, and is deleted with its
+  block.
+
+Setting `MaxEvents` or `MaxBytes` below 1, or `MaxAge` to zero or less, throws
+`ArgumentOutOfRangeException`.
+
+### Where the history is stored
+
+**With a storage provider**, the newest kept events (up to 64 events or 16 KiB of payload) are
+saved inside the room record, by the same single write that saves the state. When that block is
+full it is written once as a stored state of its own, named `grainwire-history-{number}`, under
+the same grain id and the same provider. It is deleted when the limits push it out or the room
+closes.
+
+**Without a storage provider** the history lives in memory and ends with the room, which is when
+its last member is gone. History that must outlive the people in a room needs a storage provider.
+
+`CloseRoom` deletes the history.
 
 ## Deadlines
 
@@ -189,16 +268,21 @@ silo.AddGrainWire(gw => gw
 | `Rollback` | `Copy` | `None` skips the copy. Only for large state whose handlers check everything before changing anything. |
 | `LeaseTimeout` | 25 s | A gateway that has not been heard from for this long is treated as gone. |
 | `DedupCapacity` / `DedupWindow` | 256 / 10 min | How many command ids are remembered per player for safe retries. |
+| `History.MaxEvents` | 1,000 | How many kept events can be read. See [How much is kept](#how-much-is-kept). |
+| `History.MaxBytes` | 1 MiB | How many payload bytes of kept events are held. |
+| `History.MaxAge` | none | How old a kept event may be and still be read. |
 
 ## Saving
 
 **Without a storage provider** (the default) a room lives in memory. It stays alive while it
 has members. If its server fails, the room is lost and clients are told (`onClosed`, reason
-`lost`). When the last member is gone, the room ceases to exist.
+`lost`). When the last member is gone, the room ceases to exist, and its kept events with it.
 
 **With a storage provider**, the room is saved after every successful operation: the state, the
-members and their roles, the remembered command ids, and the deadlines. If saving fails, the
-operation is undone and the caller gets the error `not-committed`.
+members and their roles, the remembered command ids, the deadlines, and the newest kept events.
+If saving fails, the operation is undone and the caller gets the error `not-committed`. Older
+kept events are stored apart from the room record; see
+[Where the history is stored](#where-the-history-is-stored).
 
 After a restart, a persistent room carries on. Clients get a fresh snapshot without doing
 anything, every member starts as "reconnecting", and the grace period starts over, so nobody is
@@ -207,7 +291,8 @@ removed because a server failed.
 Presence, connections and event numbering are never saved. They start fresh every time the room
 is activated.
 
-A persistent room with no members stays in storage until a handler calls `CloseRoom`.
+A persistent room with no members stays in storage, with its kept events, until a handler calls
+`CloseRoom`.
 
 ## The payload format
 
