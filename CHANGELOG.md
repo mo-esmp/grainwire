@@ -12,7 +12,7 @@ First preview.
   a publish allow-list, limits, ordered delivery, lease renewal and recovery. Runs inside a silo
   or as a standalone Orleans client.
   - The gateway is built on [MqttWire](https://github.com/mo-esmp/mqttwire)'s server
-    (`MqttWire.Server 0.1.0-preview.3`) instead of MQTTnet's. `AddGrainWireGateway()` and `MapGrainWire()`
+    (`MqttWire.Server 0.1.0-preview.4`) instead of MQTTnet's. `AddGrainWireGateway()` and `MapGrainWire()`
     keep their signatures; `MapGrainWire()` now adds the WebSocket middleware itself.
     [ADR 0003](docs/adr/0003-mqttwire.md) lists every change below with its reason.
   - New options: `MaxOutgoingBytes` (default 1 MiB), a hard limit in bytes on what may wait for one
@@ -59,7 +59,7 @@ First preview.
     Before, it started again on every connect, so a client whose connections were accepted and ended again at
     once reconnected at the shortest delay for ever.
 - `GrainWire.Client`: the .NET client, with the same behaviour as the browser client. Built on
-  [MqttWire](https://github.com/mo-esmp/mqttwire)'s client (`MqttWire 0.1.0-preview.3`), with no Orleans
+  [MqttWire](https://github.com/mo-esmp/mqttwire)'s client (`MqttWire 0.1.0-preview.4`), with no Orleans
   dependency.
   - **Breaking:** `GrainWireClientOptions.ConfigureMqtt` is removed, with the move from MQTTnet's client to
     MqttWire's. TLS settings, a proxy and request headers go to the new `ConfigureWebSocket`

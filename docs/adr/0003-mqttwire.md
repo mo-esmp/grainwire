@@ -34,8 +34,8 @@ found is under "What was measured" below.
 
 | Package | Version | Used by |
 |---|---|---|
-| `MqttWire.Server` | exactly `0.1.0-preview.3` | `GrainWire.Server` |
-| `MqttWire` | exactly `0.1.0-preview.3` | `GrainWire.Client`, and `MqttWire.Server` itself |
+| `MqttWire.Server` | exactly `0.1.0-preview.4` | `GrainWire.Server` |
+| `MqttWire` | exactly `0.1.0-preview.4` | `GrainWire.Client`, and `MqttWire.Server` itself |
 | `MQTTnet` (the client) | 5.2.0.1603 | the tests and the benchmark only |
 
 `MQTTnet.Server` and `MQTTnet.AspNetCore` are gone from the repository. MQTTnet's client stays in
