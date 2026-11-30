@@ -1414,6 +1414,12 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         await syncing.WaitAsync(s_patience);
         await Until(() => seen.Count == 4, "the catch-up and the snapshot");
         Assert.Equal(["S0", "E298#0h399r", "E299#0h400r", "S300!"], seen);
+
+        // A handler added afterwards gets the snapshot the room has, and is told of its gap too.
+        ConcurrentQueue<string> late = new();
+        room.OnSnapshot((view, info) => late.Enqueue("S" + view!.Value + (info.HistoryGap ? "!" : "")));
+        await Until(() => late.Count == 1, "the late handler's snapshot");
+        Assert.Equal(["S300!"], late);
     }
 
     [Fact]

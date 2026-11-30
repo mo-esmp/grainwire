@@ -441,8 +441,10 @@ public class RoomHistoryTests(ClusterFixture fixture)
         await Say(gateway, room, "1", pad: 6000);
         await Say(gateway, room, "2", pad: 6000);
 
-        // The block is stored, then the record that would name it is refused: the block stays, named by nothing.
+        // The block is stored, then the record that would name it is refused, and the block cannot be deleted
+        // either: it stays, named by nothing.
         SharedTestStorage.FailRecordWrites[room.Id] = true;
+        SharedTestStorage.FailBlockClears[room.Id] = true;
         try
         {
             RoomReply failed = await gateway.Command(room, "alice", "a1", "say", new SayRequest("lost", 6000));
@@ -451,6 +453,7 @@ public class RoomHistoryTests(ClusterFixture fixture)
         finally
         {
             SharedTestStorage.FailRecordWrites.TryRemove(room.Id, out _);
+            SharedTestStorage.FailBlockClears.TryRemove(room.Id, out _);
         }
 
         Assert.Equal(1, SharedTestStorage.BlockCount("pcounter", room.Id));
@@ -461,6 +464,52 @@ public class RoomHistoryTests(ClusterFixture fixture)
         Assert.Equal(1, SharedTestStorage.BlockCount("pcounter", room.Id));
         await Reactivate(gateway, room);
         Assert.Equal(["1", "2", "3"], Texts((await gateway.History(room, "bob")).Events));
+    }
+
+    [Fact]
+    public async Task A_block_stored_by_a_command_whose_save_failed_is_deleted_also_when_it_was_the_rooms_first()
+    {
+        // The room has kept nothing yet, so its record has no history. One command keeps enough to fill a block.
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers("pcounter");
+        SharedTestStorage.FailRecordWrites[room.Id] = true;
+        try
+        {
+            RoomReply failed = await gateway.Command(room, "alice", "a1", "say-many", new BurstRequest(3, Pad: 6000));
+            Assert.Equal(Wire.Codes.NotCommitted, failed.Code);
+        }
+        finally
+        {
+            SharedTestStorage.FailRecordWrites.TryRemove(room.Id, out _);
+        }
+
+        // The block was stored before the record was refused. No record names it, so it is taken away at once:
+        // a later close would have no history to find it by.
+        Assert.Equal(0, SharedTestStorage.BlockCount("pcounter", room.Id));
+        Assert.False(SharedTestStorage.HasHistory("pcounter", room.Id));
+        Assert.Empty((await gateway.History(room, "bob")).Events!);
+
+        // The room keeps events as if nothing had happened.
+        await Say(gateway, room, "one");
+        RoomReply page = await gateway.History(room, "bob");
+        Assert.Equal(["one"], Texts(page.Events));
+        Assert.Equal([1L], Positions(page.Events));
+    }
+
+    // A kept event for one player is theirs also when they are not in the room at the moment: a member who was
+    // removed while away reads it when they come back. Nobody else ever does.
+    [Fact]
+    public async Task A_private_event_kept_while_its_player_was_out_of_the_room_is_read_by_them_alone_when_they_join()
+    {
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers();
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "note", new WhisperRequest("carol", "for carol"))).Status);
+
+        Assert.Empty((await gateway.History(room, "alice")).Events!);
+        Assert.Empty((await gateway.History(room, "bob")).Events!);
+        Assert.Equal(Wire.Codes.NotMember, (await gateway.History(room, "carol")).Code);
+
+        await gateway.Join(room, "carol", "c1", create: false);
+        Assert.Equal(["for carol"], Texts((await gateway.History(room, "carol")).Events));
+        Assert.Empty((await gateway.History(room, "bob")).Events!);
     }
 
     [Fact]

@@ -179,6 +179,10 @@ them, or a `SendTo` to them.
 - A `Broadcast(..., except: sender, keep: true)` is not in the sender's history. A chat that
   wants the sender's own messages in their history broadcasts to everyone.
 - A player who was removed and joins again is a member again and reads by the same rule.
+- A `SendTo(player, ..., keep: true)` is kept for that player also when they are not in the room
+  at the moment. Nothing is sent then; they read it when they join. That is how a member who
+  was away past the grace period gets what was kept for them alone. Do not keep an event for a
+  player who must not read it later.
 
 ### How much is kept
 

@@ -52,7 +52,7 @@ public sealed class Room<TView> : Room
             _snapshotHandlers = _snapshotHandlers.Add(handler);
             if (_view is { } view && YouLocked is { } you)
             {
-                SnapshotInfo info = new(MembersLocked, you);
+                SnapshotInfo info = new(MembersLocked, you, HistoryGapLocked);
                 Client.Callbacks.Enqueue(() => handler(view.Value, info));
             }
         }

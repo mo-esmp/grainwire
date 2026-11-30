@@ -92,6 +92,10 @@ export interface HistoryEvent<TData = unknown> {
   name: string;
   /** The event's position in the room's history. */
   h: number;
+  /**
+   * The event's payload, as `TData` says it is. Like the `data` of an `on` handler it is not checked, and it is
+   * undefined for an event the room sent without a payload: name a `TData` that allows undefined for such events.
+   */
   data: TData;
 }
 
@@ -605,6 +609,8 @@ export class Room<TView = unknown> {
    */
   private pageBefore = 0;
   private pageIncarnation: string | undefined;
+  /** Whether the last snapshot applied told of a gap in the kept events. A handler added later is told too. */
+  private historyGap = false;
   /**
    * The engine asked for a sync while this connection was not joined (a snapshot was held back in the middle of a
    * join). The sync goes out as soon as the join is over.
@@ -651,7 +657,7 @@ export class Room<TView = unknown> {
   /** Called with every snapshot: after joining, after a reconnect, and whenever the room had to catch up. */
   onSnapshot(handler: (view: TView, info: SnapshotInfo) => void): Unsubscribe {
     this.snapshotHandlers.add(handler);
-    if (this._view !== undefined && this._you) handler(this._view, { members: this._members, you: this._you, historyGap: false });
+    if (this._view !== undefined && this._you) handler(this._view, { members: this._members, you: this._you, historyGap: this.historyGap });
     return () => this.snapshotHandlers.delete(handler);
   }
 
@@ -948,6 +954,8 @@ export class Room<TView = unknown> {
           this.pageIncarnation = snapshot.ri;
           this.pageBefore = action.replayed[0]?.h ?? (typeof snapshot.h === "number" ? snapshot.h : 0) + 1;
         }
+
+        this.historyGap = action.historyGap;
 
         // The kept events the app missed come first, then the state as it is now.
         for (const kept of action.replayed) this.dispatch(kept.t, kept.d, { seq: 0, h: kept.h, replayed: true });

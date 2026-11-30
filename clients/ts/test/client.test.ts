@@ -655,6 +655,11 @@ describe("a room that keeps events", () => {
     await reply(sync, { status: "ok", code: "resynced" });
     await syncing;
     expect(seen).toEqual(["S0", "E298#0h399r", "E299#0h400r", "S300!"]);
+
+    // A handler added afterwards gets the snapshot the room has, and is told of its gap too.
+    const late: string[] = [];
+    room.onSnapshot((view, info) => late.push(`S${view.value}${info.historyGap ? "!" : ""}`));
+    expect(late).toEqual(["S300!"]);
   });
 
   it("holds back a snapshot that could hide kept events until the room has been asked", async () => {

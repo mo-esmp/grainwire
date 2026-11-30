@@ -490,7 +490,7 @@ ignore fields they do not know. Its four findings changed the draft:
 ## 13. What the build changed
 
 Five things were settled while this was built, and a review of the finished branch changed six more
-(items 6 to 11). Where they differ from sections 5.6 and 5.8, this
+(items 6 to 11). Items 12 to 14 come from the review of the pull request. Where they differ from sections 5.6 and 5.8, this
 section holds, and `docs/protocol.md` says the same.
 
 1. **`next` instead of `more` (amends 5.6).** A page of history says where the page before it
@@ -551,3 +551,17 @@ section holds, and `docs/protocol.md` says the same.
     in a catch-up either, though `sys/history` returns it. The same holds today for the state
     change of such a command: the room cannot tell this from a save that failed. Telling them
     apart needs a version on the record, and is left for its own issue.
+12. **A block whose record was not saved is deleted at once (5.5).** When the save of the record
+    fails after a block was stored, the room deletes that block before it reloads. Item 9's
+    delete at close cannot find a block left by the room's first commit that kept anything: the
+    reloaded record has no history to find it by.
+13. **A handler added late learns of the gap (5.8, rule 5).** `onSnapshot` calls a handler
+    that is added after a snapshot at once with that snapshot. It now also says whether that
+    snapshot told of a gap, in both clients.
+14. **A private event is kept for its player also while they are out of the room (5.3).** A
+    `SendTo` to a player who is not a member sends nothing, and with `keep: true` it is still
+    kept for them: they read it when they join. This follows from 5.3 (a long absence is a
+    removal and a new join, and the catch-up holds what was kept meanwhile) and is now said in
+    the docs and pinned by a test. The reviewer of the pull request proposed not to keep such
+    an event; that would lose a member's private kept events whenever they are away for longer
+    than the grace period. It is the owner's to decide.

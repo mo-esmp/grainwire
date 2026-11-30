@@ -121,6 +121,9 @@ public abstract class Room
 
     private protected Member? YouLocked => _you;
 
+    /// <summary>Whether the last snapshot applied told of a gap in the kept events. A handler added later is told too.</summary>
+    private protected bool HistoryGapLocked { get; private set; }
+
     /// <summary>Calls <paramref name="handler"/> for every app event with this name, in order. Dispose the result to stop.</summary>
     public IDisposable On<TData>(string name, Action<TData, EventMeta> handler)
     {
@@ -885,6 +888,7 @@ public abstract class Room
                             : (snapshot.History ?? 0) + 1;
                     }
 
+                    HistoryGapLocked = snapshotAction.HistoryGap;
                     SnapshotAppliedLocked(snapshotAction, new SnapshotInfo(_members, _you, snapshotAction.HistoryGap));
                     break;
                 case EventAction { Event: { } @event }:

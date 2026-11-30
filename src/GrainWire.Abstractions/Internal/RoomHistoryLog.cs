@@ -51,6 +51,10 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
     private HistoryBlock? _cached;
     private long _cachedNumber = -1;
 
+    // The number of a block that was stored by a commit whose record is not saved yet, or null. Until the record
+    // is saved nothing names that block (see SealSaved and DiscardSealAsync).
+    private long? _unsavedSeal;
+
     /// <summary>
     /// Adds one event to the open block and returns its history position.
     /// </summary>
@@ -99,9 +103,45 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
             openBytes = 0;
             _cached = block;
             _cachedNumber = number;
+            _unsavedSeal = number;
         }
 
         Trim(history, openBytes, now);
+    }
+
+    /// <summary>
+    /// Says that the record was saved after <see cref="SealAndTrimAsync"/>: a block it sealed is now named by the record.
+    /// </summary>
+    public void SealSaved() => _unsavedSeal = null;
+
+    /// <summary>
+    /// Deletes the block that <see cref="SealAndTrimAsync"/> stored, when the save of the record that would have
+    /// named it failed. Without this the block would stay in storage with no record naming it; when the failed
+    /// commit was the room's first to keep anything, not even a later close would find it. A delete that fails is
+    /// logged: the block is then written over by the next seal, or deleted when the room closes.
+    /// </summary>
+    public async ValueTask DiscardSealAsync()
+    {
+        if (_unsavedSeal is not { } number)
+        {
+            return;
+        }
+
+        _unsavedSeal = null;
+        if (_cachedNumber == number)
+        {
+            _cached = null;
+            _cachedNumber = -1;
+        }
+
+        try
+        {
+            await blocks.DeleteAsync(number);
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "A block of kept events ({Block}) of a commit that was not saved could not be deleted.", number);
+        }
     }
 
     /// <summary>

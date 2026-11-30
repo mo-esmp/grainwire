@@ -296,7 +296,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// <param name="data">The event payload, or <see langword="null"/> for none.</param>
     /// <param name="keep">
     /// True to keep the event in the room's history, where only <paramref name="player"/> can read it. See
-    /// <see cref="Broadcast"/>.
+    /// <see cref="Broadcast"/>. It is kept for the player also when they are not a member at the moment, which
+    /// sends nothing now: they read it when they join, as a member who was away reads what was kept meanwhile.
     /// </param>
     /// <exception cref="InvalidOperationException">Called outside a command, hook or <see cref="ExecuteAsync"/>.</exception>
     protected void SendTo(PlayerId player, string name, object? data = null, bool keep = false)
@@ -1034,10 +1035,19 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 // The record in memory now holds changes that are not in storage. Reload to get back to the last
                 // saved state; nothing from this operation has been sent, so clients never saw it.
                 _log.LogError(ex, "Room {Room} could not save; the operation was rolled back.", RoomId);
+
+                // A block of kept events that this operation stored is named by no record now.
+                if (_history is not null)
+                {
+                    await _history.DiscardSealAsync();
+                }
+
                 await ReloadAsync();
                 return false;
             }
         }
+
+        _history?.SealSaved();
 
         // Committed. From here on nothing can fail the operation.
 

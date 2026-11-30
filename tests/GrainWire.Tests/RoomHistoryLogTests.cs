@@ -350,6 +350,35 @@ public class RoomHistoryLogTests
     }
 
     [Fact]
+    public async Task A_block_whose_record_was_not_saved_is_discarded_and_one_whose_record_was_saved_is_not()
+    {
+        Fixture fixture = new();
+        await fixture.KeepMany(64);
+        Assert.Single(fixture.Blocks.Stored);
+
+        // The record was saved: nothing is left to discard.
+        fixture.Log.SealSaved();
+        await fixture.Log.DiscardSealAsync();
+        Assert.Single(fixture.Blocks.Stored);
+
+        // The next seal's record is not saved. Its block goes, and is not read from memory afterwards either.
+        await fixture.KeepMany(64);
+        Assert.Equal(2, fixture.Blocks.Stored.Count);
+        await fixture.Log.DiscardSealAsync();
+        Assert.Equal(0, Assert.Single(fixture.Blocks.Stored).Key);
+        HistoryRead read = await fixture.Read(after: 64);
+        Assert.True(read.Failed);
+        Assert.Null(read.Events);
+
+        // A delete that fails is not an error of the commit.
+        Fixture stuck = new();
+        await stuck.KeepMany(64);
+        stuck.Blocks.FailDeletes = true;
+        await stuck.Log.DiscardSealAsync();
+        Assert.Single(stuck.Blocks.Stored);
+    }
+
+    [Fact]
     public async Task A_stored_block_that_is_not_the_one_the_room_sealed_is_not_read()
     {
         Fixture fixture = new();

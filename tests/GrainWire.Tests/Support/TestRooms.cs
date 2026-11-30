@@ -383,6 +383,9 @@ public sealed class SharedTestStorage(Serializer serializer) : IGrainStorage
     /// <summary>Room ids for which the writes of the room record fail, while blocks of kept events are stored.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailRecordWrites = new();
 
+    /// <summary>Room ids for which a block of kept events cannot be deleted.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailBlockClears = new();
+
     private const string BlockPrefix = "grainwire-history-";
 
     // Whether the room record stored under a key holds a history. Kept apart because the stored bytes are opaque here.
@@ -438,7 +441,7 @@ public sealed class SharedTestStorage(Serializer serializer) : IGrainStorage
 
     public Task ClearStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
-        if (FailWrites.ContainsKey(grainId.Key.ToString()!))
+        if (FailWrites.ContainsKey(grainId.Key.ToString()!) || (stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) && FailBlockClears.ContainsKey(grainId.Key.ToString()!)))
         {
             throw new IOException("Simulated storage failure.");
         }
