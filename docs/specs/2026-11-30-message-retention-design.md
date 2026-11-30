@@ -421,6 +421,8 @@ the report goes in the pull request.
 - History is stored with the room, through its Orleans storage provider, in blocks (2026-11-30).
 - A handler chooses what is kept, per call, with `keep: true` (2026-11-30).
 - `samples/Chat` is not moved onto retention in this work (2026-11-30).
+- A private event is kept for its player also while they are out of the room (2026-11-30, in the
+  review of the pull request; section 13, item 14).
 
 ## 9. Proposed by Claude (owner to check)
 
@@ -564,4 +566,4 @@ section holds, and `docs/protocol.md` says the same.
     removal and a new join, and the catch-up holds what was kept meanwhile) and is now said in
     the docs and pinned by a test. The reviewer of the pull request proposed not to keep such
     an event; that would lose a member's private kept events whenever they are away for longer
-    than the grace period. It is the owner's to decide.
+    than the grace period. The owner decided on 2026-11-30 that it stays as built.
