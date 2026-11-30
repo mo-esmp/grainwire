@@ -75,8 +75,14 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
         if (open.Count >= BlockEvents || openBytes >= BlockBytes)
         {
             // The block takes the list itself: the record gets a new, empty one.
+            // The seal is what ties the stored block to this record. Should anything else write a block under this
+            // number later (an activation that should no longer exist, say), the record no longer matches it, and
+            // its events, which this room never committed, are not read.
             long number = history.NextBlock;
-            HistoryBlock block = new() { Incarnation = incarnation, First = history.OpenFirst, Entries = open };
+            HistoryBlock block = new()
+            {
+                Incarnation = incarnation, First = history.OpenFirst, Entries = open, Seal = Random.Shared.NextInt64(),
+            };
             await blocks.WriteAsync(number, block);
             history.Blocks.Add(new HistoryBlockInfo
             {
@@ -85,6 +91,7 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
                 Count = open.Count,
                 Bytes = openBytes,
                 NewestAt = open[^1].At,
+                Seal = block.Seal,
             });
             history.NextBlock = number + 1;
             history.OpenFirst += open.Count;
@@ -126,7 +133,9 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
     /// </summary>
     public async ValueTask DeleteAllAsync(RoomHistory history)
     {
-        foreach (long number in history.Blocks.Select(block => block.Number).Concat(history.Dropped).ToArray())
+        // The number the next block would get is deleted too. A block can be stored under it that no record names:
+        // one sealed by a commit whose save of the record then failed.
+        foreach (long number in history.Blocks.Select(block => block.Number).Concat(history.Dropped).Append(history.NextBlock).ToArray())
         {
             try
             {
@@ -249,8 +258,8 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
         }
 
         // A block of another incarnation, or one that does not match the index, was left behind by an earlier room
-        // or an earlier, failed commit, and the one the index names is missing.
-        if (block is null || block.Incarnation != incarnation || block.First != info.First || block.Entries.Count != info.Count)
+        // or written by something other than the commit that sealed this one, and the one the index names is missing.
+        if (block is null || block.Incarnation != incarnation || block.Seal != info.Seal || block.First != info.First || block.Entries.Count != info.Count)
         {
             log.LogWarning("A block of kept events ({Block}) is missing or is not the one the room sealed.", info.Number);
             return null;
@@ -273,8 +282,10 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
             total += info.Bytes;
         }
 
+        // The newest sealed block stays whatever the limit: a limit below the size of a block, or one event larger
+        // than the limit, would otherwise empty the history at every seal.
         int drop = 0;
-        while (drop < sealedBlocks.Count && total > options.MaxBytes)
+        while (drop < sealedBlocks.Count - 1 && total > options.MaxBytes)
         {
             total -= sealedBlocks[drop].Bytes;
             drop++;

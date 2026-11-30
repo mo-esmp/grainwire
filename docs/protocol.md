@@ -263,7 +263,9 @@ player and is still kept: in order, once, and before any newer event.
    - Otherwise kept events may have been missed. Hold the snapshot back, unapplied, and publish
      `sys/sync` with the position the client still has and its place (also when it is 0). The
      room finds the client behind and answers `resynced` with a snapshot that has `after`;
-     apply that one and drop the held one. Repeat the sync while no answer comes.
+     apply that one and drop the held one. Repeat the sync while no answer comes. A snapshot
+     held back in the middle of a join waits for the join's reply before its sync is sent: a
+     gateway refuses a sync from a connection that has not joined.
    - If the answer is `in-sync`, the events in between arrived meanwhile and nothing was
      missed: set the place to the held snapshot's `h`, and apply the held snapshot if its `at`
      is not below the client's position.
@@ -274,7 +276,9 @@ player and is still kept: in order, once, and before any newer event.
 6. **The place is what the app was given.** A client that drops events it has applied without
    giving them to its app (the .NET client does, when the app's handlers fall far behind) does
    not move the place for a kept event it dropped. Its next sync then names the place before
-   those events, and they come in the `missed` of the snapshot it carries on from.
+   those events, and they come in the `missed` of the snapshot it carries on from. While it
+   owes its app such events, it does not apply a held snapshot on `in-sync` (rule 4): it drops
+   it and asks for a snapshot with its place.
 
 **Pages.** `sys/history` reads older kept events, backwards. Publish it with `ri` and, to read
 before a position, `before`; the reply (code `history`) has `events`, oldest first, and `next`

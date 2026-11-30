@@ -133,6 +133,13 @@ public struct HistoryBlockInfo
     /// </summary>
     [Id(4)]
     public long NewestAt { get; set; }
+
+    /// <summary>
+    /// A random number the block was sealed with. The stored block carries the same one; a stored block with
+    /// another was written by something else and is not read.
+    /// </summary>
+    [Id(5)]
+    public long Seal { get; set; }
 }
 
 /// <summary>
@@ -159,4 +166,10 @@ public sealed class HistoryBlock
     /// </summary>
     [Id(2)]
     public List<HistoryEntry> Entries { get; set; } = [];
+
+    /// <summary>
+    /// The random number the block was sealed with, which the room record holds too (<see cref="HistoryBlockInfo.Seal"/>).
+    /// </summary>
+    [Id(3)]
+    public long Seal { get; set; }
 }

@@ -605,6 +605,11 @@ export class Room<TView = unknown> {
    */
   private pageBefore = 0;
   private pageIncarnation: string | undefined;
+  /**
+   * The engine asked for a sync while this connection was not joined (a snapshot was held back in the middle of a
+   * join). The sync goes out as soon as the join is over.
+   */
+  private syncOnceJoined = false;
   private readonly readyWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
 
   /** @internal */
@@ -755,6 +760,10 @@ export class Room<TView = unknown> {
     this.rejoinDelay = this.settings.reconnectDelayMs;
     this.nextRejoinAt = undefined;
     this.engine.expectBaseline(now);
+    if (this.syncOnceJoined) {
+      this.syncOnceJoined = false;
+      void this.runSync();
+    }
   }
 
   /**
@@ -788,6 +797,7 @@ export class Room<TView = unknown> {
     this.attached = false;
     this.syncing = false;
     this.nextRejoinAt = undefined; // the reconnect joins again
+    this.syncOnceJoined = false; // and that join names the place
   }
 
   /** @internal Joins again after a reconnect. The server keeps the seat and sends a fresh snapshot. */
@@ -946,8 +956,10 @@ export class Room<TView = unknown> {
         this.deliver(action.event);
       } else {
         // The engine held a snapshot back and wants the room asked now. If a sync is already on its way, the engine
-        // asks again on a later tick.
-        void this.runSync();
+        // asks again on a later tick. In the middle of a join the gateway would refuse a sync, so it waits for the
+        // join to end.
+        if (this.attached) void this.runSync();
+        else this.syncOnceJoined = true;
       }
     }
   }

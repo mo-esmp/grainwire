@@ -177,10 +177,12 @@ public sealed class OrderingEngine
         // A snapshot was held back because kept events might have been missed. The server says the client has every
         // event sent to it, so none was: the events in between arrived while the sync was on its way. The snapshot's
         // history position is then the client's place, and the snapshot is applied unless it is older than where the
-        // client is by now.
+        // client is by now. Not so while the app is owed kept events it was not given (HistoryNotGiven): "in sync"
+        // speaks of what arrived here, not of what reached the app, and applying the snapshot would write the debt
+        // off. The held snapshot is dropped, and the caller's next snapshot, asked for with the place, pays it.
         SnapshotEnvelope? held = _held;
         _held = null;
-        if (held is not null && IsCurrentStream(held.Incarnation, held.Epoch))
+        if (held is not null && _notGivenFrom is null && IsCurrentStream(held.Incarnation, held.Epoch))
         {
             if (held.At >= _position)
             {

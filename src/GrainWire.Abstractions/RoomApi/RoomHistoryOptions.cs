@@ -26,7 +26,8 @@ public sealed class RoomHistoryOptions
 
     /// <summary>
     /// The payload bytes kept. When the total is above it, the oldest stored block of events goes, so up to one block
-    /// (64 events or 16 KiB) more than this can be held. Default 1 MiB.
+    /// (64 events or 16 KiB) more than this can be held. The newest stored block always stays, so a limit below the
+    /// size of a block keeps that block and the events after it. Default 1 MiB.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The value is less than 1.</exception>
     public long MaxBytes

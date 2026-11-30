@@ -408,6 +408,15 @@ public class OrderingEngineTests
         Assert.Equal(1, Assert.IsType<SnapshotAction>(actions[0]).Place);
         Assert.Equal(3, engine.Current.History);
 
+        // "In sync" says what arrived, not what the app was given. A snapshot held back while the app is owed kept
+        // events is not applied on it: that would write the debt off.
+        engine.ReceiveEvent(Kept(4, history: 4), 6);
+        engine.HistoryNotGiven(4);
+        Assert.Equal("sync", Replays(engine.ReceiveSnapshot(Snapshot(4, history: 4), 7)));
+        Assert.Empty(engine.ConfirmInSync(8));
+        Assert.Equal(new StreamPosition("i1", "e1", 4, 3), engine.Current);
+        Assert.Equal("R4,S4", Replays(engine.ReceiveSnapshot(Snapshot(4, history: 4, after: 3, missed: [4]), 9)));
+
         // The very first kept event not given: the place is 0, and it is still named, or the room could not tell.
         OrderingEngine first = new(s_options, 0);
         first.ReceiveSnapshot(Snapshot(0), 0);

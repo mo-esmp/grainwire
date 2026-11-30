@@ -265,6 +265,13 @@ public sealed class QuickRoom : CounterRoomBase;
 [RoomType("pquick")]
 public sealed class PersistentQuickRoom : CounterRoomBase;
 
+/// <summary>Like "quick", and says nothing when a member's grace period runs out: no event moves anyone's stream then.</summary>
+[RoomType("quiet")]
+public sealed class QuietLeaveRoom : CounterRoomBase
+{
+    protected override Task OnPlayerLeft(PlayerId player, LeaveReason reason) => Task.CompletedTask;
+}
+
 /// <summary>Persistent, and reads back only its newest ten kept events.</summary>
 [RoomType("pshort")]
 public sealed class ShortHistoryRoom : CounterRoomBase;
@@ -341,6 +348,7 @@ public static class TestSilo
             .ConfigureRoom("tiny", o => o.MaxMembers = 2)
             .ConfigureRoom("quick", Quick)
             .ConfigureRoom("watcher", Quick)
+            .ConfigureRoom("quiet", Quick)
             .ConfigureRoom("pshort", o =>
             {
                 o.StorageProvider = Storage;

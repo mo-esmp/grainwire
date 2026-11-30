@@ -50,6 +50,10 @@ public abstract class Room
     private long _pageBefore;
     private string? _pageIncarnation;
 
+    // The engine asked for a sync while this connection was not joined (a snapshot was held back in the middle of a
+    // join). The sync goes out as soon as the join is over.
+    private bool _syncOnceJoined;
+
     private protected Room(GrainWireClient client, string type, string id, byte[]? joinData)
     {
         Client = client;
@@ -398,6 +402,11 @@ public abstract class Room
         _rejoinDelay = Client.Options.ReconnectDelay;
         _nextRejoinAt = null;
         _engine.ExpectBaseline(now);
+        if (_syncOnceJoined)
+        {
+            _syncOnceJoined = false;
+            RunSyncLocked(null);
+        }
     }
 
     /// <summary>
@@ -449,6 +458,7 @@ public abstract class Room
 
     internal void DisconnectedLocked()
     {
+        _syncOnceJoined = false; // the reconnect joins again, and that join names the place
         _attached = false;
         _syncing = false;
         _nextRejoinAt = null; // the reconnect joins again
@@ -664,7 +674,13 @@ public abstract class Room
 
         if (!CanCallSnapshotHandlersLocked(calls))
         {
-            _engine.HistoryNotGiven(action.Place + 1);
+            // Only what this snapshot brought and the app did not get is owed. A snapshot that replayed nothing and
+            // told of no gap leaves no debt: naming an older place for it would replay events the client never missed.
+            if (action.Replayed.Count > 0 || action.HistoryGap)
+            {
+                _engine.HistoryNotGiven(action.Place + 1);
+            }
+
             return false;
         }
 
@@ -876,8 +892,17 @@ public abstract class Room
                     break;
                 case SyncAction:
                     // The engine held a snapshot back and wants the room asked now. If a sync is already on its way,
-                    // the engine asks again on a later tick.
-                    RunSyncLocked(null);
+                    // the engine asks again on a later tick. In the middle of a join the gateway would refuse a sync,
+                    // so it waits for the join to end.
+                    if (_attached)
+                    {
+                        RunSyncLocked(null);
+                    }
+                    else
+                    {
+                        _syncOnceJoined = true;
+                    }
+
                     break;
             }
         }

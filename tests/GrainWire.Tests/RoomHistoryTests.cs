@@ -272,7 +272,7 @@ public class RoomHistoryTests(ClusterFixture fixture)
 
     // The fault of design 5.7: a removed member's sequence numbers must not start again below where their client is.
     [Fact]
-    public async Task A_member_who_was_removed_and_joins_again_continues_at_or_above_their_old_position()
+    public async Task A_member_who_was_removed_and_joins_again_continues_above_their_old_position()
     {
         (FakeGateway gateway, RoomAddress room, string incarnation) = await TwoPlayers("quick");
         string epoch = (await gateway.Sync(room, "alice", "a1", incarnation, null, -1)).Snapshot!.Epoch;
@@ -298,12 +298,46 @@ public class RoomHistoryTests(ClusterFixture fixture)
         RoomReply back = await gateway.Join(room, "bob", "b1", create: false, generation: 2, incarnation: incarnation, history: 3);
         Assert.Equal(Wire.Codes.Joined, back.Code);
         Assert.Equal(epoch, back.Snapshot!.Epoch);
-        Assert.True(back.Snapshot.At >= position, $"The snapshot is at {back.Snapshot.At}, below the client's position {position}.");
+        Assert.True(back.Snapshot.At > position, $"The snapshot is at {back.Snapshot.At}, not above the client's position {position}.");
         Assert.Equal(["four"], Texts(back.Snapshot.Missed));
 
         await Say(gateway, room, "five");
         bob = await gateway.WaitFor("b1", e => e.Count(x => x.Type == "said") == 4);
         Assert.Equal(back.Snapshot.At + 1, bob[^1].Seq);
+    }
+
+    // A snapshot at exactly the client's position would tell it that it has every event sent to its player. For a
+    // player who was out of the room that is false, so the position after a new join is always ahead.
+    [Fact]
+    public async Task A_removed_member_who_had_seen_no_kept_event_comes_back_to_a_snapshot_that_is_ahead_of_them()
+    {
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers("quiet");
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "add", new AddRequest(1))).Status);
+        List<Delivered> bob = await gateway.WaitFor("b1", e => e.Count == 1);
+        long position = bob[^1].Seq;
+
+        // Nothing is sent when bob is removed in this room type, so his stream ends where his client stands.
+        await gateway.Detach(room, "b1");
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+        while (FakeGateway.ReadJson((await gateway.Command(room, "alice", "a1", "members")).Data).GetArrayLength() != 1)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "Bob was not removed in time.");
+            await Task.Delay(50);
+        }
+
+        await Say(gateway, room, "one");
+        await Say(gateway, room, "two");
+
+        // His client has no place to name: the room had kept nothing when it last heard of it.
+        RoomReply back = await gateway.Join(room, "bob", "b1", create: false, generation: 2);
+        Assert.Equal(2, back.Snapshot!.History);
+        Assert.Null(back.Snapshot.After);
+        Assert.True(back.Snapshot.At > position, $"The snapshot is at {back.Snapshot.At}, not above the client's position {position}.");
+
+        // So the client asks with its place, 0, and gets what it missed.
+        RoomReply asked = await gateway.Sync(room, "bob", "b1", back.Incarnation, back.Snapshot.Epoch, position, generation: 2, history: 0);
+        Assert.Equal(Wire.Codes.Resynced, asked.Code);
+        Assert.Equal(["one", "two"], Texts(asked.Snapshot!.Missed));
     }
 
     // ---------------------------------------------------------------- storage

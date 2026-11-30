@@ -187,6 +187,26 @@ public class RoomHistoryLogTests
     }
 
     [Fact]
+    public async Task A_byte_limit_below_the_size_of_a_block_keeps_the_newest_block()
+    {
+        // Each block seals at four events of 5,000 bytes, which is more than the limit allows in all.
+        Fixture fixture = new(new RoomHistoryOptions { MaxBytes = 8192 });
+        await fixture.KeepMany(4, size: 5000);
+        Assert.Equal(0, Assert.Single(fixture.History.Blocks).Number);
+        Assert.Equal(Range(1, 4), await fixture.ReadPositions());
+
+        // The next block takes its place; there is never none.
+        await fixture.KeepMany(5, size: 5000);
+        Assert.Equal(1, Assert.Single(fixture.History.Blocks).Number);
+        Assert.Equal(Range(5, 9), await fixture.ReadPositions());
+
+        // One event larger than the limit is kept like any other.
+        Fixture large = new(new RoomHistoryOptions { MaxBytes = 100 });
+        await large.Keep(size: 40_000);
+        Assert.Equal(Of(1), await large.ReadPositions());
+    }
+
+    [Fact]
     public async Task An_event_past_MaxAge_is_not_read_and_its_block_goes_at_the_next_kept_event()
     {
         Fixture fixture = new(new RoomHistoryOptions { MaxAge = TimeSpan.FromHours(1) });
@@ -337,11 +357,24 @@ public class RoomHistoryLogTests
 
         // A second log over the same history and store, as after a restart: it holds no block in memory.
         RoomHistoryLog restarted = new(fixture.Blocks, new RoomHistoryOptions(), NullLogger.Instance);
-        fixture.Blocks.Stored[0] = new HistoryBlock { Incarnation = "another", First = 1, Entries = fixture.Blocks.Stored[0].Entries };
+        HistoryBlock stored = fixture.Blocks.Stored[0];
+        fixture.Blocks.Stored[0] = new HistoryBlock { Incarnation = "another", First = 1, Entries = stored.Entries, Seal = stored.Seal };
         HistoryRead read = await restarted.ReadAsync(fixture.History, Incarnation, "alice", 0, long.MaxValue, RoomHistoryLog.PageEvents, fixture.Now);
         Assert.True(read.Failed);
         Assert.Equal(Range(65, 70), Positions(read));
         Assert.Equal(65, read.CoveredFrom);
+
+        // A block of this incarnation, with the same shape, that something else stored under the number: the record
+        // was not saved with it, so its events were never committed by this room.
+        fixture.Blocks.Stored[0] = new HistoryBlock { Incarnation = Incarnation, First = 1, Entries = stored.Entries, Seal = stored.Seal + 1 };
+        read = await restarted.ReadAsync(fixture.History, Incarnation, "alice", 0, long.MaxValue, RoomHistoryLog.PageEvents, fixture.Now);
+        Assert.True(read.Failed);
+        Assert.Equal(Range(65, 70), Positions(read));
+
+        fixture.Blocks.Stored[0] = stored;
+        read = await restarted.ReadAsync(fixture.History, Incarnation, "alice", 0, long.MaxValue, RoomHistoryLog.PageEvents, fixture.Now);
+        Assert.False(read.Failed);
+        Assert.Equal(Range(1, 70), Positions(read));
     }
 
     [Fact]
@@ -369,6 +402,10 @@ public class RoomHistoryLogTests
         await fixture.Log.DeleteDroppedAsync(fixture.History);
         Assert.NotEmpty(fixture.History.Dropped);
         Assert.Equal(4, fixture.Blocks.Stored.Count);
+
+        // A block that no record names can be stored under the next number: its seal went through, and the save of
+        // the record that would have named it did not.
+        fixture.Blocks.Stored[fixture.History.NextBlock] = new HistoryBlock { Incarnation = Incarnation };
 
         fixture.Blocks.FailDeletes = false;
         await fixture.Log.DeleteAllAsync(fixture.History);

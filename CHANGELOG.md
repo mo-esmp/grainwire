@@ -112,4 +112,5 @@ First preview.
   again while the room is still active now gets a snapshot their client applies. Before, the snapshot said
   `at: 0` in the stream the client was still following, both clients ignored it as an old one, and the client
   showed a stale state and dropped the next events as duplicates. A new member's sequence numbers now start
-  where the highest removed member's ended, so `at` is no longer always 0 for a member who joins later.
+  one above the highest a removed member had reached, so `at` is no longer always 0 for a member who joins
+  later.

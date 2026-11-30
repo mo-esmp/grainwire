@@ -546,6 +546,40 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
         }
     }
 
+    // The same fault, when the client has seen no kept event and so names no place: a snapshot at exactly its old
+    // position would pass for proof that it missed nothing.
+    [Fact]
+    public async Task A_player_who_was_removed_before_anything_was_kept_gets_what_was_kept_while_they_were_out()
+    {
+        string id = NewId();
+        GrainWireClient alice = await Open("alice");
+        GrainWireClient bob = await Open("bob", options =>
+        {
+            options.ReconnectDelay = TimeSpan.FromMilliseconds(1500);
+            options.MaxReconnectDelay = TimeSpan.FromMilliseconds(2000);
+        });
+
+        // In this room type nothing is sent when a member is removed, so bob's stream ends where his client stands.
+        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("quiet", id, new JoinOptions { Create = true });
+        Seen aliceSees = Seen.Watch(aliceRoom);
+        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("quiet", id);
+        Seen bobSees = Seen.Watch(bobRoom);
+        ConcurrentQueue<string> said = WatchSaid(bobRoom);
+        await aliceRoom.RequestAsync("add", new { Amount = 1 });
+        await Until(() => bobSees.Values.LastOrDefault() == 1, "bob receives an event");
+
+        await server.Disconnect(bob.ClientId);
+        await Until(() => aliceSees.Presence.Any(p => p is { Player: "bob", Status: MemberStatus.Left }), "bob is removed");
+        await aliceRoom.RequestAsync("say", new { Text = "one" });
+        await aliceRoom.RequestAsync("say", new { Text = "two" });
+
+        await Until(() => said.Count == 2, "bob has what was kept while he was out", 15_000);
+        Assert.Equal(["one (replayed)", "two (replayed)"], said);
+        await aliceRoom.RequestAsync("say", new { Text = "three" });
+        await Until(() => said.Count == 3, "bob receives the next kept event");
+        Assert.Equal("three", said.Last());
+    }
+
     // The fault of design 5.7, seen from the client: its snapshot after the new join must not be older than where it is.
     [Fact]
     public async Task A_player_who_was_removed_while_away_follows_the_room_again_after_coming_back()

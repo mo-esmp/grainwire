@@ -489,7 +489,8 @@ ignore fields they do not know. Its four findings changed the draft:
 
 ## 13. What the build changed
 
-Five things were settled while this was built. Where they differ from sections 5.6 and 5.8, this
+Five things were settled while this was built, and a review of the finished branch changed six more
+(items 6 to 11). Where they differ from sections 5.6 and 5.8, this
 section holds, and `docs/protocol.md` says the same.
 
 1. **`next` instead of `more` (amends 5.6).** A page of history says where the page before it
@@ -524,3 +525,29 @@ section holds, and `docs/protocol.md` says the same.
    connection, the big room) is inside the spread of the two baseline sets. The runs used the
    default collector, so by the rule in AGENTS.md the allocation figure is an indication and
    not a comparison; the pull request has the tables.
+6. **A new member's `seq` starts one above the highest removed member's (amends 5.7).** 5.7
+   let it start at that number. A returning player's snapshot could then be at exactly the
+   position their client held, and rule 3 of 5.8 takes such a snapshot for proof that nothing
+   was missed. A client that had seen no kept event, and so named no place, lost what was kept
+   while its player was out. One above, the snapshot is ahead of the client, is held back, and
+   the sync that follows names the place.
+7. **A sync that waits for a join (5.8, rule 3).** A snapshot can be held back in the middle of
+   a join, before the join's reply. The gateway refuses a sync from a connection that has not
+   joined, so both clients send that sync when the join is over, not at once.
+8. **The newest sealed block is never dropped for bytes (amends 5.4).** With `MaxBytes` below
+   the size of a block, or one event larger than it, every seal would have emptied the history.
+9. **A stored block carries a seal (5.5).** A random number, held in the record's index too. A
+   block under the right number with another seal was written by something else, for example
+   an activation that should no longer exist, and is not read: its events were never committed
+   by this room. Closing a room also deletes the number the next block would have had, where a
+   block that no record names can be left.
+10. **`in-sync` does not write off what the app is owed (5.8, rules 3 and 6).** In the .NET
+    client a snapshot held back while kept events were skipped is dropped on `in-sync`, not
+    applied; the snapshot the room then asks for with its place brings them. And a snapshot that
+    could not be given to the app leaves a debt only when it replayed something or told of a gap.
+11. **Known limit: a save that storage applied and reported as failed.** The room reloads, finds
+    the kept event in its history, and has told the caller `not-committed`; the event is never
+    sent live. A client that was attached throughout is in sync by `seq`, so it does not get it
+    in a catch-up either, though `sys/history` returns it. The same holds today for the state
+    change of such a command: the room cannot tell this from a save that failed. Telling them
+    apart needs a version on the record, and is left for its own issue.

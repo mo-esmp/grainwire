@@ -100,9 +100,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     // Last batch number sent to each gateway (see Send).
     private readonly Dictionary<string, long> _batchNumbers = new(StringComparer.Ordinal);
 
-    // The highest sequence number a member had reached when they were removed in this activation. A new member's
-    // stream starts here, so that a player who comes back gets a snapshot at or above the position their client
-    // still holds for this epoch, which a client would otherwise ignore as an old one.
+    // One above the highest sequence number a member had reached when they were removed in this activation. A new
+    // member's stream starts here, so a player who comes back gets a snapshot that is ahead of the position their
+    // client still holds for this epoch. At or below it, a client ignores the snapshot as an old one; exactly at
+    // it, a client takes the snapshot for proof that it missed nothing, and it missed everything sent while the
+    // player was out.
     private long _seqFloor;
 
     // Keeps and reads the room's events. Created when the room first keeps or reads one, never before.
@@ -1069,7 +1071,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                     continue;
                 }
 
-                _seqFloor = Math.Max(_seqFloor, runtime.Seq);
+                _seqFloor = Math.Max(_seqFloor, runtime.Seq + 1);
                 runtime.GraceTimer?.Dispose();
 
                 // Kicked/removed members are told why on each of their connections. The notice is addressed to the
@@ -1336,7 +1338,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 continue;
             }
 
-            _seqFloor = Math.Max(_seqFloor, runtime.Seq);
+            _seqFloor = Math.Max(_seqFloor, runtime.Seq + 1);
             runtime.GraceTimer?.Dispose();
             foreach (string clientId in runtime.Connections.Keys)
             {
@@ -1405,7 +1407,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     {
         foreach (MemberRuntime runtime in _runtime.Values)
         {
-            _seqFloor = Math.Max(_seqFloor, runtime.Seq);
+            _seqFloor = Math.Max(_seqFloor, runtime.Seq + 1);
             runtime.GraceTimer?.Dispose();
         }
 

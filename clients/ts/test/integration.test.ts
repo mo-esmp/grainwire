@@ -438,6 +438,34 @@ describe("GrainWire client against a real server", () => {
     expect(seen).toEqual(["snapshot", "one (replayed)", "two (replayed)", "three (replayed)", "snapshot", "four"]);
   });
 
+  // The same fault, when the client has seen no kept event and so names no place: a snapshot at exactly its old
+  // position would pass for proof that it missed nothing.
+  it("gets what was kept while it was out, after it was removed before anything was kept", async () => {
+    const id = newId();
+    const alice = await open("alice");
+    const bob = await open("bob", { reconnectDelayMs: 1_500, maxReconnectDelayMs: 2_000 });
+
+    // In this room type nothing is sent when a member is removed, so bob's stream ends where his client stands.
+    const aliceRoom = await alice.join<CounterView>("quiet", id, { create: true });
+    const aliceSees = watch(aliceRoom);
+    const bobRoom = await bob.join<CounterView>("quiet", id);
+    const bobSees = watch(bobRoom);
+    const said = watchSaid(bobRoom);
+    await aliceRoom.request("add", { amount: 1 });
+    await until(() => bobSees.values.at(-1) === 1, "bob receives an event");
+
+    await control(`disconnect?clientId=${bob.clientId}`);
+    await until(() => aliceSees.presence.some((p) => p.player === "bob" && p.status === "left"), "bob is removed");
+    await aliceRoom.request("say", { text: "one" });
+    await aliceRoom.request("say", { text: "two" });
+
+    await until(() => said.said.length === 2, "bob has what was kept while he was out", 15_000);
+    expect(said.said).toEqual(["one (replayed)", "two (replayed)"]);
+    await aliceRoom.request("say", { text: "three" });
+    await until(() => said.said.length === 3, "bob receives the next kept event");
+    expect(said.said.at(-1)).toBe("three");
+  });
+
   // The fault of design 5.7, seen from the client: its snapshot after the new join must not be older than where it is.
   it("follows the room again after it was removed while away", async () => {
     const id = newId();
