@@ -156,7 +156,8 @@ public sealed class AuthenticatorHttpContextTests(RequestAuthFixture fixture) : 
             WithHeaders(Url, ("Origin", RequestAuthFixture.AllowedOrigin), (RequestAuthenticator.PlayerHeader, "dave")));
         Assert.Equal("dave", PlayerOf(sameOrigin));
 
-        // A client that is not a browser sends no Origin, and carries nobody's cookies either.
+        // A request without an Origin is let through: the origin check is not what authenticates. The
+        // authenticator still decides, here from the header and in the cookie test from the signed cookie.
         await using TestClient noOrigin = await TestClient.ConnectAsync(Url, "x", configure: WithHeaders(Url, (RequestAuthenticator.PlayerHeader, "erin")));
         Assert.Equal("erin", PlayerOf(noOrigin));
     }

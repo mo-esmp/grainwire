@@ -148,11 +148,16 @@ What an authenticator that reads the request must take care of:
   origins that may connect, as in the example. ASP.NET Core then answers a WebSocket request
   from any other origin with HTTP 403, before GrainWire sees it. Write each origin exactly as the
   browser sends it: scheme, host, and the port when it is not the default one, with no slash at
-  the end. A request without an `Origin` header is let through: every browser sends one, and a
-  client that sends none carries nobody's cookies either. The list holds for every WebSocket
-  endpoint of the app. GrainWire has no origin check of its own, and an authenticator that
-  trusts only a token in the MQTT password does not need one, because another site cannot read
-  the token.
+  the end. The list holds for every WebSocket endpoint of the app. GrainWire has no origin check
+  of its own, and an authenticator that trusts only a token in the MQTT password does not need
+  one, because another site cannot read the token.
+- **The origin check does not authenticate anybody.** It stops one thing: a page of another
+  site using the cookie that a user's browser holds. Every browser sends `Origin`, so that is
+  enough for it. A request without an `Origin` header is let through, and a client that is not a
+  browser can send any cookie it has, with any `Origin` or with none. So the cookie itself must
+  prove who the user is, on every connect: take the user from the authentication scheme, as the
+  example does, which checks the cookie's signature and expiry, and never from a value that is
+  only read out of the cookie or a header.
 - **Trust a header only when nobody but your proxy can set it.** Clients must not be able to
   reach the gateway past the proxy, and the proxy must remove the header from what clients send.
   Otherwise anyone can send it.
