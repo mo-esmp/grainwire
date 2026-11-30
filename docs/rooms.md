@@ -151,7 +151,7 @@ public MessageDto Send(PlayerId player, SendRequest request)
 
 - `Broadcast` and `SendTo` both take `keep`. It is `false` by default.
 - A room has a history from its first kept event. There is no switch to turn on, and a room type
-  that keeps nothing pays nothing.
+  that keeps nothing stores nothing and sends nothing for it.
 - An event is kept when its command commits. A command that is rejected, throws or cannot be
   saved keeps nothing.
 - The framework's own events (presence, the room closing) are never kept.
