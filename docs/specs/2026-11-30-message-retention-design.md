@@ -423,6 +423,10 @@ the report goes in the pull request.
 - `samples/Chat` is not moved onto retention in this work (2026-11-30).
 - A private event is kept for its player also while they are out of the room (2026-11-30, in the
   review of the pull request; section 13, item 14).
+- `HistoryEvent.data` in the TypeScript client stays typed as `TData`, like the payload of an
+  `on()` handler (2026-11-30, in the review of the pull request).
+- A commit deletes at most 16 stored blocks that have left the index (2026-11-30, in the review
+  of the pull request; section 13, item 15).
 
 ## 9. Proposed by Claude (owner to check)
 
