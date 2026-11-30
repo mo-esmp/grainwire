@@ -77,17 +77,19 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             return MqttConnectResult.Refuse(MqttReasonCode.ClientIdentifierNotValid, "The client id must be 16 to 128 characters of A-Z, a-z, 0-9, '-' or '_'.");
         }
 
+        ConnectionAuthContext context = new()
+        {
+            ClientId = request.ClientId,
+            UserName = request.UserName,
+            Token = Encoding.UTF8.GetString(request.Password.Span),
+            RemoteEndPoint = request.RemoteEndPoint,
+            IsSecureConnection = request.IsSecure,
+            HttpContext = request.HttpContext,
+        };
         AuthenticationResult result;
         try
         {
-            result = await _authenticator.AuthenticateAsync(new ConnectionAuthContext
-            {
-                ClientId = request.ClientId,
-                UserName = request.UserName,
-                Token = Encoding.UTF8.GetString(request.Password.Span),
-                RemoteEndPoint = request.RemoteEndPoint,
-                IsSecureConnection = request.IsSecure,
-            }, cancellationToken);
+            result = await _authenticator.AuthenticateAsync(context, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -98,6 +100,12 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         {
             _log.LogError(ex, "The connection authenticator failed.");
             return MqttConnectResult.Refuse(MqttReasonCode.ServerUnavailable);
+        }
+        finally
+        {
+            // The HTTP context is the request's own and is used again for another request once this one has
+            // ended: an authenticator that kept the context must not be able to read it then.
+            context.ReleaseHttpContext();
         }
 
         if (!result.Succeeded || result.Player.Value is not { Length: > 0 and <= 256 })

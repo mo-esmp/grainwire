@@ -54,8 +54,13 @@ public sealed class TestNode : IAsyncDisposable
     public IGrainFactory Grains => App.Services.GetRequiredService<IGrainFactory>();
 
     /// <summary>Mode A: an Orleans silo with the gateway in the same process.</summary>
-    public static Task<TestNode> StartSiloWithGateway(TestClusterInfo cluster, bool primary, Action<GrainWireGatewayOptions>? gateway = null) =>
-        Start(cluster, silo: true, primary, withGateway: true, gateway);
+    /// <param name="cluster">The cluster the node joins.</param>
+    /// <param name="primary">Whether the node is the cluster's first silo.</param>
+    /// <param name="gateway">Changes the gateway's options.</param>
+    /// <param name="services">Adds services to the host, after the gateway's own: an authenticator, ASP.NET Core authentication.</param>
+    /// <param name="app">Adds to the built app, after the gateway is mapped and before the host starts: an endpoint, for example.</param>
+    public static Task<TestNode> StartSiloWithGateway(TestClusterInfo cluster, bool primary, Action<GrainWireGatewayOptions>? gateway = null, Action<IServiceCollection>? services = null, Action<WebApplication>? app = null) =>
+        Start(cluster, silo: true, primary, withGateway: true, gateway, services, app);
 
     /// <summary>A silo with no MQTT endpoint.</summary>
     public static Task<TestNode> StartSiloOnly(TestClusterInfo cluster, bool primary) => Start(cluster, silo: true, primary, withGateway: false, null);
@@ -64,7 +69,7 @@ public sealed class TestNode : IAsyncDisposable
     public static Task<TestNode> StartGatewayOnly(TestClusterInfo cluster, Action<GrainWireGatewayOptions>? gateway = null) =>
         Start(cluster, silo: false, primary: false, withGateway: true, gateway);
 
-    private static async Task<TestNode> Start(TestClusterInfo cluster, bool silo, bool primary, bool withGateway, Action<GrainWireGatewayOptions>? gateway)
+    private static async Task<TestNode> Start(TestClusterInfo cluster, bool silo, bool primary, bool withGateway, Action<GrainWireGatewayOptions>? gateway, Action<IServiceCollection>? services = null, Action<WebApplication>? configureApp = null)
     {
         int httpPort = Ports.Next();
         int siloPort = 0;
@@ -112,12 +117,14 @@ public sealed class TestNode : IAsyncDisposable
             });
         }
 
+        services?.Invoke(builder.Services);
         WebApplication app = builder.Build();
         if (withGateway)
         {
             app.MapGrainWire();
         }
 
+        configureApp?.Invoke(app);
         await app.StartAsync();
         return new TestNode(app, httpPort, withGateway, siloPort);
     }
