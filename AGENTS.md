@@ -17,8 +17,9 @@ differs from it.
 | `clients/ts` | Package `@grainwire/client`: the browser client in TypeScript, on MQTT.js. Tests in `test/` (Vitest, fast-check). |
 | `tests/GrainWire.Tests` | The .NET tests: the room pipeline through a fake gateway, persistence, the wire format, the gateway and failover on Orleans test clusters, and the .NET client (`Client/`). Shared rooms and fixtures are in `Support/`. |
 | `tests/GrainWire.TestHost` | A server with fault injection that the TypeScript tests start. It compiles `tests/GrainWire.Tests/Support/TestRooms.cs` as a linked file. |
-| `samples/Chess` | The chess sample: the server (`Chess.Server`), a browser client with its Playwright test (`Chess.WebClient`) and a Blazor WebAssembly client (`Chess.BlazorClient`). |
-| `samples/Chat` | The chat sample: GrainWire inside an ordinary ASP.NET app with a database, a Web API, JWT sign-in (`Chat.Server`) and a Blazor client (`Chat.BlazorClient`). |
+| `tests/blazor-e2e` | The browser tests of the two Blazor WebAssembly clients (Playwright, a Node package outside the solution): they start the chess and chat servers and each client's development server, on ports of their own ([the design](docs/specs/2026-11-30-blazor-browser-test-design.md)). |
+| `samples/Chess` | The chess sample: the server (`Chess.Server`), a browser client with its Playwright test (`Chess.WebClient`) and a Blazor WebAssembly client (`Chess.BlazorClient`), tested in `tests/blazor-e2e`. |
+| `samples/Chat` | The chat sample: GrainWire inside an ordinary ASP.NET app with a database, a Web API, JWT sign-in (`Chat.Server`) and a Blazor client (`Chat.BlazorClient`), tested in `tests/blazor-e2e`. |
 | `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). It names no type of the MQTT server, so that it also builds against the last gateway on MQTTnet. |
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
 | `docs` | The user docs, the wire protocol (`protocol.md`) and its example messages (`protocol-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
@@ -45,6 +46,13 @@ The chess sample's browser test needs `clients/ts` built, and Playwright's Chrom
 
 ```
 cd samples/Chess/Chess.WebClient && npm ci && npm run e2e
+```
+
+The browser tests of the Blazor clients build the two samples' servers and clients themselves, and use the
+same Chromium (`npm test` runs the tests alone, once the projects are built):
+
+```
+cd tests/blazor-e2e && npm ci && npm run e2e
 ```
 
 The benchmarks (the remarks at the top of `bench/GrainWire.Bench/Program.cs` list every option):
@@ -120,7 +128,7 @@ Follow `.editorconfig`; these supplement it:
 ## Build, CI & Docs
 
 * Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too.
-* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack; the TypeScript typecheck, build, tests and pack; and the chess sample's browser test. A green run on Windows is not enough, since timing differs; check CI after every push.
+* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack; the TypeScript typecheck, build, tests and pack; the chess sample's browser test; and the browser tests of the Blazor clients. A green run on Windows is not enough, since timing differs; check CI after every push.
 * `docs/specs` is the authority. Code that has to diverge from a spec records it in `docs/adr` (or updates the spec) in the same pull request. A change to an approved design is written as a dated amendment design that names the section it amends.
 * Keep these in step with the code in the same pull request:
   * `CHANGELOG.md`: an entry for every change a user can see, by package.

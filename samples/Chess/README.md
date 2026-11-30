@@ -104,3 +104,7 @@ It starts the rules service with `python` (set `PYTHON` to use another one, such
 `npm run dev` in `Chess.WebClient/` serves the site with hot reload and forwards `/mqtt` to the server on
 port 5200. `npm run e2e` builds the site and plays a game in two real browsers with Playwright
 (run `npx playwright install chromium` once first).
+
+The Blazor client has the same test, [`chess.spec.ts`](../../tests/blazor-e2e/e2e/chess.spec.ts): `npm run e2e`
+in `tests/blazor-e2e/` builds and starts the server and the Blazor client on ports of its own and plays the
+game there (run `npm ci` once first; it uses the same Chromium).

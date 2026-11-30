@@ -1,0 +1,19 @@
+{
+  "name": "grainwire-blazor-e2e",
+  "version": "1.0.0",
+  "description": "Browser tests of the Blazor WebAssembly clients of the GrainWire samples.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "dotnet build ../../samples/Chess/Chess.Server && dotnet build ../../samples/Chess/Chess.BlazorClient && dotnet build ../../samples/Chat/Chat.Server && dotnet build ../../samples/Chat/Chat.BlazorClient",
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test",
+    "e2e": "npm run typecheck && npm run build && npm test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.62.0",
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}

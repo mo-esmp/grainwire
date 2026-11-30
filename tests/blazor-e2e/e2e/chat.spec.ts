@@ -1,0 +1,89 @@
+import { randomBytes } from "node:crypto";
+import { expect, test } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
+import { chat } from "./sites";
+import { visitor } from "./visitor";
+import type { Visitor } from "./visitor";
+
+// The chat sample's Blazor WebAssembly client: sign-in and history through the Web API, live messages through
+// GrainWire.Client.
+
+function user(browser: Browser): Promise<Visitor> {
+  return visitor(browser, chat, { Chat: { ServerUrl: chat.server, MqttUrl: chat.mqtt } });
+}
+
+async function signUp(page: Page, name: string): Promise<void> {
+  await page.goto("/");
+  await page.locator("#username").fill(name);
+  await page.locator("#password").fill("a-test-password");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.locator("#who")).toHaveText(name);
+}
+
+async function send(page: Page, text: string): Promise<void> {
+  await page.locator("#message").fill(text);
+  await page.getByRole("button", { name: "Send" }).click();
+}
+
+test("two users chat both ways, one reloads and one drops, and both get the chat back", async ({ browser }) => {
+  // The users are new in every test, so a test does not depend on what another one left in the database.
+  const run = randomBytes(4).toString("hex");
+  const aliceName = `alice-${run}`;
+  const bobName = `bob-${run}`;
+  const alice = await user(browser);
+  const bob = await user(browser);
+  await signUp(alice.page, aliceName);
+  await signUp(bob.page, bobName);
+  await expect(bob.page.locator(".chat-list .hint")).toHaveText("No chats yet. Search for a user to start one.");
+
+  // Alice finds bob and writes to him.
+  await alice.page.getByRole("searchbox", { name: "Search users to chat with…" }).fill(bobName);
+  await alice.page.locator(".results").getByRole("button", { name: bobName }).click();
+  await expect(alice.page).toHaveURL(/\/c\/[0-9a-f]{32}$/);
+  await expect(alice.page.locator("#chat-title")).toHaveText(bobName);
+  await send(alice.page, "Hello bob");
+  await expect(alice.page.locator(".message.mine .text")).toHaveText(["Hello bob"]);
+
+  // Bob has no chat open, so the news reaches him through his inbox room: the chat appears with one unread message.
+  const row = bob.page.locator(".chat-row");
+  await expect(row.locator(".title")).toHaveText(aliceName);
+  await expect(row.locator(".badge")).toHaveText("1");
+  await expect(row.locator(".last")).toHaveText(`${aliceName}: Hello bob`);
+
+  // He opens it, which marks it read, and answers. Alice gets the answer without doing anything.
+  await row.click();
+  await expect(bob.page.locator("#chat-title")).toHaveText(aliceName);
+  await expect(bob.page.locator(".message .text")).toHaveText(["Hello bob"]);
+  await expect(row.locator(".badge")).toHaveCount(0);
+  await send(bob.page, "Hello alice");
+  await expect(alice.page.locator(".message .text")).toHaveText(["Hello bob", "Hello alice"]);
+  await expect(alice.page.locator(".message.mine")).toHaveCount(1);
+
+  // Bob reloads. The page starts again from nothing: he is still signed in, and the chat comes back with its history.
+  await bob.page.reload();
+  await expect(bob.page.locator("#who")).toHaveText(bobName);
+  await expect(bob.page.locator("#chat-title")).toHaveText(aliceName);
+  await expect(bob.page.locator(".message .text")).toHaveText(["Hello bob", "Hello alice"]);
+  await expect(row.locator(".badge")).toHaveCount(0);
+
+  // The reloaded page is in the room again: a message arrives live, and one sent from it arrives too.
+  await send(alice.page, "Still there?");
+  await expect(bob.page.locator(".message .text")).toHaveText(["Hello bob", "Hello alice", "Still there?"]);
+  await send(bob.page, "Yes");
+  await expect(alice.page.locator(".message .text")).toHaveText(["Hello bob", "Hello alice", "Still there?", "Yes"]);
+
+  // Alice's connection drops, and bob writes while she is away.
+  await alice.goOffline();
+  await expect(alice.page.locator("#banner")).toHaveText("Connection lost. Reconnecting…");
+  await send(bob.page, "Are you gone?");
+  await expect(bob.page.locator(".message.mine .text")).toHaveText(["Hello alice", "Yes", "Are you gone?"]);
+
+  // She comes back and has what she missed, with nobody having to reload.
+  alice.goOnline();
+  await expect(alice.page.locator("#banner")).toHaveCount(0);
+  await expect(alice.page.locator(".message .text")).toHaveText(
+    ["Hello bob", "Hello alice", "Still there?", "Yes", "Are you gone?"]);
+  await send(alice.page, "Back again");
+  await expect(bob.page.locator(".message .text")).toHaveText(
+    ["Hello bob", "Hello alice", "Still there?", "Yes", "Are you gone?", "Back again"]);
+});

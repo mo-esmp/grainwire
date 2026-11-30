@@ -12,6 +12,7 @@ Thanks for your interest in GrainWire. Issues and pull requests are welcome.
 | `clients/ts` | `@grainwire/client`, the browser client |
 | `tests/GrainWire.Tests` | .NET tests: room pipeline, persistence, wire format, gateway, failover, the .NET client |
 | `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript tests |
+| `tests/blazor-e2e` | The browser tests of the samples' Blazor clients |
 | `samples/Chess` | The chess sample and its browser test |
 | `bench/GrainWire.Bench` | The benchmark |
 | `docs` | Documentation, the design, and decision records (`docs/adr`) |
@@ -37,6 +38,13 @@ The chess sample's browser test needs Playwright's Chromium once
 
 ```bash
 cd samples/Chess/Chess.WebClient && npm ci && npm run e2e
+```
+
+The browser tests of the Blazor clients play chess and chat in the two samples' Blazor WebAssembly clients.
+They build and start the servers and the clients themselves, and use the same Chromium:
+
+```bash
+cd tests/blazor-e2e && npm ci && npm run e2e
 ```
 
 ## What a change needs
