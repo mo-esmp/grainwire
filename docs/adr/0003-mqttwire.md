@@ -26,8 +26,9 @@ design, and what changed for apps, clients and operators.
   [ADR 0002](0002-implementation-notes.md): the Will at CONNECT, a disconnect when a queue
   overflows, and one atomic step to admit a connection.
 
-Nothing is measured in this step. The second measurement, old against new on the same machine,
-is the next step ([issue 10](https://github.com/mo-esmp/grainwire/issues/10)).
+Nothing was measured in the gateway step itself. The second measurement, old against new on the
+same machine, came after it ([issue 10](https://github.com/mo-esmp/grainwire/issues/10)); what it
+found is under "What was measured" below.
 
 ## Pinned versions
 
@@ -41,10 +42,25 @@ is the next step ([issue 10](https://github.com/mo-esmp/grainwire/issues/10)).
 the tests and the benchmark, so the gateway keeps being checked by an MQTT implementation that
 is not MqttWire's.
 
-**The last commit that uses MQTTnet in the gateway** is the parent of the commit that merged
-this change into `main`; when this was written that was `5fb44b0`. The owner tags it, so that
-the "before" side of the benchmark can be built again. `GrainWire.Client` left MQTTnet one
-commit earlier.
+**The last commit that uses MQTTnet in the gateway** is `5fb44b0`, the parent of the commit that
+merged this change into `main` (`962ae71`). It has the tag **`last-mqttnet-gateway`**, made by
+the owner on 2026-11-29. `GrainWire.Client` left MQTTnet in that same commit; MQTTnet's client
+stays in the tests and the benchmark.
+
+**The "before" side of the benchmark is built from that commit with today's benchmark**, so
+that both sides are measured by the same code. `bench/GrainWire.Bench` names no type of the MQTT
+server for this reason: it finds the server's name and version, and sets `MaxOutgoingBytes`,
+which the old gateway does not have, by name.
+
+```bash
+git worktree add --detach ../grainwire-before last-mqttnet-gateway
+rm -r ../grainwire-before/bench/GrainWire.Bench
+cp -r bench/GrainWire.Bench ../grainwire-before/bench/GrainWire.Bench
+dotnet build ../grainwire-before/bench/GrainWire.Bench -c Release
+dotnet ../grainwire-before/bench/GrainWire.Bench/bin/Release/net10.0/GrainWire.Bench.dll run --runs 3
+```
+
+Every report of the benchmark starts with the commit and the MQTT server it measured.
 
 ## What was built
 
@@ -149,11 +165,54 @@ row 16 is in 5.10.
 What MqttWire implements of MQTT 5, packet by packet and property by property, is in its
 [mqtt-support.md](https://github.com/mo-esmp/mqttwire/blob/main/docs/mqtt-support.md).
 
+## What was measured
+
+On 2026-11-29, `962ae71` against `5fb44b0` on the same machine, three runs of each workload,
+with the old code first measured against itself.
+[The report](../step-7-measure-again.md) has the method and every run;
+[benchmarks.md](../benchmarks.md) has the medians beside those of 2026-11-15.
+
+| | On MQTTnet | On MqttWire |
+|---|---|---|
+| An idle connection that has joined a room (the floor is 11,921 bytes; the target 14,993) | 34,101 bytes | **14,053 bytes** |
+| The same after it has sent and received | 35,671 bytes | **14,312 bytes** |
+| Many small rooms: request to reply, p50 and p95 | 4.3 and 10.4 ms (4.8 and 9.8 ms in a second set) | **1.3 and 5.0 ms** |
+| Big room: command to event at every member, p50 and p95 | 16.8 and 29.9 ms (19.3 and 31.4 ms) | **9.1 and 17.5 ms** |
+| Many small rooms: the gateways' CPU time, bytes allocated, collections | 71.8 s, 17,811 MB, 1,030 | **13.0 s, 413 MB, 2** |
+| Failed commands, missing or duplicated deliveries, connections that ended, at 1 and 2 times the rate | none | none |
+| The same at 4 times the rate | deliveries missing in two runs of three | none |
+| Presence messages that do not arrive while a room of 1,000 fills (of 499,500) | 10 (2) | 298 |
+
+- **The target of step 0 is met** in states 2 and 3: the floor + 2,132 bytes and the floor +
+  2,391 bytes, against the floor + 3 KB. The choices made for memory in the gateway step hold.
+- **Latency is not worse**: every p50 and p95 that decides, in each run of the new code, is
+  below the lowest run of the old code.
+- **The limits stay as they are.** In the big room no connection had more than 31 messages or
+  96 KiB waiting, where `MaxOutgoingQueue` allows 1,000 and `MaxOutgoingBytes` 1 MiB.
+- **QoS has a price**, reported and not part of success: with every inbox of the big room at
+  QoS 1 or 2, "command to event" and the gateways' CPU time go up. An idle connection that has
+  received at QoS 2 costs what one at QoS 0 costs.
+
 ## Not done, or not verified
 
-- **Nothing is measured.** That the targets of step 0 are met, and that latency and throughput
-  are not worse, is for the next step to show. The choices that were made for memory here (the
-  inbox topic kept per connection, the size of a room's table) are to be checked against it.
+- **A member that joins while others join can miss their presence messages.** The gateway
+  attaches a member to a room when the room's reply to its join is back; a presence message the
+  room sends before that is not delivered to that member, and its client repairs the gap with a
+  sync. The old gateway delivered presence seconds late, which hid the window; this one delivers
+  at once, and about 300 of the 499,500 presence messages of a filling room of 1,000 did not
+  arrive, against 1 to 16 before. Whether the gateway should attach earlier, or keep what
+  arrives in between, is open.
+- **What else the measurement left open** is in section 9 of [the report](../step-7-measure-again.md):
+  about 300 bytes per connection that stay after activity and were not attributed (they are
+  not pooled buffers, and state 3 is inside the target with them); the silo's CPU time, which
+  is higher with the new gateways although the gateways and the silo together use less than a
+  third of what they did; and the gateways' memory per connection after a big room has filled at
+  QoS 1 or 2.
+- **After every connection has gone, the memory comes back in two steps**: most of it at once,
+  and the rest when Kestrel's buffer pool has let its blocks go and the gateway's own timers
+  have run out (a player's join window after a minute, a room's place in the order of batches
+  after ten). Twelve minutes after 12,000 connections had gone, 3.7 MB was left of about 164.
+  The old gateway was not measured after 12 minutes.
 - **The test of a client that stops reading** fills the loopback socket of one client until the
   gateway's limit is passed. How much that takes depends on the operating system's socket
   buffers; the test sends until the client is disconnected, for at most 400 bursts of about

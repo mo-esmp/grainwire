@@ -19,9 +19,9 @@ differs from it.
 | `tests/GrainWire.TestHost` | A server with fault injection that the TypeScript tests start. It compiles `tests/GrainWire.Tests/Support/TestRooms.cs` as a linked file. |
 | `samples/Chess` | The chess sample: the server (`Chess.Server`), a browser client with its Playwright test (`Chess.WebClient`) and a Blazor WebAssembly client (`Chess.BlazorClient`). |
 | `samples/Chat` | The chat sample: GrainWire inside an ordinary ASP.NET app with a database, a Web API, JWT sign-in (`Chat.Server`) and a Blazor client (`Chat.BlazorClient`). |
-| `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). |
+| `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). It names no type of the MQTT server, so that it also builds against the last gateway on MQTTnet. |
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
-| `docs` | The user docs, the wire protocol (`protocol.md`) and its example messages (`protocol-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`). |
+| `docs` | The user docs, the wire protocol (`protocol.md`) and its example messages (`protocol-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
 | `docs/specs`, `docs/plans`, `docs/adr` | Designs, implementation plans, decision records. [GrainWire on MqttWire](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md) sets the next releases and the order of work. |
 | `.github` | CI (`workflows/ci.yml`) and the issue templates. |
 
@@ -51,6 +51,7 @@ The benchmarks (the remarks at the top of `bench/GrainWire.Bench/Program.cs` lis
 
 ```
 dotnet run -c Release --project bench/GrainWire.Bench -- run --rooms 5000 --members 1000 --seconds 30
+dotnet run -c Release --project bench/GrainWire.Bench -- run --runs 3
 dotnet run -c Release --project bench/GrainWire.Bench -- idle --connections 3000
 dotnet run -c Release --project bench/GrainWire.Bench -- floor-run --connections 3000
 ```
@@ -111,8 +112,10 @@ Follow `.editorconfig`; these supplement it:
 ## Benchmarks
 
 * A performance or memory claim needs a run of `bench/GrainWire.Bench` before and after, on the same machine in the same session.
+* Two versions are compared by the medians of three runs each (`run --runs 3`), with the same benchmark source on both sides. The older version is first run against itself; a difference smaller than that spread is not a result ([the method](docs/step-7-measure-again.md)).
+* Bytes allocated are compared only between runs made with `DOTNET_GCDynamicAdaptationMode=0` in the environment. With the server collector's dynamic adaptation on, the runtime's count went backwards and stood still during runs of the old gateway; latencies and CPU time are taken from runs with the default collector.
 * The memory an idle connection costs is measured with `idle`, against the `floor-run` floor, as the slope between two connection counts in fresh processes ([the method](docs/step-0-idle-memory.md)).
-* A report (`docs/benchmarks.md`, `docs/step-0-idle-memory.md`) names the commit measured, the machine, the method and the run counts, and keeps every number it relies on.
+* A report (`docs/benchmarks.md`, `docs/step-0-idle-memory.md`, `docs/step-7-measure-again.md`) names the commit measured, the machine, the method and the run counts, and keeps every number it relies on.
 
 ## Build, CI & Docs
 
@@ -131,6 +134,6 @@ Follow `.editorconfig`; these supplement it:
 * Branch: `<kind>/<brief-title>`, kebab-case, where the kind is `feat`, `fix`, `samples`, `bench` or `docs`, e.g. `feat/room-command-fallback`.
 * Commit message: one imperative sentence ending with a period, e.g. `Add an API reference for rooms and clients.`
 * Commit only the files of the change; leave unrelated local files untracked.
-* Pull request title: one imperative sentence; the squash commit on `main` takes it, with the PR number appended. When there is an issue, the description links it with `Closes #<IssueNumber>`.
+* Pull request title: `#<IssueNumber> - <IssueTitle>`, e.g. `#10 - Step 7: measure GrainWire on MqttWire and write it up`; the squash commit on `main` takes it, with the PR number appended. The description links the issue with `Closes #<IssueNumber>`. A pull request without an issue takes one imperative sentence as its title.
 * Answer each review comment in its thread. Resolve the thread when the change is pushed; leave it open when the answer is a disagreement or a deferral to another issue.
 * Tags, GitHub releases and publishing to nuget.org or npm are the owner's call. Ask first. Nothing has been published yet.

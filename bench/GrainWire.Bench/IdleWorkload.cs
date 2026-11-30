@@ -16,14 +16,24 @@ public sealed record IdleStates(
     long MissingDeliveries,     // of those, the ones that never arrived
     long GappedDeliveries);     // of the missing, the ones the client saw as gaps in the sequence numbers
 
-/// <param name="AtJoined">Called in state 2, after its sample; Task 4 takes its heap dump here.</param>
+/// <param name="AfterSample">Called with the number of a state (2, 3 or 4) after its sample; the heap dump is taken here.</param>
+/// <param name="InboxQos">The QoS every connection subscribes to its inbox with, and so receives state 3's events at: 0, 1 or 2.</param>
+/// <param name="ChurnWaitSeconds">
+/// How long after everyone has gone state 4 is sampled. The gateway drops its empty per-room tables when it renews its
+/// leases, every 10 s; it keeps a room's place in the order of batches for 10 minutes, and a player's join window for one.
+/// </param>
 public sealed record IdleSetup(
     int Connections,
     int RoomsPerConnection,
     string[] GatewayUrls,
     int[] GatewayStatsPorts,
     int SiloStatsPort,
-    Func<Task>? AtJoined);
+    Func<int, Task>? AfterSample,
+    int InboxQos = 0,
+    int ChurnWaitSeconds = IdleSetup.DefaultChurnWaitSeconds)
+{
+    public const int DefaultChurnWaitSeconds = 25;
+}
 
 /// <summary>
 /// Idle connections on today's gateway, in four states: connected and subscribed; joined (rooms of two); active, then
@@ -38,11 +48,10 @@ public static class IdleWorkload
     private const int SaidPerClient = 2 * CommandsPerClient;
     private static readonly TimeSpan s_deliveryLimit = TimeSpan.FromSeconds(60);
 
-    // The gateway drops its empty per-room tables when it renews its leases, every 10 s.
-    private static readonly TimeSpan s_churnWait = TimeSpan.FromSeconds(25);
-
     public static async Task<IdleStates> RunAsync(IdleSetup setup, Action<string> log)
     {
+        Task AfterSampleAsync(int state) => setup.AfterSample?.Invoke(state) ?? Task.CompletedTask;
+
         if (setup.Connections < 2 || setup.Connections % 2 != 0)
         {
             throw new ArgumentException($"The connections are taken in pairs; {setup.Connections} is not an even number of at least 2.", nameof(setup));
@@ -72,10 +81,7 @@ public static class IdleWorkload
             log($"- {pairs * setup.RoomsPerConnection:N0} rooms of two in {watch.Elapsed.TotalSeconds:F1} s");
             HeapSample stateJoined = await SampleGateways();
             HeapSample silo = await HeapSampler.StableAsync($"http://127.0.0.1:{setup.SiloStatsPort}", log);
-            if (setup.AtJoined is not null)
-            {
-                await setup.AtJoined();
-            }
+            await AfterSampleAsync(2);
 
             // State 3: active, then idle. Every client sends its commands without waiting between them.
             watch.Restart();
@@ -104,11 +110,13 @@ public static class IdleWorkload
             long gapped = clients.Sum(client => client?.SaidGaps ?? 0);
             log($"- {setup.Connections * CommandsPerClient:N0} commands and {expected - missing:N0} of {expected:N0} deliveries in {watch.Elapsed.TotalSeconds:F1} s; {gapped:N0} of the {missing:N0} missing seen as gaps");
             HeapSample stateActive = await SampleGateways();
+            await AfterSampleAsync(3);
 
             // State 4: everyone gone.
             await DisposeAllAsync(clients);
-            await Task.Delay(s_churnWait);
+            await Task.Delay(TimeSpan.FromSeconds(setup.ChurnWaitSeconds));
             HeapSample stateChurned = await SampleGateways();
+            await AfterSampleAsync(4);
 
             // State 2 again: everyone back, with the same names, in the same rooms.
             int back = await ConnectAllAsync(again);
@@ -144,7 +152,7 @@ public static class IdleWorkload
             int count = 0;
             await Parallel.ForAsync(0, into.Length, new ParallelOptions { MaxDegreeOfParallelism = Parallelism }, async (i, _) =>
             {
-                BenchClient client = into[i] = new BenchClient($"i{run}-{i}", events);
+                BenchClient client = into[i] = new BenchClient($"i{run}-{i}", events, setup.InboxQos);
                 try
                 {
                     await client.ConnectAsync(setup.GatewayUrls[i % 2]);
