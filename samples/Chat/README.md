@@ -88,7 +88,15 @@ The server address is set in [`Chat.BlazorClient/wwwroot/appsettings.json`](Chat
   the old messages on the device.
 - **Group admins and more.** There are no admin roles, removing other members, renaming groups, invitations to
   accept, typing or read indicators, editing or deleting messages, attachments, or push notifications.
-- **Browser tests for the client.** The server is covered by tests in `tests/GrainWire.Tests`:
-  [`ChatStoreTests.cs`](../../tests/GrainWire.Tests/ChatStoreTests.cs),
-  [`ChatAuthTests.cs`](../../tests/GrainWire.Tests/ChatAuthTests.cs) and
-  [`ChatServerTests.cs`](../../tests/GrainWire.Tests/ChatServerTests.cs).
+
+## Develop
+
+The server is covered by tests in `tests/GrainWire.Tests`:
+[`ChatStoreTests.cs`](../../tests/GrainWire.Tests/ChatStoreTests.cs),
+[`ChatAuthTests.cs`](../../tests/GrainWire.Tests/ChatAuthTests.cs) and
+[`ChatServerTests.cs`](../../tests/GrainWire.Tests/ChatServerTests.cs).
+
+The client has a browser test, [`chat.spec.ts`](../../tests/blazor-e2e/e2e/chat.spec.ts): two users chat in two
+real browsers with Playwright, one reloads and one loses the connection. `npm run e2e` in `tests/blazor-e2e/`
+builds and starts the server and the client on ports of its own, with an empty database (run `npm ci` and
+`npx playwright install chromium` once first).
