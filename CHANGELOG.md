@@ -12,7 +12,7 @@ First preview.
   a publish allow-list, limits, ordered delivery, lease renewal and recovery. Runs inside a silo
   or as a standalone Orleans client.
   - The gateway is built on [MqttWire](https://github.com/mo-esmp/mqttwire)'s server
-    (`MqttWire.Server 0.1.0-preview.3`) instead of MQTTnet's. `AddGrainWireGateway()` and `MapGrainWire()`
+    (`MqttWire.Server 0.1.0-preview.4`) instead of MQTTnet's. `AddGrainWireGateway()` and `MapGrainWire()`
     keep their signatures; `MapGrainWire()` now adds the WebSocket middleware itself.
     [ADR 0003](docs/adr/0003-mqttwire.md) lists every change below with its reason.
   - New options: `MaxOutgoingBytes` (default 1 MiB), a hard limit in bytes on what may wait for one
@@ -41,6 +41,11 @@ First preview.
     before.
   - An idle connection holds no queue and no worker task, and the gateway no longer keeps its own table of
     connections.
+  - New: `ConnectionAuthContext.HttpContext`, the HTTP context of the WebSocket request. An authenticator
+    can now use a cookie, a header, `HttpContext.User` or a service of the request, so an app that signs in
+    with a cookie needs no token. It can be read only while the authenticator runs and its cancellation token
+    is not cancelled; reading it later throws `InvalidOperationException`. An authenticator that trusts a cookie must allow only its own origins for
+    WebSocket requests: see [Security](docs/security.md#cookies-headers-and-the-signed-in-user).
 - `GrainWire.Abstractions`: **Breaking:** `Wire.GatewaySender` is removed; the gateway no longer publishes
   through a broker under a sender id.
 - `@grainwire/client`: the browser client. Ordering, catching up by snapshot, idle sync,
@@ -54,7 +59,7 @@ First preview.
     Before, it started again on every connect, so a client whose connections were accepted and ended again at
     once reconnected at the shortest delay for ever.
 - `GrainWire.Client`: the .NET client, with the same behaviour as the browser client. Built on
-  [MqttWire](https://github.com/mo-esmp/mqttwire)'s client (`MqttWire 0.1.0-preview.3`), with no Orleans
+  [MqttWire](https://github.com/mo-esmp/mqttwire)'s client (`MqttWire 0.1.0-preview.4`), with no Orleans
   dependency.
   - **Breaking:** `GrainWireClientOptions.ConfigureMqtt` is removed, with the move from MQTTnet's client to
     MqttWire's. TLS settings, a proxy and request headers go to the new `ConfigureWebSocket`

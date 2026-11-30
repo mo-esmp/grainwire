@@ -102,3 +102,6 @@ added to every command. See [Rooms](rooms.md#saving).
   be cut. The keep-alive is never longer than 60 seconds: the gateway tells a client that asks
   for more, or for none, to use 60. The gateway sends no WebSocket pings of its own.
 - Terminate TLS at the proxy or in Kestrel. Clients then connect with `wss://`.
+- A header the proxy sets can tell your authenticator who the user is. Trust it only when
+  clients cannot reach the gateway past the proxy; see
+  [Security](security.md#cookies-headers-and-the-signed-in-user).

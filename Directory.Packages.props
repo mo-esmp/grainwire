@@ -3,7 +3,7 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <OrleansVersion>10.4.2</OrleansVersion>
     <MqttNetVersion>5.2.0.1603</MqttNetVersion>
-    <MqttWireVersion>0.1.0-preview.3</MqttWireVersion>
+    <MqttWireVersion>0.1.0-preview.4</MqttWireVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Microsoft.Orleans.Sdk" Version="$(OrleansVersion)" />
