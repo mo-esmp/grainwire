@@ -78,6 +78,63 @@ public class WireFormatTests
     }
 
     [Fact]
+    public void A_kept_event_carries_its_history_position_after_the_sequence_number()
+    {
+        DeliveryItem said = new() { Type = "said", Data = Json("""{"text":"hi"}"""), History = 1007 };
+        Assert.Equal(Golden("event-kept.json"), Encoding.UTF8.GetString(new EventTemplate(Batch(), said).Render(42)));
+
+        // Also without a payload, and the length is still known without rendering.
+        EventTemplate cleared = new(Batch(), new DeliveryItem { Type = "cleared", History = 12 });
+        Assert.Equal("""{"t":"cleared","room":"chess/abc123","ri":"c1a0","se":"7f30","seq":7,"h":12}""", Encoding.UTF8.GetString(cleared.Render(7)));
+        Assert.Equal(cleared.Render(123_456).Length, cleared.Length(123_456));
+        Assert.Equal(new EventTemplate(Batch(), said).Render(long.MaxValue).Length, new EventTemplate(Batch(), said).Length(long.MaxValue));
+    }
+
+    [Fact]
+    public void A_snapshot_with_a_catch_up_matches_the_golden_file()
+    {
+        MemberInfo alice = new() { Player = "alice", Role = "white", Status = PresenceStatus.Online };
+        SnapshotData snapshot = new()
+        {
+            Incarnation = "c1a0",
+            Epoch = "9b21",
+            At = 0,
+            View = Json("""{"value":3}"""),
+            Members = [alice, new MemberInfo { Player = "bob", Status = PresenceStatus.Reconnecting }],
+            You = alice,
+            History = 1010,
+            After = 1004,
+            Missed = [new KeptEvent { Type = "said", History = 1005, Data = Json("""{"text":"a"}""") }, new KeptEvent { Type = "cleared", History = 1009 }],
+            Gap = true,
+        };
+        Assert.Equal(Golden("snapshot-missed.json"), Encoding.UTF8.GetString(Envelopes.Snapshot(Room, snapshot)));
+
+        // A room that keeps events names its history position in every snapshot, and nothing more when the client
+        // did not say where it is. A client that missed nothing gets its place back and no events.
+        snapshot.After = null;
+        snapshot.Missed = null;
+        snapshot.Gap = false;
+        Assert.Contains("\"at\":0,\"h\":1010,\"d\":", Encoding.UTF8.GetString(Envelopes.Snapshot(Room, snapshot)));
+        snapshot.After = 1010;
+        Assert.Contains("\"at\":0,\"h\":1010,\"after\":1010,\"d\":", Encoding.UTF8.GetString(Envelopes.Snapshot(Room, snapshot)));
+    }
+
+    [Fact]
+    public void A_page_of_history_matches_the_golden_file()
+    {
+        RoomReply page = RoomReply.Ok(Wire.Codes.History);
+        page.Incarnation = "c1a0";
+        page.Events = [new KeptEvent { Type = "said", History = 998, Data = Json("""{"text":"a"}""") }, new KeptEvent { Type = "cleared", History = 1001 }];
+        page.Next = 998;
+        Assert.Equal(Golden("reply-history.json"), Encoding.UTF8.GetString(Envelopes.Reply(Room, "0b6e", page)));
+
+        // The last page names no next one, and an empty page is still a page.
+        page.Events = [];
+        page.Next = null;
+        Assert.EndsWith("\"ri\":\"c1a0\",\"events\":[]}", Encoding.UTF8.GetString(Envelopes.Reply(Room, "0b6e", page)));
+    }
+
+    [Fact]
     public void Closure_notices_match_the_golden_file()
     {
         DeliveryItem item = new() { Type = Wire.Types.Closed, Sequenced = false, Data = FrameworkJson.Serialize(new ClosedNotice("kicked", "bye")) };
@@ -101,6 +158,41 @@ public class WireFormatTests
 
         Assert.True(ClientMessage.TryParse(Json(Golden("client-sync.json")), out ClientMessage? sync));
         Assert.Equal(("c1a0", "7f30", 42L), (sync.Incarnation, sync.Epoch, sync.Seq));
+        Assert.Null(sync.History);
+
+        Assert.True(ClientMessage.TryParse(Json(Golden("client-rejoin.json")), out ClientMessage? rejoin));
+        Assert.False(rejoin.Create);
+        Assert.Equal(("c1a0", 1004L), (rejoin.Incarnation, rejoin.History));
+        Assert.False(rejoin.BadHistoryNumber);
+
+        Assert.True(ClientMessage.TryParse(Json(Golden("client-history.json")), out ClientMessage? history));
+        Assert.Equal(("c1a0", 1005L, 50), (history.Incarnation, history.Before, history.Limit));
+        Assert.False(history.BadHistoryNumber);
+    }
+
+    [Theory]
+    [InlineData("""{"h":0}""", false)]
+    [InlineData("""{"h":null,"before":null,"limit":null}""", false)]
+    [InlineData("""{"before":1,"limit":1}""", false)]
+    [InlineData("""{"limit":100}""", false)]
+    [InlineData("""{"h":-1}""", true)]
+    [InlineData("""{"h":1.5}""", true)]
+    [InlineData("""{"h":"7"}""", true)]
+    [InlineData("""{"h":99999999999999999999}""", true)]
+    [InlineData("""{"before":0}""", true)]
+    [InlineData("""{"limit":0}""", true)]
+    [InlineData("""{"limit":101}""", true)]
+    [InlineData("""{"limit":true}""", true)]
+    public void A_history_number_that_is_out_of_range_is_noticed(string payload, bool bad)
+    {
+        Assert.True(ClientMessage.TryParse(Json(payload), out ClientMessage? message));
+        Assert.Equal(bad, message.BadHistoryNumber);
+        if (bad)
+        {
+            Assert.Null(message.History);
+            Assert.Null(message.Before);
+            Assert.Null(message.Limit);
+        }
     }
 
     [Fact]
@@ -158,6 +250,7 @@ public class WireFormatTests
     [InlineData("rooms/chess/abc/sys/join", "join")]
     [InlineData("rooms/chess/abc/sys/sync", "sync")]
     [InlineData("rooms/chess/abc/sys/leave", "leave")]
+    [InlineData("rooms/chess/abc/sys/history", "history")]
     [InlineData("rooms/chess/abc/sys/other", "other")]
     [InlineData("rooms/chess/abc/cmd/join", "join")]
     [InlineData("rooms/chess.v2/a~b_c-d/cmd/move", "move")]

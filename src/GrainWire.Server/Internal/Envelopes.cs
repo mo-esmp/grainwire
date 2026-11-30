@@ -9,7 +9,7 @@ internal static class Envelopes
 {
     public static byte[] Reply(string room, string? commandId, RoomReply reply)
     {
-        ArrayBufferWriter<byte> buffer = new(256);
+        ArrayBufferWriter<byte> buffer = new(256 + Size(reply.Events));
         using (Utf8JsonWriter writer = new(buffer))
         {
             writer.WriteStartObject();
@@ -55,6 +55,16 @@ internal static class Envelopes
                 writer.WriteRawValue(reply.Data, skipInputValidation: true);
             }
 
+            // A page of history. "next" is where the page before this one ends; without it there is none.
+            if (reply.Events is { } events)
+            {
+                WriteKept(writer, "events", events);
+                if (reply.Next is { } next)
+                {
+                    writer.WriteNumber("next", next);
+                }
+            }
+
             writer.WriteEndObject();
         }
 
@@ -63,7 +73,7 @@ internal static class Envelopes
 
     public static byte[] Snapshot(string room, SnapshotData snapshot)
     {
-        ArrayBufferWriter<byte> buffer = new(512 + (snapshot.View?.Length ?? 0));
+        ArrayBufferWriter<byte> buffer = new(512 + (snapshot.View?.Length ?? 0) + Size(snapshot.Missed));
         using (Utf8JsonWriter writer = new(buffer))
         {
             writer.WriteStartObject();
@@ -72,6 +82,29 @@ internal static class Envelopes
             writer.WriteString("ri", snapshot.Incarnation);
             writer.WriteString("se", snapshot.Epoch);
             writer.WriteNumber("at", snapshot.At);
+
+            // Only a room that keeps events names a history position, and only an answer to a client that said
+            // where it is carries a catch-up.
+            if (snapshot.History > 0)
+            {
+                writer.WriteNumber("h", snapshot.History);
+            }
+
+            if (snapshot.After is { } after)
+            {
+                writer.WriteNumber("after", after);
+            }
+
+            if (snapshot.Missed is { Count: > 0 } missed)
+            {
+                WriteKept(writer, "missed", missed);
+            }
+
+            if (snapshot.Gap)
+            {
+                writer.WriteBoolean("gap", true);
+            }
+
             writer.WritePropertyName("d");
             if (snapshot.View is { Length: > 0 })
             {
@@ -148,6 +181,43 @@ internal static class Envelopes
         }
 
         return buffer.WrittenSpan.ToArray();
+    }
+
+    private static void WriteKept(Utf8JsonWriter writer, string name, List<KeptEvent> events)
+    {
+        writer.WriteStartArray(name);
+        foreach (KeptEvent kept in events)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("t", kept.Type);
+            writer.WriteNumber("h", kept.History);
+            if (kept.Data is { Length: > 0 })
+            {
+                writer.WritePropertyName("d");
+                writer.WriteRawValue(kept.Data, skipInputValidation: true);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+    }
+
+    /// <summary>About how many bytes a list of kept events takes in an envelope, to size its buffer once.</summary>
+    private static int Size(List<KeptEvent>? events)
+    {
+        if (events is null)
+        {
+            return 0;
+        }
+
+        int size = 0;
+        foreach (KeptEvent kept in events)
+        {
+            size += 48 + (kept.Data?.Length ?? 0);
+        }
+
+        return size;
     }
 
     private static void WriteMember(Utf8JsonWriter writer, MemberInfo member)

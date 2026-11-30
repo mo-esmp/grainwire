@@ -621,4 +621,76 @@ public class GatewayTests(GatewayClusterFixture cluster)
         public string ContentRootPath { get; set; } = "";
         public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = null!;
     }
+
+    // ---------------------------------------------------------------- kept events (message retention)
+
+    [Fact]
+    public async Task A_player_who_comes_back_gets_the_kept_events_they_missed_inside_the_snapshot_and_can_page_back()
+    {
+        string room = NewRoom();
+        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
+        TestClient bob = await TestClient.ConnectAsync(cluster.NodeB.MqttUrl, "bob");
+        string ri = (await alice.Join(room)).Str("ri")!;
+        await bob.Join(room, create: false);
+        Assert.False(Assert.Single(bob.Of(room, "$snapshot")).TryGetProperty("h", out _));   // nothing kept yet
+
+        await alice.Command(room, "say", new { text = "one" });
+        System.Text.Json.JsonElement live = (await bob.WaitForType(room, "said")).Single();
+        Assert.Equal((1L, 1L, "one"), (live.Num("seq"), live.Num("h"), live.GetProperty("d").Str("text")));
+
+        // An event that is not kept carries no position.
+        await alice.Command(room, "typing");
+        Assert.False((await bob.WaitForType(room, "typing")).Single().TryGetProperty("h", out _));
+
+        bob.Abort();
+        await alice.WaitFor(all => all.Any(m => IsPresence(m, "bob", "reconnecting")));
+        await alice.Command(room, "say", new { text = "two" });
+        await alice.Command(room, "typing");
+        await alice.Command(room, "say", new { text = "three" });
+
+        // Bob comes back on the other server and says where he is: the first kept event.
+        await using TestClient bobAgain = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "bob", clientId: bob.ClientId);
+        System.Text.Json.JsonElement rejoined = await bobAgain.Request(room, "sys/join", new() { ["create"] = false, ["ri"] = ri, ["h"] = 1 });
+        Assert.Equal(("ok", "joined"), (rejoined.Status(), rejoined.Code()));
+        System.Text.Json.JsonElement snapshot = Assert.Single(bobAgain.Of(room, "$snapshot"));
+        Assert.Equal((3L, 1L), (snapshot.Num("h"), snapshot.Num("after")));
+        Assert.False(snapshot.TryGetProperty("gap", out _));
+        System.Text.Json.JsonElement[] missed = [.. snapshot.GetProperty("missed").EnumerateArray()];
+        Assert.Equal(["two", "three"], missed.Select(m => m.GetProperty("d").Str("text")));
+        Assert.Equal([2L, 3L], missed.Select(m => m.Num("h")));
+        Assert.All(missed, m => Assert.Equal("said", m.Str("t")));
+
+        // The live stream carries on after the snapshot.
+        await alice.Command(room, "say", new { text = "four" });
+        System.Text.Json.JsonElement next = (await bobAgain.WaitForType(room, "said")).Single();
+        Assert.Equal((snapshot.Num("at") + 1, 4L), (next.Num("seq"), next.Num("h")));
+
+        // A page of history, newest first unless told where to end; then the page before it.
+        System.Text.Json.JsonElement page = await bobAgain.Request(room, "sys/history", new() { ["ri"] = ri, ["limit"] = 2 });
+        Assert.Equal(("ok", "history"), (page.Status(), page.Code()));
+        Assert.Equal(["three", "four"], page.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("d").Str("text")));
+        Assert.Equal(3, page.Num("next"));
+        System.Text.Json.JsonElement first = await bobAgain.Request(room, "sys/history", new() { ["before"] = 3 });
+        Assert.Equal(["one", "two"], first.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("d").Str("text")));
+        Assert.False(first.TryGetProperty("next", out _));
+    }
+
+    [Fact]
+    public async Task History_requests_are_refused_with_a_clear_code()
+    {
+        string room = NewRoom();
+        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
+        await using TestClient mallory = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "mallory");
+        await alice.Join(room);
+        await alice.Command(room, "say", new { text = "one" });
+
+        // A connection that has not joined is stopped at the gateway, as for a command.
+        Assert.Equal("not-joined", (await mallory.Request(room, "sys/history")).Code());
+
+        System.Text.Json.JsonElement bad = await alice.Request(room, "sys/history", new() { ["limit"] = 1000 });
+        Assert.Equal(("rejected", "bad-payload"), (bad.Status(), bad.Code()));
+        Assert.Equal("bad-payload", (await alice.Request(room, "sys/history", new() { ["before"] = "yesterday" })).Code());
+        Assert.Equal("bad-payload", (await alice.Request(room, "sys/sync", new() { ["h"] = -1 })).Code());
+        Assert.Equal("stale-room", (await alice.Request(room, "sys/history", new() { ["ri"] = "another" })).Code());
+    }
 }

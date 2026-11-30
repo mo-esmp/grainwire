@@ -1,0 +1,1 @@
+{"t":"$reply","room":"chess/abc123","cmd":"0b6e","status":"ok","code":"history","ri":"c1a0","events":[{"t":"said","h":998,"d":{"text":"a"}},{"t":"cleared","h":1001}],"next":998}

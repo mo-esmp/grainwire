@@ -110,6 +110,11 @@ internal readonly record struct ClientTopic(RoomAddress Room, TopicKind Kind, st
             {
                 return Wire.Sys.Leave;
             }
+
+            if (name.SequenceEqual("history"u8))
+            {
+                return Wire.Sys.History;
+            }
         }
 
         return Encoding.ASCII.GetString(name);
