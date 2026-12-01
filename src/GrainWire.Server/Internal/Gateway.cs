@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
 using GrainWire.Protocol;
@@ -37,8 +38,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private readonly RequestPump _requests;
     private readonly MqttQoS _maxQoS;
 
-    // What one join may hold of its room's messages until its snapshot has gone out: a quarter of what may wait to
-    // be sent to the connection. That bounds the memory of a join. Whether what is held may also be sent, behind a
+    // What one join may take of its room's messages from its start to its end: a quarter of what may wait to be
+    // sent to the connection. That bounds the memory of a join. Whether what is held may also be sent, behind a
     // snapshot of any size, is decided when it is sent (see SendHeld).
     private readonly int _maxHeldMessages;
     private readonly int _maxHeldBytes;
@@ -479,6 +480,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 // the lease renewal must never find the connection in the table as one the room knows.
                 DropRoom(connection, joining);
                 connection.EndJoin();
+
+                // A table made for this join alone would otherwise stay, empty, until the next lease renewal: one
+                // for every room id a client asks for and is refused.
+                RetireIfEmpty(joining);
             }
         }
     }
@@ -623,11 +628,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                     byte[] notice = Envelopes.Notice(batch, item);
                     foreach (DeliveryTarget target in item.Targets)
                     {
-                        // A notice has no sequence number to place it by, and one that arrives while the room is
-                        // asked may be about an earlier stay of this client id. It is not held for the join and
-                        // the connection stays, as when it was not in the table yet: a client whose room is gone
-                        // is told by the next lease renewal.
-                        if (!members.TryGetValue(target.ClientId, out GatewayConnection? connection) || connection.IsJoining(attachments))
+                        // A notice has no sequence number to place it behind the join's snapshot by. One that
+                        // arrives while the room is asked is not held for the join and the connection stays,
+                        // as when it was not in the table yet: a client whose room is gone, or that the room put
+                        // out again at once, is told by the next lease renewal.
+                        if (!TryGetMember(members, target, out GatewayConnection? connection) || connection.IsJoining(attachments))
                         {
                             continue;
                         }
@@ -645,7 +650,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 EventTemplate template = new(batch, item);
                 foreach (DeliveryTarget target in item.Targets)
                 {
-                    if (members.TryGetValue(target.ClientId, out GatewayConnection? connection))
+                    if (TryGetMember(members, target, out GatewayConnection? connection))
                     {
                         SendEvent(connection, template, target.Seq, attachments);
                     }
@@ -659,6 +664,16 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
         return Task.CompletedTask;
     }
+
+    /// <summary>
+    /// Finds the connection a delivery is for: the one in the room's table with the target's client id and its
+    /// generation. A client id passes to a newer connection of the same tab, and to another player once its
+    /// connection has ended, and such a connection is in the table from the moment it asks to join. What the room
+    /// sent the connection before it, a private event included, is not for the one that has the id now.
+    /// </summary>
+    /// <returns>False when the table has no connection with the client id, or has another generation of it: the delivery is dropped.</returns>
+    private static bool TryGetMember(ConcurrentDictionary<string, GatewayConnection> members, in DeliveryTarget target, [NotNullWhen(true)] out GatewayConnection? connection) =>
+        members.TryGetValue(target.ClientId, out connection) && connection.Generation == target.Generation;
 
     /// <summary>Test hook: return false to drop a message before it is sent (simulates loss).</summary>
     internal Func<string, byte[], bool>? OutboundFilter { get; set; }
@@ -694,22 +709,42 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// as when MqttWire refuses: its connection is closed with 0x95, and an error is logged. A copy that fits the
     /// gateway's limit and not the client's own is still refused by MqttWire, which knows what the client accepts.
     /// <para>
-    /// The copy of a member whose join is still being answered is held, and sent behind the join's snapshot
-    /// (<see cref="SendHeld"/>). For every other member that costs one read.
+    /// The copy of a member whose join is still being answered is the join's to decide on, from its length and
+    /// before anything else: held, and sent behind the join's snapshot (<see cref="SendHeld"/>), or dropped at the
+    /// join's bound without being made. That goes for an event over the gateway's limit too. It is over the join's
+    /// bound, so it is dropped with the rest of the join, and the connection, which may be in other rooms and has
+    /// not had its snapshot yet, stays open. For every other member the join costs one read.
     /// </para>
     /// </summary>
     private void SendEvent(GatewayConnection connection, in EventTemplate template, long seq, RoomAttachments attachments)
     {
         string room = attachments.Key;
         int length = template.Length(seq);
-        if ((long)connection.InboxTopicLength + length <= _options.MaxOutgoingBytes)
+        if (connection.IsJoining(attachments))
         {
-            byte[] payload = template.Render(seq);
-            if (!connection.IsJoining(attachments) || !connection.TryHold(attachments, payload, _maxHeldMessages, _maxHeldBytes))
+            HoldDecision decision = connection.ReserveHeld(attachments, length, _maxHeldMessages, _maxHeldBytes);
+            if (decision == HoldDecision.Drop)
             {
-                SendToConnection(connection, payload, room);
+                return;
             }
 
+            if (decision == HoldDecision.Hold)
+            {
+                byte[] held = template.Render(seq);
+                if (!connection.TryAddHeld(attachments, held))
+                {
+                    // The join ended in between and has sent all it held: this one follows. It is within the
+                    // gateway's limit, as nothing over a quarter of that limit is held.
+                    SendToConnection(connection, held, room);
+                }
+
+                return;
+            }
+        }
+
+        if ((long)connection.InboxTopicLength + length <= _options.MaxOutgoingBytes)
+        {
+            SendToConnection(connection, template.Render(seq), room);
             return;
         }
 
@@ -952,6 +987,22 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             _directory.TryRemove(new KeyValuePair<string, RoomAttachments>(roomKey, attachments));
         }
     }
+
+    /// <summary>
+    /// Takes a room's table out of the directory if it holds no connection, as the lease renewal does. Retiring
+    /// comes first and only that very table is removed, so a join at the same moment is kept: it either finds the
+    /// table in use, or finds it retired and starts a new one (see <see cref="Attach"/>).
+    /// </summary>
+    private void RetireIfEmpty(RoomAttachments attachments)
+    {
+        if (attachments.TryRetire())
+        {
+            _directory.TryRemove(new KeyValuePair<string, RoomAttachments>(attachments.Key, attachments));
+        }
+    }
+
+    /// <summary>True when the gateway keeps a table of connections for the room. For the tests.</summary>
+    internal bool HoldsRoom(string roomKey) => _directory.ContainsKey(roomKey);
 
     /// <summary>Takes a connection out of a room, in the room's table and in the connection's list as one step.</summary>
     private static void DropRoom(GatewayConnection connection, RoomAttachments attachments) => attachments.Remove(connection);

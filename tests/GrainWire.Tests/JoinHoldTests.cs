@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using GrainWire.Server.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -29,6 +29,25 @@ public class JoinHoldTests
 
     private static int Number(byte[] message) => BitConverter.ToInt32(message);
 
+    /// <summary>
+    /// Hands a message to the connection as the gateway's delivery does: the join decides from the length, and the
+    /// message is handed over only when the join keeps room for it.
+    /// </summary>
+    /// <returns>
+    /// What the join decided; <see cref="HoldDecision.Send"/> also when the join ended between the two steps, as
+    /// the caller then sends the message itself.
+    /// </returns>
+    private static HoldDecision Hold(GatewayConnection connection, RoomAttachments room, byte[] message, int maxMessages = MaxMessages, int maxBytes = MaxBytes)
+    {
+        HoldDecision decision = connection.ReserveHeld(room, message.Length, maxMessages, maxBytes);
+        if (decision == HoldDecision.Hold && !connection.TryAddHeld(room, message))
+        {
+            return HoldDecision.Send;
+        }
+
+        return decision;
+    }
+
     /// <summary>Takes what is held as a caller with all the room it could want.</summary>
     private static List<byte[]>? Take(GatewayConnection connection)
     {
@@ -49,21 +68,21 @@ public class JoinHoldTests
         Assert.True(room.Connections.ContainsKey(connection.ClientId));
         Assert.False(room.TryRetire());
 
-        Assert.True(connection.TryHold(room, Message(1), MaxMessages, MaxBytes));
-        Assert.True(connection.TryHold(room, Message(2), MaxMessages, MaxBytes));
+        Assert.Equal(HoldDecision.Hold, Hold(connection, room, Message(1)));
+        Assert.Equal(HoldDecision.Hold, Hold(connection, room, Message(2)));
         List<byte[]>? held = Take(connection);
         Assert.NotNull(held);
         Assert.Equal([1, 2], held.Select(Number));
 
         // Taking does not end the join: what arrives while the first messages are sent is still held behind them.
         Assert.True(connection.IsJoining(room));
-        Assert.True(connection.TryHold(room, Message(3), MaxMessages, MaxBytes));
+        Assert.Equal(HoldDecision.Hold, Hold(connection, room, Message(3)));
         Assert.Equal([3], Take(connection)!.Select(Number));   // Not null: a message was held just above.
 
         // Finding nothing ends it, and from then on the caller sends for itself.
         Assert.Null(Take(connection));
         Assert.False(connection.IsJoining(room));
-        Assert.False(connection.TryHold(room, Message(4), MaxMessages, MaxBytes));
+        Assert.Equal(HoldDecision.Send, Hold(connection, room, Message(4)));
         Assert.True(connection.IsIn(room.Key));
     }
 
@@ -75,7 +94,8 @@ public class JoinHoldTests
         Assert.True(room.TryAdd(connection));
 
         Assert.False(connection.IsJoining(room));
-        Assert.False(connection.TryHold(room, Message(1), MaxMessages, MaxBytes));
+        Assert.Equal(HoldDecision.Send, connection.ReserveHeld(room, 4, MaxMessages, MaxBytes));
+        Assert.False(connection.TryAddHeld(room, Message(1)));
         Assert.Null(Take(connection));
     }
 
@@ -89,8 +109,8 @@ public class JoinHoldTests
         Assert.True(joining.TryAdd(connection, joining: true));
 
         Assert.False(connection.IsJoining(joined));
-        Assert.False(connection.TryHold(joined, Message(1), MaxMessages, MaxBytes));
-        Assert.True(connection.TryHold(joining, Message(2), MaxMessages, MaxBytes));
+        Assert.Equal(HoldDecision.Send, Hold(connection, joined, Message(1)));
+        Assert.Equal(HoldDecision.Hold, Hold(connection, joining, Message(2)));
         Assert.Equal([2], Take(connection)!.Select(Number));   // Not null: a message was held just above.
     }
 
@@ -100,7 +120,7 @@ public class JoinHoldTests
         RoomAttachments room = Room();
         GatewayConnection connection = Connection();
         Assert.True(room.TryAdd(connection, joining: true));
-        Assert.True(connection.TryHold(room, Message(1), MaxMessages, MaxBytes));
+        Assert.Equal(HoldDecision.Hold, Hold(connection, room, Message(1)));
 
         // What the gateway does when the room refuses: out of the table, then the end of the join.
         room.Remove(connection);
@@ -132,18 +152,14 @@ public class JoinHoldTests
         GatewayConnection connection = Connection();
         Assert.True(room.TryAdd(connection, joining: true));
 
-        // Taken every time, sent or not: the caller must not send a message the join dropped, ahead of the others.
-        for (int number = 1; number <= 5; number++)
-        {
-            Assert.True(connection.TryHold(room, Message(number), maxMessages: 3, MaxBytes));
-        }
-
+        HoldDecision[] decisions = [.. Enumerable.Range(1, 5).Select(number => Hold(connection, room, Message(number), maxMessages: 3))];
+        Assert.Equal([HoldDecision.Hold, HoldDecision.Hold, HoldDecision.Hold, HoldDecision.Drop, HoldDecision.Drop], decisions);
         Assert.Equal([1, 2, 3], Take(connection)!.Select(Number));   // Not null: messages were held just above.
 
         // Still dropped after the first were taken: the client must not get a later event behind a hole.
-        Assert.True(connection.TryHold(room, Message(6), maxMessages: 3, MaxBytes));
+        Assert.Equal(HoldDecision.Drop, Hold(connection, room, Message(6), maxMessages: 3));
         Assert.Null(Take(connection));
-        Assert.False(connection.TryHold(room, Message(7), maxMessages: 3, MaxBytes));
+        Assert.Equal(HoldDecision.Send, Hold(connection, room, Message(7), maxMessages: 3));
     }
 
     [Fact]
@@ -153,13 +169,77 @@ public class JoinHoldTests
         GatewayConnection connection = Connection();
         Assert.True(room.TryAdd(connection, joining: true));
 
-        Assert.True(connection.TryHold(room, Message(1, length: 60), MaxMessages, maxBytes: 100));
-        Assert.True(connection.TryHold(room, Message(2, length: 40), MaxMessages, maxBytes: 100));
-        Assert.True(connection.TryHold(room, Message(3, length: 4), MaxMessages, maxBytes: 100));
+        Assert.Equal(HoldDecision.Hold, Hold(connection, room, Message(1, length: 60), maxBytes: 100));
+        Assert.Equal(HoldDecision.Hold, Hold(connection, room, Message(2, length: 40), maxBytes: 100));
+        Assert.Equal(HoldDecision.Drop, Hold(connection, room, Message(3, length: 4), maxBytes: 100));
 
         // A small one that would have fit behind the one that did not is dropped too.
-        Assert.True(connection.TryHold(room, Message(4, length: 0), MaxMessages, maxBytes: 100));
+        Assert.Equal(HoldDecision.Drop, Hold(connection, room, Message(4, length: 0), maxBytes: 100));
         Assert.Equal([1, 2], Take(connection)!.Select(Number));   // Not null: messages were held just above.
+    }
+
+    /// <summary>
+    /// The bound is on all a join takes from its start to its end. What has been taken out to be sent is still in
+    /// memory while it is sent, so it stays counted: a join cannot hold its bound once in the list being sent and
+    /// once more in the list behind it.
+    /// </summary>
+    [Fact]
+    public void What_was_taken_to_be_sent_still_counts_against_the_joins_bound()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection inBytes = Connection();
+        Assert.True(room.TryAdd(inBytes, joining: true));
+        Assert.Equal(HoldDecision.Hold, Hold(inBytes, room, Message(1, length: 60), maxBytes: 100));
+        Assert.Equal([1], Take(inBytes)!.Select(Number));   // Not null: a message was held just above.
+        Assert.Equal(HoldDecision.Hold, Hold(inBytes, room, Message(2, length: 40), maxBytes: 100));
+        Assert.Equal(HoldDecision.Drop, Hold(inBytes, room, Message(3, length: 4), maxBytes: 100));
+        room.Remove(inBytes);
+
+        GatewayConnection inMessages = Connection();
+        Assert.True(room.TryAdd(inMessages, joining: true));
+        Assert.Equal(HoldDecision.Hold, Hold(inMessages, room, Message(1), maxMessages: 2));
+        Assert.Equal([1], Take(inMessages)!.Select(Number));   // Not null: a message was held just above.
+        Assert.Equal(HoldDecision.Hold, Hold(inMessages, room, Message(2), maxMessages: 2));
+        Assert.Equal(HoldDecision.Drop, Hold(inMessages, room, Message(3), maxMessages: 2));
+    }
+
+    /// <summary>
+    /// The join decides from the length, so a message it will drop is never made: no copy of the event for this
+    /// member. That holds for one that is over what the gateway may send at all. Sent as it comes, such an event
+    /// closes the connection; during a join it is over the join's bound, and is dropped with the rest of the join.
+    /// </summary>
+    [Fact]
+    public void A_join_decides_from_the_length_and_drops_a_message_of_any_size_without_it_being_made()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection connection = Connection();
+        Assert.True(room.TryAdd(connection, joining: true));
+        Assert.Equal(HoldDecision.Hold, Hold(connection, room, Message(1)));
+
+        Assert.Equal(HoldDecision.Drop, connection.ReserveHeld(room, int.MaxValue, MaxMessages, MaxBytes));
+        Assert.Equal(HoldDecision.Drop, connection.ReserveHeld(room, 1, MaxMessages, MaxBytes));
+
+        // No room was kept, so a message handed over all the same is not the join's.
+        Assert.False(connection.TryAddHeld(room, Message(2)));
+        Assert.Equal([1], Take(connection)!.Select(Number));   // Not null: a message was held just above.
+    }
+
+    [Fact]
+    public void A_message_whose_join_ended_while_it_was_made_is_the_callers_to_send()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection connection = Connection();
+        Assert.True(room.TryAdd(connection, joining: true));
+
+        Assert.Equal(HoldDecision.Hold, connection.ReserveHeld(room, 4, MaxMessages, MaxBytes));
+        Assert.Null(Take(connection));
+        Assert.False(connection.TryAddHeld(room, Message(1)));
+
+        // Nor is it taken by a join of the same room that began since: that join kept no room for it.
+        room.Remove(connection);
+        Assert.True(room.TryAdd(connection, joining: true));
+        Assert.False(connection.TryAddHeld(room, Message(1)));
+        Assert.Null(Take(connection));
     }
 
     /// <summary>
@@ -174,21 +254,24 @@ public class JoinHoldTests
         Assert.True(room.TryAdd(connection, joining: true));
         for (int number = 1; number <= 4; number++)
         {
-            Assert.True(connection.TryHold(room, Message(number, length: 100), MaxMessages, MaxBytes));
+            Assert.Equal(HoldDecision.Hold, Hold(connection, room, Message(number, length: 100)));
         }
 
         // A message counts with the inbox topic, as the server counts what waits: room for two, and not for a third.
         int cost = connection.InboxTopicLength + 100;
         int messagesLeft = 10;
         long bytesLeft = (3 * cost) - 1;
+        Assert.Equal(HoldDecision.Hold, connection.ReserveHeld(room, 1, MaxMessages, MaxBytes));
         List<byte[]>? taken = connection.TakeHeld(ref messagesLeft, ref bytesLeft);
         Assert.NotNull(taken);
         Assert.Equal([1, 2], taken.Select(Number));
         Assert.Equal((8, cost - 1L), (messagesLeft, bytesLeft));
 
-        // The join is still on, and it holds nothing more: an event behind the hole must not reach the client.
+        // The join is still on, and it holds nothing more: an event behind the hole must not reach the client,
+        // neither one that comes now nor the one that was being made while the others were taken.
         Assert.True(connection.IsJoining(room));
-        Assert.True(connection.TryHold(room, Message(5, length: 1), MaxMessages, MaxBytes));
+        Assert.True(connection.TryAddHeld(room, Message(5, length: 1)));
+        Assert.Equal(HoldDecision.Drop, Hold(connection, room, Message(6, length: 1)));
         Assert.Null(connection.TakeHeld(ref messagesLeft, ref bytesLeft));
         Assert.False(connection.IsJoining(room));
         Assert.Equal((8, cost - 1L), (messagesLeft, bytesLeft));
@@ -202,7 +285,7 @@ public class JoinHoldTests
         Assert.True(room.TryAdd(connection, joining: true));
         for (int number = 1; number <= 3; number++)
         {
-            Assert.True(connection.TryHold(room, Message(number), MaxMessages, MaxBytes));
+            Assert.Equal(HoldDecision.Hold, Hold(connection, room, Message(number)));
         }
 
         int messagesLeft = 1;
@@ -218,7 +301,7 @@ public class JoinHoldTests
         RoomAttachments room = Room();
         GatewayConnection connection = Connection();
         Assert.True(room.TryAdd(connection, joining: true));
-        Assert.True(connection.TryHold(room, Message(1), MaxMessages, MaxBytes));
+        Assert.Equal(HoldDecision.Hold, Hold(connection, room, Message(1)));
 
         // A snapshot that took all there was: over the limit in messages, and nothing left in bytes.
         int messagesLeft = -1;
@@ -260,9 +343,9 @@ public class JoinHoldTests
                 barrier.SignalAndWait();
                 for (int number = 0; number < Events; number++)
                 {
-                    // As the gateway's delivery does it.
+                    // As the gateway's delivery does it: held by the join, or sent when there is none (any more).
                     byte[] message = Message(number);
-                    if (!connection.IsJoining(room) || !connection.TryHold(room, message, MaxMessages, MaxBytes))
+                    if (!connection.IsJoining(room) || Hold(connection, room, message) == HoldDecision.Send)
                     {
                         Send(message);
                     }

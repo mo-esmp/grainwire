@@ -1,5 +1,6 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using GrainWire.Protocol;
+using GrainWire.Server.Internal;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -31,7 +32,7 @@ public sealed class GatewayJoinTests(JoinGateFixture fixture) : IClassFixture<Jo
         await alice.Join(room);
 
         // The room lets bob in, and its answer stays on the way to the gateway.
-        HeldJoin held = fixture.Gate.HoldAnswer(bob.Player);
+        HeldRoomCall held = fixture.Gate.HoldAnswer(bob.Player);
         await SendJoin(bob, room, "bob-joins");
         await held.Reached.WaitAsync(s_limit);
 
@@ -75,7 +76,7 @@ public sealed class GatewayJoinTests(JoinGateFixture fixture) : IClassFixture<Jo
         await using TestClient carol = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "carol");
         await alice.Join(room);
 
-        HeldJoin held = fixture.Gate.HoldAnswer(bob.Player);
+        HeldRoomCall held = fixture.Gate.HoldAnswer(bob.Player);
         await SendJoin(bob, room, "bob-joins");
         await held.Reached.WaitAsync(s_limit);
 
@@ -105,7 +106,7 @@ public sealed class GatewayJoinTests(JoinGateFixture fixture) : IClassFixture<Jo
         await alice.Join(room);
 
         // The gateway has asked, and the room has not heard: bob is in the gateway's table, and no member yet.
-        HeldJoin held = fixture.Gate.HoldRequest(bob.Player);
+        HeldRoomCall held = fixture.Gate.HoldRequest(bob.Player);
         await SendJoin(bob, room, "bob-joins");
         await held.Reached.WaitAsync(s_limit);
 
@@ -132,7 +133,7 @@ public sealed class GatewayJoinTests(JoinGateFixture fixture) : IClassFixture<Jo
         await alice.Join(room);
 
         // The refusal stays on the way while the room goes on: nothing of it is bob's.
-        HeldJoin held = fixture.Gate.HoldAnswer(bob.Player);
+        HeldRoomCall held = fixture.Gate.HoldAnswer(bob.Player);
         await SendJoin(bob, room, "bob-joins", deny: true);
         await held.Reached.WaitAsync(s_limit);
         Assert.Equal("ok", (await alice.Command(room, "add", new { amount = 1 })).Status());
@@ -152,6 +153,133 @@ public sealed class GatewayJoinTests(JoinGateFixture fixture) : IClassFixture<Jo
         Assert.Equal("ok", (await alice.Command(room, "add", new { amount = 1 })).Status());
         long at = bob.Of(room, "$snapshot").Single().Num("at");
         Assert.Equal(at + 1, (await bob.WaitForType(room, "changed")).Single().Num("seq"));
+    }
+
+    /// <summary>
+    /// A client id is its player's only while the player's connection is open. Alice's tab goes, and Bob connects
+    /// with the same client id and asks to join the room she was in, before the room has heard that she went. From
+    /// that moment Bob's connection is the one the gateway finds under the client id. What the room still sends to
+    /// Alice's connection, a private event among it, is not his: the room names the connection it means by its
+    /// generation, and the gateway delivers to no other.
+    /// </summary>
+    [Fact]
+    public async Task What_the_room_sends_the_connection_that_had_a_client_id_before_does_not_reach_the_one_that_has_it_now()
+    {
+        string room = NewRoom();
+        string clientId = TestClient.NewClientId();
+        await using TestClient carol = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "carol");
+        TestClient alice = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "alice", clientId: clientId);
+        await carol.Join(room);
+        await alice.Join(room, create: false);
+
+        // Alice's connection ends, and the gateway's word of it stays on the way: the room still has her attached.
+        HeldRoomCall detach = fixture.Gate.HoldDetach(clientId);
+        alice.Abort();
+        await detach.Reached.WaitAsync(s_limit);
+
+        // Bob is in the gateway's table under the client id, and the room has not heard of him.
+        await using TestClient bob = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "bob", clientId: clientId);
+        HeldRoomCall join = fixture.Gate.HoldRequest(bob.Player);
+        await SendJoin(bob, room, "bob-joins");
+        await join.Reached.WaitAsync(s_limit);
+
+        // One batch with three events for Alice's connection, the second for her alone. Its events are published
+        // in order: once Carol has the third, the gateway is done with the second.
+        Assert.Equal("ok", (await carol.Command(room, "whisper", new { to = "alice", text = "for alice only" })).Status());
+        await carol.WaitForType(room, "after");
+
+        join.Release();
+        await bob.WaitFor(all => all.Any(m => IsReply(m, "bob-joins")));
+        detach.Release();
+
+        // What the gateway held for Bob's join has arrived before the answer to this.
+        Assert.Equal("ok", (await bob.Command(room, "add", new { amount = 1 })).Status());
+        await bob.WaitForType(room, "changed");
+        List<JsonElement> got = bob.Of(room);
+        Assert.Equal("$snapshot", got[0].Str("t"));
+        Assert.DoesNotContain(got, m => m.Str("t") is "before" or "whispered" or "after");
+    }
+
+    /// <summary>
+    /// A join puts the connection in a table of the room before the room is asked, and for a room the gateway held
+    /// nobody in, that table is made for the join. When the room refuses, the table goes with the connection: a
+    /// client that asks for one room id after another must not leave a table for each behind until the next lease
+    /// renewal, which here never comes.
+    /// </summary>
+    [Fact]
+    public async Task A_refused_join_leaves_no_table_behind_for_a_room_the_gateway_holds_nobody_in()
+    {
+        await using TestNode node = await TestNode.StartSiloWithGateway(new TestClusterInfo(), primary: true, options =>
+        {
+            options.LeaseRenewInterval = TimeSpan.FromHours(1);
+            options.RoomCreationsPerMinute = 1000;
+        });
+        Gateway gateway = node.App.Services.GetRequiredService<Gateway>();
+        await using TestClient alice = await TestClient.ConnectAsync(node.MqttUrl, "alice");
+        await using TestClient bob = await TestClient.ConnectAsync(node.MqttUrl, "bob");
+
+        string missing = NewRoom();
+        JsonElement notFound = await bob.Join(missing, create: false);
+        Assert.Equal(("error", "room-not-found"), (notFound.Status(), notFound.Code()));
+        Assert.False(gateway.HoldsRoom(missing));
+
+        // A refusal in a room that someone else is in leaves their table, and what it delivers, alone.
+        string room = NewRoom();
+        await alice.Join(room);
+        JsonElement refused = await bob.Join(room, create: false, data: new { deny = true });
+        Assert.Equal(("rejected", "join-rejected"), (refused.Status(), refused.Code()));
+        Assert.True(gateway.HoldsRoom(room));
+        Assert.Equal("ok", (await alice.Command(room, "add", new { amount = 1 })).Status());
+        await alice.WaitForType(room, "changed");
+    }
+
+    /// <summary>
+    /// An event over the gateway's limit closes the connection of a member it is sent to. A member whose join is
+    /// still being answered is not sent it: the event is over what a join holds, so it is dropped with the rest of
+    /// the join, and the connection, which is in another room as well, stays open and gets its snapshot.
+    /// </summary>
+    [Fact]
+    public async Task An_event_over_the_gateways_limit_that_comes_while_a_join_is_answered_is_dropped_and_the_connection_stays()
+    {
+        TestClusterInfo info = new();
+        JoinGate gate = new();
+        await using TestNode small = await TestNode.StartSiloWithGateway(info, primary: true, options =>
+        {
+            options.MaxOutgoingBytes = 64 * 1024;
+            options.RoomCreationsPerMinute = 1000;
+        }, services => services.AddSingleton<IOutgoingGrainCallFilter>(gate));
+        await using TestNode large = await TestNode.StartGatewayOnly(info);   // 1 MiB, the default
+        string room = NewRoom();
+        string other = NewRoom();
+        await using TestClient alice = await TestClient.ConnectAsync(large.MqttUrl, "alice");
+        await using TestClient bob = await TestClient.ConnectAsync(small.MqttUrl, "bob");
+        await using TestClient dave = await TestClient.ConnectAsync(small.MqttUrl, "dave");
+        await alice.Join(room);
+        await dave.Join(room, create: false);
+        await bob.Join(other);
+
+        HeldRoomCall held = gate.HoldAnswer(bob.Player);
+        await SendJoin(bob, room, "bob-joins");
+        await held.Reached.WaitAsync(s_limit);
+
+        // One event of about 70 KB. Dave is a member on the same gateway and is sent it, which closes his
+        // connection: that is how the test knows the gateway has had the event.
+        Assert.True((await alice.Publish($"rooms/{room}/cmd/burst", """{"cmd":"big","noreply":true,"d":{"amount":1,"pad":70000}}""")).IsSuccess);
+        await alice.WaitForType(room, "noise");
+        await dave.WaitFor(_ => !dave.IsConnected);
+        Assert.Equal(MQTTnet.MqttClientDisconnectReason.PacketTooLarge, dave.DisconnectReason);
+
+        held.Release();
+        await bob.WaitFor(all => all.Any(m => IsReply(m, "bob-joins")));
+        long at = bob.Of(room, "$snapshot").Single().Num("at");
+
+        // Still connected, in both rooms. The event that was dropped shows as a gap, which a client repairs with a sync.
+        Assert.Equal("ok", (await bob.Command(other, "add", new { amount = 1 })).Status());
+        Assert.Equal("ok", (await alice.Command(room, "add", new { amount = 1 })).Status());
+        JsonElement next = (await bob.WaitForType(room, "changed")).Single();
+        Assert.True(next.Num("seq") > at + 1, $"seq {next.Num("seq")} after a snapshot at {at}");
+        Assert.True(bob.IsConnected);
+        Assert.Empty(bob.Of(room, "noise"));
     }
 }
 
@@ -174,7 +302,7 @@ public sealed class JoinGateFixture : IAsyncLifetime
 }
 
 /// <summary>
-/// Holds one player's join on its way to the room, or the room's answer on its way back, until the test lets it
+/// Holds a call of the gateway on its way to the room, or the room's answer on its way back, until the test lets it
 /// go; and counts the lease renewals each room has answered. Every other call passes untouched.
 /// </summary>
 public sealed class JoinGate : IOutgoingGrainCallFilter
@@ -182,13 +310,19 @@ public sealed class JoinGate : IOutgoingGrainCallFilter
     private readonly Lock _gate = new();
     private readonly Dictionary<string, int> _renewals = new(StringComparer.Ordinal);
     private readonly List<(string Room, int Count, TaskCompletionSource Reached)> _waiting = [];
-    private volatile HeldJoin? _held;
+    private readonly List<HeldRoomCall> _holds = [];
 
     /// <summary>Holds the next join of <paramref name="player"/> before the room is asked.</summary>
-    public HeldJoin HoldRequest(string player) => _held = new HeldJoin(player, beforeTheRoom: true);
+    public HeldRoomCall HoldRequest(string player) =>
+        Hold(new HeldRoomCall(argument => argument is JoinRequest join && join.Player.Value == player, beforeTheRoom: true));
 
     /// <summary>Holds the room's answer to the next join of <paramref name="player"/>: the room has handled the join, and the gateway does not know.</summary>
-    public HeldJoin HoldAnswer(string player) => _held = new HeldJoin(player, beforeTheRoom: false);
+    public HeldRoomCall HoldAnswer(string player) =>
+        Hold(new HeldRoomCall(argument => argument is JoinRequest join && join.Player.Value == player, beforeTheRoom: false));
+
+    /// <summary>Holds the gateway's next word to a room that a connection with <paramref name="clientId"/> has ended, before the room hears it.</summary>
+    public HeldRoomCall HoldDetach(string clientId) =>
+        Hold(new HeldRoomCall(argument => argument is DetachRequest detach && detach.Connections.Exists(connection => connection.ClientId == clientId), beforeTheRoom: true));
 
     /// <summary>How many lease renewals the room has answered.</summary>
     public int Renewals(string room)
@@ -218,10 +352,9 @@ public sealed class JoinGate : IOutgoingGrainCallFilter
     public async Task Invoke(IOutgoingGrainCallContext context)
     {
         object? argument = context.Request.GetArgumentCount() == 1 ? context.Request.GetArgument(0) : null;
-        HeldJoin? held = argument is JoinRequest join && _held is { } current && current.Player == join.Player.Value ? current : null;
+        HeldRoomCall? held = Take(argument);
         if (held is { BeforeTheRoom: true })
         {
-            _held = null;
             await held.WaitAsync();
         }
 
@@ -233,13 +366,39 @@ public sealed class JoinGate : IOutgoingGrainCallFilter
 
         if (held is { BeforeTheRoom: false })
         {
-            _held = null;
             await held.WaitAsync();
         }
     }
 
     /// <summary>The room's address as <c>type/id</c>, from its grain id (see <see cref="RoomAddress.ToGrainId"/>).</summary>
     private static string RoomOf(GrainId grain) => $"{grain.Type.ToString()!["gw-room-".Length..]}/{grain.Key}";
+
+    private HeldRoomCall Hold(HeldRoomCall call)
+    {
+        lock (_gate)
+        {
+            _holds.Add(call);
+        }
+
+        return call;
+    }
+
+    /// <summary>The hold this call is the one for, if any: a hold is for one call.</summary>
+    private HeldRoomCall? Take(object? argument)
+    {
+        lock (_gate)
+        {
+            int index = _holds.FindIndex(hold => hold.IsFor(argument));
+            if (index < 0)
+            {
+                return null;
+            }
+
+            HeldRoomCall held = _holds[index];
+            _holds.RemoveAt(index);
+            return held;
+        }
+    }
 
     private void Renewed(string room)
     {
@@ -261,20 +420,22 @@ public sealed class JoinGate : IOutgoingGrainCallFilter
     }
 }
 
-/// <summary>A join that a <see cref="JoinGate"/> holds.</summary>
-public sealed class HeldJoin(string player, bool beforeTheRoom)
+/// <summary>A call that a <see cref="JoinGate"/> holds.</summary>
+/// <param name="isFor">Whether a call with this argument is the one to hold.</param>
+/// <param name="beforeTheRoom">True to hold the call before the room is asked; false to hold the room's answer.</param>
+public sealed class HeldRoomCall(Func<object?, bool> isFor, bool beforeTheRoom)
 {
     private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public string Player { get; } = player;
-
     public bool BeforeTheRoom { get; } = beforeTheRoom;
 
-    /// <summary>Completes when the join is at the gate and held.</summary>
+    /// <summary>Completes when the call is at the gate and held.</summary>
     public Task Reached => _reached.Task;
 
     public void Release() => _released.TrySetResult();
+
+    internal bool IsFor(object? argument) => isFor(argument);
 
     /// <summary>Waits to be let go. Bounded, so that a test that fails before it releases does not keep the gateway's call for ever.</summary>
     internal Task WaitAsync()

@@ -157,15 +157,15 @@ internal sealed class GatewayConnection(
 
     /// <summary>
     /// True from <see cref="BeginJoin"/> until the join has ended: the room is being asked, or its answer is on the
-    /// way to the client. Until then the room's events for this connection are held (<see cref="TryHold"/>), and
+    /// way to the client. Until then the room's events for this connection are held (<see cref="ReserveHeld"/>), and
     /// the connection is not yet one the room's lease is renewed for. Read without a lock.
     /// </summary>
     public bool IsJoining(RoomAttachments room) => ReferenceEquals(_join?.Room, room);
 
     /// <summary>
-    /// Starts a join: from here on <see cref="TryHold"/> keeps what the room sends. Only
-    /// <see cref="RoomAttachments.TryAdd"/> calls it, inside the room table's lock and before the connection is in
-    /// the table, so that delivery never finds the connection there without finding the join.
+    /// Starts a join: from here on what the room sends is held. Only <see cref="RoomAttachments.TryAdd"/> calls it,
+    /// inside the room table's lock and before the connection is in the table, so that delivery never finds the
+    /// connection there without finding the join.
     /// </summary>
     internal void BeginJoin(RoomAttachments room)
     {
@@ -176,42 +176,82 @@ internal sealed class GatewayConnection(
     }
 
     /// <summary>
-    /// Keeps a message of the room the connection is joining, to be sent once the join's snapshot has gone out.
-    /// At the bound the message is dropped, and so is every later one until the join has ended: what the client
-    /// gets is what came first, without a hole in it, and the sequence numbers show it what is missing, as for a
-    /// batch lost on the way.
+    /// Decides what becomes of a message of <paramref name="room"/> for this connection, from its length alone:
+    /// the caller makes the message only when it will be held or sent. A message a join takes is sent once the
+    /// join's snapshot has gone out.
+    /// <para>
+    /// One join takes at most <paramref name="maxMessages"/> messages and <paramref name="maxBytes"/> bytes in
+    /// all, counted from its start to its end: what has been taken out to be sent stays counted, since the sender
+    /// still holds it. The message that does not fit is dropped, and so is every later one until the join has
+    /// ended: what the client gets is what came first, without a hole in it, and the sequence numbers show it what
+    /// is missing, as for a batch lost on the way.
+    /// </para>
     /// </summary>
     /// <param name="room">The room the message is from.</param>
-    /// <param name="message">The message, as it would be sent.</param>
+    /// <param name="length">The length the message will have, in bytes.</param>
     /// <param name="maxMessages">How many messages one join may hold.</param>
     /// <param name="maxBytes">How many bytes of messages one join may hold.</param>
     /// <returns>
-    /// True when the message was taken, kept or dropped. False when no join of <paramref name="room"/> is under
-    /// way: the caller sends the message itself, and everything held before it has been sent by then.
+    /// <see cref="HoldDecision.Send"/> when no join of <paramref name="room"/> is under way: the caller sends the
+    /// message itself, and everything held before it has been sent by then. <see cref="HoldDecision.Hold"/> when
+    /// the join has kept room for the message: the caller makes it and hands it to <see cref="TryAddHeld"/>.
+    /// <see cref="HoldDecision.Drop"/> when the join is at its bound: the message is not to be made or sent.
     /// </returns>
-    public bool TryHold(RoomAttachments room, byte[] message, int maxMessages, int maxBytes)
+    public HoldDecision ReserveHeld(RoomAttachments room, int length, int maxMessages, int maxBytes)
     {
         lock (_gate)
         {
             JoinHold? join = _join;
             if (join is null || !ReferenceEquals(join.Room, room))
             {
-                return false;
+                return HoldDecision.Send;
             }
 
             if (join.Full)
             {
-                return true;
+                return HoldDecision.Drop;
             }
 
-            if ((join.Messages?.Count ?? 0) >= maxMessages || message.Length > maxBytes - join.Bytes)
+            if (join.Count >= maxMessages || length > maxBytes - join.Bytes)
             {
                 join.Full = true;
-                return true;
+                return HoldDecision.Drop;
             }
 
-            (join.Messages ??= []).Add(message);
-            join.Bytes += message.Length;
+            join.Count++;
+            join.Bytes += length;
+            join.Reserved = true;
+            return HoldDecision.Hold;
+        }
+    }
+
+    /// <summary>
+    /// Holds the message <see cref="ReserveHeld"/> kept room for. A room's messages are delivered one at a time, so
+    /// one message at most is between the two calls.
+    /// </summary>
+    /// <param name="room">The room the message is from.</param>
+    /// <param name="message">The message, as it would be sent.</param>
+    /// <returns>
+    /// True when the join took the message: held, or dropped because the join reached its bound in between. False
+    /// when the join ended in between: the caller sends the message itself, and everything held has been sent by then.
+    /// </returns>
+    public bool TryAddHeld(RoomAttachments room, byte[] message)
+    {
+        lock (_gate)
+        {
+            // A join of the same room that began since has kept no room: the message is not one of its own.
+            JoinHold? join = _join;
+            if (join is null || !ReferenceEquals(join.Room, room) || !join.Reserved)
+            {
+                return false;
+            }
+
+            join.Reserved = false;
+            if (!join.Full)
+            {
+                (join.Messages ??= []).Add(message);
+            }
+
             return true;
         }
     }
@@ -224,7 +264,7 @@ internal sealed class GatewayConnection(
     /// The caller sends what it takes at once, behind the join's snapshot and reply, and all of that may still be
     /// waiting for the client then. So only what fits in the room the caller has left is returned. The first message
     /// that does not fit is dropped with every later one, held already or still to come before the join ends, as
-    /// at the bound of <see cref="TryHold"/>; the join then ends at the next call.
+    /// at the bound of <see cref="ReserveHeld"/>; the join then ends at the next call.
     /// </para>
     /// </summary>
     /// <param name="messagesLeft">How many messages the caller may still send for this join; lowered by those returned.</param>
@@ -260,8 +300,8 @@ internal sealed class GatewayConnection(
                 return null;
             }
 
+            // What is taken stays counted against the join's bound: the caller holds it until it is sent.
             join.Messages = null;
-            join.Bytes = 0;
             int fit = 0;
             while (fit < held.Count && messagesLeft > 0 && (long)InboxTopicLength + held[fit].Length <= bytesLeft)
             {
@@ -484,12 +524,18 @@ internal sealed class GatewayConnection(
     {
         public readonly RoomAttachments Room = room;
 
-        /// <summary>The held messages, oldest first; made when the first one arrives, which for most joins is never.</summary>
+        /// <summary>The held messages not yet taken to be sent, oldest first; made when the first one arrives, which for most joins is never.</summary>
         public List<byte[]>? Messages;
+
+        /// <summary>The messages the join has taken since it began, and their bytes: those held and those taken out to be sent.</summary>
+        public int Count;
         public int Bytes;
 
         /// <summary>True once a message did not fit: nothing more is held.</summary>
         public bool Full;
+
+        /// <summary>True while room is kept for a message that has not been handed over yet.</summary>
+        public bool Reserved;
     }
 
     /// <summary>Generations grow with time so that a newer connection of the same tab always wins, on any gateway.</summary>

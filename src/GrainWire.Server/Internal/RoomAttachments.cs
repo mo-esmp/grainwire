@@ -45,7 +45,7 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     /// <param name="joining">
     /// True when the room has not answered the connection's join yet. The connection is put in the room all the
     /// same, so that nothing the room sends it from its join on finds it missing; what the room sends is held
-    /// (<see cref="GatewayConnection.TryHold"/>) until the join has ended. The caller ends the join, and takes the
+    /// (<see cref="GatewayConnection.ReserveHeld"/>) until the join has ended. The caller ends the join, and takes the
     /// connection out again if the room refuses it.
     /// </param>
     /// <returns>
