@@ -32,7 +32,7 @@ public sealed class ClusterCollection : ICollectionFixture<ClusterFixture>
     public const string Name = "cluster";
 }
 
-public sealed record Delivered(string ClientId, string Type, long Seq, bool Sequenced, string Epoch, string? Json, (int Epoch, long Batch, int Item) Order = default, long History = 0)
+public sealed record Delivered(string ClientId, string Type, long Seq, bool Sequenced, string Epoch, string? Json, (int Epoch, long Batch, int Item) Order = default, long History = 0, long Generation = 0)
 {
     public JsonElement Data => JsonDocument.Parse(Json ?? "null").RootElement;
 }
@@ -78,7 +78,7 @@ public sealed class FakeGateway : IGatewayObserver
                 DeliveryItem item = batch.Items[i];
                 foreach (DeliveryTarget target in item.Targets)
                 {
-                    _delivered.Add(new Delivered(target.ClientId, item.Type, target.Seq, item.Sequenced, batch.Epoch, item.Data is null ? null : Encoding.UTF8.GetString(item.Data), (epoch, batch.Number, i), item.History));
+                    _delivered.Add(new Delivered(target.ClientId, item.Type, target.Seq, item.Sequenced, batch.Epoch, item.Data is null ? null : Encoding.UTF8.GetString(item.Data), (epoch, batch.Number, i), item.History, target.Generation));
                 }
             }
         }

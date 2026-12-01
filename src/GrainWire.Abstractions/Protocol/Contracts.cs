@@ -728,4 +728,11 @@ public struct DeliveryTarget
     /// The event's sequence number in that client's stream.
     /// </summary>
     [Id(1)] public long Seq { get; set; }
+
+    /// <summary>
+    /// The generation of the connection the room means (<see cref="ConnectionId.Generation"/>). A client id can
+    /// pass to a newer connection, and to another player once its connection has ended: a gateway delivers only to
+    /// the connection with this generation, so what was meant for one never reaches the next.
+    /// </summary>
+    [Id(2)] public long Generation { get; set; }
 }

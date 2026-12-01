@@ -1100,7 +1100,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 if (removal.ClosedReason is not null && runtime.Connections.Count > 0)
                 {
                     followUp.Add(ClosedNotice(removal.ClosedReason, removal.Message,
-                        [.. runtime.Connections.Select(c => (c.Value.Gateway, c.Key))]));
+                        [.. runtime.Connections.Select(c => (c.Value.Gateway, c.Key, c.Value.Generation))]));
                 }
 
                 foreach (string clientId in runtime.Connections.Keys)
@@ -1119,8 +1119,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // activation drops its runtime state and deactivates.
         if (scope.Close)
         {
-            List<(string Gateway, string Key)> everyone =
-                [.. _runtime.Values.SelectMany(r => r.Connections.Select(c => (c.Value.Gateway, c.Key)))];
+            List<(string Gateway, string ClientId, long Generation)> everyone =
+                [.. _runtime.Values.SelectMany(r => r.Connections.Select(c => (c.Value.Gateway, c.Key, c.Value.Generation)))];
             if (everyone.Count > 0)
             {
                 Stamp([ClosedNotice(Wire.ClosedReasons.Closed, scope.CloseMessage, everyone)], batches);
@@ -1226,7 +1226,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             // connections there that receive it and the sequence number each of them sees.
             Dictionary<string, DeliveryItem>? items = null;
 
-            void Add(string gateway, string clientId, long seq)
+            void Add(string gateway, string clientId, long generation, long seq)
             {
                 items ??= new(StringComparer.Ordinal);
                 if (!items.TryGetValue(gateway, out DeliveryItem? item))
@@ -1251,16 +1251,16 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                     batch.Items.Add(item);
                 }
 
-                item.Targets.Add(new DeliveryTarget { ClientId = clientId, Seq = seq });
+                item.Targets.Add(new DeliveryTarget { ClientId = clientId, Seq = seq, Generation = generation });
             }
 
             // Three ways to address an event:
             // 1. Explicit connections (closed notices): no member stream is involved, so seq 0 and no position moves.
             if (outgoing.Targets is not null)
             {
-                foreach ((string? gateway, string? clientId) in outgoing.Targets)
+                foreach ((string? gateway, string? clientId, long generation) in outgoing.Targets)
                 {
-                    Add(gateway, clientId, 0);
+                    Add(gateway, clientId, generation, 0);
                 }
 
                 continue;
@@ -1292,7 +1292,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 long seq = ++runtime.Seq;
                 foreach ((string? clientId, AttachedConnection connection) in runtime.Connections)
                 {
-                    Add(connection.Gateway, clientId, seq);
+                    Add(connection.Gateway, clientId, connection.Generation, seq);
                 }
             }
         }
@@ -1966,7 +1966,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         };
 
     // Tells specific connections they are out of the room. Not sequenced: it ends the stream rather than continuing it.
-    private OutEvent ClosedNotice(string reason, string? message, List<(string Gateway, string ClientId)> targets) =>
+    private OutEvent ClosedNotice(string reason, string? message, List<(string Gateway, string ClientId, long Generation)> targets) =>
         new()
         {
             Type = Wire.Types.Closed,
@@ -2053,7 +2053,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // Keep: the room keeps this event. History: the position it got when its operation committed, 0 until then.
         public bool Keep;
         public long History;
-        public List<(string Gateway, string ClientId)>? Targets;
+        public List<(string Gateway, string ClientId, long Generation)>? Targets;
     }
 
     // A member to remove. ClosedReason (kicked / removed) is sent to their connections; null sends nothing.

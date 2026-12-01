@@ -46,6 +46,22 @@ First preview.
     with a cookie needs no token. It can be read only while the authenticator runs and its cancellation token
     is not cancelled; reading it later throws `InvalidOperationException`. An authenticator that trusts a cookie must allow only its own origins for
     WebSocket requests: see [Security](docs/security.md#cookies-headers-and-the-signed-in-user).
+  - Fixed: a member that joined a room while others joined could miss their presence events, and its client
+    had to ask for a snapshot ([#21](https://github.com/mo-esmp/grainwire/issues/21)). The room may send to a
+    member as soon as it has handled the join, which is before its answer is back at the gateway. The gateway
+    now puts the connection in the room when it asks, holds what the room sends it meanwhile, and sends that
+    behind the join's snapshot and reply. One join takes at most a quarter of `MaxOutgoingQueue` messages and
+    a quarter of `MaxOutgoingBytes` bytes in all, and sends no more than fits in those two limits together
+    with its snapshot and reply; what is over is dropped, and the client catches up with a sync, as it did for
+    every such event before. An event larger than `MaxOutgoingBytes` that comes during a join is dropped in
+    the same way and does not close the connection, as it does for a member that has joined.
+  - A room's event or notice is delivered only to the connection the room meant, by its generation. Before,
+    the gateway found the connection by its client id alone, so an event on its way to a connection that had
+    ended, a private one included, could reach the next connection with that client id: the same tab
+    reconnected, or another player. A gateway now needs rooms that name the generation
+    (`DeliveryTarget.Generation`, below): run gateways and silos of the same version.
+- `GrainWire.Abstractions`: new `DeliveryTarget.Generation`, the generation of the connection a delivery is
+  for. Rooms set it on everything they send to a gateway.
 - `GrainWire.Abstractions`: **Breaking:** `Wire.GatewaySender` is removed; the gateway no longer publishes
   through a broker under a sender id.
 - `@grainwire/client`: the browser client. Ordering, catching up by snapshot, idle sync,

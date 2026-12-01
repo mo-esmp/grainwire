@@ -36,7 +36,10 @@
   cannot use it to cut that player off: a client id that is open for another player is refused.
   Once that connection has ended the client id is free, and another player may connect with it.
   That player gets nothing that was meant for the first: an answer to a request the first player
-  sent goes to a later connection with the client id only when it is the same player's.
+  sent goes to a later connection with the client id only when it is the same player's, and what a
+  room sends is for one connection, which the room names by its generation as well as its client
+  id. An event that was on its way to the connection that ended, a private one included, is not
+  delivered to the connection that has the client id now.
 - **Every connection is bounded** in messages, in bytes and in time, including one that has
   stopped reading. See the limits below.
 
@@ -241,6 +244,7 @@ These bounds are fixed:
 | Payload bytes in one catch-up or one page | 32 KiB, and always at least one event | The same. |
 | Stored blocks read for one request | 4 | The same. |
 | `limit` of a page request | 1 to 100, 50 when left out | Both clients throw before anything is sent. The gateway rejects such a request from another client (`bad-payload`). |
+| Events a gateway takes for one join in all, from asking the room until the join's snapshot, its reply and the held events are sent | A quarter of `MaxOutgoingQueue` (250 messages) and a quarter of `MaxOutgoingBytes` (256 KiB) | The event that does not fit and every later one of that join are dropped, without a copy being made for that member. The client gets the earlier ones, sees the gap in the sequence numbers and catches up with a sync. That goes for an event larger than `MaxOutgoingBytes` too: during a join it is dropped, and the connection stays open. A connection has one join at a time. The same happens to held events that, sent together with the join's snapshot and reply, would pass `MaxOutgoingQueue` or `MaxOutgoingBytes`: they are dropped, where sending them could disconnect a client that has not read its snapshot yet. |
 
 A request for a page of history is a request like any other: it counts against
 `CommandsPerSecond` and `MaxPendingRequests`.

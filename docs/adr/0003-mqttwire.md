@@ -202,6 +202,11 @@ with the old code first measured against itself.
   at once, and about 300 of the 499,500 presence messages of a filling room of 1,000 did not
   arrive, against 1 to 16 before. Whether the gateway should attach earlier, or keep what
   arrives in between, is open.
+
+  *Closed since, by [issue 21](https://github.com/mo-esmp/grainwire/issues/21): the gateway does
+  both. It attaches the member when it asks the room, keeps what the room sends the member until
+  the answer is back, and sends that behind the snapshot
+  ([ADR 0002](0002-implementation-notes.md), difference 13).*
 - **What else the measurement left open** is in section 9 of [the report](../step-7-measure-again.md):
   about 300 bytes per connection that stay after activity and were not attributed (they are
   not pooled buffers, and state 3 is inside the target with them); the silo's CPU time, which

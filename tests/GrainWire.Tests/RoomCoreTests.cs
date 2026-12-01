@@ -308,6 +308,34 @@ public class RoomCoreTests(ClusterFixture fixture)
         Assert.Equal(Wire.Codes.RoomNotFound, (await gateway.Join(room, "alice", "a1", create: false, generation: 2)).Code);
     }
 
+    /// <summary>
+    /// A client id passes from one connection to the next, and a gateway has only the id to find a connection by.
+    /// The generation tells it which connection the room meant.
+    /// </summary>
+    [Fact]
+    public async Task Every_delivery_names_the_generation_of_the_connection_it_is_for()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("counter");
+        await gateway.Join(room, "alice", "a1", generation: 7);
+        await gateway.Join(room, "bob", "b1", create: false, generation: 9);
+
+        // An event of the stream, and then a notice outside it.
+        await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), generation: 7);
+        await gateway.Command(room, "alice", "a1", "kick", new TargetRequest("bob"), generation: 7);
+        List<Delivered> bob = await gateway.WaitFor("b1", e => e.Any(d => d.Type == Wire.Types.Closed));
+        Assert.Contains(bob, d => d.Type == "changed");
+        Assert.All(bob, d => Assert.Equal(9, d.Generation));
+        List<Delivered> alice = await gateway.WaitFor("a1", e => e.Any(d => d.Type == "changed"));
+        Assert.All(alice, d => Assert.Equal(7, d.Generation));
+
+        // The same tab again, as a newer connection: from then on that is the one named.
+        await gateway.Join(room, "alice", "a1", create: false, generation: 8);
+        await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), generation: 8);
+        alice = await gateway.WaitFor("a1", e => e.Count(d => d.Type == "changed") == 2);
+        Assert.Equal(8, alice[^1].Generation);
+    }
+
     [Fact]
     public async Task Kicking_tells_the_player_why_and_tells_the_others_they_left()
     {
