@@ -3,7 +3,7 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <OrleansVersion>10.4.2</OrleansVersion>
     <MqttNetVersion>5.2.0.1603</MqttNetVersion>
-    <MqttWireVersion>0.1.0-preview.4</MqttWireVersion>
+    <MqttWireVersion>0.1.0-preview.6</MqttWireVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Microsoft.Orleans.Sdk" Version="$(OrleansVersion)" />
@@ -15,10 +15,13 @@
     <PackageVersion Include="MqttWire" Version="[$(MqttWireVersion)]" />
     <PackageVersion Include="MqttWire.Server" Version="[$(MqttWireVersion)]" />
     <PackageVersion Include="Gera.Chess" Version="1.2.0" />
-    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <!-- Not used directly: lifts what JwtBearer brings in through Microsoft.IdentityModel.Tokens (10.0.2) above
+         GHSA-jhxf-6qff-p2jg. Remove once IdentityModel depends on 10.0.16 or later. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
