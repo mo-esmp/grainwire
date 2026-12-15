@@ -463,6 +463,9 @@ export class GrainWireClient {
     if (this.closedByUser) return;
     try {
       this.mqtt.options.password = await this.resolveToken();
+      // Without arguments, mqtt.js starts with empty stores, so the publishes that had no acknowledgement are not sent
+      // again on connect. Commands are re-sent by resume() alone, after the rejoin, once each, as in the .NET client.
+      // Passing the old stores here would send each of them twice.
       this.mqtt.reconnect();
     } catch {
       this.scheduleReconnect();
