@@ -818,6 +818,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         switch (transport.TrySend(inbox, payload, qos))
         {
             case MqttSendResult.NotOpen:
+            // The connection could not keep up, by its own limits or by the gateway's total, and is being closed with
+            // 0x97: as for one that has ended, a reply goes to the player's next connection with the client id.
+            case MqttSendResult.Evicted:
                 return false;
             case MqttSendResult.TooLarge:
                 // MqttWire closes the connection (0x95).

@@ -24,6 +24,15 @@ public sealed class GrainWireGatewayOptions
     /// </summary>
     public int MaxConnectionsPerPlayer { get; set; } = 5;
 
+    /// <summary>
+    /// Connections this gateway holds at once, for all players together: at least 1, or <see langword="null"/>, the
+    /// default, for no limit. A client that connects while the gateway is full is refused with 0x97 (quota exceeded)
+    /// after it has been authenticated, so the refusal tells a client that has not signed in nothing. A connection
+    /// that reconnects with a client id the gateway still holds takes that connection's place and is never refused
+    /// for it. Both clients try again with their back-off.
+    /// </summary>
+    public int? MaxConnections { get; set; }
+
     /// <summary>Rooms one connection may be attached to at the same time, at least 1.</summary>
     public int MaxRoomsPerConnection { get; set; } = 20;
 
@@ -49,6 +58,16 @@ public sealed class GrainWireGatewayOptions
     /// and closes the connection it was meant for. Choose about four times the largest snapshot the app expects.
     /// </summary>
     public int MaxOutgoingBytes { get; set; } = 1024 * 1024;
+
+    /// <summary>
+    /// Bytes that may wait to be sent to all connections of this gateway together: at least
+    /// <see cref="MaxOutgoingBytes"/>, or <see langword="null"/>, the default, for no limit. Without it, the memory
+    /// that slow connections can hold grows with their number, up to <see cref="MaxOutgoingBytes"/> each. When a
+    /// message that has to wait would pass it, the connection with the most waiting is disconnected, as one that
+    /// passes its own limit is: it reconnects and gets a snapshot. A connection that reads what it is sent is never
+    /// disconnected for it.
+    /// </summary>
+    public long? MaxTotalOutgoingBytes { get; set; }
 
     /// <summary>
     /// The highest MQTT quality of service the gateway accepts from clients and delivers with: 1 or 2; the default
@@ -80,6 +99,11 @@ public sealed class GrainWireGatewayOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxPayloadBytes, 1, nameof(MaxPayloadBytes));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxPayloadBytes, MaxPayloadBytesLimit, nameof(MaxPayloadBytes));
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxConnectionsPerPlayer, 1, nameof(MaxConnectionsPerPlayer));
+        if (MaxConnections is { } maxConnections)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(maxConnections, 1, nameof(MaxConnections));
+        }
+
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxRoomsPerConnection, 1, nameof(MaxRoomsPerConnection));
         if (!double.IsFinite(CommandsPerSecond) || CommandsPerSecond < 0)
         {
@@ -90,6 +114,11 @@ public sealed class GrainWireGatewayOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxPendingRequests, 1, nameof(MaxPendingRequests));
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxOutgoingQueue, 1, nameof(MaxOutgoingQueue));
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxOutgoingBytes, MinOutgoingBytes, nameof(MaxOutgoingBytes));
+        if (MaxTotalOutgoingBytes is { } maxTotal && maxTotal < MaxOutgoingBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MaxTotalOutgoingBytes), maxTotal, $"Must be at least MaxOutgoingBytes ({MaxOutgoingBytes}).");
+        }
+
         if (MaxQoS is not (1 or 2))
         {
             throw new ArgumentOutOfRangeException(nameof(MaxQoS), "Must be 1 or 2.");

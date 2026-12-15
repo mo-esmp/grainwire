@@ -25,7 +25,10 @@ app.Run();
 ```
 
 `MapGrainWire` adds the WebSocket middleware itself. Only an app that calls `UseEndpoints`
-explicitly has to call `MapGrainWire` before it.
+explicitly has to call `MapGrainWire` before it. To add conventions to the gateway's endpoint, such
+as a rate limiter for how fast clients connect, CORS or an authorization policy, pass a callback:
+`app.MapGrainWire(endpoint => endpoint.RequireRateLimiting("mqtt-connects"))`. See
+[Security](security.md#limits) for the gateway's limits.
 
 ## Several of those
 

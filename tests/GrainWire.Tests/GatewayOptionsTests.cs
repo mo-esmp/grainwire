@@ -1,5 +1,6 @@
 ﻿using GrainWire.Server;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -15,6 +16,8 @@ public class GatewayOptionsTests
         { nameof(GrainWireGatewayOptions.MaxPayloadBytes), o => o.MaxPayloadBytes = 0 },
         { nameof(GrainWireGatewayOptions.MaxPayloadBytes), o => o.MaxPayloadBytes = (16 * 1024 * 1024) + 1 },
         { nameof(GrainWireGatewayOptions.MaxConnectionsPerPlayer), o => o.MaxConnectionsPerPlayer = 0 },
+        { nameof(GrainWireGatewayOptions.MaxConnections), o => o.MaxConnections = 0 },
+        { nameof(GrainWireGatewayOptions.MaxTotalOutgoingBytes), o => o.MaxTotalOutgoingBytes = o.MaxOutgoingBytes - 1 },
         { nameof(GrainWireGatewayOptions.MaxRoomsPerConnection), o => o.MaxRoomsPerConnection = 0 },
         { nameof(GrainWireGatewayOptions.CommandsPerSecond), o => o.CommandsPerSecond = -1 },
         { nameof(GrainWireGatewayOptions.CommandsPerSecond), o => o.CommandsPerSecond = double.NaN },
@@ -37,6 +40,8 @@ public class GatewayOptionsTests
         Assert.Equal(1024 * 1024, options.MaxOutgoingBytes);
         Assert.Equal(2, options.MaxQoS);
         Assert.Equal(1000, options.MaxOutgoingQueue);
+        Assert.Null(options.MaxConnections);
+        Assert.Null(options.MaxTotalOutgoingBytes);
     }
 
     [Fact]
@@ -54,6 +59,8 @@ public class GatewayOptionsTests
             MaxOutgoingBytes = 64 * 1024,
             MaxQoS = 1,
             RoomCreationsPerMinute = 0,
+            MaxConnections = 1,
+            MaxTotalOutgoingBytes = 64 * 1024,
         }.Validate();
         new GrainWireGatewayOptions { MaxPayloadBytes = 16 * 1024 * 1024, MaxOutgoingBytes = int.MaxValue }.Validate();
     }
@@ -78,6 +85,37 @@ public class GatewayOptionsTests
 
         ArgumentOutOfRangeException refused = Assert.Throws<ArgumentOutOfRangeException>(() => app.MapGrainWire());
         Assert.Equal(nameof(GrainWireGatewayOptions.MaxQoS), refused.ParamName);
+    }
+
+    [Fact]
+    public async Task MapGrainWire_hands_the_gateways_endpoint_to_the_host_for_its_conventions()
+    {
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.Services.AddGrainWireGateway(options => options.Path = "/play");
+        await using WebApplication app = builder.Build();
+        object marker = new();
+
+        app.MapGrainWire(endpoint => endpoint.WithMetadata(marker));
+
+        RouteEndpoint gateway = Assert.Single(((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>());
+        Assert.Equal("/play", gateway.RoutePattern.RawText);
+        Assert.Contains(marker, gateway.Metadata);
+    }
+
+    [Fact]
+    public async Task MapGrainWire_needs_a_callback_and_validates_before_it_is_called()
+    {
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.Services.AddGrainWireGateway(options => options.MaxConnections = 0);
+        await using WebApplication app = builder.Build();
+
+        Assert.Throws<ArgumentNullException>(() => app.MapGrainWire(null!));
+        bool called = false;
+        ArgumentOutOfRangeException refused = Assert.Throws<ArgumentOutOfRangeException>(() => app.MapGrainWire(_ => called = true));
+        Assert.Equal(nameof(GrainWireGatewayOptions.MaxConnections), refused.ParamName);
+        Assert.False(called);
     }
 
     [Fact]

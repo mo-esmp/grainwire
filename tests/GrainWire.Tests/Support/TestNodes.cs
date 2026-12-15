@@ -59,8 +59,9 @@ public sealed class TestNode : IAsyncDisposable
     /// <param name="gateway">Changes the gateway's options.</param>
     /// <param name="services">Adds services to the host, after the gateway's own: an authenticator, ASP.NET Core authentication.</param>
     /// <param name="app">Adds to the built app, after the gateway is mapped and before the host starts: an endpoint, for example.</param>
-    public static Task<TestNode> StartSiloWithGateway(TestClusterInfo cluster, bool primary, Action<GrainWireGatewayOptions>? gateway = null, Action<IServiceCollection>? services = null, Action<WebApplication>? app = null) =>
-        Start(cluster, silo: true, primary, withGateway: true, gateway, services, app);
+    /// <param name="endpoint">Adds conventions to the gateway's endpoint, through <c>MapGrainWire</c>'s callback.</param>
+    public static Task<TestNode> StartSiloWithGateway(TestClusterInfo cluster, bool primary, Action<GrainWireGatewayOptions>? gateway = null, Action<IServiceCollection>? services = null, Action<WebApplication>? app = null, Action<IEndpointConventionBuilder>? endpoint = null) =>
+        Start(cluster, silo: true, primary, withGateway: true, gateway, services, app, endpoint);
 
     /// <summary>A silo with no MQTT endpoint.</summary>
     public static Task<TestNode> StartSiloOnly(TestClusterInfo cluster, bool primary) => Start(cluster, silo: true, primary, withGateway: false, null);
@@ -69,7 +70,7 @@ public sealed class TestNode : IAsyncDisposable
     public static Task<TestNode> StartGatewayOnly(TestClusterInfo cluster, Action<GrainWireGatewayOptions>? gateway = null) =>
         Start(cluster, silo: false, primary: false, withGateway: true, gateway);
 
-    private static async Task<TestNode> Start(TestClusterInfo cluster, bool silo, bool primary, bool withGateway, Action<GrainWireGatewayOptions>? gateway, Action<IServiceCollection>? services = null, Action<WebApplication>? configureApp = null)
+    private static async Task<TestNode> Start(TestClusterInfo cluster, bool silo, bool primary, bool withGateway, Action<GrainWireGatewayOptions>? gateway, Action<IServiceCollection>? services = null, Action<WebApplication>? configureApp = null, Action<IEndpointConventionBuilder>? endpoint = null)
     {
         int httpPort = Ports.Next();
         int siloPort = 0;
@@ -121,7 +122,7 @@ public sealed class TestNode : IAsyncDisposable
         WebApplication app = builder.Build();
         if (withGateway)
         {
-            app.MapGrainWire();
+            app.MapGrainWire(endpoint ?? (static _ => { }));
         }
 
         configureApp?.Invoke(app);
