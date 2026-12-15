@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { connect, ConnectError, NotConnectedError, OutcomeUnknownError, RejectedError, RoomClosedError, RoomError } from "../src/index.js";
+import type { MqttClient, Packet } from "mqtt";
 import type { ConnectOptions, GrainWireClient, PresenceData, Room } from "../src/index.js";
 
 // These tests run the real client against a real GrainWire server (tests/GrainWire.TestHost), which also offers
@@ -110,7 +111,7 @@ afterAll(() => {
   server?.kill();
 });
 
-// Three of these tests run twice: with the client's defaults (commands at QoS 1, the inbox at QoS 0), and with both
+// Four of these tests run twice: with the client's defaults (commands at QoS 1, the inbox at QoS 0), and with both
 // at QoS 2, which the gateway honours in both directions.
 const qosRuns: { name: string; qos: Partial<ConnectOptions> }[] = [
   { name: "the default QoS", qos: {} },
@@ -284,6 +285,28 @@ describe("GrainWire client against a real server", () => {
     await control(`disconnect?clientId=${alice.clientId}`);
     expect(await inFlight).toBe(3);
     expect(await room.request<number>("add", { amount: 0 })).toBe(3);
+  });
+
+  it.each(qosRuns)("sends a command that had no acknowledgement once after a reconnect ($name)", async ({ qos }) => {
+    const alice = await open("alice", qos);
+    const room = await alice.join<CounterView>("counter", newId(), { create: true });
+    const mqtt = (alice as unknown as { mqtt: MqttClient }).mqtt;
+
+    // mqtt.js keeps a publish that has no acknowledgement and sends it again on connect, unless its stores are new;
+    // the client re-sends the command itself after the rejoin. Only one of the two may send it, as in the .NET
+    // client. The command is written and the stream is cut in the same tick, so no acknowledgement can arrive for it.
+    const inFlight = room.request<number>("add", { amount: 1 });
+    const sent: string[] = [];
+    let reconnected = false;
+    mqtt.on("packetsend", (packet: Packet) => {
+      if (packet.cmd === "connect") reconnected = true;
+      if (reconnected && packet.cmd === "publish" && packet.topic.endsWith("/add")) sent.push(packet.payload.toString());
+    });
+    mqtt.stream.destroy();
+
+    expect(await inFlight).toBe(1);
+    expect(sent).toHaveLength(1);
+    expect(await room.request<number>("add", { amount: 0 })).toBe(1); // applied once
   });
 
   it("fails fast instead of queueing while there is no connection", async () => {
