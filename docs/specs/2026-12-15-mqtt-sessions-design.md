@@ -62,9 +62,15 @@ What matters to GrainWire, from MqttWire's changelog and sessions design:
   Interval 0. **The host is not told when a link drops and the session is kept.**
 - **Bounds.** A session parks at most `MaxOutgoingMessages` messages and `MaxOutgoingBytes`
   bytes, the deliveries in flight counted; past either it ends, and nothing is dropped
-  silently. An away session counts in `MaxConnections`. What it parks is **outside**
-  `MaxTotalOutgoingBytes`, so across a server it is bounded only by `MaxConnections` ×
-  `MaxOutgoingBytes`. The sweep ends expired sessions every 2 s.
+  silently. An away session counts in `MaxConnections`: its handle stays in the client-id
+  table, which the cap counts, and a client that resumes takes its own place, so it is never
+  refused for it. What it parks is **outside** `MaxTotalOutgoingBytes` until the client comes
+  back, so across a server it is bounded only by `MaxConnections` × `MaxOutgoingBytes`. When
+  the link is attached, the parked bytes enter the total without a check ("no more than it was
+  before"). The total can then stand over its limit. The server's relief does not evict away
+  sessions: it cannot see them in its walk of the slots (MqttWire's sessions design, 4.5 and
+  decision 4; the `MaxConnections` and `MaxTotalOutgoingBytes` documentation). The sweep ends
+  expired sessions every 2 s.
 - **Memory.** Idle and connected, a session adds about 90 to 125 bytes (the `ServerSession`
   object, 96 bytes, and its lock); MqttWire measured 736 to 783 bytes above the WebSocket floor
   with a session and 658 to 694 without. What an **away** session holds (the handle, 248 bytes,
@@ -232,9 +238,15 @@ clients that cannot keep up.
 
 **Delivery.** `TrySend` on the handle while the client is away answers `Taken`, so
 `SendToClient`'s fallback to a replacement connection is not used for a session; a reply to a
-request the gateway took is parked with the events. The join hold (`SendHeld`) is unchanged: its
-bounds count what the request sent, parked or not. A message over `MaxOutgoingBytes` still closes
-the connection, which for a session now ends the session.
+request the gateway took is parked with the events. Since
+[#28](https://github.com/mo-esmp/grainwire/pull/28) the gateway treats `Evicted` like `NotOpen`:
+the reply goes to the player's next connection with the client id. With a session, `Evicted`
+means the session has ended, and that next connection is the client's return with Session
+Present 0, so the rule needs no change. The join hold (`SendHeld`) is unchanged: its bounds count
+what the request sent, parked or not. It holds up to a quarter of `MaxOutgoingBytes`, outside
+MqttWire's counts, until the snapshot has gone out. For an away session the snapshot is parked as
+soon as it is sent, so the hold ends as quickly as for a connected client. A message over
+`MaxOutgoingBytes` still closes the connection, which for a session now ends the session.
 
 **Leases.** The gateway goes on renewing its lease for every room an away session is in, so a
 room keeps it attached and never times it out. A room that restarts elsewhere meanwhile is
@@ -425,13 +437,33 @@ chooses its inbox QoS today.
 | Messages parked while away | `MaxOutgoingQueue` (1,000) | the session ends (`OutgoingLimitPassed`); detach as today |
 | Bytes parked while away, deliveries in flight counted | `MaxOutgoingBytes` (1 MiB) | the same |
 | Away sessions per player per gateway | `MaxConnectionsPerPlayer` (5), shared with connected ones | the oldest away session ends to admit a new connection |
-| Away sessions per gateway | MqttWire's `MaxConnections`, which GrainWire does not set today | MqttWire refuses new connections with `0x97` |
-| Bytes parked across the gateway | `MaxConnections` × `MaxOutgoingBytes`; outside `MaxTotalOutgoingBytes` | none of its own |
+| Away sessions per gateway | `GrainWireGatewayOptions.MaxConnections` ([#28](https://github.com/mo-esmp/grainwire/pull/28); none by default), shared with connected ones | a new client is refused with `0x97` after authentication; a resuming one never is |
+| Bytes waiting on connected links | `GrainWireGatewayOptions.MaxTotalOutgoingBytes` (#28; none by default) | the connection with the most waiting is disconnected with `0x97` (`OutgoingLimitPassed`), which for a session ends it |
+| Bytes parked across the gateway | `MaxConnections` × `MaxOutgoingBytes`; outside `MaxTotalOutgoingBytes` until the client comes back | none of its own |
+| Events held during a join | a quarter of `MaxOutgoingBytes` per connection, outside both totals (as today) | the join's bounds, unchanged |
 
-The last row is the gap: GrainWire sets neither `MaxConnections` nor `MaxTotalOutgoingBytes`
-today, so with sessions on, a gateway's parked memory has no bound of its own. With sessions on,
-the gateway sets MqttWire's `MaxConnections` from a new `GrainWireGatewayOptions.MaxConnections`,
-which it requires when `SessionExpiry` is over zero (question 5).
+#28 closed part of the gap that an earlier draft of this section found. GrainWire now passes
+`MaxConnections` and `MaxTotalOutgoingBytes` to MqttWire, so the number of away sessions has a
+bound when the operator sets one. Four things are still missing with sessions on:
+
+- **Parked bytes have no total of their own.** Their bound is `MaxConnections` ×
+  `MaxOutgoingBytes`: 10,000 connections at the default 1 MiB is about 10 GB, the figure
+  `docs/security.md` gives for slow connections without a total. `MaxTotalOutgoingBytes` does not
+  help: it sees parked bytes only once their client is back.
+- **A resumption can pass the total.** On resumption the parked bytes are charged over the
+  limit. Under a tight `MaxTotalOutgoingBytes`, a session that comes back with much parked may be
+  the connection with the most waiting. The next message that has to wait then disconnects it,
+  which ends its session; the client falls back to a clean start and a snapshot. This is read
+  from MqttWire's documentation, not measured (section 8).
+- **Away sessions take places that new clients need.** With `MaxConnections` set, a gateway whose
+  places are held by away sessions refuses new clients with `0x97` until the sessions expire. A
+  refused first connect is not tried again by either client. MqttWire refuses before `OnAdmit`,
+  so the gateway cannot end an away session there to make room, as it does for the per-player
+  slot. It could only check `ConnectionCount` in `OnConnectAsync` and close the oldest away
+  session first, and that races with other connects.
+- **Nothing is required yet.** `MaxConnections` is optional, so a gateway with sessions on and no
+  `MaxConnections` has no bound on parked memory at all. The proposal stands: when
+  `SessionExpiry` is over zero, `MaxConnections` is required (question 5).
 
 ## 7. What it costs
 
@@ -480,6 +512,9 @@ On the same machine in the same session, by the methods of AGENTS.md ("Benchmark
    fresh processes, against `floor-run`; and the same after a burst of events parked per session.
 5. **A connected session's memory**: `idle` with sessions on and the links up, against the target
    of floor + 3 KB.
+6. **Resumptions under a gateway total**: the `drops` scenario with #28's `MaxTotalOutgoingBytes`
+   set near what bursts queue. It counts how many resumed sessions are disconnected by the total
+   soon after they come back (section 6.8), and so end in a snapshot after all.
 
 What would make the case, proposed for the owner to fix before the runs (question 8): sessions
 remove at least half of the grain calls and snapshots of drops of up to 5 s in rooms of up to 50
@@ -504,6 +539,11 @@ on:
   is refused nothing, reconnects clean once, and gets every room's events.
 - A player at `MaxConnectionsPerPlayer` with away sessions is admitted, and the oldest away
   session ends.
+- At #28's `MaxConnections`, with away sessions holding places: a resuming client is admitted, and
+  a new client gets what question 5 decides (refused with `0x97`, or admitted after the oldest
+  away session ends).
+- A session disconnected by `MaxTotalOutgoingBytes` ends: the rooms are detached, and the client
+  comes back with Session Present 0 and a snapshot.
 - A resumption by another player with the same client id is refused with `0x85`.
 - **Both clients**: on Session Present 1 no join and no SUBSCRIBE is sent; a command sent before
   the drop is answered once; a command made while away is sent after the resumption; a DUP event
@@ -532,7 +572,7 @@ on:
 | `docs/protocol.md` 5 | "Reconnecting" gains the rules of section 6.6. |
 | `docs/protocol-golden` | Nothing: the golden files are payloads, and no payload changes. |
 | `docs/guarantees.md` | See below. |
-| `docs/security.md` | `SessionExpiry`, `MaxConnections`, the slot rule and the client id held by an away session. |
+| `docs/security.md` | `SessionExpiry`; that an away session holds a place in `MaxConnections` and parks outside `MaxTotalOutgoingBytes` (#28's options); the slot rule; the client id held by an away session. |
 | `docs/api-reference.md`, `README.md`, `clients/ts/README.md`, `CHANGELOG.md` | The new options. |
 
 **The guarantees.** None of the four event guarantees weakens: ordering and duplicates come from
@@ -558,7 +598,18 @@ guarantees hold as they are. What changes:
   lease renewal), `GatewayConnection.cs` (the generation), `RoomGrain.cs` (`Attach` keeps the
   newer generation, `DetachConnection` ignores an older one, `SetPresence` and the grace timer),
   `GatewayExtensions.cs` (GrainWire sets MqttWire's `MaxOutgoingMessages`, `MaxOutgoingBytes`,
-  `MaxQoS` and the payload limit, and neither `MaxConnections` nor `MaxTotalOutgoingBytes`).
+  `MaxQoS` and the payload limit). The first draft was written before
+  [#28](https://github.com/mo-esmp/grainwire/pull/28). Since #28 (merge 90b5e86) GrainWire also
+  passes `GrainWireGatewayOptions.MaxConnections` and `MaxTotalOutgoingBytes` to MqttWire, both
+  unset by default. It treats `MqttSendResult.Evicted` like `NotOpen`, and `docs/security.md`
+  ("Limits") names what lies outside the total: the message being written and the events held
+  during a join.
+- MqttWire `0.1.0-preview.6` on away sessions and the two totals: the XML documentation of
+  `MqttWireServerOptions.MaxConnections` and `MaxTotalOutgoingBytes` (its remarks), the
+  changelog's "Sessions across a reconnect" and "Limits across connections" entries, and the
+  sessions design (4.5 and decision 4). An away session counts in `MaxConnections`; what it parks
+  is outside `MaxTotalOutgoingBytes` until the client comes back, and is then charged without a
+  check.
 - `GrainWireClient.cs` (`OpenConnectionAsync`, `ConnectionLost`, `ResumeLocked`, `Room.cs`'s
   `DisconnectedLocked`) and `client.ts` (`clean: true`, `sessionExpiryInterval: 0`,
   `reconnectPeriod: 0`, one mqtt.js client reconnected with `reconnect()`).
@@ -608,8 +659,14 @@ opt-in on both sides, off by default, if the measurement makes the case.**
 4. **Inbox QoS with a session.** Move the clients to QoS 1 when a session is on, if the
    measurement shows the steady cost is small, or keep QoS 0 and accept a sync after some
    resumptions?
-5. **A bound across the gateway.** Require a new `MaxConnections` when sessions are on (section
-   6.8), or also count parked bytes in a total, which MqttWire does not do?
+5. **A bound across the gateway.** #28's `MaxConnections` and `MaxTotalOutgoingBytes` exist now.
+   What is left (section 6.8) is three decisions:
+   - Require `MaxConnections` when sessions are on, and accept `MaxConnections` ×
+     `MaxOutgoingBytes` as the bound on parked bytes?
+   - Ask MqttWire for a total of parked bytes, or a cap on away sessions, which its sessions
+     design left for a host that needs it?
+   - When a gateway is full, should it end the oldest away session for a new client, with the
+     race that check has, or let new clients be refused until away sessions expire?
 6. **Upstream.** Ask MqttWire for CONNECT user properties in its client, so the gateway can refuse
    a stale resumption in `OnAdmit` (section 6.5), and for a callback when a session's link drops,
    so presence could follow it without polling (section 6.4)?
