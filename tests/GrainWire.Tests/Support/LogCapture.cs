@@ -1,0 +1,46 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace GrainWire.Tests.Support;
+
+/// <summary>
+/// Keeps the log events of the categories that start with a prefix, at every level, whatever the host's minimum
+/// level: a rule for this provider overrides the host's rule for all providers. For tests that tell one cause of an
+/// outcome from another by the event a library logs for it.
+/// </summary>
+public sealed class LogCapture(string categoryPrefix) : ILoggerProvider
+{
+    private readonly ConcurrentQueue<(string Category, EventId Id, string Message)> _events = new();
+
+    /// <summary>Adds the capture to a host's services.</summary>
+    public void AddTo(IServiceCollection services)
+    {
+        services.AddSingleton<ILoggerProvider>(this);
+        services.Configure<LoggerFilterOptions>(options =>
+            options.Rules.Add(new LoggerFilterRule(typeof(LogCapture).FullName, categoryPrefix, LogLevel.Trace, null)));
+    }
+
+    /// <summary>The messages of the events with this id, in the order they were logged.</summary>
+    public IReadOnlyList<string> Messages(int eventId) => [.. _events.Where(e => e.Id.Id == eventId).Select(e => e.Message)];
+
+    public ILogger CreateLogger(string categoryName) =>
+        categoryName.StartsWith(categoryPrefix, StringComparison.Ordinal) ? new Logger(this, categoryName) : NullLoggerInstance;
+
+    public void Dispose()
+    {
+    }
+
+    private static readonly ILogger NullLoggerInstance = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+
+    private sealed class Logger(LogCapture capture, string category) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            capture._events.Enqueue((category, eventId, formatter(state, exception)));
+    }
+}

@@ -34,6 +34,13 @@ public sealed class TestClient : IAsyncDisposable
     /// <summary>Why the connection ended, as MQTTnet reports it (the reason code of the server's DISCONNECT, if it sent one); null while it is open.</summary>
     public MqttClientDisconnectReason? DisconnectReason { get; private set; }
 
+    /// <summary>
+    /// Sees each message as it arrives, in order and one at a time, before it joins the inbox; a message it returns
+    /// <see langword="true"/> for is not kept. For a test that receives more than it should keep, or scan on every wait.
+    /// Set it before the messages it is for can arrive.
+    /// </summary>
+    public Func<JsonElement, bool>? Consume { get; set; }
+
     public static string NewClientId() => Guid.NewGuid().ToString("N");
 
     /// <param name="inboxQoS">The MQTT QoS (0, 1 or 2) to subscribe to the inbox with.</param>
@@ -46,9 +53,14 @@ public sealed class TestClient : IAsyncDisposable
         mqtt.ApplicationMessageReceivedAsync += e =>
         {
             JsonElement element = JsonDocument.Parse(e.ApplicationMessage.ConvertPayloadToString() ?? "null").RootElement;
+            bool consumed = client.Consume?.Invoke(element) == true;
             lock (client._inbox)
             {
-                client._inbox.Add(element);
+                if (!consumed)
+                {
+                    client._inbox.Add(element);
+                }
+
                 client._receivedQoS.Add((int)e.ApplicationMessage.QualityOfServiceLevel);
             }
 

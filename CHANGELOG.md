@@ -41,6 +41,18 @@ First preview.
     before.
   - An idle connection holds no queue and no worker task, and the gateway no longer keeps its own table of
     connections.
+  - New options over all connections of a gateway, both off by default: `MaxConnections`, the connections it
+    holds at once (a new client past it is refused with `0x97` after it has been authenticated; one that
+    reconnects with a client id the gateway holds is never refused for it), and `MaxTotalOutgoingBytes`, the
+    bytes that may wait for all connections together, at least `MaxOutgoingBytes` (past it, the connection with
+    the most waiting is disconnected with `0x97`, reconnects and gets a snapshot). It is a budget for queues:
+    the message being written to each connection and the events held while one joins a room are outside it,
+    and [security](docs/security.md#limits) says how much room to leave for them.
+  - New: `MapGrainWire(Action<IEndpointConventionBuilder>)` hands the gateway's endpoint to the host, for a rate
+    limiter on how fast clients connect, CORS or an authorization policy.
+  - Fixed: a reply to a connection that was disconnected for falling behind is sent to the same player's next
+    connection with the client id, as for one that had ended. Before, it was dropped, and the client's re-sent
+    request got the recorded outcome.
   - New: `ConnectionAuthContext.HttpContext`, the HTTP context of the WebSocket request. An authenticator
     can now use a cookie, a header, `HttpContext.User` or a service of the request, so an app that signs in
     with a cookie needs no token. It can be read only while the authenticator runs and its cancellation token

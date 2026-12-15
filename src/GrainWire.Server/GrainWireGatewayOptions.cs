@@ -24,6 +24,18 @@ public sealed class GrainWireGatewayOptions
     /// </summary>
     public int MaxConnectionsPerPlayer { get; set; } = 5;
 
+    /// <summary>
+    /// Connections this gateway holds at once, for all players together: at least 1, or <see langword="null"/>, the
+    /// default, for no limit. A client that connects while the gateway is full is refused with 0x97 (quota exceeded)
+    /// after it has been authenticated, so the refusal tells a client that has not signed in nothing. A connection
+    /// that reconnects with a client id the gateway still holds takes that connection's place and is never refused
+    /// for it. A client that has been connected and is refused when it reconnects tries again with its back-off. A
+    /// first connect that is refused is not tried again: <c>GrainWireClient.ConnectAsync</c> throws a
+    /// <c>ConnectException</c> and <c>connect</c> in <c>@grainwire/client</c> rejects with a <c>ConnectError</c>, both
+    /// with reason code 0x97, and an app that wants to wait for room schedules its own retry, with a back-off.
+    /// </summary>
+    public int? MaxConnections { get; set; }
+
     /// <summary>Rooms one connection may be attached to at the same time, at least 1.</summary>
     public int MaxRoomsPerConnection { get; set; } = 20;
 
@@ -49,6 +61,24 @@ public sealed class GrainWireGatewayOptions
     /// and closes the connection it was meant for. Choose about four times the largest snapshot the app expects.
     /// </summary>
     public int MaxOutgoingBytes { get; set; } = 1024 * 1024;
+
+    /// <summary>
+    /// Bytes that may wait to be sent to all connections of this gateway together: at least
+    /// <see cref="MaxOutgoingBytes"/>, or <see langword="null"/>, the default, for no limit. Without it, the memory
+    /// that slow connections can hold grows with their number, up to <see cref="MaxOutgoingBytes"/> each. When a
+    /// message that has to wait would pass it, the connection with the most waiting is disconnected, as one that
+    /// passes its own limit is: it reconnects and gets a snapshot. Only a connection with nothing waiting is never
+    /// disconnected for it. A client that reads promptly can still have bytes waiting behind a snapshot that is being
+    /// written, and be the one disconnected when a burst fills the total; so size it above what bursts queue across
+    /// connections at once, or readers reconnect and take more snapshots.
+    /// <para>
+    /// It is a budget for queues, not for the process. It does not count the message being written to each
+    /// connection, nor the events the gateway holds for a connection while it joins a room, up to a quarter of
+    /// <see cref="MaxOutgoingBytes"/>. Leave room beyond it for those: up to 1¼ × <see cref="MaxOutgoingBytes"/> for
+    /// each connection, which <see cref="MaxConnections"/> bounds.
+    /// </para>
+    /// </summary>
+    public long? MaxTotalOutgoingBytes { get; set; }
 
     /// <summary>
     /// The highest MQTT quality of service the gateway accepts from clients and delivers with: 1 or 2; the default
@@ -80,6 +110,11 @@ public sealed class GrainWireGatewayOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxPayloadBytes, 1, nameof(MaxPayloadBytes));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxPayloadBytes, MaxPayloadBytesLimit, nameof(MaxPayloadBytes));
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxConnectionsPerPlayer, 1, nameof(MaxConnectionsPerPlayer));
+        if (MaxConnections is { } maxConnections)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(maxConnections, 1, nameof(MaxConnections));
+        }
+
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxRoomsPerConnection, 1, nameof(MaxRoomsPerConnection));
         if (!double.IsFinite(CommandsPerSecond) || CommandsPerSecond < 0)
         {
@@ -90,6 +125,11 @@ public sealed class GrainWireGatewayOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxPendingRequests, 1, nameof(MaxPendingRequests));
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxOutgoingQueue, 1, nameof(MaxOutgoingQueue));
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxOutgoingBytes, MinOutgoingBytes, nameof(MaxOutgoingBytes));
+        if (MaxTotalOutgoingBytes is { } maxTotal && maxTotal < MaxOutgoingBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MaxTotalOutgoingBytes), maxTotal, $"Must be at least MaxOutgoingBytes ({MaxOutgoingBytes}).");
+        }
+
         if (MaxQoS is not (1 or 2))
         {
             throw new ArgumentOutOfRangeException(nameof(MaxQoS), "Must be 1 or 2.");
