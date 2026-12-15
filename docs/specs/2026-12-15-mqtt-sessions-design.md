@@ -1,0 +1,580 @@
+# MQTT sessions across a reconnect (design)
+
+Date: 2026-12-15
+Status: proposed, for the owner's decision. Nothing is built. Section 12 is the recommendation and
+section 13 the questions for the owner.
+Issue: none yet. One is opened if the owner takes this further.
+Builds on: [the GrainWire design](2026-11-15-grainwire-design.md),
+[GrainWire on MqttWire](2026-11-19-grainwire-on-mqttwire-design.md), [the wire protocol](../protocol.md),
+[the guarantees](../guarantees.md), and MqttWire's
+[sessions design](https://github.com/mo-esmp/mqttwire/blob/main/docs/specs/2026-12-09-sessions-design.md)
+and [its measurement](https://github.com/mo-esmp/mqttwire/blob/main/docs/bench/2026-12-sessions.md), shipped in
+MqttWire `0.1.0-preview.6` (#43).
+Amends, if it is built: section 7.4 of the GrainWire design ("MQTT session settings": Clean Start
+`true`, Session Expiry `0`, server-to-client QoS 0); sections 5.2, 5.3 and 5.6 of GrainWire on
+MqttWire (the gateway as MqttWire's handler, GrainWire's state for a connection, the client);
+sections 1 and 5 of the wire protocol; and the guarantees' "What can still be lost" and
+"Presence". Section 10 lists the changes.
+
+## 1. Intent
+
+Today every GrainWire connection starts with a clean start and a Session Expiry Interval of 0.
+The gateway keeps nothing for a client that is away, and a client recovers through GrainWire's
+own protocol: it joins each of its rooms again, gets a snapshot of each, and sends again every
+request that has no reply, with its original `cmd` (protocol, section 5). That was a deliberate
+choice (design 7.4): recovery is the framework's job, so a client can come back through any
+gateway.
+
+MqttWire `0.1.0-preview.6` keeps an MQTT 5 session across a reconnect, on the server and in the
+client. This design asks whether GrainWire should use it so that a **short network drop resumes
+without a rejoin and a snapshot**, what that buys, what it costs, and what has to be measured
+before deciding. It ends with a recommendation.
+
+The case that motivates it is a mobile client: a phone that moves between networks, or a
+browser that suspends a background tab and kills its WebSocket, drops for a second or ten, many
+times an hour. Each drop costs every room the client is in a detach, a presence change seen by
+every member, a join, another presence change and a snapshot.
+
+## 2. What MqttWire now offers
+
+What matters to GrainWire, from MqttWire's changelog and sessions design:
+
+- **Off unless asked for, on both sides.** The server keeps sessions only when
+  `MqttWireServerOptions.MaxSessionExpiryInterval` is over zero, and caps each client's Session
+  Expiry Interval to it. The client keeps one only when `MqttWireClientOptions.Session` holds an
+  `MqttClientSession`, an object that outlives the `MqttWireClient` instances that use it, one at
+  a time. A client with a session connects with Clean Start 1 the first time and 0 after.
+- **The host's connection object survives.** The `MqttWireConnection` the host got in
+  `OnAdmit` (the session's *handle*) stays the same object until the session ends. Its `State`,
+  its subscriptions and everything the host keeps against it stay in force. `TrySend` to it
+  while the client is away answers `Taken` and parks the message, QoS 0 included.
+  `MqttWireConnection.IsConnected` says whether a link is attached now.
+- **A resumption** (Clean Start 0 to a kept session) gets Session Present 1. `OnAdmit(new,
+  replaces: handle)` is called with `new.SessionPresent` true. When the host accepts, the new
+  link is attached to the session, the handle keeps its `State`, and the new connection object
+  gets `OnClosed(new, SessionResumed)` at once. The server then sends the PUBRELs it owed, the
+  unacknowledged QoS 1 and 2 deliveries again (DUP 1), then what was parked, in order. A host
+  cannot turn a resumption into a clean start in `OnAdmit`: it can only accept or refuse.
+- **`OnClosed(handle, …)` is called once, when the session ends**, not when a link drops:
+  `SessionExpired`, `TakenOver` (a Clean Start 1 for the client id), `OutgoingLimitPassed` (a
+  parked message past `MaxOutgoingMessages` or `MaxOutgoingBytes`; `TrySend` answers `Evicted`),
+  `MessageTooLargeToSend`, `ClosedByHost`, `ServerStopping`, or a DISCONNECT with Session Expiry
+  Interval 0. **The host is not told when a link drops and the session is kept.**
+- **Bounds.** A session parks at most `MaxOutgoingMessages` messages and `MaxOutgoingBytes`
+  bytes, the deliveries in flight counted; past either it ends, and nothing is dropped
+  silently. An away session counts in `MaxConnections`. What it parks is **outside**
+  `MaxTotalOutgoingBytes`, so across a server it is bounded only by `MaxConnections` ×
+  `MaxOutgoingBytes`. The sweep ends expired sessions every 2 s.
+- **Memory.** Idle and connected, a session adds about 90 to 125 bytes (the `ServerSession`
+  object, 96 bytes, and its lock); MqttWire measured 736 to 783 bytes above the WebSocket floor
+  with a session and 658 to 694 without. What an **away** session holds (the handle, 248 bytes,
+  the session, the host's `State`, the parked queue and the kept deliveries) was not measured.
+- **The client.** While connected it keeps an encoded copy of each QoS 1 and 2 publish until its
+  acknowledgement and, on Session Present 1, sends them again before `ConnectAsync` completes. A
+  `TryPublish` that reports nothing sent is never sent later. `MqttConnectAck.SessionPresent`
+  says whether the server kept the session. `MqttWireClientOptions` has no CONNECT user
+  properties; `MqttConnectAck.UserProperties` reads the CONNACK's.
+
+## 3. What a reconnect costs today
+
+When a link drops (the client's socket dies, the gateway's keep-alive deadline passes, or the
+client's new CONNECT takes over the old connection):
+
+1. **Gateway, `OnClosed(old)`.** The player's slot is given back, the connection's request pump
+   closes, and once its accepted requests finish, `CleanUpAsync` detaches it from every room: one
+   `Detach` grain call per room (`DetachRetryQueue` retries a failed one).
+2. **Room, `Detach`.** If it was the member's last connection, presence turns `reconnecting`: a
+   sequenced `$presence` event to every other member, a grace timer (`RoomOptions.GracePeriod`,
+   30 s), and `OnPresenceChanged`.
+3. **Client.** It reconnects after `ReconnectDelay` (500 ms, doubling to 15 s), with a new MQTT
+   client in .NET (`OpenConnectionAsync`) or the same mqtt.js client in TypeScript, subscribes to
+   its inbox, and joins every room again with its place in the history (`h`).
+4. **Gateway and room, `Join`.** The connection, with a new generation, is attached; presence
+   turns `online` (another `$presence` to every member); the room renders a snapshot of its state
+   as this player may see it, with up to 100 kept events (32 KiB) of catch-up; the gateway sends
+   the snapshot, the reply and any events held during the join.
+5. **Client.** It applies the snapshot and sends again every request that has no reply, with
+   its `cmd`; the room returns the recorded outcome of one that ran.
+
+Per room, a drop therefore costs two grain calls, two presence events fanned out to every
+member, one snapshot rendered and sent, and the app's `onSnapshot` replacing its state. A
+client in 20 rooms (`MaxRoomsPerConnection`) costs 40 grain calls and 20 snapshots per drop. When
+the client comes back before the gateway saw its old socket die, its CONNECT takes the old
+connection over, and the old generation's `Detach` races the new `Join`: when the join is first,
+the room ignores the detach (`DetachConnection` drops an older generation) and nobody sees
+`reconnecting`; either way the join and the snapshot remain.
+
+No benchmark measures this today: `bench/GrainWire.Bench run` keeps its players connected.
+
+## 4. What a session would buy, and when
+
+With a session, a drop that ends in a resumption on the same gateway changes nothing that a
+room can see:
+
+| | Today | With a session that is resumed |
+|---|---|---|
+| Grain calls per room | `Detach` and `Join` | none |
+| Presence events per room | `reconnecting`, then `online`, to every member (unless the takeover won the race) | none |
+| Snapshot per room | rendered and sent; the app replaces its state | none, unless an event was lost (below) |
+| Events sent while away | dropped: the room addresses a connection that has gone | parked, then sent in order |
+| Requests without a reply | all sent again with their `cmd` | the MQTT session sends again what had no PUBACK; replies of those the gateway took were parked |
+| Inbox SUBSCRIBE | sent | not needed |
+
+It buys this **only when all of these hold**:
+
+1. **The client comes back to the same gateway.** A session lives in one gateway's memory. A
+   load balancer without affinity sends the reconnect elsewhere: Session Present 0, today's
+   recovery, and the old gateway's session holds memory until it expires (section 6.5).
+2. **It comes back within the Session Expiry Interval**, counted from when the gateway saw the
+   link end, which for a half-open TCP connection is up to 1.5 × the keep-alive (60 s at most)
+   after the actual drop. A client that reconnects first takes over its own live link, so this
+   matters only for how long an away session lives.
+3. **The rooms send less while it is away than a session may park**: `MaxOutgoingQueue` (1,000
+   messages) and `MaxOutgoingBytes` (1 MiB). Past either, the session ends with
+   `OutgoingLimitPassed`, the gateway detaches the connection as today, and the client recovers
+   with a snapshot after all. A busy 1,000-member chat room fills that in seconds; a chess game
+   never does.
+4. **No event was lost in the dying link.** At the default inbox QoS 0, what the gateway wrote to
+   the socket before it died and the client never read is gone: MQTT keeps nothing of a QoS 0
+   delivery once written. The first parked event then shows a gap, and the client syncs; if the
+   room finds it behind, the answer is a snapshot (`resynced`). A lost *last* event shows only at
+   the next idle sync. With the inbox at QoS 1, the session sends again what had no PUBACK and
+   nothing is lost (section 6.7).
+
+## 5. Goals, non-goals, anti-goals
+
+Goals:
+
+1. A client that comes back to the same gateway within its session's interval carries on in
+   every room without a join, a snapshot or a presence change, and without its app noticing
+   more than a `reconnecting` and `connected` state change.
+2. A gateway or a client that does not turn sessions on behaves, and costs, exactly as today.
+3. Every byte an away session holds is bounded per client, in time, and across the gateway.
+4. When a session cannot be resumed (another gateway, expired, evicted, stale), the client falls
+   back to today's recovery with no loss and no duplicate the app can see.
+5. Both clients behave the same.
+
+Non-goals:
+
+- **Sessions across gateways.** A session that follows the client to another gateway would need
+  a shared store; GrainWire's recovery already covers that case.
+- **Sessions that survive a gateway's stop or failure.** They end with it, as connections do.
+- **Resuming after a page reload or a process restart.** The new client has no room state to
+  carry on from, so it starts clean (section 6.6).
+
+Anti-goals:
+
+- A room that acts on a member who is not there: a session that keeps presence `online` for a
+  client that has gone, for longer than the owner chose.
+- A client that resumes a session which no longer matches the rooms' view of it, and waits for
+  events that are going to another connection (section 6.5).
+- An away session that holds memory the gateway's limits do not see.
+- A connection without a session paying for sessions.
+
+## 6. Design
+
+### 6.1 Opt-in, on both sides
+
+- **Gateway:** `GrainWireGatewayOptions.SessionExpiry`, a `TimeSpan`, `TimeSpan.Zero` by default.
+  Over zero, `AddGrainWireGateway` sets MqttWire's `MaxSessionExpiryInterval` to it. Whole
+  seconds; validated as MqttWire validates its option.
+- **.NET client:** `GrainWireClientOptions.SessionExpiry`, `TimeSpan.Zero` by default.
+- **TypeScript client:** `sessionExpiryMs` in the client's options, `0` by default.
+
+A client that asks for a session from a gateway that grants none gets Session Expiry Interval 0
+in the CONNACK and Session Present 0 on every reconnect: today's behaviour, at the cost of
+nothing but the session object it keeps. A gateway that grants sessions to a client that asks for
+none keeps none for it.
+
+Both defaults stay off, whatever is decided, because a session is only worth having with gateway
+affinity (section 4) and changes what presence means (section 6.4): the operator who turns it on
+has to know both.
+
+### 6.2 The gateway
+
+**State.** The handle's `State` is the `GatewayConnection` made for the session's first link. It
+keeps its `Generation`, its rooms, its rate-limit tokens, its request pump and its slot across
+every resumption. Rooms address deliveries to `(client id, generation)`, so **the generation a
+room addresses stays right without telling the room anything**: deliveries reach the handle, and
+MqttWire parks or sends them.
+
+**`OnConnectAsync`** authenticates every CONNECT, a resuming one included, and makes a
+`GatewayConnection` as today. For a resumption that object is thrown away (below); it is made
+before admission because MqttWire decides the resumption only there. The CONNACK gets one more
+user property, `gw-session` (section 6.5).
+
+**`OnAdmit`** on a resumption (`connection.SessionPresent` true, `replaces` the handle):
+
+- The player check stays: a resumption by another player is refused with `0x85`, as a takeover
+  is today. While a session is away, its client id therefore stays its player's for up to the
+  session's interval, where today it is free once the connection ends.
+- The slot does not move: the handle's state keeps it, and the new state never takes one.
+- `Transport` is not set on the new state: the handle stays the transport.
+
+A Clean Start 1 for a client id that has a session, away or connected, is today's takeover: the
+slot moves to the new connection, and the session ends with `OnClosed(handle, TakenOver)`.
+
+**`OnClosed`** now has three meanings, told apart by the reason and by whether the connection
+has a session:
+
+| Called for | Reason | What the gateway does |
+|---|---|---|
+| A connection without a session | any | As today: give the slot back, close the pump, detach from every room. |
+| The handle of a session | any (the session ended) | As today. The session's end is the connection's end for GrainWire: only now are the rooms told. |
+| The new connection of a resumption | `SessionResumed` | Close the thrown-away state's pump, which has no request and no room. No slot to give back, no detach. |
+
+`OutgoingLimitPassed` on a handle whose `IsConnected` is false is logged as its own warning
+("evicted while away"), so that an operator can tell sessions that outgrow their bound from
+clients that cannot keep up.
+
+**Delivery.** `TrySend` on the handle while the client is away answers `Taken`, so
+`SendToClient`'s fallback to a replacement connection is not used for a session; a reply to a
+request the gateway took is parked with the events. The join hold (`SendHeld`) is unchanged: its
+bounds count what the request sent, parked or not. A message over `MaxOutgoingBytes` still closes
+the connection, which for a session now ends the session.
+
+**Leases.** The gateway goes on renewing its lease for every room an away session is in, so a
+room keeps it attached and never times it out. A room that restarts elsewhere meanwhile is
+re-attached by the renewal and its snapshot is parked, as for a connected client.
+
+**The per-player slot.** An away session holds its slot (`MaxConnectionsPerPlayer`, 5 per
+gateway). A player who opens a new tab or restarts the app (a new client id) while old sessions
+are away could be refused `too many connections` until they expire. So: **when a player is at
+the limit, the gateway ends the player's oldest away session (`Close` on its handle,
+`ClosedByHost`) and admits the new connection.** A connected one is never ended for it.
+
+**The test hook.** `Gateway.Disconnect(clientId)` closes the handle, which now ends the session.
+The failure tests need a second hook that drops a link and keeps the session; MqttWire has no
+public way to abort only a link, so the test host drops it from the client's side or through a
+proxy (section 9).
+
+### 6.3 What the room sees
+
+Nothing new, in the design proposed here. A room keeps a session's connection attached for as
+long as the session lives, whether a link is attached or not. It learns that the client has gone
+only when the session ends, with the `Detach` that follows `OnClosed(handle)`. No grain
+interface, stored record or room API changes.
+
+### 6.4 Presence
+
+This is the one change a room developer sees. The gateway is not told when a link drops and the
+session is kept (section 2), so the room keeps the member `online` while the session is away:
+
+- **A client that drops and comes back** in time: no presence event at all. This is the gain.
+- **A client that drops and does not come back** (the phone went into a tunnel, the tab was
+  closed without a DISCONNECT): `online` for the gateway's detection time, as today, **plus the
+  session's interval**; then `reconnecting` and the grace period, as today. With a 30 s session
+  and the 30 s grace period, a member who has gone is removed after about a minute plus
+  detection, where it is 30 s plus detection today.
+- **A client that closes on purpose** sends a DISCONNECT with Session Expiry Interval 0, which
+  ends the session at once (section 6.6): no change from today. A browser tab that closes
+  usually sends nothing; the clients send it from `pagehide` where they can, which is not
+  reliable.
+
+Two other designs were considered and left for the owner (question 3):
+
+- **Tell the room "away" without detaching it.** The gateway would notice away sessions (by
+  polling `IsConnected` in the lease renewal, every 10 s, or through a callback MqttWire does not
+  have) and call a new room method that sets `reconnecting` and starts the grace period while the
+  room keeps sending to the connection; a resumption would call another that sets `online`. It
+  keeps presence accurate to within the poll, but adds two grain calls and two presence events per
+  drop again, which is half of what sessions save, and needs a new grain interface.
+- **Keep the session's interval no longer than the grace period**, so that the delay presence
+  gains is bounded by a number the room developer already chose. This design recommends it, as
+  documentation and not as a check: room options are per room type and live in the silo, where
+  a standalone gateway cannot see them.
+
+### 6.5 Stale sessions: the `gw-session` check
+
+A session is kept per client id per gateway, and MQTT's Clean Start 0 means "resume whatever you
+have", not "resume the session I had". So this can happen:
+
+1. The client is connected to gateway A with a session; the room addresses generation G1 on A.
+2. The link drops. The reconnect goes to gateway B: Session Present 0. The client joins again on
+   B with generation G2; the room now addresses G2 on B. A's session for the client id is away
+   and holds G1.
+3. The link to B drops, and the next reconnect goes to A before A's session expired: Clean Start
+   0 finds it, Session Present 1.
+
+The client would then skip its rejoin on a session the rooms no longer send to, and see nothing
+until its idle sync, 15 s later. The fix, on the gateway and in both clients:
+
+- Every accepting CONNACK carries the user property **`gw-session`**: a token for the session
+  the connection belongs to, made from the generation of the `GatewayConnection` that is or will
+  be the handle's state, and the gateway's id. For a CONNECT with Clean Start 0 the gateway looks
+  up the client id's connection (`MqttWireServer.TryGetConnection`) in `OnConnectAsync` and names
+  its state's generation when it has the same player; otherwise it names the new state's.
+- The client remembers the token of every CONNACK with Session Present 0.
+- On **Session Present 1, the client compares** the CONNACK's token with the one it remembers.
+  The same: it resumes (section 6.6). Different, or none remembered: the session is not the one
+  the client left. The client closes the connection, drops its `MqttClientSession` (in
+  TypeScript, connects with `clean: true` once), and connects again with Clean Start 1, which
+  takes the stale session over and ends it; then it recovers as today.
+
+The look-up in `OnConnectAsync` can race the admission (the session expires in between): the
+CONNACK then says Session Present 0 and a token for a session that is not there, and the client
+remembers a wrong token. Its next resumption then fails the check, and it reconnects clean once:
+the race costs a round trip, never a wrong resumption.
+
+Before the client has checked the token, the MQTT session has already sent its kept publishes
+again on the stale session (MqttWire sends them before `ConnectAsync` completes). They are
+commands with their `cmd`: the room runs each at most once per player, and the reply that goes
+to the stale connection is lost; the client sends the request again on its clean connection and
+gets the recorded outcome. So the stale resumption costs a reconnect, and nothing else.
+
+A check on the gateway, refusing in `OnAdmit` a resumption whose CONNECT names another token,
+would save the client's round trip, but MqttWire's client cannot send CONNECT user properties
+(question 6).
+
+### 6.6 The clients
+
+Both clients follow the same rules, which section 5 of the protocol gains:
+
+1. **One session per client object.** The first connect of a client object uses Clean Start 1,
+   so a reloaded page or a restarted app starts clean and takes over any session its client id
+   left. Every reconnect of that object asks to resume, with the session's interval.
+2. **On Session Present 0**, or a token check that fails and is then redone clean: today's
+   recovery, unchanged. Remember the CONNACK's `gw-session`.
+3. **On Session Present 1 with the remembered token:**
+   - Do not subscribe to the inbox again: the session kept it.
+   - Do not join the rooms again. A room that was attached before the drop stays attached: its
+     epoch, position, place and buffered events carry on, and the gap and sync rules apply to
+     what arrives as they always do. A room whose join was in flight at the drop waits for the
+     join's reply as before (it was parked); a room that was waiting to be joined again is joined.
+   - Send the requests that were never handed to MQTT (made while disconnected, or refused by
+     the old connection with nothing sent). Do not send again the ones that were: the MQTT
+     session sends again those that had no PUBACK, and the gateway took those that had one and
+     parks their replies. The per-request retry timer stays as it is, as a backstop: a request
+     whose reply does not come is sent again with its `cmd`, as today.
+   - Drop the deliveries sent again with DUP 1 by `seq`, as any duplicate. A snapshot or a reply
+     that comes twice is already harmless (protocol, section 5).
+4. **On a close the app asks for**, send DISCONNECT with Session Expiry Interval 0, so the
+   session ends at once and presence changes as today.
+5. **State.** The app sees `reconnecting` when the link drops and `connected` when it is back,
+   as today; the rooms do not see `DisconnectedLocked` as "not attached". Whether the app is told
+   that a reconnect resumed is question 7.
+
+**.NET client** (`GrainWireClient`):
+
+- One `MqttClientSession` for the `GrainWireClient`'s lifetime, made when `SessionExpiry` is over
+  zero, and set on the `MqttWireClientOptions` of every attempt; a new `MqttWireClient` per
+  attempt stays (`OpenConnectionAsync`). The previous client has ended before the next one
+  connects, so it no longer holds the session; the builder checks that MqttWire has released it
+  by then, since a second holder's `ConnectAsync` throws.
+- `ConnectionLost` and `SetStateLocked(Reconnecting)` call a new `Room.SuspendedLocked()` in
+  place of `DisconnectedLocked()` when a session may be resumed: it stops the room's sync and
+  rejoin timers but keeps it attached. On Session Present 0 the rooms are then disconnected as
+  today, before `ResumeLocked`.
+- `ResumeLocked` gains the resumed path of rule 3. `PendingRequest.MayHaveArrived` already says
+  which requests were handed to MQTT.
+
+**TypeScript client** (`client.ts`, mqtt.js):
+
+- mqtt.js keeps one client object across `reconnect()`, as GrainWire uses it. The first connect
+  uses `clean: true`; before each `reconnect()` the client sets `options.clean = false` and
+  `options.properties.sessionExpiryInterval`. `connack.sessionPresent` and
+  `connack.properties.userProperties["gw-session"]` are read in the `connect` handler.
+- mqtt.js keeps unacknowledged QoS 1 and 2 publishes in its outgoing store and sends them again
+  on every reconnect (section 11). With a session that is what rule 3 relies on; on a clean
+  start GrainWire sends them again itself, as today.
+- `room._disconnected()` splits as in .NET.
+- Rule 4 is `mqtt.end(false, { properties: { sessionExpiryInterval: 0 } })`, also on `pagehide`.
+
+### 6.7 The inbox's QoS
+
+The inbox stays at QoS 0 by default, as design 7.4 decided ("QoS 1 would double traffic for
+1,000-member rooms without adding a guarantee across reconnects"). With a session, QoS 1 **does**
+add something across a reconnect: what was in flight when the link died is sent again, so a
+resumption loses nothing and needs no sync. It costs a PUBACK from every client for every event,
+and the gateway keeps each delivery in flight (by reference, within the client's Receive
+Maximum) until its PUBACK. Whether the clients subscribe at QoS 1 when a session is on is decided
+by the measurement (section 8, question 4). Either way the protocol does not change: the client
+chooses its inbox QoS today.
+
+### 6.8 Limits
+
+| What | Bound | Past it |
+|---|---|---|
+| Time a session is kept away | `SessionExpiry` on the gateway, which caps the client's | the session expires; `OnClosed(handle, SessionExpired)`; detach as today |
+| Messages parked while away | `MaxOutgoingQueue` (1,000) | the session ends (`OutgoingLimitPassed`); detach as today |
+| Bytes parked while away, deliveries in flight counted | `MaxOutgoingBytes` (1 MiB) | the same |
+| Away sessions per player per gateway | `MaxConnectionsPerPlayer` (5), shared with connected ones | the oldest away session ends to admit a new connection |
+| Away sessions per gateway | MqttWire's `MaxConnections`, which GrainWire does not set today | MqttWire refuses new connections with `0x97` |
+| Bytes parked across the gateway | `MaxConnections` × `MaxOutgoingBytes`; outside `MaxTotalOutgoingBytes` | none of its own |
+
+The last row is the gap: GrainWire sets neither `MaxConnections` nor `MaxTotalOutgoingBytes`
+today, so with sessions on, a gateway's parked memory has no bound of its own. With sessions on,
+the gateway sets MqttWire's `MaxConnections` from a new `GrainWireGatewayOptions.MaxConnections`,
+which it requires when `SessionExpiry` is over zero (question 5).
+
+## 7. What it costs
+
+**Memory, connected.** A session adds about 90 to 125 bytes to a connection (MqttWire's
+measurement). A joined GrainWire connection is 14,053 bytes against a floor of 11,921 and a target
+of 14,993 ([step 7](../step-7-measure-again.md)), so the margin of about 940 bytes takes it. With
+the inbox at QoS 1, the deliveries in flight are referenced, not copied, and bounded by the
+client's Receive Maximum.
+
+**Memory, away.** Today an away client costs the gateway nothing; the room holds its member's
+runtime for the grace period either way. With a session the gateway frees the socket, Kestrel's
+buffers and the pipes (most of the 11,921-byte floor) and keeps MqttWire's handle (248 bytes) and
+session (about 100), GrainWire's connection state (about 1,100 bytes with the player and three
+claims, and about 850 per room; [step 0](../step-0-idle-memory.md) and step 7), and what is parked.
+An estimate of **2 to 4 KB for an away session in a few quiet rooms, plus up to 1 MiB parked** for
+one in a busy room. Nothing has measured it (section 8).
+
+**CPU and calls.** A resumed drop saves, per room, two grain calls, two presence fan-outs and a
+snapshot. A session costs MqttWire's bookkeeping (measured at 0 to 2.1 ns per message on a
+connection without one) and, at inbox QoS 1, a PUBACK per event per client.
+
+**Operations.** It only pays with gateway affinity: a load balancer that sends a client back to
+the gateway it left (sticky WebSocket routing by cookie or client address). Without affinity it
+is cost without gain.
+
+**Code.** The gateway's admission and close paths, a split of the rooms' disconnect in both
+clients, the token check, the slot eviction, a test hook, and the tests of section 9.
+
+## 8. What to measure to decide
+
+On the same machine in the same session, by the methods of AGENTS.md ("Benchmarks"):
+
+1. **What a drop costs today.** A new benchmark scenario, `drops`: players in M rooms (1, 5, 20)
+   of a few sizes (2, 50, 1,000 members), a fraction of whom drop their link for d seconds (1, 5,
+   20) at a rate r, and reconnect to the same gateway. It counts per drop: grain calls, presence
+   events delivered, snapshots and their bytes, the room silo's CPU, and the time from the
+   reconnect to the first live event. Three runs each.
+2. **The same with sessions**, at inbox QoS 0 and QoS 1: the same counts, plus sessions that ended
+   by a bound, syncs and `resynced` snapshots after a resumption, and the PUBACK traffic.
+3. **The cost of the inbox at QoS 1 without drops**: `run --runs 3` at QoS 0 and QoS 1, latencies
+   and CPU, so that the steady cost of question 4 is known.
+4. **An away session's memory**: `idle` with sessions on, measured as a slope between two counts
+   of clients that connect, join one room of two, and drop their links with the sessions kept, in
+   fresh processes, against `floor-run`; and the same after a burst of events parked per session.
+5. **A connected session's memory**: `idle` with sessions on and the links up, against the target
+   of floor + 3 KB.
+
+What would make the case, proposed for the owner to fix before the runs (question 8): sessions
+remove at least half of the grain calls and snapshots of drops of up to 5 s in rooms of up to 50
+members; an away session in a quiet room costs under 4 KB; a connected one stays within the
+target; and, if the inbox moves to QoS 1, the steady run's p99 latency and CPU grow by less than
+10 %.
+
+## 9. Tests
+
+If it is built, beside the failure tests of design 7.16, which keep passing with sessions off and
+on:
+
+- **Gateway, with a session**: a link that drops and comes back resumes; the room gets no
+  `Detach` and no `Join`, the other members no presence event, and the client the events sent
+  while it was away, in order, with no snapshot. The resumption's `OnClosed(SessionResumed)` gives
+  back no slot and detaches nothing.
+- A session that parks past `MaxOutgoingQueue` ends; the rooms are detached; the client gets
+  Session Present 0 and recovers with a snapshot.
+- A session that expires is detached; presence turns `reconnecting` then.
+- A DISCONNECT with Session Expiry Interval 0 ends the session at once.
+- **The stale session of section 6.5**, on an Orleans test cluster with two gateways: the client
+  is refused nothing, reconnects clean once, and gets every room's events.
+- A player at `MaxConnectionsPerPlayer` with away sessions is admitted, and the oldest away
+  session ends.
+- A resumption by another player with the same client id is refused with `0x85`.
+- **Both clients**: on Session Present 1 no join and no SUBSCRIBE is sent; a command sent before
+  the drop is answered once; a command made while away is sent after the resumption; a DUP event
+  is dropped; a page reload (a new client object) starts clean.
+- The test host gains a fault that drops a client's link without ending its session (section
+  6.2), for the TypeScript tests.
+
+## 10. What changes where
+
+| Where | Change |
+|---|---|
+| Design 7.4 | Clean Start and Session Expiry: `true` / `0` unless the gateway and the client turn sessions on; server-to-client QoS as section 6.7 decides. |
+| GrainWire on MqttWire 5.2 | `OnAdmit` and `OnClosed` as in section 6.2. |
+| GrainWire on MqttWire 5.3 | The handle's state outlives its links. |
+| GrainWire on MqttWire 5.6 | The clients as in section 6.6. |
+| `docs/protocol.md` 1 | Clean Start `true` by default; with a session, `false` on reconnects with a Session Expiry Interval. Stored sessions move out of "Not supported". The CONNACK's `gw-session`. "A higher QoS adds no guarantee across reconnects" holds only without a session. |
+| `docs/protocol.md` 5 | "Reconnecting" gains the rules of section 6.6. |
+| `docs/protocol-golden` | Nothing: the golden files are payloads, and no payload changes. |
+| `docs/guarantees.md` | See below. |
+| `docs/security.md` | `SessionExpiry`, `MaxConnections`, the slot rule and the client id held by an away session. |
+| `docs/api-reference.md`, `README.md`, `clients/ts/README.md`, `CHANGELOG.md` | The new options. |
+
+**The guarantees.** None of the four event guarantees weakens: ordering and duplicates come from
+`seq`, convergence from sync, kept events from `h`, with or without a session. The commands'
+guarantees hold as they are. What changes:
+
+- **Presence** weakens, and per AGENTS.md needs an issue and the owner's decision: with sessions
+  on, a member whose connection is lost stays `online` for up to the session's interval more than
+  today (section 6.4).
+- **"What can still be lost"** gains a row: a short drop on a gateway with sessions loses nothing
+  and needs no snapshot, when the client comes back to the same gateway within the session's
+  interval and its rooms sent less than the session may hold; otherwise it gets a snapshot as
+  today.
+
+## 11. What was checked
+
+- MqttWire's changelog, `0.1.0-preview.6`, both "Sessions across a reconnect (#43)" entries; its
+  sessions design and measurement, read on 2026-12-15.
+- The package's XML documentation of `0.1.0-preview.6`: `MqttConnectRequest` has `CleanStart`,
+  `SessionExpiryInterval` and `UserProperties`; `MqttWireClientOptions` has `Session` and no CONNECT
+  user properties; `MqttConnectAck` has `SessionPresent` and `UserProperties`.
+- `Gateway.cs` (`OnConnectAsync`, `OnAdmit`, `OnClosed`, `SendToClient`, `TrySend`, `SendHeld`, the
+  lease renewal), `GatewayConnection.cs` (the generation), `RoomGrain.cs` (`Attach` keeps the
+  newer generation, `DetachConnection` ignores an older one, `SetPresence` and the grace timer),
+  `GatewayExtensions.cs` (GrainWire sets MqttWire's `MaxOutgoingMessages`, `MaxOutgoingBytes`,
+  `MaxQoS` and the payload limit, and neither `MaxConnections` nor `MaxTotalOutgoingBytes`).
+- `GrainWireClient.cs` (`OpenConnectionAsync`, `ConnectionLost`, `ResumeLocked`, `Room.cs`'s
+  `DisconnectedLocked`) and `client.ts` (`clean: true`, `sessionExpiryInterval: 0`,
+  `reconnectPeriod: 0`, one mqtt.js client reconnected with `reconnect()`).
+- mqtt.js 5.16.1 (`build/lib/client.js`): `_onConnect` sends the outgoing store again on every
+  connect, whatever `clean` and `sessionPresent` say, and a lost stream fails only the
+  callbacks of subscribes and unsubscribes (the "volatile" entries), not those of QoS 1 and 2
+  publishes. **So today the TypeScript client most likely sends its unacknowledged QoS 1
+  commands twice after a reconnect**, once from mqtt.js and once with GrainWire's own re-send,
+  where the .NET client, with a new MQTT client per attempt, sends them once. This is read from
+  the source and not yet confirmed by a test. Both copies carry the same `cmd`, so no command
+  runs twice; but the two clients differ, which AGENTS.md asks to avoid. It is a finding for a
+  follow-up, independent of sessions.
+
+## 12. Recommendation
+
+**Do not turn sessions on, and do not build them yet. Measure first; then build them as an
+opt-in on both sides, off by default, if the measurement makes the case.**
+
+- The gain is real but narrow: one gateway, a short drop, rooms that are quiet enough, and, for a
+  resumption with no sync at all, an inbox at QoS 1. Deployments without gateway affinity get
+  nothing, and pay memory for sessions nobody resumes.
+- The cost is mostly in meaning, not memory: `OnClosed` becomes "session ended", presence lags by
+  the session's interval, a client id stays its player's while a session is away, and a stale
+  session has to be detected by a token. Each is manageable (section 6), and none should surprise
+  an operator who did not ask for it.
+- The first step costs no design change: the `drops` scenario of section 8 tells how much a drop
+  costs today, and whether that is worth removing at all.
+- A cheaper alternative should be measured beside it: **a rejoin that carries the client's `se`
+  and `seq`**, so that a room which sent the player nothing since answers `joined` without a
+  snapshot. It works across gateways and costs no memory, but keeps the grain calls and the
+  presence events. If snapshots are most of a drop's cost, it may be enough.
+
+## 13. Open questions for the owner
+
+1. **Measure first?** Build the `drops` scenario (section 8, items 1 and 3) before anything else,
+   as the recommendation says, or decide on sessions from this design alone?
+2. **Gateway affinity.** Is a deployment with sticky routing the one GrainWire wants to serve
+   better, given that design 7.4 chose a clean start so that "moving between independent gateways
+   works"?
+3. **Presence.** Accept that a member stays `online` for up to the session's interval after a
+   lost connection (section 6.4), or require the "away" room call, with its grain calls and new
+   interface?
+4. **Inbox QoS with a session.** Move the clients to QoS 1 when a session is on, if the
+   measurement shows the steady cost is small, or keep QoS 0 and accept a sync after some
+   resumptions?
+5. **A bound across the gateway.** Require a new `MaxConnections` when sessions are on (section
+   6.8), or also count parked bytes in a total, which MqttWire does not do?
+6. **Upstream.** Ask MqttWire for CONNECT user properties in its client, so the gateway can refuse
+   a stale resumption in `OnAdmit` (section 6.5), and for a callback when a session's link drops,
+   so presence could follow it without polling (section 6.4)?
+7. **The app.** Tell the app that a reconnect resumed (a flag on the `connected` state change),
+   or keep it hidden?
+8. **The bar.** Are the thresholds of section 8 the right ones?
+9. **The cheaper alternative.** Design the rejoin without a snapshot (section 12) as its own
+   piece of work, whatever is decided here?
+10. **The mqtt.js double re-send** of section 11: open an issue for it now?
