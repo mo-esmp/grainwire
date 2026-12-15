@@ -238,8 +238,9 @@ public sealed class ScriptedGateway : IAsyncDisposable
         // A client that reconnects with the client id of a connection the server has not noticed is gone takes it over.
         public MqttAdmitResult OnAdmit(MqttWireConnection connection, MqttWireConnection? replaces) => MqttAdmitResult.Accepted;
 
-        public MqttSubscribeResult OnSubscribe(MqttWireConnection connection, string topicFilter, MqttQoS requested)
+        public MqttSubscribeResult OnSubscribe(MqttWireConnection connection, string topicFilter, MqttSubscribeOptions options)
         {
+            MqttQoS requested = options.QoS;
             lock (Subscriptions)
             {
                 Subscriptions.Add(new Subscribed(topicFilter, (int)requested));

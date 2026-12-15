@@ -34,9 +34,14 @@ found is under "What was measured" below.
 
 | Package | Version | Used by |
 |---|---|---|
-| `MqttWire.Server` | exactly `0.1.0-preview.4` | `GrainWire.Server` |
-| `MqttWire` | exactly `0.1.0-preview.4` | `GrainWire.Client`, and `MqttWire.Server` itself |
+| `MqttWire.Server` | exactly `0.1.0-preview.6` | `GrainWire.Server` |
+| `MqttWire` | exactly `0.1.0-preview.6` | `GrainWire.Client`, and `MqttWire.Server` itself |
 | `MQTTnet` (the client) | 5.2.0.1603 | the tests and the benchmark only |
+
+The gateway step and the measurement below used `0.1.0-preview.4`. The move to `0.1.0-preview.6`
+changed one thing in GrainWire: `IMqttWireHandler.OnSubscribe` takes the client's
+`MqttSubscribeOptions` in place of the QoS it asked for. The gateway reads its QoS and ignores
+the other options, as it accepts only the client's own inbox. Nothing was measured again.
 
 `MQTTnet.Server` and `MQTTnet.AspNetCore` are gone from the repository. MQTTnet's client stays in
 the tests and the benchmark, so the gateway keeps being checked by an MQTT implementation that

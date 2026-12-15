@@ -174,14 +174,16 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     }
 
     /// <summary>A connection may subscribe to exactly one topic: its own inbox. No wildcards, no shared subscriptions.</summary>
-    public MqttSubscribeResult OnSubscribe(MqttWireConnection connection, string topicFilter, MqttQoS requested)
+    public MqttSubscribeResult OnSubscribe(MqttWireConnection connection, string topicFilter, MqttSubscribeOptions options)
     {
         if (connection.State is not GatewayConnection state || !state.IsInbox(topicFilter))
         {
             return s_notOwnInbox;
         }
 
-        // What the client is told is what is remembered: deliveries go out at this QoS.
+        // What the client is told is what is remembered: deliveries go out at this QoS. The other options (No Local,
+        // Retain As Published, Retain Handling) mean nothing for an inbox only the gateway publishes to.
+        MqttQoS requested = options.QoS;
         MqttQoS granted = requested > _maxQoS ? _maxQoS : requested;
         state.Subscribe(granted);
         return MqttSubscribeResult.Granted(granted);
