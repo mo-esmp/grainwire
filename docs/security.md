@@ -196,13 +196,13 @@ up in the [benchmarks](benchmarks.md).
 |---|---|---|
 | `MaxPayloadBytes` | 64 KB | The publish is refused. A packet of more than 16 times the limit closes the connection. |
 | `MaxConnectionsPerPlayer` | 5 | The new connection is refused. A connection that reconnects with a client id its player still has open takes that connection's place and needs no second slot. |
-| `MaxConnections` | none | The gateway holds this many connections, for all players together. A new client is refused with `0x97` (quota exceeded), after it has been authenticated, so the refusal tells a client that has not signed in nothing. A connection that reconnects with a client id the gateway still holds takes that connection's place and is never refused for it. Both clients try again with their back-off. |
+| `MaxConnections` | none | The gateway holds this many connections, for all players together. A new client is refused with `0x97` (quota exceeded), after it has been authenticated, so the refusal tells a client that has not signed in nothing. A connection that reconnects with a client id the gateway still holds takes that connection's place and is never refused for it. A client refused when it reconnects tries again with its back-off; a refused first connect is not tried again (see below). |
 | `MaxRoomsPerConnection` | 20 | The join is rejected (`too-many-rooms`). |
 | `CommandsPerSecond` / `CommandBurst` | 20 / 40 | The command is rejected (`rate-limited`). |
 | `MaxPendingRequests` | 32 | The request is rejected (`too-many-requests`). |
 | `MaxOutgoingQueue` | 1000 messages | The slow connection is disconnected. It reconnects and gets a snapshot. Only messages that are waiting count: a connection that reads what it is sent is not affected by a burst. |
 | `MaxOutgoingBytes` | 1 MiB | The same, in bytes. It is a hard bound: a single message larger than this is never sent, the connection it was meant for is closed, and an error is logged with the room and the size. |
-| `MaxTotalOutgoingBytes` | none | The bytes waiting for all connections of the gateway together; at least `MaxOutgoingBytes`. The connection with the most waiting is disconnected with `0x97`, and the next, until the message fits. Each reconnects and gets a snapshot. A connection that reads what it is sent is never disconnected for it. |
+| `MaxTotalOutgoingBytes` | none | The bytes waiting for all connections of the gateway together; at least `MaxOutgoingBytes`. The connection with the most waiting is disconnected with `0x97`, and the next, until the message fits. Each reconnects and gets a snapshot. Only a connection with nothing waiting is never disconnected for it. It is a budget for queues, not for the process (see below). |
 | `MaxQoS` | 2 | A client that publishes above it is disconnected. An inbox subscribed above it is granted this level. |
 | `RoomCreationsPerMinute` | 10 per player | Creation is rejected (`rate-limited`). Joining existing rooms still works. |
 | `RoomOptions.MaxMembers` | 1000 | The join is rejected (`room-full`). |
@@ -220,25 +220,57 @@ members of its rooms.
 
 **Memory for slow connections.** Without `MaxTotalOutgoingBytes`, what slow connections can make
 the gateway hold grows with their number: up to `MaxOutgoingBytes` each, so 10,000 connections
-that stop reading can hold about 10 GB at the default. Set it to what the process can spare.
+that stop reading can hold about 10 GB at the default.
+
+`MaxTotalOutgoingBytes` is a budget for the queues, not for the process. Two things are outside it:
+
+* The message being written to each connection, which can be up to `MaxOutgoingBytes`.
+* The events the gateway holds for a connection while it joins a room, until its snapshot has
+  gone out: up to a quarter of `MaxOutgoingBytes`.
+
+So leave room beyond it of up to 1¼ × `MaxOutgoingBytes` for each connection, and bound the
+connections with `MaxConnections`. At the defaults, 1,000 connections that are each joining a
+room can hold 250 MiB of held events alone.
+
+Only a connection with nothing waiting is never disconnected for the total. A client that reads
+promptly can still have events waiting behind a snapshot that is being written to it, and when a
+burst fills the total, the connection with the most waiting is disconnected, reading or not. Size
+the total above what your bursts queue across connections at once. Otherwise readers reconnect,
+and each takes a snapshot, which adds to the load that filled it.
 
 **Connections in total.** `MaxConnections` bounds the connections the gateway has admitted.
 Connections that are still authenticating are not counted: Kestrel's
 `Limits.MaxConcurrentUpgradedConnections` bounds how many WebSockets a process accepts.
 
+A client that has been connected and is refused for it when it reconnects tries again with its
+back-off. A refused first connect is not tried again:
+
+* `GrainWireClient.ConnectAsync` throws a `ConnectException` whose `ReasonCode` is `0x97`.
+* `connect` in `@grainwire/client` rejects with a `ConnectError` whose `reasonCode` is `0x97`.
+
+An app that wants to wait for room schedules its own retry, with a back-off.
+
 **How fast clients connect** is left to ASP.NET Core's rate limiter. `MapGrainWire` hands the
 gateway's endpoint to a callback for it, and for CORS or an authorization policy:
 
 ```csharp
-builder.Services.AddRateLimiter(limiter => limiter.AddFixedWindowLimiter("mqtt-connects", window =>
+builder.Services.AddRateLimiter(limiter =>
 {
-    window.PermitLimit = 100;
-    window.Window = TimeSpan.FromSeconds(1);
-}));
+    limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    limiter.AddFixedWindowLimiter("mqtt-connects", window =>
+    {
+        window.PermitLimit = 100;
+        window.Window = TimeSpan.FromSeconds(1);
+    });
+});
 
 app.UseRateLimiter();
 app.MapGrainWire(endpoint => endpoint.RequireRateLimiting("mqtt-connects"));
 ```
+
+A WebSocket request over the limit is answered with HTTP 429 before MQTT is spoken (the rate
+limiter's default is 503). Both clients see it as a connection that failed: a first connect
+throws or rejects, and a reconnect tries again with its back-off.
 
 The options are checked when the gateway is mapped and when the host starts. A gateway with an
 invalid value does not start.

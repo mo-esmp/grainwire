@@ -45,7 +45,9 @@ First preview.
     holds at once (a new client past it is refused with `0x97` after it has been authenticated; one that
     reconnects with a client id the gateway holds is never refused for it), and `MaxTotalOutgoingBytes`, the
     bytes that may wait for all connections together, at least `MaxOutgoingBytes` (past it, the connection with
-    the most waiting is disconnected with `0x97`, reconnects and gets a snapshot).
+    the most waiting is disconnected with `0x97`, reconnects and gets a snapshot). It is a budget for queues:
+    the message being written to each connection and the events held while one joins a room are outside it,
+    and [security](docs/security.md#limits) says how much room to leave for them.
   - New: `MapGrainWire(Action<IEndpointConventionBuilder>)` hands the gateway's endpoint to the host, for a rate
     limiter on how fast clients connect, CORS or an authorization policy.
   - Fixed: a reply to a connection that was disconnected for falling behind is sent to the same player's next

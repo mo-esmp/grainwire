@@ -1,7 +1,10 @@
+using System.Net;
+using System.Net.WebSockets;
 using System.Text.Json;
 using GrainWire.Client;
 using GrainWire.Tests.Support;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.DependencyInjection;
 using MQTTnet;
@@ -36,7 +39,7 @@ public class GatewayWideLimitsTests
         Assert.Equal(MqttClientConnectResultCode.QuotaExceeded, refused.Code);
         Assert.Single(log.Messages(ConnectionLimitReached));
 
-        // The .NET client is told why, with the reason code; its reconnect loop tries again with its back-off.
+        // The .NET client's first connect is told why, with the reason code, and is not tried again: that is the app's.
         ConnectException clientRefused = await Assert.ThrowsAsync<ConnectException>(() =>
             GrainWireClient.ConnectAsync(new GrainWireClientOptions { Url = new Uri(node.MqttUrl), Username = "dave", AccessToken = "token" }));
         Assert.Equal(0x97, clientRefused.ReasonCode);
@@ -72,20 +75,29 @@ public class GatewayWideLimitsTests
         await using TestNode node = await TestNode.StartSiloWithGateway(
             info,
             primary: true,
-            services: services => services.AddRateLimiter(limiter => limiter.AddFixedWindowLimiter("mqtt-connects", window =>
+            services: services => services.AddRateLimiter(limiter =>
             {
-                window.PermitLimit = 2;
-                window.Window = TimeSpan.FromMinutes(1);
-            })),
+                limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+                limiter.AddFixedWindowLimiter("mqtt-connects", window =>
+                {
+                    window.PermitLimit = 2;
+                    window.Window = TimeSpan.FromMinutes(1);
+                });
+            }),
             app: app => app.UseRateLimiter(),
             endpoint: endpoint => endpoint.RequireRateLimiting("mqtt-connects"));
 
         await using TestClient alice = await TestClient.ConnectAsync(node.MqttUrl, "alice");
         await using TestClient bob = await TestClient.ConnectAsync(node.MqttUrl, "bob");
 
-        // The third WebSocket request of the window is answered by the rate limiter, before MQTT is spoken.
-        Exception refused = await Assert.ThrowsAnyAsync<Exception>(() => TestClient.ConnectAsync(node.MqttUrl, "carol"));
-        Assert.IsNotType<ConnectRefusedException>(refused);
+        // The third WebSocket request of the window is answered by the rate limiter, before MQTT is spoken, with the
+        // status it was given; nothing else in the gateway answers a handshake with 429.
+        using ClientWebSocket socket = new();
+        socket.Options.AddSubProtocol("mqtt");
+        socket.Options.CollectHttpResponseDetails = true;
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        await Assert.ThrowsAsync<WebSocketException>(() => socket.ConnectAsync(new Uri(node.MqttUrl), timeout.Token));
+        Assert.Equal(HttpStatusCode.TooManyRequests, socket.HttpStatusCode);
         Assert.True(alice.IsConnected);
         Assert.True(bob.IsConnected);
     }
@@ -108,8 +120,15 @@ public class GatewayWideLimitsTests
             },
             log.AddTo);
         string room = $"counter/{Guid.NewGuid():N}";
+
+        // The readers count what they are sent as it arrives and drop the noise, so that the test that makes the load
+        // neither scans their inboxes over and over nor keeps every padded event.
+        ReaderTally aliceTally = new(room);
+        ReaderTally bobTally = new(room);
         await using TestClient alice = await TestClient.ConnectAsync(node.MqttUrl, "alice");
+        alice.Consume = aliceTally.Consume;
         await using TestClient bob = await TestClient.ConnectAsync(node.MqttUrl, "bob");
+        bob.Consume = bobTally.Consume;
         await alice.Join(room);
         await bob.Join(room, create: false);
 
@@ -125,9 +144,9 @@ public class GatewayWideLimitsTests
                 Assert.Equal("ok", reply.Status());
 
                 int expected = round * BurstEvents;
-                await alice.WaitFor(all => all.Count(m => m.Str("t") == "noise") >= expected);
-                await bob.WaitFor(all => all.Count(m => m.Str("t") == "noise") >= expected);
-                disconnected = alice.Inbox().Any(m => IsPresence(m, "slow1", "reconnecting") || IsPresence(m, "slow2", "reconnecting"));
+                await WaitUntil(() => aliceTally.Noise >= expected, $"alice was sent {expected} noise events");
+                await WaitUntil(() => bobTally.Noise >= expected, $"bob was sent {expected} noise events");
+                disconnected = aliceTally.SlowReconnecting;
             }
 
             Assert.True(disconnected, "neither client that stopped reading was disconnected");
@@ -136,15 +155,108 @@ public class GatewayWideLimitsTests
             Assert.True(bob.IsConnected);
 
             // No event was lost or reordered for the clients that read.
-            foreach (TestClient reader in new[] { alice, bob })
-            {
-                List<long> seqs = [.. reader.Of(room).Where(m => m.TryGetProperty("seq", out _)).Select(m => m.Num("seq"))];
-                Assert.Equal(Enumerable.Range(1, seqs.Count).Select(i => (long)i), seqs);
-            }
+            Assert.Null(aliceTally.Gap);
+            Assert.Null(bobTally.Gap);
         }
         finally
         {
             readAgain.Set();
+        }
+    }
+
+    private static async Task WaitUntil(Func<bool> condition, string what)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("Not met in time: " + what);
+            }
+
+            await Task.Delay(20);
+        }
+    }
+
+    /// <summary>
+    /// What a client that reads has been sent from one room, counted as it arrives (<see cref="TestClient.Consume"/>):
+    /// the noise events, which are counted and not kept; the first break in the room's sequence numbers, which start
+    /// at 1 and go up by one; and whether a member that stopped reading was reported reconnecting.
+    /// </summary>
+    private sealed class ReaderTally(string room)
+    {
+        private readonly Lock _gate = new();
+        private long _nextSeq = 1;
+        private int _noise;
+        private string? _gap;
+        private bool _slowReconnecting;
+
+        public int Noise
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _noise;
+                }
+            }
+        }
+
+        public string? Gap
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _gap;
+                }
+            }
+        }
+
+        public bool SlowReconnecting
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _slowReconnecting;
+                }
+            }
+        }
+
+        public bool Consume(JsonElement message)
+        {
+            if (message.ValueKind != JsonValueKind.Object || message.Str("room") != room)
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                if (message.TryGetProperty("seq", out JsonElement seq))
+                {
+                    long value = seq.GetInt64();
+                    if (value != _nextSeq)
+                    {
+                        _gap ??= $"seq {value} came where {_nextSeq} was due";
+                    }
+
+                    _nextSeq = value + 1;
+                }
+
+                if (IsPresence(message, "slow1", "reconnecting") || IsPresence(message, "slow2", "reconnecting"))
+                {
+                    _slowReconnecting = true;
+                }
+
+                if (message.Str("t") == "noise")
+                {
+                    _noise++;
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 
