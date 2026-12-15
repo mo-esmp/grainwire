@@ -94,7 +94,10 @@ client's new CONNECT takes over the old connection):
    as this player may see it, with up to 100 kept events (32 KiB) of catch-up; the gateway sends
    the snapshot, the reply and any events held during the join.
 5. **Client.** It applies the snapshot and sends again every request that has no reply, with
-   its `cmd`; the room returns the recorded outcome of one that ran.
+   its `cmd`; the room returns the recorded outcome of one that ran. Each is sent once, by
+   GrainWire, in both clients. The .NET client makes a new MQTT client per attempt. The
+   TypeScript client's bare `reconnect()` starts mqtt.js with empty stores, so mqtt.js replays
+   nothing ([#29](https://github.com/mo-esmp/grainwire/pull/29)).
 
 Per room, a drop therefore costs two grain calls, two presence events fanned out to every
 member, one snapshot rendered and sent, and the app's `onSnapshot` replacing its state. A
@@ -343,7 +346,8 @@ Both clients follow the same rules, which section 5 of the protocol gains:
      join's reply as before (it was parked); a room that was waiting to be joined again is joined.
    - Send the requests that were never handed to MQTT (made while disconnected, or refused by
      the old connection with nothing sent). Do not send again the ones that were: the MQTT
-     session sends again those that had no PUBACK, and the gateway took those that had one and
+     session sends again those that had no PUBACK (in TypeScript only because the client keeps
+     mqtt.js's stores across the reconnect; see below), and the gateway took those that had one and
      parks their replies. The per-request retry timer stays as it is, as a backstop: a request
      whose reply does not come is sent again with its `cmd`, as today.
    - Drop the deliveries sent again with DUP 1 by `seq`, as any duplicate. A snapshot or a reply
@@ -374,9 +378,31 @@ Both clients follow the same rules, which section 5 of the protocol gains:
   uses `clean: true`; before each `reconnect()` the client sets `options.clean = false` and
   `options.properties.sessionExpiryInterval`. `connack.sessionPresent` and
   `connack.properties.userProperties["gw-session"]` are read in the `connect` handler.
-- mqtt.js keeps unacknowledged QoS 1 and 2 publishes in its outgoing store and sends them again
-  on every reconnect (section 11). With a session that is what rule 3 relies on; on a clean
-  start GrainWire sends them again itself, as today.
+- mqtt.js sends its outgoing store again on every connect, whatever `clean` and
+  `sessionPresent` say, but a `reconnect()` with no arguments first replaces both stores with
+  empty ones (section 11). So today nothing is replayed, and `resume()` alone sends a command
+  that had no acknowledgement, once, after the inbox subscription and the rejoin.
+  [#29](https://github.com/mo-esmp/grainwire/pull/29) tests this, and its comment on the
+  `reconnect()` call explains it.
+- Rule 3 therefore gets mqtt.js's replay only if the client keeps the stores: when it asks to
+  resume, it calls `reconnect({ incomingStore, outgoingStore })` with the old client's stores.
+  On a clean start (the first connect, or the clean retry after a failed token check) it keeps
+  the bare `reconnect()`, or every pending command goes out twice; #29's test guards that path.
+- **A resumption that the server refuses** (Session Present 0) is the trap. The stores are
+  chosen before the CONNACK, and `_onConnect` replays the outgoing store anyway, one publish at
+  a time, before it emits `connect`. That is before the inbox subscription and the rejoin. The
+  gateway answers each replayed command `not-joined`, the client rejoins, and `resume()` sends
+  it again. No command runs twice, but the clients differ again, which AGENTS.md asks to avoid.
+  So the client must empty the outgoing store when the CONNACK says Session Present 0, before
+  `_onConnect` reads it. mqtt.js emits `packetreceive` with the CONNACK before it handles it, so
+  a small store of GrainWire's own, wrapping mqtt.js's, could answer an empty stream there. The
+  details are left to the implementation, and a test must confirm them (section 9).
+- The incoming store matters for an inbox at QoS 2. mqtt.js keeps a received QoS 2 publish in
+  `incomingStore` from its PUBREC, and emits it only when the PUBREL comes. A resumption whose
+  PUBREL arrives after the link came back finds the publish only in the old store. With a fresh
+  store, mqtt.js answers PUBCOMP and never emits the event. The gateway counts it delivered,
+  and the client sees only a gap in `seq` and syncs. Keeping the stores avoids that. At QoS 0
+  and QoS 1 the incoming store holds nothing: mqtt.js emits a QoS 1 event on the PUBLISH.
 - `room._disconnected()` splits as in .NET.
 - Rule 4 is `mqtt.end(false, { properties: { sessionExpiryInterval: 0 } })`, also on `pagehide`.
 
@@ -432,7 +458,9 @@ the gateway it left (sticky WebSocket routing by cookie or client address). With
 is cost without gain.
 
 **Code.** The gateway's admission and close paths, a split of the rooms' disconnect in both
-clients, the token check, the slot eviction, a test hook, and the tests of section 9.
+clients, the token check, the slot eviction, a test hook, and the tests of section 9. The
+TypeScript client also needs its choice of mqtt.js stores and the emptied outgoing store on a
+refused resumption (section 6.6).
 
 ## 8. What to measure to decide
 
@@ -480,6 +508,15 @@ on:
 - **Both clients**: on Session Present 1 no join and no SUBSCRIBE is sent; a command sent before
   the drop is answered once; a command made while away is sent after the resumption; a DUP event
   is dropped; a page reload (a new client object) starts clean.
+- **The TypeScript client and mqtt.js's stores** (section 6.6):
+  - On Session Present 1, a command that had no PUBACK at the drop is sent once, by mqtt.js
+    from the kept store, and not again by `resume()`.
+  - On Session Present 0 to a reconnect that asked to resume, the command is sent once, by
+    `resume()` after the rejoin, and never before the inbox subscription.
+  - On a clean start, #29's test, "sends a command that had no acknowledgement once after a
+    reconnect", keeps passing.
+  - With the inbox at QoS 2, an event whose PUBREL comes after the resumption reaches the app
+    once, with no sync.
 - The test host gains a fault that drops a client's link without ending its session (section
   6.2), for the TypeScript tests.
 
@@ -526,14 +563,18 @@ guarantees hold as they are. What changes:
   `DisconnectedLocked`) and `client.ts` (`clean: true`, `sessionExpiryInterval: 0`,
   `reconnectPeriod: 0`, one mqtt.js client reconnected with `reconnect()`).
 - mqtt.js 5.16.1 (`build/lib/client.js`): `_onConnect` sends the outgoing store again on every
-  connect, whatever `clean` and `sessionPresent` say, and a lost stream fails only the
-  callbacks of subscribes and unsubscribes (the "volatile" entries), not those of QoS 1 and 2
-  publishes. **So today the TypeScript client most likely sends its unacknowledged QoS 1
-  commands twice after a reconnect**, once from mqtt.js and once with GrainWire's own re-send,
-  where the .NET client, with a new MQTT client per attempt, sends them once. This is read from
-  the source and not yet confirmed by a test. Both copies carry the same `cmd`, so no command
-  runs twice; but the two clients differ, which AGENTS.md asks to avoid. It is a finding for a
-  follow-up, independent of sessions.
+  connect, whatever `clean` and `sessionPresent` say, one publish at a time, and emits `connect`
+  only when it has finished. But `reconnect(opts)` called with no `opts` first sets both stores
+  to new, empty ones. The client calls it that way, so nothing is replayed.
+  An earlier draft read `_onConnect` alone and concluded that the TypeScript client sends an
+  unacknowledged command twice after a reconnect. That was wrong: it sends it once, from
+  `resume()`, as the .NET client does.
+  [#29](https://github.com/mo-esmp/grainwire/pull/29) checked this three ways:
+  - a packet trace showed one publish after the reconnect;
+  - a new integration test, "sends a command that had no acknowledgement once after a
+    reconnect", passes at both command QoS levels;
+  - as a control, passing the old stores to `reconnect()` made the test fail with two sends.
+  The pubrel handler emits a QoS 2 publish only if it finds it in `incomingStore` (section 6.6).
 
 ## 12. Recommendation
 
@@ -577,4 +618,6 @@ opt-in on both sides, off by default, if the measurement makes the case.**
 8. **The bar.** Are the thresholds of section 8 the right ones?
 9. **The cheaper alternative.** Design the rejoin without a snapshot (section 12) as its own
    piece of work, whatever is decided here?
-10. **The mqtt.js double re-send** of section 11: open an issue for it now?
+
+An earlier draft had a tenth question, on an mqtt.js double re-send. There is none, as #29
+showed (section 11).
