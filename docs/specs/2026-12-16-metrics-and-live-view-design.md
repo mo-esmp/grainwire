@@ -254,6 +254,9 @@ its own entry in the changelog. Its rules:
 - **Any exception from the serializer's `Deserialize` counts as a payload that cannot be read**, as
   it does for a declared handler. `IRoomSerializer` gives no way to tell a bad payload from a fault in
   a custom serializer. The original exception is kept as the inner one.
+- **The client gets at most 500 characters of the serializer's message,** and none of it when the
+  message cannot be read, so that the rejection always fits in a reply. A client can make that
+  message long. The same goes for a declared handler.
 - **It undoes what an exception undoes today.** With `RollbackMode.None`, `Reject` is trusted to have
   changed nothing, and an exception makes a stored room reload. A handler may have changed the state
   before it reads the payload, so this rejection is marked internally and is not trusted: the room
@@ -293,6 +296,10 @@ The host that serves the page asks each active silo for its part of the list and
   of 6.1, with the latest problem's kind, name and time but no message or stack trace, so the longest
   list is under 1 MB for each silo. There are no further pages: with more rooms than that, the
   operator filters by type, by a part of the id, or by "needs attention".
+- **What a question allocates grows with the rooms it returns, not with the rooms there are.** The
+  page asks every 2 seconds, and without a filter every room matches. The silo filters and compares
+  the summaries themselves, counts all that match, keeps only the best as many as were asked for, and
+  makes rows and strings of those alone.
 - **The sort orders** are attention (6.3), members, commands, and newest.
 - **A room listed by two silos** for a moment, after a failover, is shown once: the activation that
   started later wins.
@@ -339,8 +346,8 @@ promise, so the tests of section 9 pin it.
 
 In its turn the room starts no operation: it renews no lease, attaches no connection and changes
 nothing. It gives its state as JSON, the members with role, presence, time of joining and number of
-connections (the first 500, and how many there are), the deadlines, and how many kept events there
-are. It does not give the kept events themselves.
+connections (the first 500, and how many there are), the deadlines (the 100 that are due first, and
+how many there are), and how many kept events there are. It does not give the kept events themselves.
 
 - **A stuck room** does not get to the tick. The silo waits 2 seconds, then answers with the summary,
   and the page shows "`move` has been running for 14 s" in place of the state.
@@ -353,6 +360,12 @@ are. It does not give the kept events themselves.
   work: the serializer makes the whole array before its length is known, and the room waits while it
   does. After a state that was too large, the silo does not serialize that room's state again for one
   minute. A room with a large state returns something smaller from `GetInspectedState` (6.6).
+- **The whole answer is bounded, not only the state.** A room can schedule any number of deadlines,
+  with names of any length, and choose roles of any length. In a list, a text over 256 characters is
+  cut. The two lists together take at most 256 KB, the deadlines first, counted before each row is
+  made; the rest is left out. The error of a state that failed is cut to 500 characters, as a
+  problem's message is. With the state and the room's 10 problems an answer stays under 700 KB. It
+  says when a row was left out or a text was cut, and always gives the full counts.
 - **A room that closes or goes to sleep while it is asked** is "not active", as if it had not been
   there.
 - **A room on two silos** for a moment, after a failover: the first that answers is shown, with its
@@ -403,7 +416,7 @@ hosted version and the paid package are to use the same API.
 |---|---|
 | `api/v1/overview` | Cluster id; the silos, each with its rooms and online members by type, its total commands, rejections and problems, and the time of the answer; the silos that did not answer |
 | `api/v1/rooms?type=&search=&attention=&sort=&limit=` | Summaries, how many matched, and the silos that did not answer |
-| `api/v1/rooms/{type}/{id}` | The summary, the room's problems, its state, members and deadlines, and what came of looking in: `ok`, `no-answer`, `state-failed`, `state-too-large` or `state-hidden` |
+| `api/v1/rooms/{type}/{id}` | The summary, the room's problems, its state, members and deadlines with how many of each there are and whether anything was cut, and what came of looking in: `ok`, `no-answer`, `state-failed`, `state-too-large` or `state-hidden` |
 | `api/v1/problems?type=&limit=` | The latest problems of all silos, newest first: 50 by default, 200 at most |
 
 **An incomplete answer says so.** Every answer names the silos that did not answer, and a list that
@@ -499,7 +512,8 @@ clusters of two silos only where it is not.
   leaves the list; a room leaves on close, on deactivation and when an in-memory room empties; each
   kind of problem is recorded, and neither a rejection nor a malformed payload is; a stuck room
   comes before one with a newer problem; a history read that hangs makes the room stuck until it
-  ends; the silo's problems stay within 1,000, 10 for each room and 4,000 characters each.
+  ends; an unfiltered question with a small limit allocates no more for many rooms than for few; the
+  silo's problems stay within 1,000, 10 for each room and 4,000 characters each.
 - **Across silos:** rooms of two silos are merged and sorted; a silo that does not answer leaves a
   partial list that names it; a host that is only an Orleans client, with two healthy silos, reports
   two silos and a complete answer, and finds a silo that started after it connected; a missing silo
@@ -509,14 +523,18 @@ clusters of two silos only where it is not.
   waiting; a room that deactivates between the lookup and the look is not activated, and none of its
   hooks or deadlines runs; one that closes and is created again never gives the old summary with the
   new state; a room that is watched still goes to sleep; state that cannot be serialized, and state
-  that is too large, are reported.
+  that is too large, are reported; a room with very many deadlines with very long names gives an
+  answer within its bound that says it was cut.
 - **Access:** `403` without authorization outside Development; `GetInspectedState` is what is shown.
 - **The page:** a Playwright test against the chess sample opens the list, opens a game, sees a move
   arrive, and sees a player id that contains HTML as text. The rate is tested by itself, with a silo
   that goes missing, comes back and restarts.
 - **The benchmark:** `run --runs 3` before and after, by the
-  [method](../step-7-measure-again.md) AGENTS.md names, in three states: nobody looking, the list and
-  one room asked for every 2 seconds, and the same while rooms fail. The targets: no difference in
+  [method](../step-7-measure-again.md) AGENTS.md names, in four states: nobody looking, the list and
+  one room asked for every 2 seconds, rooms that fail with nobody looking, and rooms that fail while
+  the list and a room are asked for. Failing costs by itself (exceptions, logging, the problems
+  kept), so what looking costs meanwhile is the difference between the last two, run with the same
+  settings and as many times. The targets: no difference in
   latency or CPU beyond the spread of the old version against itself while nobody looks; at most 256
   bytes for each room; and at most 8 MB for the problems of a silo whose rooms all fail. What looking
   costs is reported.

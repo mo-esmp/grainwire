@@ -28,7 +28,8 @@ approved by the owner on 2026-12-16. Read it before any task; section numbers (�
 - Room code stays on the grain's scheduler: no `ConfigureAwait(false)`, no `Task.Run`, no interleaving timer.
 - Limits, verbatim from the spec: a room is stuck after 5 s; a silo has 3 s to answer the host; a look waits 2 s;
   the list returns 100 rooms by default and 500 at most; problems 1,000 per silo, 10 per room, 4,000 characters each
-  with a message of 500; state 256 KB, then no serialization for 1 minute; 500 members; answers kept 1 s, at most
+  with a message of 500; state 256 KB, then no serialization for 1 minute; 500 members; 100 deadlines; 256 characters
+  for a text in a list and 256 KB for a room's two lists together; under 700 KB for one room; answers kept 1 s, at most
   100 of them; the page asks every 2 s; a summary costs at most 256 bytes.
 - Style per AGENTS.md: file-scoped namespaces, no `var`, target-typed `new`, braces always, `_`/`s_` fields,
   `sealed`, XML docs, test names are sentences, every wait bounded.
@@ -426,15 +427,22 @@ and its end show up in a GrainWire host.
   - `record RoomQuery(string? Type, string? Search, bool Attention, RoomSort Sort, int Limit)`;
     `enum RoomSort { Attention, Members, Commands, Newest }`.
   - `static class RoomOrder`: `const int StuckAfterMs = 5000`;
-    `RoomRow Row(RoomSummary, SiloAddress, long nowTicks)`, `bool Matches(RoomRow, RoomQuery)`,
-    `IComparer<RoomRow> For(RoomSort)`.
+    `bool Matches(RoomSummary, RoomQuery, long nowTicks)`; `RoomRank Rank(RoomSummary, RoomSort, long nowTicks)` and
+    `RoomRank Rank(RoomRow, RoomSort)`, the second for merging the silos' answers (Task 10);
+    `RoomRow Row(RoomSummary, SiloAddress, long nowTicks)`;
+    `(IReadOnlyList<RoomRow> Rooms, int Matched) Select(IEnumerable<RoomSummary>, RoomQuery, SiloAddress, long nowTicks)`.
+  - `readonly record struct RoomRank(int Group, long Value, GrainId Room) : IComparable<RoomRank>`: one comparison for
+    both. Ties go by the room's grain id, which is its type and id.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `RoomOrderTests`, with rows made by hand:
+  - `RoomOrderTests`, with summaries made by hand:
     `Stuck_rooms_come_first_longest_first_then_the_latest_problem_then_the_last_active`;
     `A_room_is_stuck_after_5_seconds_and_not_before`; `Attention_shows_only_stuck_rooms_and_rooms_with_problems`;
     `Search_finds_a_part_of_the_id_in_any_case`; one for each other order. Equal rooms are ordered by type and id,
-    so that the list does not jump.
+    so that the list does not jump. `A_summary_and_its_row_rank_the_same`, over the orders
+  - `An_unfiltered_question_with_a_small_limit_allocates_the_same_for_many_rooms_as_for_few`: limit 10, over 1,000 and
+    over 100,000 summaries, `GC.GetAllocatedBytesForCurrentThread` around `Select`, for each order and once with a
+    search that matches every room; `Matched` is the number of all. In the collection that does not run in parallel
   - `SiloInspectorTests`, on two silos: `Each_inspector_answers_for_its_own_silo` (asked from silo A, silo B and a
     client); `The_list_is_cut_to_the_limit_and_says_how_many_matched`; `A_silo_names_the_active_silos_it_knows`;
     `A_silo_that_is_gone_has_no_inspector` (the call throws);
@@ -451,7 +459,13 @@ and its end show up in a GrainWire host.
     knows nothing and asks nobody, so the placement director decides each time, always the same.
   - `Peers` come from `IClusterMembershipService.CurrentSnapshot` (status `Active`) and the silo's own cluster
     manifest. "Has rooms" means a grain type that starts with `gw-room-`; take the prefix from `RoomAddress`.
-  - Only summaries that match become rows with strings; the limit is clamped to 1 to 500, and for problems 1 to 200.
+  - **Rows are made last.** `Select` walks the table once. It filters on the summary, counts the match, takes its
+    rank once (a summary changes while it is read, and a comparison that changes breaks the order), and keeps the best
+    `Limit` in a `PriorityQueue<RoomSummary, RoomRank>` of that size with the worst on top. Only what is left at the end
+    becomes rows with strings, in the order of the ranks. The walk makes no string: the search compares the bytes of
+    the grain id's key, which are ASCII (`RoomAddress.IsValidSegment`), and a search that is no valid segment matches
+    nothing.
+  - The limit is clamped to 1 to 500, and for problems 1 to 200.
 - [ ] **Step 4: Run the tests and the suite.** Expected: PASS. **Commit.** `Let each silo answer for its own rooms.`
 
 ### Task 9: looking into a room
@@ -470,7 +484,8 @@ and its end show up in a GrainWire host.
   - `RoomDetails`: `RoomRow Room`, `IReadOnlyList<RoomProblem> Problems`, `LookOutcome Outcome`, `byte[]? State`,
     `int StateBytes`, `string? StateError`, `IReadOnlyList<MemberRow> Members` (`Player`, `Role`, `Presence`,
     `JoinedAt`, `Connections`), `int MemberCount`, `IReadOnlyList<DeadlineRow> Deadlines` (`Name`, `DueAt`),
-    `long KeptEvents`. `enum LookOutcome { Ok, NoAnswer, StateFailed, StateTooLarge, StateHidden }`.
+    `int DeadlineCount`, `bool Truncated` (a row was left out or a text was cut), `long KeptEvents`.
+    `enum LookOutcome { Ok, NoAnswer, StateFailed, StateTooLarge, StateHidden }`.
   - `interface IInspectedRoom { RoomDetails? Inspect(); }`, implemented explicitly by `RoomGrain<TState>` and called
     only inside the tick.
   - `sealed class RoomLook`: `static Task<RoomDetails?> At(RoomSummary summary, TimeSpan wait)`; null: not active; a
@@ -497,6 +512,11 @@ and its end show up in a GrainWire host.
   - `State_over_256_KB_is_not_sent_and_not_serialized_again_for_a_minute` (a counting serializer; the clock is the
     host's `TimeProvider`)
   - `At_most_500_members_are_listed_with_the_number_of_all`
+  - `A_room_with_many_long_deadline_names_gives_a_bounded_answer`: 10,000 deadlines with names of 4,000 characters and
+    the state hidden: the 100 that are due first, each name cut to 256 characters, `DeadlineCount` 10,000, `Truncated`,
+    and the serialized `RoomDetails` under 700 KB. `Long_roles_do_not_push_the_answer_over_its_bound`: 500 members
+    whose roles have 4,000 characters of three bytes each, beside state of nearly 256 KB and 10 full problems.
+    `A_small_room_is_not_marked_as_truncated`
 - [ ] **Step 2: Run them.** Expected: they do not compile.
 - [ ] **Step 3: Implement.** The decisions:
   - The tick: `ITimerRegistry.RegisterGrainTimer(summary.Context, …, new GrainTimerCreationOptions { DueTime =
@@ -509,6 +529,10 @@ and its end show up in a GrainWire host.
   - `Inspect` starts no operation. It returns null when `Record.Exists` is false. The row is made in the same turn.
     State is `GetInspectedState()` through the room's serializer; null is `StateHidden`. After one over 262,144
     bytes the summary keeps the time until which the size alone is answered.
+  - The lists are bounded before they are built: the first 100 deadlines by due time are picked with a
+    `PriorityQueue` of that size, then members are added. A row is made only when the UTF-8 length of its cut texts
+    still fits in what is left of 262,144 bytes. A text is never cut between the halves of a surrogate pair
+    (`PayloadRejection` does the same). `StateError` is cut to 500 characters.
   - `RoomTypeInfo.EnsureNotInterleaving` reads the interfaces of a room: `IInspectedRoom` is no grain interface and
     passes.
 - [ ] **Step 4: Run the tests and the suite.** Expected: PASS. If a test that pins Orleans fails, stop and take it
@@ -597,7 +621,7 @@ and its end show up in a GrainWire host.
     creating, members, online, commands, rejections, problems, lastActivity, running: { kind, name, seconds } |
     null, stuck, latestProblem: { kind, name, at } | null`.
   - `rooms/{type}/{id}`: `room`, `look` (§6.8), `state` (the JSON itself), `stateBytes`, `stateError`, `members`,
-    `memberCount`, `deadlines`, `keptEvents`, `problems`.
+    `memberCount`, `deadlines`, `deadlineCount`, `truncated`, `keptEvents`, `problems`.
   - `problems`: `matched`, `problems: [{ at, kind, type, id, incarnation, name, player, exception, message,
     stackTrace }]`.
 
@@ -679,7 +703,7 @@ and its end show up in a GrainWire host.
   - Colours in custom properties for light and dark (`prefers-color-scheme`); stuck and failing are told by words
     and a symbol, not by colour alone. Ages are counted from the silo's `at`, not from the browser's clock.
   - State is shown as indented JSON. For each `look` other than `ok` the page says in words what came of it, with
-    the size or the error.
+    the size or the error. A list that was cut says how many there are ("100 of 10,000").
 - [ ] **Step 4: Run them again**, and look at the page in a browser in light, in dark and at 360 pixels. Expected:
   PASS. **Commit.** `Add the dashboard's page and use it in the chess sample.`
 
@@ -717,10 +741,14 @@ and its end show up in a GrainWire host.
   versions; without it `--look` is refused with a message.
 
 - [ ] **Step 1: Test and implement the options** (`Look_without_the_dashboard_is_refused`,
-  `The_defaults_neither_look_nor_fail`). **Commit.** `Add looking and failing rooms to the benchmark.`
+  `The_defaults_neither_look_nor_fail`, `Failing_does_not_need_the_dashboard`). **Commit.**
+  `Add looking and failing rooms to the benchmark.`
 - [ ] **Step 2: Measure** three runs each, same machine and session: nobody looking on `main` from before part 1
-  (twice, for the spread) and on this branch; `--look`; `--look --failing`. Targets (§9): the first as in Task 10;
-  at most 8 MB for the problems of the silo in the last, taken from a heap dump as `idle --gcdump` does. What
-  looking costs is reported, not judged.
+  (twice, for the spread) and on this branch; `--look`; `--failing` alone; `--look --failing`. All with the same
+  workload, and each set once more with `DOTNET_GCDynamicAdaptationMode=0` for bytes allocated. Looking at healthy rooms
+  is `--look` against nobody looking; looking at failing ones is `--look --failing` against `--failing`, since throwing,
+  logging and keeping the problems cost by themselves. Targets (§9): the first as in Task 10; at most 8 MB for the
+  problems of the silo in both failing runs, taken from a heap dump as `idle --gcdump` does. What looking costs is
+  reported, not judged.
 - [ ] **Step 3: Write it up** in `docs/benchmarks.md`, with the commits, the machine, the method and every number. A
   missed target goes to the owner. **Commit.** `Measure what looking at the rooms costs.`
