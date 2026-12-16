@@ -431,17 +431,38 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
         // The stored record holds the change: the room is loaded from storage again.
         using SharedTestStorage.RecordReads reads = SharedTestStorage.CountRecordReads(room.Id);
         await gateway.Command(room, "alice", "a1", "deactivate");
-        RoomReply value;
-        do
-        {
-            value = await gateway.Command(room, "alice", "a1", "add", new AddRequest(0));
-            await Task.Delay(20);
-        }
-        while (reads.Count == 0);
+        RoomReply value = await gateway.Command(room, "alice", "a1", "add", new AddRequest(0));
+        await Until(() => reads.Count > 0, "the room to be loaded from storage again");
+        value = await gateway.Command(room, "alice", "a1", "add", new AddRequest(0));
         Assert.Equal(5, FakeGateway.Read<int>(value.Data));
 
         Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "kick", new TargetRequest("bob"))).Status);
         Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
         Assert.Equal(Wire.Codes.RoomNotFound, (await gateway.Join(room, "alice", "a1", create: false)).Code);
+    }
+
+    [Fact]
+    public async Task A_rejected_command_whose_commit_fails_on_its_own_is_an_error()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("pnone-presence");
+        await gateway.Join(room, "alice", "a1");
+        await gateway.Detach(room, "a1");
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+        PresenceThrowingRoom.Throwing[room.Id] = true;
+        try
+        {
+            // The command comes from a connection the room does not know, so it brings alice online, and the hook
+            // that runs for that fails in the commit, after the handler had rejected the command.
+            RoomReply reply = await gateway.Command(room, "alice", "a2", "add-then-reject", new AddRequest(1));
+
+            Assert.Equal("custom-code", reply.Code);
+        }
+        finally
+        {
+            PresenceThrowingRoom.Throwing.TryRemove(room.Id, out _);
+        }
+
+        Assert.Equal(1, recorder.Count(Duration, (Type, "pnone-presence"), Command("add-then-reject"), Outcome("error")));
     }
 }

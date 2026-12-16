@@ -360,6 +360,16 @@ public sealed class PersistentQuickRoom : CounterRoomBase;
 [RoomType("pshort-grace")]
 public sealed class PersistentShortGraceRoom : CounterRoomBase;
 
+/// <summary>Persistent, RollbackMode.None, and OnPresenceChanged throws for the room ids in <see cref="Throwing"/>.</summary>
+[RoomType("pnone-presence")]
+public sealed class PresenceThrowingRoom : CounterRoomBase
+{
+    public static readonly ConcurrentDictionary<string, bool> Throwing = new();
+
+    protected override Task OnPresenceChanged(PlayerId player, PresenceStatus status) =>
+        Throwing.ContainsKey(RoomId) ? throw new InvalidOperationException("Simulated presence failure.") : Task.CompletedTask;
+}
+
 /// <summary>In memory, and cannot build a snapshot.</summary>
 [RoomType("bad-snapshot")]
 public sealed class BadSnapshotRoom : CounterRoomBase
@@ -543,6 +553,11 @@ public static class TestSilo
                 o.Rollback = RollbackMode.None;
             })
             .ConfigureRoom("payload-memory", o => o.Rollback = RollbackMode.None)
+            .ConfigureRoom("pnone-presence", o =>
+            {
+                o.StorageProvider = Storage;
+                o.Rollback = RollbackMode.None;
+            })
             .ConfigureRoom("tiny", o => o.MaxMembers = 2)
             .ConfigureRoom("quick", Quick)
             .ConfigureRoom("short-grace", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))

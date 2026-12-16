@@ -664,8 +664,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
                 // A commit that fails is an error, unless the handler's own failure is what made it fail: an
                 // unreadable payload that the room could not undo is still the client's rejection.
+                // Read before the commit, which can poison the operation itself.
+                bool handlerPoisoned = op.Poisoned;
                 bool committed = await CommitAsync(op);
-                _metrics.Command(RoomType, commandName, committed || op.Poisoned ? Outcomes.Of(reply) : Outcomes.Error, startedAt);
+                _metrics.Command(RoomType, commandName, committed || handlerPoisoned ? Outcomes.Of(reply) : Outcomes.Error, startedAt);
             }
             else
             {
