@@ -33,6 +33,35 @@ public sealed class MetricsAllocationTests
         Assert.False(metrics.TimesSaves);
     }
 
+    [Fact]
+    public void The_guard_around_the_instruments_allocates_nothing_when_nobody_listens()
+    {
+        using System.Diagnostics.Metrics.Meter meter = new("allocation-test");
+        System.Diagnostics.Metrics.Counter<long> counter = meter.CreateCounter<long>("c");
+        System.Diagnostics.Metrics.Histogram<double> histogram = meter.CreateHistogram<double>("h");
+        KeyValuePair<string, object?> tag = new("a", "b");
+        Guard(counter, histogram, tag, 1);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Guard(counter, histogram, tag, 10_000);
+        long after = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.Equal(0, after - before);
+    }
+
+    private static void Guard(System.Diagnostics.Metrics.Counter<long> counter, System.Diagnostics.Metrics.Histogram<double> histogram,
+        KeyValuePair<string, object?> tag, int times)
+    {
+        for (int i = 0; i < times; i++)
+        {
+            SafeInstruments.Add(counter, 1, tag);
+            SafeInstruments.Add(counter, 1, tag, tag);
+            SafeInstruments.Record(histogram, 1.5, tag);
+            SafeInstruments.Record(histogram, 1.5, tag, tag);
+            SafeInstruments.Record(histogram, 1.5, tag, tag, tag);
+        }
+    }
+
     private static void Report(RoomMetrics metrics, long startedAt, int times)
     {
         for (int i = 0; i < times; i++)

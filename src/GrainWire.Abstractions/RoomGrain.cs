@@ -1101,7 +1101,6 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 else
                 {
                     await _storage.WriteStateAsync();
-                    _metrics.Saved(RoomType, Outcomes.Ok, saveStarted);
                 }
             }
             catch (Exception ex)
@@ -1117,6 +1116,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 _log.LogError(ex, "Room {Room} could not save; the operation was rolled back.", RoomId);
                 await UndoSealsAsync();
                 return false;
+            }
+
+            if (!scope.Close)
+            {
+                _metrics.Saved(RoomType, Outcomes.Ok, saveStarted);
             }
         }
 

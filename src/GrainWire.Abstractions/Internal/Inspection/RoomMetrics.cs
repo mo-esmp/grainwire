@@ -102,20 +102,20 @@ internal sealed class RoomMetrics : IDisposable
 
     /// <summary>Counts a room that was created and committed.</summary>
     /// <param name="roomType">The room type.</param>
-    public void Created(string roomType) => _created.Add(1, new KeyValuePair<string, object?>(RoomTypeTag, roomType));
+    public void Created(string roomType) => SafeInstruments.Add(_created, 1, new KeyValuePair<string, object?>(RoomTypeTag, roomType));
 
     /// <summary>Counts a room that ended.</summary>
     /// <param name="roomType">The room type.</param>
-    public void Closed(string roomType) => _closed.Add(1, new KeyValuePair<string, object?>(RoomTypeTag, roomType));
+    public void Closed(string roomType) => SafeInstruments.Add(_closed, 1, new KeyValuePair<string, object?>(RoomTypeTag, roomType));
 
     /// <summary>Counts a player who became a member.</summary>
     /// <param name="roomType">The room type.</param>
-    public void Joined(string roomType) => _joins.Add(1, new KeyValuePair<string, object?>(RoomTypeTag, roomType));
+    public void Joined(string roomType) => SafeInstruments.Add(_joins, 1, new KeyValuePair<string, object?>(RoomTypeTag, roomType));
 
     /// <summary>Counts a member who was removed.</summary>
     /// <param name="roomType">The room type.</param>
     /// <param name="reason">One of <c>grace_expired</c>, <c>kicked</c> and <c>removed</c> (see <see cref="DepartureReason"/>).</param>
-    public void Departed(string roomType, string reason) => _departures.Add(1,
+    public void Departed(string roomType, string reason) => SafeInstruments.Add(_departures, 1,
         new KeyValuePair<string, object?>(RoomTypeTag, roomType), new KeyValuePair<string, object?>(ReasonTag, reason));
 
     /// <summary>The reason a removal is reported with.</summary>
@@ -137,7 +137,7 @@ internal sealed class RoomMetrics : IDisposable
     {
         if (startedAt != 0 && _commandDuration.Enabled)
         {
-            _commandDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalSeconds,
+            SafeInstruments.Record(_commandDuration, Stopwatch.GetElapsedTime(startedAt).TotalSeconds,
                 new KeyValuePair<string, object?>(RoomTypeTag, roomType),
                 new KeyValuePair<string, object?>(CommandTag, command),
                 new KeyValuePair<string, object?>(OutcomeTag, outcome));
@@ -152,7 +152,7 @@ internal sealed class RoomMetrics : IDisposable
     {
         if (startedAt != 0 && _saveDuration.Enabled)
         {
-            _saveDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalSeconds,
+            SafeInstruments.Record(_saveDuration, Stopwatch.GetElapsedTime(startedAt).TotalSeconds,
                 new KeyValuePair<string, object?>(RoomTypeTag, roomType),
                 new KeyValuePair<string, object?>(OutcomeTag, outcome));
         }
@@ -162,12 +162,12 @@ internal sealed class RoomMetrics : IDisposable
     /// <param name="roomType">The room type.</param>
     /// <param name="bytes">The size of the view, in bytes.</param>
     public void Snapshot(string roomType, int bytes) =>
-        _snapshotSize.Record(bytes, new KeyValuePair<string, object?>(RoomTypeTag, roomType));
+        SafeInstruments.Record(_snapshotSize, bytes, new KeyValuePair<string, object?>(RoomTypeTag, roomType));
 
     /// <summary>Counts a problem.</summary>
     /// <param name="roomType">The room type.</param>
     /// <param name="kind">What went wrong.</param>
-    public void Problem(string roomType, ProblemKind kind) => _problems.Add(1,
+    public void Problem(string roomType, ProblemKind kind) => SafeInstruments.Add(_problems, 1,
         new KeyValuePair<string, object?>(RoomTypeTag, roomType),
         new KeyValuePair<string, object?>(KindTag, s_kinds[(int)kind]));
 

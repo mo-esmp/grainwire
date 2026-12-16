@@ -402,4 +402,46 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
         Assert.Equal(failure ? "error" : "rejected", Outcomes.Of(RoomReply.Rejected(code)));
         Assert.Equal(failure ? "error" : "rejected", Outcomes.Of(RoomReply.Error(code)));
     }
+
+    [Fact]
+    public async Task A_listener_that_throws_changes_nothing_for_the_room()
+    {
+        await using TestNode own = await TestNode.StartSiloOnly(new TestClusterInfo(), primary: true);
+        IMeterFactory factory = own.App.Services.GetRequiredService<IMeterFactory>();
+        using MeterListener listener = new();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name == RoomMetrics.MeterName && ReferenceEquals(instrument.Meter.Scope, factory))
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, _, _) => throw new InvalidOperationException("listener"));
+        listener.SetMeasurementEventCallback<double>((_, _, _, _) => throw new InvalidOperationException("listener"));
+        listener.Start();
+        FakeGateway gateway = new(own.Grains);
+        RoomAddress room = Rooms.New("pcounter");
+
+        Assert.Equal(Wire.Codes.Created, (await gateway.Join(room, "alice", "a1")).Code);
+        Assert.Equal(Wire.Codes.Joined, (await gateway.Join(room, "bob", "b1", create: false)).Code);
+        RoomReply added = await gateway.Command(room, "alice", "a1", "add", new AddRequest(5));
+        Assert.Equal(ReplyStatus.Ok, added.Status);
+        await gateway.WaitFor("b1", e => e.Any(d => d.Type == "changed"));
+
+        // The stored record holds the change: the room is loaded from storage again.
+        using SharedTestStorage.RecordReads reads = SharedTestStorage.CountRecordReads(room.Id);
+        await gateway.Command(room, "alice", "a1", "deactivate");
+        RoomReply value;
+        do
+        {
+            value = await gateway.Command(room, "alice", "a1", "add", new AddRequest(0));
+            await Task.Delay(20);
+        }
+        while (reads.Count == 0);
+        Assert.Equal(5, FakeGateway.Read<int>(value.Data));
+
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "kick", new TargetRequest("bob"))).Status);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+        Assert.Equal(Wire.Codes.RoomNotFound, (await gateway.Join(room, "alice", "a1", create: false)).Code);
+    }
 }
