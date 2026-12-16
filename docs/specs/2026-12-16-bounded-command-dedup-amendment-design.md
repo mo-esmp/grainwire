@@ -6,7 +6,8 @@ section 12 the questions for the owner. Revised on 2026-12-16 after the owner's 
 results are kept apart from ids, ids in lists shared by the whole block, byte ceilings checked before an
 entry is added, table changes applied after the save, reads backed off, an unknown block refused rather
 than forgotten, deletes that do not strand the ones after them, and the guarantee's text says what the
-caps cost.
+caps cost. The owner decided questions 5 to 7 of section 12 on 2026-12-16, as recommended; questions 1 to 4
+are open.
 Issue: [#36](https://github.com/mo-esmp/grainwire/issues/36). Options 1, 2 and 4 change
 [the guarantees](../guarantees.md) ("A retry never runs twice"), so none of them is built before the owner decides
 there, as AGENTS.md asks.
@@ -511,12 +512,17 @@ The same change goes into section 6 of the protocol and into design 7.8.
    guarantee (section 8). The other way is to refuse new commands with `unavailable` while the cap would
    push out a block younger than the clients' 15 s, which keeps the promise whole but limits such a room
    to about 1,000 commands a second.
+   **Decided (2026-12-16): as recommended.** The cap is not enforced by refusing commands; the guarantee
+   says what it costs.
 6. **Results.** 2 MiB of results per room, and none over 16 KiB, or larger? A retry of a result no longer
    kept gets `unavailable` and ends as `OutcomeUnknown`. Larger keeps more results, and makes the open
    chunk in the record, and storage, bigger.
+   **Decided (2026-12-16): as proposed,** 2 MiB of results per room, and none over 16 KiB.
 7. **A lost block of ids.** Refuse every command for up to 10 minutes, as section 7.6 proposes, which keeps
    the promise; or log it and forget its ids, as the first draft did, which keeps the room available and
    lets a retry of one of them run again.
+   **Decided (2026-12-16): as recommended.** A lost or mismatched block of ids refuses commands until it
+   ages out.
 
 ## 13. What was checked
 
