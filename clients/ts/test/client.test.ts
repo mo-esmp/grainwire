@@ -185,6 +185,28 @@ describe("a room whose server restarted", () => {
   });
 });
 
+describe("a room the server put the player out of", () => {
+  it.each([
+    ["kicked", "bye", "not-member"],
+    ["closed", "done", "room-not-found"],
+  ] as const)("keeps the room's reason (%s) and message when the reply to a request comes behind the notice", async (reason, message, code) => {
+    const opened = await joined();
+    const closed: unknown[] = [];
+    opened.room.onClosed((info) => closed.push(info));
+    const adding = opened.room.request("add", { amount: 1 });
+    void adding.catch(() => undefined);
+    const command = await untilSent("cmd/add", 1);
+
+    // The gateway holds a reply that says the player is out until the room's own notice has gone out ahead of it.
+    await deliver({ t: "$closed", room: key, ri: "i1", d: { reason, message } });
+    await reply(command, { status: "error", code });
+
+    await expect(adding).rejects.toThrow();
+    expect(closed).toEqual([{ reason, message }]);
+    expect(opened.room.closed).toBe(true);
+  });
+});
+
 describe("a join that fails", () => {
   it("leaves the room again when the server accepted it and only the reply was lost", async () => {
     const client = await connected({ requestTimeoutMs: 1_000 });

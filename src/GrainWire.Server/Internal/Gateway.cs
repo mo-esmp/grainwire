@@ -27,7 +27,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private static readonly MqttPublishResult s_tooManyRequests = MqttPublishResult.Refuse(MqttReasonCode.QuotaExceeded, Wire.Codes.TooManyRequests);
     private static readonly MqttSubscribeResult s_notOwnInbox = MqttSubscribeResult.Refuse(MqttReasonCode.NotAuthorized, "A connection may only subscribe to its own inbox.");
 
-    // How long a room's own close notice may be behind a lease renewal that shows the connection is out of the room.
+    // How long a room's own close notice may be behind a lease renewal, or the reply to a request, that shows the
+    // connection is out of the room.
     // Well over the 250 ms the sequencer gives a missing batch, since the notice can be waiting behind one.
     private static readonly TimeSpan s_noticeWait = TimeSpan.FromSeconds(1);
 
@@ -382,7 +383,6 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                     Incarnation = message.Incarnation,
                     Data = message.Data,
                 }));
-                ForgetRoomIfGone(connection, roomKey, reply);
             }
 
             // A catch-up or a page of history is cut to what one message to this connection may hold, by the gateway's
@@ -396,9 +396,14 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 sentBytes += (long)connection.InboxTopicLength + snapshot.Length;
             }
 
-            if (!message.NoReply)
+            byte[]? answer = message.NoReply ? null : Envelopes.Reply(roomKey, message.CommandId, reply, budget);
+            if (SaysOutOfRoom(topic, reply) && HoldForNotice(connection, roomKey, answer))
             {
-                byte[] answer = Envelopes.Reply(roomKey, message.CommandId, reply, budget);
+                return;
+            }
+
+            if (answer is not null)
+            {
                 SendToClient(connection, answer, roomKey);
                 sentMessages++;
                 sentBytes += (long)connection.InboxTopicLength + answer.Length;
@@ -465,6 +470,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             {
                 joined = true;
                 RoomAttachments attachments = joining ?? Attach(connection, roomKey, room);
+
+                // The room let the connection in again while it held replies of the time before: they go out ahead of
+                // the join's own, and no longer take the connection out of the room.
+                SendReplies(connection, attachments.ReleaseHeld(connection), roomKey);
                 if (connection.IsClosed)
                 {
                     // The join completed after the connection ended: undo it.
@@ -512,7 +521,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             return RoomReply.Error(Wire.Codes.NotJoined, "Join the room first.");
         }
 
-        RoomReply reply = await CallAsync(room, grain => grain.Sync(new SyncRequest
+        return await CallAsync(room, grain => grain.Sync(new SyncRequest
         {
             Gateway = Ref,
             Connection = connection.Id,
@@ -523,8 +532,6 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             Known = _sequencer.Known(roomKey),
             History = message.History,
         }));
-        ForgetRoomIfGone(connection, roomKey, reply);
-        return reply;
     }
 
     /// <summary>A page of the room's kept events. A read: the room changes nothing and the connection's state stays as it is.</summary>
@@ -535,15 +542,13 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             return RoomReply.Error(Wire.Codes.NotJoined, "Join the room first.");
         }
 
-        RoomReply reply = await CallAsync(room, grain => grain.History(new HistoryRequest
+        return await CallAsync(room, grain => grain.History(new HistoryRequest
         {
             Player = connection.Player,
             Incarnation = message.Incarnation,
             Before = message.Before,
             Limit = message.Limit,
         }));
-        ForgetRoomIfGone(connection, roomKey, reply);
-        return reply;
     }
 
     private async Task<RoomReply> CallAsync(RoomAddress room, Func<IRoomGrain, Task<RoomReply>> call)
@@ -559,13 +564,62 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
     }
 
-    private void ForgetRoomIfGone(GatewayConnection connection, string roomKey, RoomReply reply)
+    /// <summary>
+    /// True when the room answered a command, a sync or a page of history as if the connection were out of it: the
+    /// room is gone, or the player is no longer a member. A join and a leave take care of the room's table themselves.
+    /// </summary>
+    private static bool SaysOutOfRoom(ClientTopic topic, RoomReply reply) =>
+        reply.Status == ReplyStatus.Error
+        && reply.Code is Wire.Codes.RoomNotFound or Wire.Codes.NotMember
+        && (topic.Kind != TopicKind.System || topic.Name is Wire.Sys.Sync or Wire.Sys.History);
+
+    /// <summary>
+    /// Holds a reply that says the connection is out of the room until the room's own close notice has gone out ahead
+    /// of it, for at most <see cref="NoticeWait"/>; the connection stays in the room's table meanwhile, so the notice
+    /// still finds it. The connection's other requests go on: nothing here waits.
+    /// </summary>
+    /// <param name="connection">The connection that made the request.</param>
+    /// <param name="roomKey">The room's address as <c>type/id</c>.</param>
+    /// <param name="answer">The reply, or null when the client wants none.</param>
+    /// <returns>False when the caller sends the reply now: see <see cref="RoomAttachments.TryHoldReply"/>.</returns>
+    private bool HoldForNotice(GatewayConnection connection, string roomKey, byte[]? answer)
     {
-        if (reply.Status == ReplyStatus.Error
-            && reply.Code is Wire.Codes.RoomNotFound or Wire.Codes.NotMember
-            && connection.TryGetRoom(roomKey, out RoomAttachments? attachments))
+        if (!connection.TryGetRoom(roomKey, out RoomAttachments? attachments))
         {
-            DropRoom(connection, attachments);
+            return false;
+        }
+
+        if (!attachments.TryHoldReply(connection, answer, out RoomAttachments.HeldReplies? started))
+        {
+            return false;
+        }
+
+        if (started is not null)
+        {
+            _ = EndHoldAsync(connection, attachments, started);
+        }
+
+        return true;
+    }
+
+    private async Task EndHoldAsync(GatewayConnection connection, RoomAttachments attachments, RoomAttachments.HeldReplies hold)
+    {
+        try
+        {
+            await NoticeWait();
+            SendReplies(connection, attachments.EndHold(connection, hold), attachments.Key);
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Could not send the replies held for the close notice of room {Room}.", attachments.Key);
+        }
+    }
+
+    private void SendReplies(GatewayConnection connection, IReadOnlyList<byte[]> replies, string room)
+    {
+        foreach (byte[] reply in replies)
+        {
+            SendToClient(connection, reply, room);
         }
     }
 
@@ -646,7 +700,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                         SendToConnection(connection, notice, batch.Room);
                         if (item.Type == Wire.Types.Closed)
                         {
-                            DropRoom(connection, attachments);
+                            // Replies held for this notice go out behind it.
+                            SendReplies(connection, attachments.RemoveTold(connection), batch.Room);
                         }
                     }
 
@@ -888,7 +943,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         await Parallel.ForEachAsync(rooms, new ParallelOptions { MaxDegreeOfParallelism = 32, CancellationToken = cancellationToken }, async (attachments, token) => await RenewRoomAsync(attachments, token));
     }
 
-    /// <summary>Test hook: the wait for a close notice that a lease renewal may have overtaken.</summary>
+    /// <summary>Test hook: the wait for a close notice that a lease renewal, or the reply to a request, may have overtaken.</summary>
     internal Func<Task> NoticeWait { get; set; } = static () => Task.Delay(s_noticeWait);
 
     private async Task RenewRoomAsync(RoomAttachments attachments, CancellationToken cancellationToken)
