@@ -23,8 +23,10 @@ internal readonly record struct HistoryRead(List<KeptEvent>? Events, long Covere
 /// <remarks>
 /// One instance belongs to one activation of one room, and is used from that grain's turns only.
 /// </remarks>
-internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptions options, ILogger log)
+internal sealed class RoomHistoryLog(IBlockStore<HistoryBlock> blocks, RoomHistoryOptions options, ILogger log)
 {
+    private readonly SealedBlocks<HistoryBlock> _sealed = new(blocks, "kept events", log);
+
     /// <summary>The open block is sealed once it holds this many events.</summary>
     internal const int BlockEvents = 64;
 
@@ -43,20 +45,13 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
     /// <summary>The most sealed blocks one read takes from the store.</summary>
     internal const int MaxBlockReads = 4;
 
-    /// <summary>
-    /// The most blocks one call of <see cref="DeleteDroppedAsync"/> deletes. A delete is a read and a clear in the
-    /// room's turn, and a limit can push hundreds of blocks out at once; the rest wait for the next commits.
-    /// </summary>
-    internal const int MaxDeletesPerCommit = 16;
+    /// <summary>The most blocks one commit deletes (see <see cref="SealedBlocks{TBlock}.MaxDeletesPerCommit"/>).</summary>
+    internal const int MaxDeletesPerCommit = SealedBlocks<HistoryBlock>.MaxDeletesPerCommit;
 
     // The sealed block that was written or read last. Paging through one block then reads the store once, and a
     // catch-up that reaches just past the open block reads it not at all.
     private HistoryBlock? _cached;
     private long _cachedNumber = -1;
-
-    // The number and the seal of a block that was stored by a commit whose record is not saved yet, or null. Until
-    // the record is saved nothing names that block (see SealSaved and DiscardSealAsync).
-    private (long Number, long Seal)? _unsavedSeal;
 
     /// <summary>
     /// Adds one event to the open block and returns its history position.
@@ -90,7 +85,7 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
             {
                 Incarnation = incarnation, First = history.OpenFirst, Entries = open, Seal = Random.Shared.NextInt64(),
             };
-            await blocks.WriteAsync(number, block);
+            await _sealed.WriteAsync(number, block.Seal, block);
             history.Blocks.Add(new HistoryBlockInfo
             {
                 Number = number,
@@ -106,7 +101,6 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
             openBytes = 0;
             _cached = block;
             _cachedNumber = number;
-            _unsavedSeal = (number, block.Seal);
         }
 
         Trim(history, openBytes, now);
@@ -116,7 +110,7 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
     /// Says that nothing is to be done about the block <see cref="SealAndTrimAsync"/> stored: the record that names it
     /// was saved, or whether it was saved cannot be told.
     /// </summary>
-    public void SealSettled() => _unsavedSeal = null;
+    public void SealSettled() => _sealed.Settled();
 
     /// <summary>
     /// Deletes the block that <see cref="SealAndTrimAsync"/> stored when the save of the record failed, unless the
@@ -132,87 +126,29 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
     /// <param name="saved">The history of the reloaded record, or null when that record has none.</param>
     public async ValueTask DiscardSealAsync(RoomHistory? saved)
     {
-        if (_unsavedSeal is not { } stored)
-        {
-            return;
-        }
-
-        _unsavedSeal = null;
-        if (saved is not null)
-        {
-            foreach (HistoryBlockInfo info in saved.Blocks)
-            {
-                if (info.Number == stored.Number && info.Seal == stored.Seal)
-                {
-                    return;
-                }
-            }
-        }
-
-        if (_cachedNumber == stored.Number)
+        List<long> discarded = await _sealed.DiscardAsync((number, seal) =>
+            saved is not null && saved.Blocks.Exists(info => info.Number == number && info.Seal == seal));
+        if (discarded.Contains(_cachedNumber))
         {
             _cached = null;
             _cachedNumber = -1;
         }
-
-        try
-        {
-            await blocks.DeleteAsync(stored.Number);
-        }
-        catch (Exception ex)
-        {
-            log.LogWarning(ex, "A block of kept events ({Block}) of a commit that was not saved could not be deleted.", stored.Number);
-        }
     }
 
     /// <summary>Whether blocks have left the index of <paramref name="history"/> and still wait for their delete.</summary>
-    public static bool HasDropped(RoomHistory history) => history.StoredFrom < FirstIndexed(history);
+    public static bool HasDropped(RoomHistory history) => SealedBlocks<HistoryBlock>.HasDropped(history);
 
     /// <summary>
-    /// Deletes stored blocks that left the index, oldest first, at most <see cref="MaxDeletesPerCommit"/> of them.
-    /// Call after the record that dropped them is saved. A block whose delete fails, and every block after it, stays
-    /// reachable through <see cref="RoomHistory.StoredFrom"/> and is tried again at the next call.
+    /// Deletes stored blocks that left the index, oldest first, a few per call (see
+    /// <see cref="SealedBlocks{TBlock}.DeleteDroppedAsync"/>). Call after the record that dropped them is saved.
     /// </summary>
-    public async ValueTask DeleteDroppedAsync(RoomHistory history)
-    {
-        long end = FirstIndexed(history);
-        for (int deleted = 0; deleted < MaxDeletesPerCommit && history.StoredFrom < end; deleted++)
-        {
-            long number = history.StoredFrom;
-            try
-            {
-                await blocks.DeleteAsync(number);
-            }
-            catch (Exception ex)
-            {
-                log.LogWarning(ex, "A block of kept events ({Block}) could not be deleted; it is tried again later.", number);
-                return;
-            }
-
-            history.StoredFrom = number + 1;
-        }
-    }
+    public async ValueTask DeleteDroppedAsync(RoomHistory history) => await _sealed.DeleteDroppedAsync(history);
 
     /// <summary>
     /// Deletes every stored block of a room that has been closed. Failures are logged: a block left behind names its
     /// incarnation, so no later room reads it.
     /// </summary>
-    public async ValueTask DeleteAllAsync(RoomHistory history)
-    {
-        // From the oldest block that may still be stored up to the number the next block would get. A block can be
-        // stored under that last number which no record names: one sealed by a commit whose save of the record failed.
-        for (long number = history.StoredFrom; number <= history.NextBlock; number++)
-        {
-            try
-            {
-                await blocks.DeleteAsync(number);
-            }
-            catch (Exception ex)
-            {
-                log.LogWarning(ex, "A block of kept events ({Block}) of a closed room could not be deleted.", number);
-            }
-        }
-    }
+    public ValueTask DeleteAllAsync(RoomHistory history) => _sealed.DeleteAllAsync(history);
 
     /// <summary>
     /// Reads the kept events addressed to <paramref name="player"/> with a position above <paramref name="after"/>
@@ -339,9 +275,6 @@ internal sealed class RoomHistoryLog(IHistoryBlockStore blocks, RoomHistoryOptio
 
         return found;
     }
-
-    /// <summary>The number of the oldest block the index still names, or the next block's number when it names none.</summary>
-    private static long FirstIndexed(RoomHistory history) => history.Blocks.Count > 0 ? history.Blocks[0].Number : history.NextBlock;
 
     private async ValueTask<HistoryBlock?> LoadAsync(HistoryBlockInfo info, string incarnation)
     {

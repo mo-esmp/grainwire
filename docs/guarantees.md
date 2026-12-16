@@ -49,9 +49,14 @@ a handler marks: those the app does see, each one, for as long as the room keeps
   return nothing.
 - **`ok` means committed** under the room's persistence mode: saved, for a persistent room.
 - **A retry never runs twice.** The client re-sends a request that has no reply with the same
-  command id. The room remembers the outcome of each command id (at least the last 256 per
-  player, and everything from the last 10 minutes) and returns it instead of running the
-  command again. In a persistent room this memory is saved with the room.
+  command id. The room remembers every command id from the last 10 minutes, up to the newest
+  16,384 in a room, and the results its handlers returned, up to 2 MiB in a room. A retry of a
+  command it remembers gets the first outcome instead of running again. If that result is no
+  longer kept, or the room cannot read back what it remembers, the retry gets `unavailable` and is
+  not run. Both clients stop retrying when the request times out, 15 s by default, well inside 10
+  minutes. A room that runs more than 16,384 commands while a request is still being retried (more
+  than about 1,000 a second, for the default timeout) forgets the oldest of them, and a retry of
+  one of those runs again. In a persistent room this memory is saved with the room.
 - **A timeout means "unknown", not "rejected".** If no reply arrives in time, the client
   reports `OutcomeUnknownError`. The command may have been applied; sync to find out.
 - **Commands name the room they are meant for.** A command queued for a room that was since
