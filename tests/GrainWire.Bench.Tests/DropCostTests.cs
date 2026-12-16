@@ -44,4 +44,20 @@ public class DropCostTests
     {
         Assert.Empty(DropCost.PerDrop(Reading(0), Reading(0), roomsPerPlayer: 1));
     }
+
+    [Fact]
+    public void A_surplus_in_one_room_does_not_hide_a_loss_in_another()
+    {
+        // A command whose reply was lost at a drop can still have committed: its event arrives but was never counted as owed.
+        long lost = DropCost.Lost([(Owed: 10, Received: 12), (Owed: 10, Received: 7)]);
+
+        Assert.Equal(3, lost);
+    }
+
+    [Fact]
+    public void Noise_per_drop_is_the_spread_of_the_controls_divided_by_the_drops()
+    {
+        Assert.Equal(2, DropCost.NoisePerDrop([5000, 5400, 5200], drops: 200));
+        Assert.Equal(0, DropCost.NoisePerDrop([5000], drops: 0));
+    }
 }

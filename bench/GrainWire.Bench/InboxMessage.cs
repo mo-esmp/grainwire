@@ -17,8 +17,8 @@ namespace GrainWire.Bench;
 /// <param name="Gap">A snapshot's <c>gap</c>: more was missed than its catch-up carries.</param>
 /// <param name="MissedCount">The kept events in a snapshot's catch-up (<c>missed</c>).</param>
 /// <param name="MissedH">Their history positions, oldest first.</param>
-/// <param name="Mark">The <c>mark</c> in a "said" event's data, live or in the catch-up; <see langword="null"/> when none.</param>
-/// <param name="MarkInMissed">True when <paramref name="Mark"/> came in the catch-up rather than live.</param>
+/// <param name="Mark">The <c>mark</c> in a live "said" event's data; <see langword="null"/> when it has none.</param>
+/// <param name="MissedMarks">Every <c>mark</c> in the events of a snapshot's catch-up, oldest first; ordinary events, whose mark is null, add none.</param>
 public readonly record struct InboxMessage(
     string? Type,
     string? Room,
@@ -34,7 +34,7 @@ public readonly record struct InboxMessage(
     int MissedCount,
     IReadOnlyList<long> MissedH,
     string? Mark,
-    bool MarkInMissed)
+    IReadOnlyList<string> MissedMarks)
 {
     /// <summary>
     /// Reads a message. The message's own fields are read at the top level only: the events of a catch-up and the
@@ -58,9 +58,10 @@ public readonly record struct InboxMessage(
     {
         string? type = null, room = null, command = null, epoch = null, ri = null, mark = null;
         long ts = 0, seq = 0, h = 0, after = 0;
-        bool ok = false, gap = false, inMissed = false, markInMissed = false;
+        bool ok = false, gap = false, inMissed = false;
         int missedCount = 0;
         List<long>? missedH = null;
+        List<string>? missedMarks = null;
         while (reader.Read())
         {
             if (inMissed)
@@ -81,8 +82,10 @@ public readonly record struct InboxMessage(
                 else if (reader.TokenType == JsonTokenType.PropertyName && reader.CurrentDepth == 4 && reader.ValueTextEquals("mark"u8))
                 {
                     reader.Read();
-                    mark = reader.GetString();
-                    markInMissed = true;
+                    if (reader.TokenType == JsonTokenType.String)
+                    {
+                        (missedMarks ??= []).Add(reader.GetString()!);   // a string token is never null
+                    }
                 }
 
                 continue;
@@ -111,10 +114,10 @@ public readonly record struct InboxMessage(
             {
                 // An event's data. "t" comes first in every message the gateway writes, so the type is known here.
                 if (reader.ValueTextEquals("ts"u8)) { reader.Read(); ts = reader.GetInt64(); }
-                else if (reader.ValueTextEquals("mark"u8)) { reader.Read(); mark = reader.GetString(); }
+                else if (reader.ValueTextEquals("mark"u8)) { reader.Read(); mark = reader.TokenType == JsonTokenType.String ? reader.GetString() : null; }
             }
         }
 
-        return new InboxMessage(type, room, command, ok, ts, seq, epoch, ri, h, after, gap, missedCount, missedH ?? [], mark, markInMissed);
+        return new InboxMessage(type, room, command, ok, ts, seq, epoch, ri, h, after, gap, missedCount, missedH ?? [], mark, missedMarks ?? []);
     }
 }

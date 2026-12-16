@@ -43,14 +43,29 @@ public class InboxMessageTests
     public void A_mark_is_found_live_and_in_a_catch_up()
     {
         InboxMessage live = Parse("""{"t":"said","room":"bench-kept/r1","ri":"a","se":"b","seq":3,"h":12,"d":{"ts":5,"pad":"p","mark":"alice"}}""");
-        InboxMessage caughtUp = Parse("""{"t":"$snapshot","room":"bench-kept/r1","ri":"a","se":"c","at":0,"h":12,"after":10,"missed":[{"t":"said","h":11,"d":{"ts":4,"pad":"p"}},{"t":"said","h":12,"d":{"ts":5,"pad":"p","mark":"alice"}}],"d":{"blob":"ss","events":12}}""");
+        InboxMessage caughtUp = Parse("""{"t":"$snapshot","room":"bench-kept/r1","ri":"a","se":"c","at":0,"h":12,"after":10,"missed":[{"t":"said","h":11,"d":{"ts":4,"pad":"p","mark":null}},{"t":"said","h":12,"d":{"ts":5,"pad":"p","mark":"alice"}}],"d":{"blob":"ss","events":12}}""");
 
         Assert.Equal("alice", live.Mark);
-        Assert.False(live.MarkInMissed);
-        Assert.Equal("alice", caughtUp.Mark);
-        Assert.True(caughtUp.MarkInMissed);
+        Assert.Empty(live.MissedMarks);
+        Assert.Null(caughtUp.Mark);
+        Assert.Equal(["alice"], caughtUp.MissedMarks);
         Assert.Equal("$snapshot", caughtUp.Type);
         Assert.Equal(0, caughtUp.Ts);
+    }
+
+    [Fact]
+    public void A_mark_in_a_catch_up_is_kept_when_later_events_have_none_or_another()
+    {
+        // The room writes "mark":null in every ordinary event, and another player's mark can follow this one.
+        InboxMessage caughtUp = Parse("""{"t":"$snapshot","room":"bench-kept/r1","ri":"a","se":"c","at":0,"h":14,"after":10,"missed":[{"t":"said","h":11,"d":{"ts":4,"pad":"p","mark":"alice"}},{"t":"said","h":12,"d":{"ts":5,"pad":"p","mark":null}},{"t":"said","h":13,"d":{"ts":6,"pad":"p","mark":"bob"}},{"t":"said","h":14,"d":{"ts":7,"pad":"p","mark":null}}]}""");
+
+        Assert.Equal(["alice", "bob"], caughtUp.MissedMarks);
+    }
+
+    [Fact]
+    public void An_ordinary_event_has_no_mark()
+    {
+        Assert.Null(Parse("""{"t":"said","room":"bench-kept/r1","ri":"a","se":"b","seq":3,"h":12,"d":{"ts":5,"pad":"p","mark":null}}""").Mark);
     }
 
     [Fact]

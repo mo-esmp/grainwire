@@ -14,7 +14,7 @@ public sealed class BenchClient : IAsyncDisposable
 {
     private static readonly MqttClientFactory s_factory = new();
     private Link _link;
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _replies = new();
+    private readonly PendingReplies _replies = new();
     private readonly string _clientId = Guid.NewGuid().ToString("N");
     private readonly string _player;
     private readonly Stats _events;
@@ -22,6 +22,7 @@ public sealed class BenchClient : IAsyncDisposable
     private readonly ConcurrentDictionary<string, RoomPlace> _places = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource<MarkArrival>> _marks = new();
     private readonly DeliveryLedger _kept = new();
+    private readonly ConcurrentDictionary<string, long> _keptByRoom = new();
     private long _keptDistinct;
     private long _caughtUp;
     private int _rejoinsWithoutPlace;
@@ -164,9 +165,12 @@ public sealed class BenchClient : IAsyncDisposable
     {
         string? type = message.Type, command = message.Command, room = message.Room, epoch = message.Epoch;
         long sentAt = message.Ts, seq = message.Seq;
-        if (type == "$reply" && command is not null && _replies.TryRemove(command, out TaskCompletionSource<bool>? waiting))
+        if (type == "$reply")
         {
-            waiting.TrySetResult(message.Ok);
+            if (command is not null)
+            {
+                _replies.Complete(command, message.Ok);
+            }
         }
         else if (type == "$snapshot")
         {
@@ -186,6 +190,7 @@ public sealed class BenchClient : IAsyncDisposable
                     {
                         Interlocked.Increment(ref _keptDistinct);
                         Interlocked.Increment(ref _caughtUp);
+                        _keptByRoom.AddOrUpdate(room, 1, (_, count) => count + 1);
                     }
                 }
 
@@ -215,6 +220,7 @@ public sealed class BenchClient : IAsyncDisposable
 
             Interlocked.Increment(ref _keptDistinct);
             Interlocked.Increment(ref _saidDistinct);
+            _keptByRoom.AddOrUpdate(room, 1, (_, count) => count + 1);
             OnMark(message, room, now);
             if (sentAt != 0)
             {
@@ -249,9 +255,10 @@ public sealed class BenchClient : IAsyncDisposable
 
     private void OnMark(InboxMessage message, string room, long now)
     {
-        if (message.Mark == _player && _marks.TryRemove(room, out TaskCompletionSource<MarkArrival>? waiting))
+        bool live = message.Mark == _player;
+        if ((live || message.MissedMarks.Contains(_player)) && _marks.TryRemove(room, out TaskCompletionSource<MarkArrival>? waiting))
         {
-            waiting.TrySetResult(new MarkArrival(now, message.MarkInMissed, TimedOut: false));
+            waiting.TrySetResult(new MarkArrival(now, CaughtUp: !live, TimedOut: false));
         }
     }
 
@@ -299,6 +306,9 @@ public sealed class BenchClient : IAsyncDisposable
     /// <summary>Kept events this client has received, live or in a catch-up, each once.</summary>
     public long KeptDistinct => Interlocked.Read(ref _keptDistinct);
 
+    /// <summary>Kept events of <paramref name="room"/> this client has received, live or in a catch-up, each once.</summary>
+    public long KeptIn(string room) => _keptByRoom.TryGetValue(room, out long count) ? count : 0;
+
     /// <summary>Of <see cref="KeptDistinct"/>, the ones that came in a snapshot's catch-up.</summary>
     public long CaughtUp => Interlocked.Read(ref _caughtUp);
 
@@ -343,7 +353,9 @@ public sealed class BenchClient : IAsyncDisposable
     public Task AbortAsync()
     {
         _link.Aborted = true;
-        return AbortLinkAsync(_link.Client);
+        Task aborted = AbortLinkAsync(_link.Client);
+        _replies.FailAll();
+        return aborted;
     }
 
     /// <summary>
@@ -429,19 +441,18 @@ public sealed class BenchClient : IAsyncDisposable
     private async Task<bool> RequestAsync(string topic, string bodyAfterCommandId)
     {
         string command = $"{_clientId[..8]}-{Interlocked.Increment(ref _commandCounter)}";
-        TaskCompletionSource<bool> waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _replies[command] = waiting;
+        Task<bool> waiting = _replies.Add(command);
         byte[] payload = Encoding.UTF8.GetBytes($"{{\"cmd\":\"{command}\"{bodyAfterCommandId}}}");
         Link link = _link;
         try
         {
             await link.Client.PublishAsync(new MqttApplicationMessage { Topic = topic, PayloadSegment = payload, QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce });
-            return await waiting.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            return await waiting.WaitAsync(TimeSpan.FromSeconds(60));
         }
         catch (Exception e) when (e is TimeoutException || link.Aborted)
         {
             // No reply in time, or the benchmark aborted the link under the request.
-            _replies.TryRemove(command, out _);
+            _replies.Forget(command);
             return false;
         }
     }

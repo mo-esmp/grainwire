@@ -66,4 +66,18 @@ public static class DropCost
         figures.Add(new Figure("Gateways KB allocated per drop", gateways.AllocatedBytes / 1024.0 / drops, "F0"));
         return figures;
     }
+
+    /// <summary>
+    /// Kept events owed and never received, counted per member of each room: a room where a member got more than was
+    /// counted as owed (a command that committed although its reply was lost at a drop) does not make up for another.
+    /// </summary>
+    public static long Lost(IEnumerable<(long Owed, long Received)> perMemberOfRoom) =>
+        perMemberOfRoom.Sum(member => Math.Max(0, member.Owed - member.Received));
+
+    /// <summary>
+    /// How much a figure of the controls varies from one control run to the next (its maximum less its minimum),
+    /// divided by the drops: a per-drop cost below it is noise, not a cost. 0 with fewer than two controls or no drops.
+    /// </summary>
+    public static double NoisePerDrop(IReadOnlyList<double> controls, double drops) =>
+        controls.Count < 2 || drops <= 0 ? 0 : (controls.Max() - controls.Min()) / drops;
 }

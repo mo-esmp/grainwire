@@ -633,7 +633,7 @@ static async Task<int> RunDrops(DropsOptions options)
     Line();
 
     List<IReadOnlyList<Figure>> pairs = [];
-    List<double> controlSiloCpu = [];
+    List<PairReading> controls = [];
     List<double> drops = [];
     int exitCode = 0;
     try
@@ -650,7 +650,7 @@ static async Task<int> RunDrops(DropsOptions options)
             figures.AddRange(withDrops.Figures);
             figures.AddRange(control.Figures.Select(figure => figure with { Name = $"Control: {figure.Name}" }));
             pairs.Add(figures);
-            controlSiloCpu.Add(control.Reading.Silo.CpuMs);
+            controls.Add(control.Reading);
             drops.Add(withDrops.Reading.Drops);
         }
     }
@@ -673,11 +673,24 @@ static async Task<int> RunDrops(DropsOptions options)
         Line();
         if (pairs.Count > 1 && FigureTable.Median(drops) > 0)
         {
-            // A per-drop CPU smaller than how much the controls differ from each other is not a cost but noise.
-            double noise = (controlSiloCpu.Max() - controlSiloCpu.Min()) / FigureTable.Median(drops);
-            double perDrop = FigureTable.Median([.. pairs.Select(figures => figures.Single(figure => figure.Name == "Silo CPU per drop (ms)").Value)]);
-            Line($"Silo CPU per drop: median {perDrop:F2} ms; the controls' silo CPU spread, divided by the drops: {noise:F2} ms.");
+            // A per-drop figure smaller than how much the controls differ from each other is not a cost but noise.
+            double medianDrops = FigureTable.Median(drops);
+            Noise("Silo CPU per drop (ms)", "ms", [.. controls.Select(reading => reading.Silo.CpuMs)]);
+            Noise("Gateways CPU per drop (ms)", "ms", [.. controls.Select(reading => reading.Gateways.CpuMs)]);
+            Noise("Silo KB allocated per drop", "KB", [.. controls.Select(reading => reading.Silo.AllocatedBytes / 1024.0)]);
+            Noise("Gateways KB allocated per drop", "KB", [.. controls.Select(reading => reading.Gateways.AllocatedBytes / 1024.0)]);
+            if (!options.GcAdaptationOff)
+            {
+                Line("Bytes allocated are compared only between runs with --gc-adaptation-off (AGENTS.md); these runs had the default collector.");
+            }
+
             Line();
+
+            void Noise(string figure, string unit, double[] controlValues)
+            {
+                double perDrop = FigureTable.Median([.. pairs.Select(figures => figures.Single(f => f.Name == figure).Value)]);
+                Line($"- {figure}: median {perDrop:F2} {unit}; the controls' spread divided by the drops: {DropCost.NoisePerDrop(controlValues, medianDrops):F2} {unit}.");
+            }
         }
     }
 

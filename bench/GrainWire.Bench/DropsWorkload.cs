@@ -13,6 +13,9 @@ public sealed record DropsRunResult(PairReading Reading, IReadOnlyList<Figure> F
 public static class DropsWorkload
 {
     private const int SnapshotBytes = 256;
+
+    /// <summary>Players that drop and rejoin once before the counters start, in both runs of a pair.</summary>
+    private const int WarmUpDrops = 10;
     private static readonly string s_pad = new('p', 64);
     private static readonly TimeSpan s_markLimit = TimeSpan.FromSeconds(60);
 
@@ -68,13 +71,35 @@ public static class DropsWorkload
             });
             line($"- Setup: {options.Players:N0} connections and {rooms.Length:N0} rooms in {setup.Elapsed.TotalSeconds:F1} s");
 
+            // Both runs of a pair drop and rejoin a few players who are not in the schedule before the counters start, so
+            // that the code of a drop and a rejoin is compiled in both, and the drop run is not charged for it.
+            long[] accepted = new long[rooms.Length];
+            HashSet<int> scheduled = [.. schedule.Select(drop => drop.Player)];
+            int[] warmUp = [.. Enumerable.Range(0, options.Players).Where(p => !scheduled.Contains(p)).Take(WarmUpDrops)];
+            // A kept event first, in every room of a player who warms up, so that its rejoin names a place and the room
+            // renders a catch-up. Its own events must have arrived before it drops, or it would have no place to name.
+            await Task.WhenAll(warmUp.SelectMany(p => roomsOf[p].Select(async r =>
+            {
+                if (await clients[p].SayKeptAsync(roomNames[r], s_pad, mark: null))
+                {
+                    Interlocked.Increment(ref accepted[r]);
+                }
+            })));
+            await BenchClient.WaitForQuietAsync();
+            await Task.WhenAll(warmUp.Select(async p =>
+            {
+                await clients[p].AbortAsync();
+                await Task.Delay(TimeSpan.FromSeconds(1));
+                await clients[p].ReconnectAsync(urls[p % 2]);
+                await Task.WhenAll(roomsOf[p].Select(r => clients[p].JoinAsync(roomNames[r], create: false, snapshotBytes: 0)));
+            }));
+
             // The joins' presence events are still on their way: the counters start once they are in.
             await BenchClient.WaitForQuietAsync();
 
             Stats requests = new();
             Stats rejoins = new();
             Stats marks = new();
-            long[] accepted = new long[rooms.Length];
             int failed = 0, rejoinsFailed = 0, marksTimedOut = 0, marksUnsent = 0, marksCaughtUp = 0, marksArrived = 0;
             int droppedBefore = BenchClient.Dropped;
             long presenceBefore = BenchClient.PresenceReceived;
@@ -256,13 +281,9 @@ public static class DropsWorkload
             await BenchClient.WaitForQuietAsync();
 
             // Every accepted command of a room is one kept event for each of its members.
-            long expected = 0, lost = 0;
-            for (int p = 0; p < options.Players; p++)
-            {
-                long should = roomsOf[p].Sum(r => Interlocked.Read(ref accepted[r]));
-                expected += should;
-                lost += Math.Max(0, should - clients[p].KeptDistinct);
-            }
+            long expected = Enumerable.Range(0, rooms.Length).Sum(r => rooms[r].Length * Interlocked.Read(ref accepted[r]));
+            long lost = DropCost.Lost(Enumerable.Range(0, options.Players)
+                .SelectMany(p => roomsOf[p].Select(r => (Owed: Interlocked.Read(ref accepted[r]), Received: clients[p].KeptIn(roomNames[r])))));
 
             long caughtUp = clients.Sum(client => client.CaughtUp) - caughtUpBefore;
             int withoutPlace = clients.Sum(client => client.RejoinsWithoutPlace) - withoutPlaceBefore;
@@ -274,17 +295,17 @@ public static class DropsWorkload
             (double P50, double P95, double P99, double Max) markTimes = marks.Percentiles();
 
             line($"- Commands: {requests.Count:N0} accepted ({requests.Count / (double)options.Seconds:F0}/s), {failed:N0} failed");
-            line($"- Request to reply: p50 {requestTimes.P50:F1} ms, p99 {requestTimes.P99:F1} ms; command to event: p50 {deliveryTimes.P50:F1} ms, p99 {deliveryTimes.P99:F1} ms");
+            line($"- Request to reply: p50 {requestTimes.P50:F1} ms, p95 {requestTimes.P95:F1} ms, p99 {requestTimes.P99:F1} ms; command to event: p50 {deliveryTimes.P50:F1} ms, p95 {deliveryTimes.P95:F1} ms, p99 {deliveryTimes.P99:F1} ms");
             line($"- Kept events: {expected:N0} owed to members, {caughtUp:N0} came in a catch-up, {lost:N0} never came");
             line($"- In the window ({window:F1} s): {calls.Total:N0} room calls ({string.Join(", ", calls.ByMethod.OrderBy(c => c.Key).Select(c => $"{c.Key} {c.Value:N0}"))}), "
                 + $"{presence:N0} presence events, {snapshots:N0} snapshots ({snapshotBytes / 1024.0:F0} KB)");
             line($"- Silo: CPU {silo.CpuMs / 1000:F2} s, {silo.AllocatedBytes / 1024.0 / 1024.0:F1} MB allocated; gateways: CPU {gateways.CpuMs / 1000:F2} s, {gateways.AllocatedBytes / 1024.0 / 1024.0:F1} MB allocated");
             if (withDrops)
             {
-                line($"- Drops: {drops:N0}; rejoins failed {rejoinsFailed}, without a place {withoutPlace}; reconnect to all rooms rejoined: p50 {rejoinTimes.P50:F0} ms, p99 {rejoinTimes.P99:F0} ms, max {rejoinTimes.Max:F0} ms");
+                line($"- Drops: {drops:N0}; rejoins failed {rejoinsFailed}, without a place {withoutPlace}; reconnect to all rooms rejoined (the last join's reply, which follows its snapshot): p50 {rejoinTimes.P50:F0} ms, p95 {rejoinTimes.P95:F0} ms, p99 {rejoinTimes.P99:F0} ms, max {rejoinTimes.Max:F0} ms");
             }
 
-            line($"- Reconnect to the marked event: p50 {markTimes.P50:F0} ms, p99 {markTimes.P99:F0} ms, max {markTimes.Max:F0} ms; {marksArrived:N0} arrived ({marksCaughtUp:N0} in a catch-up), {marksTimedOut} timed out, {marksUnsent} not sent (no other member connected)");
+            line($"- Reconnect to the marked event: p50 {markTimes.P50:F0} ms, p95 {markTimes.P95:F0} ms, p99 {markTimes.P99:F0} ms, max {markTimes.Max:F0} ms; {marksArrived:N0} arrived ({marksCaughtUp:N0} in a catch-up), {marksTimedOut} timed out, {marksUnsent} not sent (no other member connected)");
             line($"- Connections the server ended: {ended}");
             line("");
 
@@ -321,6 +342,7 @@ public static class DropsWorkload
     private static void AddLatency(List<Figure> figures, string name, (double P50, double P95, double P99, double Max) latency)
     {
         figures.Add(new Figure($"{name} p50 (ms)", latency.P50));
+        figures.Add(new Figure($"{name} p95 (ms)", latency.P95));
         figures.Add(new Figure($"{name} p99 (ms)", latency.P99));
         figures.Add(new Figure($"{name} max (ms)", latency.Max, "F0"));
     }
