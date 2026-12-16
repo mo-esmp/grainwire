@@ -36,10 +36,11 @@ A session would remove the two grain calls, the presence events, the snapshot an
 missed events live. In busy rooms it would also keep the 27 events a drop loses today, as far as its own queue
 holds them. The reconnect itself would stay. Section 4 has the figures.
 
-**A finding that is not about drops** (section 6). Rooms that keep their events allocate in the silo in proportion
-to what they hold. That is about 104 KB per command in rooms of 2 holding a dozen events, 243 KB in rooms of 50
-holding a few dozen, and about 3.2 MB in rooms of 50 holding up to 1,500. At 25 commands a second in 200 rooms, the
-machine could not keep up, and that setting ran at 10 commands a second per room instead.
+**A finding that is not about drops** (section 6). Persistent rooms allocate in the silo in proportion to the
+commands they remember. That is about 104 KB per command in rooms of 2, 243 KB in rooms of 50, and about 3.2 MB in
+rooms of 50 that have handled 1,500 commands. At 25 commands a second in 200 rooms, the machine could not keep up,
+and that setting ran at 10 commands a second per room instead. The cause, found afterwards, is the command
+deduplication log that every save rewrites, not the kept history ([#33](https://github.com/mo-esmp/grainwire/pull/33)).
 
 ## 2. What was measured
 
@@ -253,11 +254,11 @@ section's runs are most likely in that slow mode, though nothing recorded what e
 of this report may be higher than the code's on a quiet machine. The counts (grain calls, presence events,
 snapshots, events caught up and lost) and the noise-checked CPU and bytes per drop do not depend on it.
 
-## 6. Kept rooms allocate in proportion to what they hold
+## 6. Persistent rooms allocate in proportion to the commands they remember
 
 Not a cost of drops, but the grid shows it plainly. The silo's bytes allocated per command in the controls:
 
-| Control, median of 3 | Commands in 60 s | Kept events per room by the end | Silo allocated | Per command |
+| Control, median of 3 | Commands in 60 s | Commands per room by the end | Silo allocated | Per command |
 |---|---:|---:|---:|---:|
 | Quiet (2, 1), adaptation off | 12,200 | about 12 | 1,266 MB | about 104 KB |
 | Quiet (2, 5), adaptation off | 61,000 | about 12 | 6,320 MB | about 104 KB |
@@ -267,12 +268,17 @@ Not a cost of drops, but the grid shows it plainly. The silo's bytes allocated p
 | Busy (50, 1), adaptation off | 60,200 | about 1,500 | about 194 GB | about 3.2 MB |
 
 The figures include the `Renew` calls, which happen in every setting. The same workload without kept events
-(`run --only small` above, rooms of 2) allocates about 54 KB per command, with the default collector. The silo
-allocates more per command as the room holds more events and more members. Busy (50, 1) allocated 3.2 GB a second
-and kept the silo at about 3 cores. Busy (50, 5) could not run at 5,000 commands a second, and at 4,000 its rooms
-fell 25 % behind. The cause was not
-looked for here; each commit appears to copy or serialize the room's whole state, history included. It deserves
-its own issue: a room that keeps its events for long would pay this on every command.
+(`run --only small` above, rooms of 2, 30 s) allocates about 54 KB per command, with the default collector. The
+silo allocates more per command as the room has handled more commands and has more members. Busy (50, 1)
+allocated 3.2 GB a second and kept the silo at about 3 cores. Busy (50, 5) could not run at 5,000 commands a
+second, and at 4,000 its rooms fell 25 % behind.
+
+The grid alone could not tell the kept history from the other things that grow with the commands. A trace of the
+silo, made afterwards for [#33](https://github.com/mo-esmp/grainwire/pull/33), found the cause: every save of a
+persistent room rewrites its command deduplication log, the ids of each member's commands of the last 10 minutes,
+up to 4,096, as JSON with a type name on every object. The kept history's part of the record is capped at 64
+events or 16 KB. #33 compacts the log. In busy (50, 1) the silo then allocates 756 KB per command, and uses about
+1 core instead of 3. The figures of this report are from before that change.
 
 ## 7. What this does not show
 
