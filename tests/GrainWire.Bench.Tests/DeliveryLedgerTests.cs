@@ -79,4 +79,16 @@ public class DeliveryLedgerTests
 
         Assert.Equal("4 of 4 deliveries arrived, 0 missing, 0 duplicates", tally.ToString());
     }
+
+    [Fact]
+    public void A_kept_event_seen_live_and_again_in_a_catch_up_counts_once()
+    {
+        // Kept events are told apart by room, incarnation and history position.
+        DeliveryLedger ledger = new();
+
+        Assert.True(ledger.Observe("bench-kept/a", "ri1", 20));    // live, while the join was in flight
+        Assert.True(ledger.Observe("bench-kept/a", "ri1", 18));    // the catch-up, older first
+        Assert.True(ledger.Observe("bench-kept/a", "ri1", 19));
+        Assert.False(ledger.Observe("bench-kept/a", "ri1", 20));   // and the live one again
+    }
 }

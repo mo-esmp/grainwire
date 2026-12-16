@@ -9,6 +9,7 @@ dotnet run -c Release --project bench/GrainWire.Bench -- run --rooms 5000 --memb
 dotnet run -c Release --project bench/GrainWire.Bench -- run --runs 3
 dotnet run -c Release --project bench/GrainWire.Bench -- idle
 dotnet run -c Release --project bench/GrainWire.Bench -- floor-run
+dotnet run -c Release --project bench/GrainWire.Bench -- drops --members 50 --rooms-per-player 5 --runs 3
 ```
 
 The benchmark starts one Orleans silo and two standalone gateways as separate processes, and
@@ -16,18 +17,24 @@ drives them with real MQTT clients over WebSockets. `run --runs 3` repeats the w
 processes and prints every run with the medians; `idle` and `floor-run` measure what an idle
 connection costs. The remarks at the top of `bench/GrainWire.Bench/Program.cs` list every option.
 
+`drops` measures what a connection that drops for a few seconds costs: players lose their link with no DISCONNECT,
+come back, and rejoin their rooms from their place, against a control run without drops.
+**[What a dropped connection costs today](drops-benchmark.md)** (2026-12-16) has the first pass. Per room left, a
+5-second drop costs a `Detach` and a `Join` grain call, a `reconnecting` and an `online` presence event to every
+other member, and a snapshot. The gateways spend 13 to 33 ms of CPU time per drop in rooms of 50. In rooms of 50
+at 25 commands a second, a drop loses 27 events beyond what the catch-up holds.
+
 ## Checked again (2026-12-16): latency in many small rooms
 
 A later run of "many small rooms" at inbox QoS 0 gave a "request to reply" p50 of 4.7 ms and a p95 of 11.7 ms,
-against 1.3 ms and 5.0 ms below ([the drops benchmark](drops-benchmark.md), section 5, which lands with
-[#31](https://github.com/mo-esmp/grainwire/pull/31)). Between the two, the gateway moved to MqttWire 0.1.0-preview.6
-and gained gateway-wide limits. This check measured both commits again. **There is no regression.** On a quiet
+against 1.3 ms and 5.0 ms below ([the drops benchmark](drops-benchmark.md), section 5). Between the two, the
+gateway moved to MqttWire 0.1.0-preview.6 and gained gateway-wide limits. This check measured both commits again. **There is no regression.** On a quiet
 machine both commits give a p50 of 1.1 to 1.4 ms. The difference came from the machine: some runs on it are fast
 and some are slow, and the slow runs come from a busy machine, not from the code.
 
 - **Commits:** `962ae71`, the commit measured on 2026-11-29 (MqttWire 0.1.0-preview.3), and `main` at `ce81f0d`
   (MqttWire 0.1.0-preview.6, with the gateway-wide limits).
-- **The same benchmark source on both sides:** `main`'s `bench/GrainWire.Bench`, unchanged since the 2026-11-29
+- **The same benchmark source on both sides:** `bench/GrainWire.Bench` at `ce81f0d`, unchanged since the 2026-11-29
   report, was copied into a checkout of `962ae71`. It builds there unchanged.
 - **Method:** `run --runs 3 --only small` (5,000 rooms of 2, rate 1, 30 s), seven sets of three runs. Each run
   started fresh processes, and the sets ran one at a time in this order: old A, old B, new A, new B, old C, new C,
@@ -54,7 +61,8 @@ In all 21 runs no command failed, no delivery was missing or duplicated, and no 
 - **The slow runs were on a busy machine.** All three slow runs were in the first four minutes, while another job was
   probably still building and testing on the machine. In two of them setup took 11 and 15 s instead of about 3 s. In
   all three the gateways used *less* CPU time (6.7 to 9.6 s, against about 12 s), and so did the silo in two (3.8 and
-  4.4 s, against about 8 s). The gateways' collections paused for up to 180 ms, and the silo's for up to 297 ms. The processes were short of CPU; they were not doing more work.
+  4.4 s, against about 8 s). The gateways' collections paused for up to 180 ms, and the silo's for up to 297 ms. The processes were
+  short of CPU; they were not doing more work.
 - **On a quiet machine the two commits do not differ.** The new commit's medians (p50 1.2, 1.4 and 1.2 ms; p95 2.4, 4.7
   and 3.1 ms) are within the old commit's quiet sets (1.3, 1.2 and 1.1 ms; 3.2, 2.6 and 2.2 ms), and match
   2026-11-29's 1.3 ms. The gateways' CPU time is 12.0 to 12.3 s against 9.6 to 13.7 s (13.0 s on 2026-11-29).
