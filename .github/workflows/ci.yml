@@ -3,7 +3,20 @@ name: CI
 on:
   push:
     branches: [main]
+    # A change of Markdown files alone builds and tests nothing. The golden messages in docs/protocol-golden
+    # are read by the .NET and the TypeScript tests, so a change there still runs everything; a later pattern
+    # overrides an earlier one.
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!docs/**'
+      - 'docs/protocol-golden/**'
   pull_request:
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!docs/**'
+      - 'docs/protocol-golden/**'
 
 jobs:
   dotnet:
