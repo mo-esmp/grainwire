@@ -32,10 +32,10 @@ public sealed class RoomRecord<TState> where TState : class, new()
     public Dictionary<string, MemberRecord> Members { get; set; } = [];
 
     /// <summary>
-    /// Outcomes of recent commands by player id, for retry de-duplication.
+    /// The recent commands each player is remembered for, by player id, for retry de-duplication.
     /// </summary>
     [Id(4)]
-    public Dictionary<string, List<DedupEntry>> Dedup { get; set; } = [];
+    public Dictionary<string, DedupLog> Dedup { get; set; } = [];
 
     /// <summary>
     /// Scheduled deadlines by name.

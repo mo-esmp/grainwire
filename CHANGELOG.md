@@ -149,3 +149,8 @@ First preview.
   showed a stale state and dropped the next events as duplicates. A new member's sequence numbers now start
   one above the highest a removed member had reached, so `at` is no longer always 0 for a member who joins
   later.
+- `GrainWire.Abstractions`: the command ids a persistent room remembers for retries take far less room in its
+  record. Every commit writes the whole record, and a player who sends often has up to 10 minutes of ids in it. In
+  Orleans' default storage format an id cost 245 bytes written and 3.4 KB allocated on every commit; it now costs
+  about 55 bytes and 0.3 KB. **Breaking for stored records:** `RoomRecord<TState>.Dedup` is a
+  `Dictionary<string, DedupLog>`, and `DedupEntry` is removed.

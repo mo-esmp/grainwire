@@ -124,6 +124,40 @@ public class RoomPersistenceTests(ClusterFixture fixture)
         Assert.NotEqual(epoch, sync.Snapshot.Epoch);              // ...new stream epoch
     }
 
+    // Every commit writes the whole record, and a player who sends often has every command id of the last 10 minutes
+    // in it (up to 4,096). Each one must cost the record little: at 245 bytes apiece, a room whose member sent 25
+    // commands a second wrote 370 KB, and allocated 5 MB to write it, on every command by its 60th second.
+    [Fact]
+    public async Task A_remembered_command_id_adds_little_to_the_record_each_commit_writes()
+    {
+        FakeGateway gateway = NewGateway();
+        (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway);
+        SharedTestStorage.ProviderFormatBytes[room.Id] = 0;
+        try
+        {
+            for (int i = 0; i < 50; i++)
+            {
+                await gateway.Command(room, "alice", "a1", "touch", commandId: Guid.NewGuid().ToString("N"), incarnation: incarnation);
+            }
+
+            int before = SharedTestStorage.ProviderFormatBytes[room.Id];
+            const int More = 200;
+            for (int i = 0; i < More; i++)
+            {
+                await gateway.Command(room, "alice", "a1", "touch", commandId: Guid.NewGuid().ToString("N"), incarnation: incarnation);
+            }
+
+            // A touch also adds one line to the state's log; the record grows by that line and the command id.
+            int perCommand = (SharedTestStorage.ProviderFormatBytes[room.Id] - before) / More;
+            int stateLine = "\"touch:alice\",".Length;
+            Assert.True(perCommand - stateLine <= 64, $"Each remembered command id added {perCommand - stateLine} bytes to the record.");
+        }
+        finally
+        {
+            SharedTestStorage.ProviderFormatBytes.TryRemove(room.Id, out _);
+        }
+    }
+
     [Fact]
     public async Task After_a_restart_a_lease_renewal_reattaches_connections_and_sends_snapshots()
     {

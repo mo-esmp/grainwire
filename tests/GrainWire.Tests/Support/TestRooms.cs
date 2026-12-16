@@ -345,7 +345,8 @@ public static class TestSilo
 
     public static void Configure(ISiloBuilder silo)
     {
-        silo.Services.AddKeyedSingleton<IGrainStorage>(Storage, (services, _) => new SharedTestStorage(services.GetRequiredService<Serializer>()));
+        silo.Services.AddKeyedSingleton<IGrainStorage>(Storage, (services, _) => new SharedTestStorage(
+            services.GetRequiredService<Serializer>(), services.GetRequiredService<IGrainStorageSerializer>()));
         silo.AddGrainWire(gw => gw
             .ConfigureRoom("pcounter", o => o.StorageProvider = Storage)
             .ConfigureRoom("trusting", o => o.Rollback = RollbackMode.None)
@@ -373,8 +374,11 @@ public static class TestSilo
     }
 }
 
-/// <summary>Grain storage kept in a static dictionary, so it survives a silo being stopped. Writes can be made to fail per room.</summary>
-public sealed class SharedTestStorage(Serializer serializer) : IGrainStorage
+/// <summary>
+/// Grain storage kept in a static dictionary, so it survives a silo being stopped. Writes can be made to fail per room,
+/// and the size of a room's record in the format of Orleans' own storage providers can be measured.
+/// </summary>
+public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerializer providerFormat) : IGrainStorage
 {
     private static readonly ConcurrentDictionary<string, (byte[] Data, string ETag)> s_store = new();
 
@@ -392,6 +396,12 @@ public sealed class SharedTestStorage(Serializer serializer) : IGrainStorage
 
     /// <summary>Room ids for which a block of kept events cannot be deleted.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailBlockClears = new();
+
+    /// <summary>
+    /// Room ids whose record writes are measured: the bytes of the record in the format Orleans' storage providers
+    /// write by default, by room id.
+    /// </summary>
+    public static readonly ConcurrentDictionary<string, int> ProviderFormatBytes = new();
 
     private const string BlockPrefix = "grainwire-history-";
 
@@ -438,6 +448,11 @@ public sealed class SharedTestStorage(Serializer serializer) : IGrainStorage
         if (grainState.State is GrainWire.Storage.RoomRecord<CounterState> record)
         {
             s_hasHistory[key] = record.History is not null;
+        }
+
+        if (!isBlock && ProviderFormatBytes.ContainsKey(room))
+        {
+            ProviderFormatBytes[room] = providerFormat.Serialize(grainState.State).Length;
         }
 
         grainState.ETag = etag;
