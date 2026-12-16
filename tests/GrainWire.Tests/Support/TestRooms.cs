@@ -286,6 +286,13 @@ public sealed class TinyRoom : CounterRoomBase;
 [RoomType("quick")]
 public sealed class QuickRoom : CounterRoomBase;
 
+/// <summary>
+/// In memory with a very short grace period and the default lease timeout: members are removed quickly, and a pause of
+/// the test process does not cut off the gateway of those who stay.
+/// </summary>
+[RoomType("short-grace")]
+public sealed class ShortGraceRoom : CounterRoomBase;
+
 /// <summary>Persistent with a very short grace period and lease timeout.</summary>
 [RoomType("pquick")]
 public sealed class PersistentQuickRoom : CounterRoomBase;
@@ -433,6 +440,7 @@ public static class TestSilo
             })
             .ConfigureRoom("tiny", o => o.MaxMembers = 2)
             .ConfigureRoom("quick", Quick)
+            .ConfigureRoom("short-grace", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
             .ConfigureRoom("watcher", Quick)
             .ConfigureRoom("quiet", Quick)
             .ConfigureRoom("pshort", o =>
