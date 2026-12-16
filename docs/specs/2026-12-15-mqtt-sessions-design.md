@@ -608,6 +608,8 @@ has decided to measure first (question 1).
 The rest of the grid (rooms of 1,000, 20 rooms per player, drops of 1 and 20 s) waits on its
 numbers.
 
+**The first pass ran on 2026-12-16**, with items 1 and 3: [the report](../drops-benchmark.md).
+
 1. **What a drop costs today.** A new benchmark scenario, `drops`. Players in M rooms, a fraction
    of whom drop their link for d seconds at a rate r and reconnect to the same gateway.
    - **The room traffic is fixed** across paired runs, at an event rate and a payload size the

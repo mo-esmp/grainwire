@@ -9,12 +9,20 @@ dotnet run -c Release --project bench/GrainWire.Bench -- run --rooms 5000 --memb
 dotnet run -c Release --project bench/GrainWire.Bench -- run --runs 3
 dotnet run -c Release --project bench/GrainWire.Bench -- idle
 dotnet run -c Release --project bench/GrainWire.Bench -- floor-run
+dotnet run -c Release --project bench/GrainWire.Bench -- drops --members 50 --rooms-per-player 5 --runs 3
 ```
 
 The benchmark starts one Orleans silo and two standalone gateways as separate processes, and
 drives them with real MQTT clients over WebSockets. `run --runs 3` repeats the workloads in fresh
 processes and prints every run with the medians; `idle` and `floor-run` measure what an idle
 connection costs. The remarks at the top of `bench/GrainWire.Bench/Program.cs` list every option.
+
+`drops` measures what a connection that drops for a few seconds costs: players lose their link with no DISCONNECT,
+come back, and rejoin their rooms from their place, against a control run without drops.
+**[What a dropped connection costs today](drops-benchmark.md)** (2026-12-16) has the first pass. Per room left, a
+5-second drop costs a `Detach` and a `Join` grain call, a `reconnecting` and an `online` presence event to every
+other member, and a snapshot. The gateways spend 13 to 33 ms of CPU time per drop in rooms of 50. In rooms of 50
+at 25 commands a second, a drop loses 27 events beyond what the catch-up holds.
 
 ## Results (2026-11-29): the gateway on MqttWire
 
