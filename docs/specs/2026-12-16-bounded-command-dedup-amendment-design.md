@@ -2,12 +2,12 @@
 
 Date: 2026-12-16
 Status: built in pull request 37, option 1 as section 7 recommends. Section 14 says where the build differs.
-Section 12 holds the questions for the owner. Revised on 2026-12-16 after the owner's review of pull request 35:
+Section 12 holds the questions and the owner's answers. Revised on 2026-12-16 after the owner's review of pull request 35:
 results are kept apart from ids, ids in lists shared by the whole block, byte ceilings checked before an
 entry is added, table changes applied after the save, reads backed off, an unknown block refused rather
 than forgotten, deletes that do not strand the ones after them, and the guarantee's text says what the
-caps cost. The owner decided questions 5 to 7 of section 12 on 2026-12-16, as recommended. For question 1
-the owner said to build option 1; questions 2 to 4 are open, and the build takes this design's proposals.
+caps cost. The owner answered all seven questions of section 12 on 2026-12-16: option 1, and this
+design's proposals and recommendations for questions 2 to 7.
 Issue: [#36](https://github.com/mo-esmp/grainwire/issues/36). Options 1, 2 and 4 change
 [the guarantees](../guarantees.md) ("A retry never runs twice"), so none of them is built before the owner decides
 there, as AGENTS.md asks.
@@ -501,15 +501,16 @@ The same change goes into section 6 of the protocol and into design 7.8.
 
 1. **Which option?** The recommendation is option 1 with the per-player floor removed. The change to the
    guarantee is decided in [#36](https://github.com/mo-esmp/grainwire/issues/36) before anything is built.
-   **The owner said to build option 1 (2026-12-16).** The guarantee's new text is in pull request 37, for
-   the owner to accept with it.
+   **Decided (2026-12-16): option 1.** The guarantee's new text is in pull request 37, for the owner to
+   accept with it.
 2. **The cap.** 16,384 ids per room, which covers 10 minutes up to 27 commands a second room-wide, at a
    cost of at most 128 block reads when a room reactivates. Larger covers busier rooms and reads more.
-   *Open; built with 16,384.*
+   **Decided (2026-12-16): as proposed,** 16,384 ids per room.
 3. **The option's name.** Keep `DedupCapacity` with its new meaning (per room), or rename it, since its
-   meaning changes? *Open; built with the name kept.*
+   meaning changes? **Decided (2026-12-16): the name is kept,** with its new per-room meaning.
 4. **A failed seal.** Commit anyway up to 4 blocks' worth (section 7.6), or fail the command at once, as the
-   history does? *Open; built as section 7.6 proposes.*
+   history does? **Decided (2026-12-16): as proposed.** A failed seal keeps committing up to 4 blocks'
+   worth, then the command fails with `not-committed`.
 5. **The cap on ids within a retry.** A room that runs more than 16,384 commands while a request is still
    retried (above about 1,000 a second) can run a late retry twice. The recommendation is to say so in the
    guarantee (section 8). The other way is to refuse new commands with `unavailable` while the cap would
@@ -548,8 +549,7 @@ The same change goes into section 6 of the protocol and into design 7.8.
 
 ## 14. As built
 
-Pull request 37 builds sections 7.1 to 7.9, with the answers to questions 5 to 7 and the proposals of
-questions 2 to 4. It differs from the text above in these points.
+Pull request 37 builds sections 7.1 to 7.9, with the owner's answers to the questions of section 12. It differs from the text above in these points.
 
 - **Where a result is.** An entry of a block of ids holds the result's *position* rather than the number of
   its chunk: results are numbered 1, 2, 3 and so on as they are kept, like the history's events, 0 means none
