@@ -1,5 +1,6 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using GrainWire.Protocol;
 using GrainWire.Tests.Support;
 
@@ -10,7 +11,7 @@ namespace GrainWire.Tests;
 /// so, unlike a rejection of the room's own, it is not trusted to have changed nothing, whatever the RollbackMode.
 /// </summary>
 [Collection(ClusterCollection.Name)]
-public class UnreadablePayloadTests(ClusterFixture fixture)
+public sealed class UnreadablePayloadTests(ClusterFixture fixture)
 {
     // A JSON string, which none of the payload types of the test rooms can be read from.
     private const string Nonsense = "nonsense";
@@ -20,11 +21,30 @@ public class UnreadablePayloadTests(ClusterFixture fixture)
     private static async Task<int> Get(FakeGateway gateway, RoomAddress room) =>
         FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "get")).Data);
 
-    /// <summary>Makes the room deactivate, so that the next call runs on a fresh activation loaded from storage.</summary>
+    /// <summary>
+    /// Makes the room deactivate and waits until a call has loaded it again from storage: the count of reads goes up.
+    /// A read changes nothing, so asking for the value until then is safe.
+    /// </summary>
     private static async Task Reactivate(FakeGateway gateway, RoomAddress room)
     {
+        int reads = SharedTestStorage.ReadCount(room.Id);
         await gateway.Command(room, "alice", "a1", "deactivate");
-        await Task.Delay(300);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (true)
+        {
+            await Get(gateway, room);
+            if (SharedTestStorage.ReadCount(room.Id) > reads)
+            {
+                return;
+            }
+
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("The room was not loaded from storage again.");
+            }
+
+            await Task.Delay(20);
+        }
     }
 
     private static async Task<RoomAddress> RoomWithAliceAndBob(FakeGateway gateway, string type)
@@ -143,6 +163,25 @@ public class UnreadablePayloadTests(ClusterFixture fixture)
 
         Assert.Equal(ReplyStatus.Rejected, reply.Status);
         Assert.Equal("refused", reply.Code);
+        Assert.True(reads > 0);
         Assert.Equal(reads, SharedTestStorage.ReadCount(room.Id));
+    }
+
+    [Fact]
+    public async Task An_unreadable_payload_is_logged_with_the_serializers_exception_and_a_rejection_of_the_rooms_own_is_not()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = await RoomWithAliceAndBob(gateway, "payload");
+        List<LogEntry> Mine() => [.. ClusterFixture.PayloadRoomLog.Entries().Where(e => e.Message.Contains(room.Id, StringComparison.Ordinal))];
+
+        Assert.Equal(ReplyStatus.Rejected, (await gateway.Command(room, "alice", "a1", "refuse")).Status);
+        Assert.Empty(Mine());
+
+        AssertBadPayload(await gateway.Command(room, "alice", "a1", "add", Nonsense));
+
+        LogEntry logged = Assert.Single(Mine());
+        Assert.Equal(LogLevel.Information, logged.Level);
+        Assert.IsType<JsonException>(logged.Exception);
+        Assert.Contains("add", logged.Message, StringComparison.Ordinal);
     }
 }

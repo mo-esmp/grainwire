@@ -441,7 +441,7 @@ Why a room ended:
 |---|---|---|
 | `Closed` | The room was closed. | `CloseRoom` |
 | `Kicked` | You were kicked. | `Kick` |
-| `Removed` | You are no longer a member. | `RemoveMember`, or your grace period ran out |
+| `Removed` | You are no longer a member. | `RemoveMember`, your grace period ran out, or the room refused your rejoin (`OnRejoin` rejected it, or could not read the join data) |
 | `Lost` | The room's state was lost on the server. | A server failure, for a room without storage |
 | `Left` | You left the room yourself. | `LeaveAsync` / `leave` on this client |
 

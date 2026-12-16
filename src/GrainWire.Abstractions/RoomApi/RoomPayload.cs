@@ -36,7 +36,9 @@ public readonly struct RoomPayload
     /// The payload cannot be read as <typeparamref name="T"/>. The code is <c>bad-payload</c>, and the serializer's
     /// exception is the inner one. The room rejects the request unless the handler catches this. The handler may
     /// have changed the state before it read the payload, so the room restores the state as its
-    /// <see cref="RollbackMode"/> says, and with <see cref="RollbackMode.None"/> reloads the saved state.
+    /// <see cref="RollbackMode"/> says. With <see cref="RollbackMode.None"/> a room with storage reloads its saved
+    /// state, and an in-memory room keeps what the handler changed. The room logs the rejection at Information level
+    /// with the serializer's exception.
     /// </exception>
     public T? As<T>()
     {

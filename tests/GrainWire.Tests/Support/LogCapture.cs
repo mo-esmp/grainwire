@@ -4,6 +4,9 @@ using Microsoft.Extensions.Logging;
 
 namespace GrainWire.Tests.Support;
 
+/// <summary>A log event a <see cref="LogCapture"/> kept.</summary>
+public sealed record LogEntry(string Category, LogLevel Level, EventId Id, string Message, Exception? Exception);
+
 /// <summary>
 /// Keeps the log events of the categories that start with a prefix, at every level, whatever the host's minimum
 /// level: a rule for this provider overrides the host's rule for all providers. For tests that tell one cause of an
@@ -11,7 +14,7 @@ namespace GrainWire.Tests.Support;
 /// </summary>
 public sealed class LogCapture(string categoryPrefix) : ILoggerProvider
 {
-    private readonly ConcurrentQueue<(string Category, EventId Id, string Message)> _events = new();
+    private readonly ConcurrentQueue<LogEntry> _events = new();
 
     /// <summary>Adds the capture to a host's services.</summary>
     public void AddTo(IServiceCollection services)
@@ -23,6 +26,9 @@ public sealed class LogCapture(string categoryPrefix) : ILoggerProvider
 
     /// <summary>The messages of the events with this id, in the order they were logged.</summary>
     public IReadOnlyList<string> Messages(int eventId) => [.. _events.Where(e => e.Id.Id == eventId).Select(e => e.Message)];
+
+    /// <summary>Every event kept, in the order it was logged.</summary>
+    public IReadOnlyList<LogEntry> Entries() => [.. _events];
 
     public ILogger CreateLogger(string categoryName) =>
         categoryName.StartsWith(categoryPrefix, StringComparison.Ordinal) ? new Logger(this, categoryName) : NullLoggerInstance;
@@ -41,6 +47,6 @@ public sealed class LogCapture(string categoryPrefix) : ILoggerProvider
         public bool IsEnabled(LogLevel logLevel) => true;
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            capture._events.Enqueue((category, eventId, formatter(state, exception)));
+            capture._events.Enqueue(new LogEntry(category, logLevel, eventId, formatter(state, exception), exception));
     }
 }

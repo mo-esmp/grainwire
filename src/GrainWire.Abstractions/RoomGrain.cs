@@ -899,7 +899,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             {
                 Record.State = backup;
             }
-            else if (ex is not (RoomRejectedException or RoomUnknownCommandException) or RoomRejectedException { MayHaveChangedState: true })
+            else if (ex is not (RoomUnknownCommandException or RoomRejectedException { MayHaveChangedState: false }))
             {
                 // No copy to go back to. A rejection (or an unknown command, which is one) is trusted to have changed
                 // nothing (that is the RollbackMode.None contract), except the rejection of a payload that could not
@@ -1914,6 +1914,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     {
         if (failure is RoomRejectedException rejected)
         {
+            if (rejected is { MayHaveChangedState: true })
+            {
+                // The client is told why; the room's developer learns which payload type could not be read. A
+                // rejection the room made on purpose is not logged: it is the room working as written.
+                _log.LogInformation(rejected.InnerException,
+                    "{What} rejected a payload it could not read in room {RoomType}/{Room}.", what, RoomType, RoomId);
+            }
+
             return RoomReply.Rejected(rejected.Code ?? rejectionCode, rejected.Message);
         }
 

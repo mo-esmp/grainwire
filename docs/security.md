@@ -14,7 +14,8 @@
       private events.
 - [ ] **Check the limits** below against your app.
 - [ ] **Validate payloads in your handlers.** GrainWire checks who is sending; what they send
-      is your app's business.
+      is your app's business. A client that sends a payload the room cannot read gets the serializer's
+      message, which with System.Text.Json names the .NET type.
 
 ## What GrainWire enforces
 
