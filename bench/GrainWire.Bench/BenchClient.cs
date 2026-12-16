@@ -13,11 +13,19 @@ namespace GrainWire.Bench;
 public sealed class BenchClient : IAsyncDisposable
 {
     private static readonly MqttClientFactory s_factory = new();
-    private readonly IMqttClient _mqtt = s_factory.CreateMqttClient();
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _replies = new();
+    private Link _link;
+    private readonly PendingReplies _replies = new();
     private readonly string _clientId = Guid.NewGuid().ToString("N");
     private readonly string _player;
-    private TaskCompletionSource _snapshot = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Stats _events;
+    private readonly ConcurrentDictionary<string, TaskCompletionSource> _snapshots = new();
+    private readonly ConcurrentDictionary<string, RoomPlace> _places = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<MarkArrival>> _marks = new();
+    private readonly DeliveryLedger _kept = new();
+    private readonly ConcurrentDictionary<string, long> _keptByRoom = new();
+    private long _keptDistinct;
+    private long _caughtUp;
+    private int _rejoinsWithoutPlace;
     private long _commandCounter;
     private long _said;
     private long _saidDistinct;
@@ -30,6 +38,9 @@ public sealed class BenchClient : IAsyncDisposable
     private static long s_received;
     private static long s_presence;
     private static int s_dropped;
+    private static long s_snapshots;
+    private static long s_snapshotBytes;
+    private static long s_snapshotGaps;
 
     /// <summary>Messages received by all clients so far.</summary>
     public static long Received => Interlocked.Read(ref s_received);
@@ -109,80 +120,163 @@ public sealed class BenchClient : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfGreaterThan(inboxQos, 2);
         _player = player;
         _inboxQos = (MqttQualityOfServiceLevel)inboxQos;
-        _mqtt.DisconnectedAsync += e =>
+        _events = events;
+        _link = NewLink();
+    }
+
+    /// <summary>One MQTT connection of this client. A drop ends it; the reconnect makes a new one with the same client id.</summary>
+    private sealed class Link(IMqttClient client)
+    {
+        public IMqttClient Client { get; } = client;
+
+        /// <summary>Set before the benchmark aborts the link itself, so that its end is not counted as the server's doing.</summary>
+        public volatile bool Aborted;
+    }
+
+    /// <summary>A room's place in its history (docs/protocol.md 5.1): the incarnation and the last kept position this client has.</summary>
+    private readonly record struct RoomPlace(string? Ri, long H);
+
+    private Link NewLink()
+    {
+        Link link = new(s_factory.CreateMqttClient());
+        link.Client.DisconnectedAsync += e =>
         {
-            // A connect that fails also ends here; that one was never a connection.
-            if (e.ClientWasConnected && !_closing)
+            // A connect that fails also ends here; that one was never a connection. Nor is a link the benchmark aborted.
+            if (e.ClientWasConnected && !_closing && !link.Aborted)
             {
                 Interlocked.Increment(ref s_dropped);
             }
 
-            return Disconnected?.Invoke() ?? Task.CompletedTask;
+            return link.Aborted ? Task.CompletedTask : Disconnected?.Invoke() ?? Task.CompletedTask;
         };
-        _mqtt.ApplicationMessageReceivedAsync += e =>
+        link.Client.ApplicationMessageReceivedAsync += e =>
         {
             long now = Stopwatch.GetTimestamp();
             Interlocked.Increment(ref s_received);
-            Utf8JsonReader reader = new(e.ApplicationMessage.Payload);
-            string? type = null, command = null, room = null, epoch = null;
-            long sentAt = 0, seq = 0;
-            bool ok = false;
-            while (reader.Read())
-            {
-                if (reader.TokenType != JsonTokenType.PropertyName)
-                {
-                    continue;
-                }
+            InboxMessage message = InboxMessage.Parse(e.ApplicationMessage.Payload);
+            OnMessage(message, now, e.ApplicationMessage.Payload.Length);
+            return Task.CompletedTask;
+        };
+        return link;
+    }
 
-                if (reader.ValueTextEquals("t"u8)) { reader.Read(); type = reader.GetString(); }
-                else if (reader.ValueTextEquals("cmd"u8)) { reader.Read(); command = reader.GetString(); }
-                else if (reader.ValueTextEquals("status"u8)) { reader.Read(); ok = reader.ValueTextEquals("ok"u8); }
-                else if (reader.ValueTextEquals("ts"u8)) { reader.Read(); sentAt = reader.GetInt64(); }
-                else if (reader.CurrentDepth == 1 && reader.ValueTextEquals("room"u8)) { reader.Read(); room = reader.GetString(); }
-                else if (reader.CurrentDepth == 1 && reader.ValueTextEquals("seq"u8)) { reader.Read(); seq = reader.GetInt64(); }
-                else if (reader.CurrentDepth == 1 && reader.ValueTextEquals("se"u8)) { reader.Read(); epoch = reader.GetString(); }
-                else if (reader.ValueTextEquals("pad"u8) || reader.ValueTextEquals("blob"u8)) { reader.Read(); }
+    /// <summary>Handles one inbox message. MQTTnet hands one client its messages one at a time.</summary>
+    private void OnMessage(InboxMessage message, long now, long length)
+    {
+        string? type = message.Type, command = message.Command, room = message.Room, epoch = message.Epoch;
+        long sentAt = message.Ts, seq = message.Seq;
+        if (type == "$reply")
+        {
+            if (command is not null)
+            {
+                _replies.Complete(command, message.Ok);
+            }
+        }
+        else if (type == "$snapshot")
+        {
+            Interlocked.Exchange(ref _snapshotBytes, length);
+            Interlocked.Increment(ref s_snapshots);
+            Interlocked.Add(ref s_snapshotBytes, length);
+            if (message.Gap)
+            {
+                Interlocked.Increment(ref s_snapshotGaps);
             }
 
-            if (type == "$reply" && command is not null && _replies.TryRemove(command, out TaskCompletionSource<bool>? waiting))
+            if (room is not null)
             {
-                waiting.TrySetResult(ok);
-            }
-            else if (type == "$snapshot")
-            {
-                Interlocked.Exchange(ref _snapshotBytes, e.ApplicationMessage.Payload.Length);
-                _snapshot.TrySetResult();
-            }
-            else if (type == "said")
-            {
-                Interlocked.Increment(ref _said);
-                if (room is not null && seq > 0)
+                foreach (long h in message.MissedH)
                 {
-                    _gaps.Observe(room, seq);
-                    if (!_ledger.Observe(room, epoch, seq))
+                    if (_kept.Observe(room, message.Ri, h))
                     {
-                        // The same event again: counted as a copy, and not as a delivery or a latency.
-                        Interlocked.Increment(ref _saidDuplicates);
-                        return Task.CompletedTask;
+                        Interlocked.Increment(ref _keptDistinct);
+                        Interlocked.Increment(ref _caughtUp);
+                        _keptByRoom.AddOrUpdate(room, 1, (_, count) => count + 1);
                     }
                 }
 
-                Interlocked.Increment(ref _saidDistinct);
-                if (sentAt != 0)
+                // Rule 3: after the snapshot, the place is its position; a snapshot of another incarnation starts it over.
+                _places[room] = _places.TryGetValue(room, out RoomPlace place) && place.Ri == message.Ri
+                    ? place with { H = Math.Max(place.H, message.H) }
+                    : new RoomPlace(message.Ri, message.H);
+                OnMark(message, room, now);
+                if (_snapshots.TryGetValue(room, out TaskCompletionSource? joined))
                 {
-                    events.Record(Stopwatch.GetElapsedTime(sentAt, now));
+                    joined.TrySetResult();
                 }
             }
-            else if (type == "$presence" && (room is null || seq <= 0 || _ledger.Observe(room, epoch, seq)))
+        }
+        else if (type == "said" && message.H > 0 && room is not null)
+        {
+            // A kept event: told apart by its history position, which also moves the place (rule 5).
+            Interlocked.Increment(ref _said);
+            _places[room] = _places.TryGetValue(room, out RoomPlace place) && place.Ri == message.Ri
+                ? place with { H = Math.Max(place.H, message.H) }
+                : new RoomPlace(message.Ri, message.H);
+            if (!_kept.Observe(room, message.Ri, message.H))
             {
-                Interlocked.Increment(ref s_presence);
+                Interlocked.Increment(ref _saidDuplicates);
+                return;
             }
 
-            return Task.CompletedTask;
-        };
+            Interlocked.Increment(ref _keptDistinct);
+            Interlocked.Increment(ref _saidDistinct);
+            _keptByRoom.AddOrUpdate(room, 1, (_, count) => count + 1);
+            OnMark(message, room, now);
+            if (sentAt != 0)
+            {
+                _events.Record(Stopwatch.GetElapsedTime(sentAt, now));
+            }
+        }
+        else if (type == "said")
+        {
+            Interlocked.Increment(ref _said);
+            if (room is not null && seq > 0)
+            {
+                _gaps.Observe(room, seq);
+                if (!_ledger.Observe(room, epoch, seq))
+                {
+                    // The same event again: counted as a copy, and not as a delivery or a latency.
+                    Interlocked.Increment(ref _saidDuplicates);
+                    return;
+                }
+            }
+
+            Interlocked.Increment(ref _saidDistinct);
+            if (sentAt != 0)
+            {
+                _events.Record(Stopwatch.GetElapsedTime(sentAt, now));
+            }
+        }
+        else if (type == "$presence" && (room is null || seq <= 0 || _ledger.Observe(room, epoch, seq)))
+        {
+            Interlocked.Increment(ref s_presence);
+        }
     }
 
+    private void OnMark(InboxMessage message, string room, long now)
+    {
+        bool live = message.Mark == _player;
+        if ((live || message.MissedMarks.Contains(_player)) && _marks.TryRemove(room, out TaskCompletionSource<MarkArrival>? waiting))
+        {
+            waiting.TrySetResult(new MarkArrival(now, CaughtUp: !live, TimedOut: false));
+        }
+    }
+
+    /// <summary>The player this client connects as.</summary>
+    public string Name => _player;
+
     public Func<Task>? Disconnected { get; set; }
+
+    /// <summary>
+    /// Ends <paramref name="client"/>'s link without a DISCONNECT packet, as a network that fails does: the server sees
+    /// the connection end and nothing else. Disposing an MQTTnet 5 client sends nothing (a test checks it).
+    /// </summary>
+    public static Task AbortLinkAsync(IMqttClient client)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        client.Dispose();
+        return Task.CompletedTask;
+    }
 
     /// <summary>"said" events this client has received, copies included.</summary>
     public long SaidReceived => Interlocked.Read(ref _said);
@@ -209,6 +303,29 @@ public sealed class BenchClient : IAsyncDisposable
         }
     }
 
+    /// <summary>Kept events this client has received, live or in a catch-up, each once.</summary>
+    public long KeptDistinct => Interlocked.Read(ref _keptDistinct);
+
+    /// <summary>Kept events of <paramref name="room"/> this client has received, live or in a catch-up, each once.</summary>
+    public long KeptIn(string room) => _keptByRoom.TryGetValue(room, out long count) ? count : 0;
+
+    /// <summary>Of <see cref="KeptDistinct"/>, the ones that came in a snapshot's catch-up.</summary>
+    public long CaughtUp => Interlocked.Read(ref _caughtUp);
+
+    /// <summary>Joins to a room this client had been in that went without a place in its history, so with no catch-up.</summary>
+    public int RejoinsWithoutPlace => Volatile.Read(ref _rejoinsWithoutPlace);
+
+    /// <summary>Snapshots received by all clients so far.</summary>
+    public static long SnapshotsReceived => Interlocked.Read(ref s_snapshots);
+
+    /// <summary>The bytes on the wire of every snapshot received by all clients so far.</summary>
+    public static long SnapshotBytesReceived => Interlocked.Read(ref s_snapshotBytes);
+
+    /// <summary>Snapshots received by all clients so far that said more was missed than their catch-up carried.</summary>
+    public static long SnapshotGaps => Interlocked.Read(ref s_snapshotGaps);
+
+    /// <summary>Connects to the gateway at <paramref name="url"/> and subscribes to the inbox.</summary>
+    /// <exception cref="InvalidOperationException">The gateway refused the connection.</exception>
     public async Task ConnectAsync(string url)
     {
         MqttClientOptions options = new MqttClientOptionsBuilder()
@@ -220,46 +337,122 @@ public sealed class BenchClient : IAsyncDisposable
             .WithTimeout(TimeSpan.FromSeconds(60))
             .WithKeepAlivePeriod(TimeSpan.FromSeconds(60))
             .Build();
-        MqttClientConnectResult result = await _mqtt.ConnectAsync(options);
+        MqttClientConnectResult result = await _link.Client.ConnectAsync(options);
         if (result.ResultCode != MqttClientConnectResultCode.Success)
         {
             throw new InvalidOperationException($"Connect refused: {result.ResultCode} {result.ReasonString}");
         }
 
-        await _mqtt.SubscribeAsync($"clients/{_clientId}/inbox", _inboxQos);
+        await _link.Client.SubscribeAsync($"clients/{_clientId}/inbox", _inboxQos);
     }
 
-    /// <summary>Joins and waits for the snapshot.</summary>
+    /// <summary>
+    /// Ends the link without a DISCONNECT, as a network that fails does. It is not counted in <see cref="Dropped"/>, and
+    /// what this client was waiting for is not answered on it.
+    /// </summary>
+    public Task AbortAsync()
+    {
+        _link.Aborted = true;
+        Task aborted = AbortLinkAsync(_link.Client);
+        _replies.FailAll();
+        return aborted;
+    }
+
+    /// <summary>
+    /// After <see cref="AbortAsync"/>: connects again to <paramref name="url"/> with the same client id and subscribes
+    /// to the inbox. The rooms are not joined again; call <see cref="JoinAsync"/> for each.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The gateway refused the connection.</exception>
+    public Task ReconnectAsync(string url)
+    {
+        _link = NewLink();
+        return ConnectAsync(url);
+    }
+
+    /// <summary>
+    /// Joins and waits for the snapshot. A join to a room this client was in names its place in the room's history
+    /// (docs/protocol.md 5.1, rule 2), so that the snapshot carries the kept events it missed. Joins to several rooms
+    /// can run at once.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The join was refused or had no reply.</exception>
+    /// <exception cref="TimeoutException">No snapshot came within a minute.</exception>
     public async Task JoinAsync(string room, bool create, int snapshotBytes)
     {
-        _snapshot = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource joined = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _snapshots[room] = joined;
         string body = create ? $",\"create\":true,\"options\":{{\"snapshotBytes\":{snapshotBytes}}}" : "";
+        if (_places.TryGetValue(room, out RoomPlace place))
+        {
+            if (place.H > 0)
+            {
+                body += $",\"ri\":\"{place.Ri}\",\"h\":{place.H}";
+            }
+            else
+            {
+                Interlocked.Increment(ref _rejoinsWithoutPlace);
+            }
+        }
+
         if (!await RequestAsync($"rooms/{room}/sys/join", body))
         {
             throw new InvalidOperationException($"{_player} could not join {room}");
         }
 
-        await _snapshot.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        await joined.Task.WaitAsync(TimeSpan.FromSeconds(60));
+    }
+
+    /// <summary>
+    /// Starts waiting for the kept event marked with this client's player in <paramref name="room"/>, live or in a
+    /// catch-up. The wait is registered before this method returns, so call it before the marked command is sent.
+    /// </summary>
+    public Task<MarkArrival> WaitForMarkAsync(string room, TimeSpan limit)
+    {
+        TaskCompletionSource<MarkArrival> waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _marks[room] = waiting;
+        return Wait();
+
+        async Task<MarkArrival> Wait()
+        {
+            try
+            {
+                return await waiting.Task.WaitAsync(limit);
+            }
+            catch (TimeoutException)
+            {
+                _marks.TryRemove(new KeyValuePair<string, TaskCompletionSource<MarkArrival>>(room, waiting));
+                return new MarkArrival(0, CaughtUp: false, TimedOut: true);
+            }
+        }
     }
 
     /// <summary>Sends a "say" command stamped with the current time; returns when the reply arrives.</summary>
     public Task<bool> SayAsync(string room, string pad) =>
         RequestAsync($"rooms/{room}/cmd/say", $",\"d\":{{\"ts\":{Stopwatch.GetTimestamp()},\"pad\":\"{pad}\"}}");
 
+    /// <summary>
+    /// Sends a "say" to a kept room, stamped with the current time and marked for <paramref name="mark"/> when it is
+    /// not null; returns when the reply arrives. False when it was refused, had no reply or could not be sent.
+    /// </summary>
+    public Task<bool> SayKeptAsync(string room, string pad, string? mark) =>
+        RequestAsync($"rooms/{room}/cmd/say", mark is null
+            ? $",\"d\":{{\"ts\":{Stopwatch.GetTimestamp()},\"pad\":\"{pad}\"}}"
+            : $",\"d\":{{\"ts\":{Stopwatch.GetTimestamp()},\"pad\":\"{pad}\",\"mark\":\"{mark}\"}}");
+
     private async Task<bool> RequestAsync(string topic, string bodyAfterCommandId)
     {
         string command = $"{_clientId[..8]}-{Interlocked.Increment(ref _commandCounter)}";
-        TaskCompletionSource<bool> waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _replies[command] = waiting;
+        Task<bool> waiting = _replies.Add(command);
         byte[] payload = Encoding.UTF8.GetBytes($"{{\"cmd\":\"{command}\"{bodyAfterCommandId}}}");
-        await _mqtt.PublishAsync(new MqttApplicationMessage { Topic = topic, PayloadSegment = payload, QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce });
+        Link link = _link;
         try
         {
-            return await waiting.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            await link.Client.PublishAsync(new MqttApplicationMessage { Topic = topic, PayloadSegment = payload, QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce });
+            return await waiting.WaitAsync(TimeSpan.FromSeconds(60));
         }
-        catch (TimeoutException)
+        catch (Exception e) when (e is TimeoutException || link.Aborted)
         {
-            _replies.TryRemove(command, out _);
+            // No reply in time, or the benchmark aborted the link under the request.
+            _replies.Forget(command);
             return false;
         }
     }
@@ -269,11 +462,12 @@ public sealed class BenchClient : IAsyncDisposable
         // First, so that nothing this method does to the connection can be counted as a connection that ended by itself.
         _closing = true;
         Disconnected = null;
+        IMqttClient client = _link.Client;
         try
         {
-            if (_mqtt.IsConnected)
+            if (client.IsConnected)
             {
-                await _mqtt.DisconnectAsync();
+                await client.DisconnectAsync();
             }
         }
         catch
@@ -281,9 +475,15 @@ public sealed class BenchClient : IAsyncDisposable
             // The server may already be gone.
         }
 
-        _mqtt.Dispose();
+        client.Dispose();
     }
 }
+
+/// <summary>When a marked kept event reached the player it was marked for.</summary>
+/// <param name="Timestamp">The <see cref="Stopwatch"/> timestamp of its arrival; 0 when it timed out.</param>
+/// <param name="CaughtUp">True when it came in a snapshot's catch-up rather than live.</param>
+/// <param name="TimedOut">True when it did not come within the wait's limit.</param>
+public readonly record struct MarkArrival(long Timestamp, bool CaughtUp, bool TimedOut);
 
 /// <summary>How a wait for "$presence" events ended.</summary>
 /// <param name="LastArrival">When the last of them arrived, counted from the start of the wait; the whole wait when it timed out.</param>
