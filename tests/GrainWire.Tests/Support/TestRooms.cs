@@ -378,6 +378,9 @@ public static class TestSilo
 /// Grain storage kept in a static dictionary, so it survives a silo being stopped. Writes can be made to fail per room,
 /// and the size of a room's record in the format of Orleans' own storage providers can be measured.
 /// </summary>
+/// <summary>A room record as a storage provider writes it by default: its size, and the record read back from it.</summary>
+public sealed record ProviderFormatWrite(int Bytes, GrainWire.Storage.RoomRecord<CounterState> Record);
+
 public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerializer providerFormat) : IGrainStorage
 {
     private static readonly ConcurrentDictionary<string, (byte[] Data, string ETag)> s_store = new();
@@ -398,10 +401,10 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     public static readonly ConcurrentDictionary<string, bool> FailBlockClears = new();
 
     /// <summary>
-    /// Room ids whose record writes are measured: the bytes of the record in the format Orleans' storage providers
-    /// write by default, by room id.
+    /// Room ids whose record writes are measured: the last record written, in the format Orleans' storage providers
+    /// write by default, by room id; null until the room's next write.
     /// </summary>
-    public static readonly ConcurrentDictionary<string, int> ProviderFormatBytes = new();
+    public static readonly ConcurrentDictionary<string, ProviderFormatWrite?> ProviderFormatWrites = new();
 
     private const string BlockPrefix = "grainwire-history-";
 
@@ -450,9 +453,12 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
             s_hasHistory[key] = record.History is not null;
         }
 
-        if (!isBlock && ProviderFormatBytes.ContainsKey(room))
+        if (!isBlock && ProviderFormatWrites.ContainsKey(room) && grainState.State is GrainWire.Storage.RoomRecord<CounterState> measured)
         {
-            ProviderFormatBytes[room] = providerFormat.Serialize(grainState.State).Length;
+            BinaryData written = providerFormat.Serialize(measured);
+            GrainWire.Storage.RoomRecord<CounterState> readBack = providerFormat.Deserialize<GrainWire.Storage.RoomRecord<CounterState>>(written)
+                ?? throw new InvalidOperationException("The provider format read back no record.");
+            ProviderFormatWrites[room] = new(written.ToMemory().Length, readBack);
         }
 
         grainState.ETag = etag;

@@ -19,7 +19,7 @@ internal static class CommandDedup
         {
             if (ids[i] == commandId)
             {
-                result = log.Results?.GetValueOrDefault(commandId);
+                result = log.Results?.GetValueOrDefault(log.First + i) is { } stored ? Convert.FromBase64String(stored) : null;
                 return true;
             }
         }
@@ -29,9 +29,9 @@ internal static class CommandDedup
     }
 
     /// <summary>
-    /// Remembers a command that succeeded, then forgets the oldest ones the limits no longer cover: the newest
-    /// <paramref name="capacity"/> stay, and so does any younger than <paramref name="window"/>, up to 16 times
-    /// <paramref name="capacity"/>.
+    /// Remembers a command that succeeded, and forgets the oldest ones the limits no longer cover: the newest
+    /// <paramref name="capacity"/> stay, this one included, and so does any younger than <paramref name="window"/>, up
+    /// to 16 times <paramref name="capacity"/>.
     /// </summary>
     /// <param name="log">The player's log.</param>
     /// <param name="commandId">The command id, which the log does not hold yet.</param>
@@ -41,26 +41,33 @@ internal static class CommandDedup
     /// <param name="window">How long a command id is remembered beyond <paramref name="capacity"/>.</param>
     public static void Remember(DedupLog log, string commandId, byte[]? result, long now, int capacity, TimeSpan window)
     {
-        List<string> ids = log.CommandIds;
-        ids.Add(commandId);
+        // Forget first, counting the command about to join, so that the lists never grow past their bound: appending
+        // first would double their arrays at the cap only to trim them back.
+        Forget(log, log.CommandIds.Count + 1, now, capacity, window);
+
+        log.CommandIds.Add(commandId);
         log.At.Add(now);
         if (result is not null)
         {
-            (log.Results ??= new(StringComparer.Ordinal))[commandId] = result;
+            (log.Results ??= [])[log.First + log.CommandIds.Count - 1] = Convert.ToBase64String(result);
         }
+    }
 
-        int excess = ids.Count - capacity;
+    // Removes the oldest entries the limits no longer cover once the log holds count entries. Entries are in time
+    // order, so this walks from the oldest; the command about to join is the newest and never one of them. The hard
+    // cap is a safety limit: past it the oldest go even if they are still inside the window.
+    private static void Forget(DedupLog log, int count, long now, int capacity, TimeSpan window)
+    {
+        int excess = count - capacity;
         if (excess <= 0)
         {
             return;
         }
 
-        // Entries are in time order, so trimming walks from the oldest. The hard cap is a safety limit: past it the
-        // oldest go even if they are still inside the window.
         long cutoff = now - window.Ticks;
-        int hardExcess = ids.Count - (capacity * 16);
+        int hardExcess = count - (capacity * 16);
         int remove = 0;
-        while (remove < excess && (log.At[remove] < cutoff || remove < hardExcess))
+        while (remove < excess && remove < log.At.Count && (log.At[remove] < cutoff || remove < hardExcess))
         {
             remove++;
         }
@@ -72,9 +79,9 @@ internal static class CommandDedup
 
         if (log.Results is { } results)
         {
-            for (int i = 0; i < remove; i++)
+            for (long ordinal = log.First; ordinal < log.First + remove; ordinal++)
             {
-                results.Remove(ids[i]);
+                results.Remove(ordinal);
             }
 
             if (results.Count == 0)
@@ -83,7 +90,8 @@ internal static class CommandDedup
             }
         }
 
-        ids.RemoveRange(0, remove);
+        log.CommandIds.RemoveRange(0, remove);
         log.At.RemoveRange(0, remove);
+        log.First += remove;
     }
 }

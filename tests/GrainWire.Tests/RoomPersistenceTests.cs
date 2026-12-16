@@ -1,5 +1,7 @@
 ﻿using System.Text.Json;
+using GrainWire.Internal;
 using GrainWire.Protocol;
+using GrainWire.Storage;
 using GrainWire.Tests.Support;
 
 namespace GrainWire.Tests;
@@ -130,31 +132,72 @@ public class RoomPersistenceTests(ClusterFixture fixture)
     [Fact]
     public async Task A_remembered_command_id_adds_little_to_the_record_each_commit_writes()
     {
+        // A touch returns nothing, and adds one line to the state's log besides its command id.
+        int stateLine = "\"touch:alice\",".Length;
+        (ProviderFormatWrite before, ProviderFormatWrite after, List<string> sent) = await MeasureRememberedCommandsAsync("touch", null);
+
+        DedupLog log = after.Record.Dedup["alice"];
+        Assert.Equal(sent, log.CommandIds);
+        Assert.Null(log.Results);
+        int growth = after.Bytes - before.Bytes;
+        Assert.True(growth <= MeasuredCommands * (stateLine + 64), $"{MeasuredCommands} remembered command ids added {growth} bytes to the record.");
+    }
+
+    // A handler that returns a result has it remembered too, for the retry. It must not repeat the command id, nor
+    // carry a type name of its own.
+    [Fact]
+    public async Task A_remembered_result_adds_little_more_than_itself_to_the_record_each_commit_writes()
+    {
+        (ProviderFormatWrite before, ProviderFormatWrite after, List<string> sent) = await MeasureRememberedCommandsAsync("add", new AddRequest(1));
+
+        DedupLog log = after.Record.Dedup["alice"];
+        Assert.Equal(sent, log.CommandIds);
+        Assert.Equal(sent.Count, log.Results?.Count);
+        Assert.True(CommandDedup.TryFind(log, sent[^1], out byte[]? result));
+        Assert.Equal(sent.Count, FakeGateway.Read<int>(result));
+
+        // Each result is a counter's value, three digits at most: "250" is "MjUw" in base64, under a key of three
+        // digits. 24 bytes cover that with the quotes and separators.
+        int growth = after.Bytes - before.Bytes;
+        Assert.True(growth <= MeasuredCommands * (64 + 24), $"{MeasuredCommands} remembered commands with results added {growth} bytes to the record.");
+    }
+
+    private const int MeasuredCommands = 200;
+
+    // Sends 50 commands, then MeasuredCommands more, each with a fresh command id as the clients make them, and returns
+    // the record written after each set, as a storage provider writes it by default, and every command id sent.
+    private async Task<(ProviderFormatWrite Before, ProviderFormatWrite After, List<string> Sent)> MeasureRememberedCommandsAsync(string type, object? payload)
+    {
         FakeGateway gateway = NewGateway();
         (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway);
-        SharedTestStorage.ProviderFormatBytes[room.Id] = 0;
+        List<string> sent = [];
+        SharedTestStorage.ProviderFormatWrites[room.Id] = null;
         try
         {
-            for (int i = 0; i < 50; i++)
-            {
-                await gateway.Command(room, "alice", "a1", "touch", commandId: Guid.NewGuid().ToString("N"), incarnation: incarnation);
-            }
+            await SendAsync(50);
+            ProviderFormatWrite? before = SharedTestStorage.ProviderFormatWrites[room.Id];
+            Assert.NotNull(before);
+            Assert.Equal(sent, before.Record.Dedup["alice"].CommandIds);
 
-            int before = SharedTestStorage.ProviderFormatBytes[room.Id];
-            const int More = 200;
-            for (int i = 0; i < More; i++)
-            {
-                await gateway.Command(room, "alice", "a1", "touch", commandId: Guid.NewGuid().ToString("N"), incarnation: incarnation);
-            }
-
-            // A touch also adds one line to the state's log; the record grows by that line and the command id.
-            int perCommand = (SharedTestStorage.ProviderFormatBytes[room.Id] - before) / More;
-            int stateLine = "\"touch:alice\",".Length;
-            Assert.True(perCommand - stateLine <= 64, $"Each remembered command id added {perCommand - stateLine} bytes to the record.");
+            await SendAsync(MeasuredCommands);
+            ProviderFormatWrite? after = SharedTestStorage.ProviderFormatWrites[room.Id];
+            Assert.NotNull(after);
+            return (before, after, sent);
         }
         finally
         {
-            SharedTestStorage.ProviderFormatBytes.TryRemove(room.Id, out _);
+            SharedTestStorage.ProviderFormatWrites.TryRemove(room.Id, out _);
+        }
+
+        async Task SendAsync(int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                string commandId = Guid.NewGuid().ToString("N");
+                RoomReply reply = await gateway.Command(room, "alice", "a1", type, payload, commandId: commandId, incarnation: incarnation);
+                Assert.Equal(ReplyStatus.Ok, reply.Status);
+                sent.Add(commandId);
+            }
         }
     }
 

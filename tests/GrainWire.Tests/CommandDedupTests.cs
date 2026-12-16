@@ -68,4 +68,32 @@ public class CommandDedupTests
         Assert.Equal(32, log.Results!.Count);
         Assert.False(CommandDedup.TryFind(log, "c7", out _));
     }
+
+    [Fact]
+    public void Crossing_the_hard_cap_forgets_the_oldest_before_remembering_so_the_lists_never_outgrow_it()
+    {
+        DedupLog log = new();
+        for (int i = 0; i < 32; i++)
+        {
+            CommandDedup.Remember(log, $"c{i}", [(byte)i], s_start + i, capacity: 2, s_window);
+        }
+
+        Assert.Equal(32, log.CommandIds.Capacity);
+        Assert.Equal(32, log.At.Capacity);
+
+        CommandDedup.Remember(log, "c32", [32], s_start + 32, capacity: 2, s_window);
+
+        // Appending first would have doubled both arrays to 64 slots before the oldest went.
+        Assert.Equal(32, log.CommandIds.Count);
+        Assert.Equal(32, log.CommandIds.Capacity);
+        Assert.Equal(32, log.At.Capacity);
+        Assert.Equal("c1", log.CommandIds[0]);
+        Assert.Equal(1, log.First);
+        Assert.Equal(32, log.Results!.Count);
+        Assert.False(CommandDedup.TryFind(log, "c0", out _));
+        Assert.True(CommandDedup.TryFind(log, "c1", out byte[]? oldest));
+        Assert.Equal([1], oldest);
+        Assert.True(CommandDedup.TryFind(log, "c32", out byte[]? newest));
+        Assert.Equal([32], newest);
+    }
 }
