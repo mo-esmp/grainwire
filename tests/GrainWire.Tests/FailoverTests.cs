@@ -28,6 +28,11 @@ public class FailoverTests
             }
 
             await creator.Request(room, "sys/leave");
+
+            // Orleans often places every new room on the same silo for a second or more, until the silos' load figures
+            // change. A try is three requests, so at the gateway's 20 a second this pause keeps the client within its
+            // rate limit for as long as that takes.
+            await Task.Delay(TimeSpan.FromMilliseconds(150));
         }
 
         throw new InvalidOperationException("No room was placed on the target silo.");

@@ -902,17 +902,23 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             {
                 Record.State = backup;
             }
-            else if (ex is not (RoomRejectedException or RoomUnknownCommandException))
+            else if (ex is not (RoomUnknownCommandException or RoomRejectedException { MayHaveChangedState: false }))
             {
                 // No copy to go back to. A rejection (or an unknown command, which is one) is trusted to have changed
-                // nothing (that is the RollbackMode.None contract);
-                // anything else may have left the state half-changed, so go back to what was last saved.
+                // nothing (that is the RollbackMode.None contract), except the rejection of a payload that could not
+                // be read: the handler may have changed the state before it read the payload.
+                // Anything else may have left the state half-changed, so go back to what was last saved.
                 if (_storage is not null)
                 {
                     // Reloading also throws away whatever this operation changed before the failure, so the
                     // operation as a whole must not commit.
                     await ReloadAsync();
                     op.Poisoned = true;
+                }
+                else if (ex is RoomRejectedException unreadable)
+                {
+                    // A client can send such a payload whenever it likes, so it is no Error.
+                    LogUnreadablePayload(LogLevel.Warning, unreadable, what: null);
                 }
                 else
                 {
@@ -1985,6 +1991,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     {
         if (failure is RoomRejectedException rejected)
         {
+            // The client is told why; the room's developer learns which payload type could not be read. A rejection the
+            // room made on purpose is not logged: it is the room working as written. An in-memory room with
+            // RollbackMode.None has logged this one already, where it could not restore the state (see Guarded).
+            if (rejected.MayHaveChangedState && (_storage is not null || _options.Rollback != RollbackMode.None))
+            {
+                LogUnreadablePayload(LogLevel.Information, rejected, what);
+            }
+
             return RoomReply.Rejected(rejected.Code ?? rejectionCode, rejected.Message);
         }
 
@@ -1995,6 +2009,52 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
         _log.LogError(failure, "{What} failed in room {RoomType}/{Room}.", what, RoomType, RoomId);
         return RoomReply.Error(Wire.Codes.HandlerError, "The room could not process this request.");
+    }
+
+    /// <summary>
+    /// Logs a payload that <see cref="RoomPayload.As{T}"/> could not read. Never throws: the exception comes from the
+    /// app's serializer, and one that a logging provider cannot write out must not cost the client its rejection.
+    /// </summary>
+    /// <param name="level">The level to log at.</param>
+    /// <param name="rejected">The rejection, with the serializer's exception as its inner one.</param>
+    /// <param name="what">The hook or command that read the payload; null when the room could not restore its state.</param>
+    private void LogUnreadablePayload(LogLevel level, RoomRejectedException rejected, string? what)
+    {
+        if (!_log.IsEnabled(level))
+        {
+            return;
+        }
+
+        try
+        {
+            Write(rejected.InnerException);
+        }
+        catch (Exception)
+        {
+            try
+            {
+                Write(null);
+            }
+            catch (Exception)
+            {
+                // The provider itself is broken, and there is nowhere left to say so.
+            }
+        }
+
+        void Write(Exception? exception)
+        {
+            if (what is null)
+            {
+                _log.Log(level, exception,
+                    "Room {RoomType}/{Room} uses RollbackMode.None and could not read a payload: its state may be inconsistent.",
+                    RoomType, RoomId);
+            }
+            else
+            {
+                _log.Log(level, exception, "{What} rejected a payload it could not read in room {RoomType}/{Room}.",
+                    what, RoomType, RoomId);
+            }
+        }
     }
 
     // The same reply whether the room refused the name up front or OnCommand did.

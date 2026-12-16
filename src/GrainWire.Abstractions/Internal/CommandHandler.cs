@@ -87,7 +87,7 @@ internal sealed class CommandHandler
             }
             catch (Exception ex)
             {
-                throw new RoomRejectedException("The command payload could not be read: " + ex.Message,
+                throw new RoomRejectedException(PayloadRejection.Reason("The command payload could not be read", ex),
                     Wire.Codes.BadPayload);
             }
 

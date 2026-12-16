@@ -71,6 +71,13 @@ protected override async Task<object?> OnCommand(string name, PlayerId player, R
   `UnknownCommand(name)` for the names the room does not have.
 - `data.As<T>()` reads the payload as your type; `data.Raw` is the JSON exactly as it was sent, to
   pass it on unchanged.
+- A payload `As<T>()` cannot read as `T` throws a `RoomRejectedException` with the code `bad-payload`, whose inner
+  exception is the serializer's. Unless your code catches it, the command (or the create or join) is rejected,
+  not failed with `handler-error`. Your code may have changed the state before it read the payload, so, unlike
+  your own `Reject`, this rejection is not trusted to have changed nothing: with `RollbackMode.None` a room with
+  storage reloads its saved state, as it does after any other exception, and an in-memory room keeps what your code
+  changed. The room logs it once with the serializer's exception: at Information level, or as a Warning in that
+  in-memory room, because its state may be inconsistent.
 
 ## What a handler can do
 
@@ -100,7 +107,7 @@ Override these when you need them. Each has a sensible default.
 |---|---|---|
 | `OnCreate(CreateContext)` | Someone asks to create the room. Read `context.Options`; return `Allow()` or `Deny(reason)`. | allow |
 | `OnJoin(JoinContext)` | A new player asks to join. Return `Accept(role)` or `Reject(reason)`. | accept, no role |
-| `OnRejoin(JoinContext)` | An existing member comes back. Use it for bans or revoked invites. The role is kept. | accept |
+| `OnRejoin(JoinContext)` | An existing member comes back. Use it for bans or revoked invites. The role is kept. A client sends the data it first joined with again at every rejoin, so a new version of a room must keep reading the old shape: the clients that reconnect after the deployment lose the room otherwise. | accept |
 | `OnPresenceChanged(player, status)` | A member went online or started reconnecting. | nothing |
 | `OnPlayerLeft(player, reason)` | A member's grace period ran out, just before they are removed. | nothing |
 | `OnDeadline(name)` | A scheduled deadline is due. | nothing |

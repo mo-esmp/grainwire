@@ -1,4 +1,6 @@
 ﻿using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Serialization;
 using Orleans.Storage;
@@ -22,6 +24,30 @@ public sealed record TargetRequest(string Player, string? Role = null);
 public sealed record DelayRequest(int Ms);
 public sealed record BurstRequest(int Amount, int Pad = 200);
 public sealed record SayRequest(string Text, int Pad = 0);
+/// <summary>
+/// A payload whose reading fails with an exception that is hard to report: <see cref="Huge"/> gives one with a very long
+/// message, <see cref="Throwing"/> one whose message cannot even be read.
+/// </summary>
+[JsonConverter(typeof(HostilePayloadConverter))]
+public sealed record HostilePayload
+{
+    public const string Huge = "huge";
+    public const string Throwing = "throwing";
+}
+
+public sealed class HostilePayloadConverter : JsonConverter<HostilePayload>
+{
+    public override HostilePayload Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        throw (reader.GetString() == HostilePayload.Throwing ? new UnreadableException() : new FormatException(new string('"', 65_536)));
+
+    public override void Write(Utf8JsonWriter writer, HostilePayload value, JsonSerializerOptions options) => throw new NotSupportedException();
+}
+
+public sealed class UnreadableException : Exception
+{
+    public override string Message => throw new InvalidOperationException("This exception has no message.");
+}
+
 public sealed record CounterView(int Value, string Viewer, List<string> Log);
 
 /// <summary>A room with one handler for each behaviour the tests need.</summary>
@@ -259,6 +285,27 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
 [RoomType("counter")]
 public sealed class CounterRoom : CounterRoomBase;
 
+/// <summary>
+/// Accepts a join without reading its data, and cannot read the data at a rejoin: a client that joined with data this
+/// room cannot read is rejected when it rejoins after its connection was cut.
+/// </summary>
+[RoomType("strict-return")]
+public sealed class StrictReturnRoom : CounterRoomBase
+{
+    /// <summary>How many times each room id's OnRejoin has run.</summary>
+    public static readonly ConcurrentDictionary<string, int> Rejoins = new();
+
+    protected override Task<JoinResult> OnJoin(JoinContext context) =>
+        Task.FromResult(JoinResult.Accept(context.IsCreator ? "owner" : "guest"));
+
+    protected override Task<JoinResult> OnRejoin(JoinContext context)
+    {
+        Rejoins.AddOrUpdate(RoomId, 1, (_, count) => count + 1);
+        context.Data.As<JoinOptions>();
+        return Task.FromResult(JoinResult.Accept());
+    }
+}
+
 /// <summary>Saved to the shared test storage.</summary>
 [RoomType("pcounter")]
 public sealed class PersistentCounterRoom : CounterRoomBase;
@@ -278,6 +325,13 @@ public sealed class TinyRoom : CounterRoomBase;
 /// <summary>In memory with a very short grace period and lease timeout.</summary>
 [RoomType("quick")]
 public sealed class QuickRoom : CounterRoomBase;
+
+/// <summary>
+/// In memory with a very short grace period and the default lease timeout: members are removed quickly, and a pause of
+/// the test process does not cut off the gateway of those who stay.
+/// </summary>
+[RoomType("short-grace")]
+public sealed class ShortGraceRoom : CounterRoomBase;
 
 /// <summary>Persistent with a very short grace period and lease timeout.</summary>
 [RoomType("pquick")]
@@ -342,6 +396,75 @@ public sealed class OpenRoom : CounterRoomBase
     }
 }
 
+/// <summary>
+/// Changes the state in every hook and in OnCommand, and only then reads its payload. A payload that cannot be read
+/// therefore fails the operation after the state was changed.
+/// </summary>
+public abstract class PayloadRoomBase : RoomGrain<CounterState>
+{
+    protected override Task<CreateResult> OnCreate(CreateContext context)
+    {
+        State.Value += 100;
+        context.Options.As<CreateOptions>();
+        return Task.FromResult(CreateResult.Allow());
+    }
+
+    protected override Task<JoinResult> OnJoin(JoinContext context)
+    {
+        State.Value += 100;
+        context.Data.As<JoinOptions>();
+        return Task.FromResult(JoinResult.Accept());
+    }
+
+    protected override Task<JoinResult> OnRejoin(JoinContext context)
+    {
+        State.Value += 100;
+        context.Data.As<JoinOptions>();
+        return Task.FromResult(JoinResult.Accept());
+    }
+
+    protected override Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)
+    {
+        State.Value += 100;
+        Broadcast("changed", new { value = State.Value, by = player.Value });
+        if (name == "hostile")
+        {
+            data.As<HostilePayload>();
+        }
+        else
+        {
+            data.As<AddRequest>();
+        }
+
+        return Task.FromResult<object?>(State.Value);
+    }
+
+    [OnMessage("declared-hostile")]
+    public void DeclaredHostile(HostilePayload payload) => State.Value += 100;
+
+    [OnMessage("get")]
+    public int Get() => State.Value;
+
+    /// <summary>Refuses on purpose, without having changed anything.</summary>
+    [OnMessage("refuse")]
+    public void Refuse() => Reject("no", "refused");
+
+    [OnMessage("deactivate")]
+    public void Deactivate() => DeactivateOnIdle();
+}
+
+/// <summary>Saved to the shared test storage, RollbackMode.Copy.</summary>
+[RoomType("payload")]
+public sealed class PayloadRoom : PayloadRoomBase;
+
+/// <summary>Saved to the shared test storage, RollbackMode.None.</summary>
+[RoomType("payload-none")]
+public sealed class PayloadNoneRoom : PayloadRoomBase;
+
+/// <summary>In memory, RollbackMode.None: there is nothing to restore the state from.</summary>
+[RoomType("payload-memory")]
+public sealed class PayloadMemoryRoom : PayloadRoomBase;
+
 /// <summary>Overrides OnCommand only to defer to the base class, which means "no such command".</summary>
 [RoomType("deferring")]
 public sealed class DeferringRoom : CounterRoomBase
@@ -370,8 +493,16 @@ public static class TestSilo
                 o.DedupCapacity = 256;
             })
             .ConfigureRoom("trusting", o => o.Rollback = RollbackMode.None)
+            .ConfigureRoom("payload", o => o.StorageProvider = Storage)
+            .ConfigureRoom("payload-none", o =>
+            {
+                o.StorageProvider = Storage;
+                o.Rollback = RollbackMode.None;
+            })
+            .ConfigureRoom("payload-memory", o => o.Rollback = RollbackMode.None)
             .ConfigureRoom("tiny", o => o.MaxMembers = 2)
             .ConfigureRoom("quick", Quick)
+            .ConfigureRoom("short-grace", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
             .ConfigureRoom("watcher", Quick)
             .ConfigureRoom("quiet", Quick)
             .ConfigureRoom("pshort", o =>
@@ -450,6 +581,9 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     /// </summary>
     public static readonly ConcurrentDictionary<string, ProviderFormatWrite?> ProviderFormatWrites = new();
 
+    // Room ids whose record reads are counted, by CountRecordReads.
+    private static readonly ConcurrentDictionary<string, RecordReads> s_recordReads = new();
+
     private const string BlockPrefix = "grainwire-history-";
     private const string DedupBlockPrefix = "grainwire-dedup-";
     private const string DedupChunkPrefix = "grainwire-dedup-results-";
@@ -457,13 +591,46 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     private static bool IsDedupBlock(string stateName) =>
         stateName.StartsWith(DedupBlockPrefix, StringComparison.Ordinal) && !stateName.StartsWith(DedupChunkPrefix, StringComparison.Ordinal);
 
+    // A block of kept events, of remembered commands or of their results: everything stored for a room but its record.
+    private static bool IsAnyBlock(string stateName) =>
+        stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) || stateName.StartsWith(DedupBlockPrefix, StringComparison.Ordinal);
+
     // Whether the room record stored under a key holds a history. Kept apart because the stored bytes are opaque here.
     private static readonly ConcurrentDictionary<string, bool> s_hasHistory = new();
 
     public static int WriteCount;
 
+    /// <summary>
+    /// Counts the reads of one room's record, its activations and reloads, until the result is disposed. Reads of its
+    /// blocks, of kept events and of remembered commands, are not counted.
+    /// </summary>
+    public static RecordReads CountRecordReads(string room)
+    {
+        RecordReads reads = new(room);
+        return s_recordReads.TryAdd(room, reads) ? reads : throw new InvalidOperationException($"The reads of room {room} are counted already.");
+    }
+
+    /// <summary>The reads counted by <see cref="CountRecordReads"/>.</summary>
+    public sealed class RecordReads(string room) : IDisposable
+    {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public void Add() => Interlocked.Increment(ref _count);
+
+        public void Dispose() => s_recordReads.TryRemove(room, out _);
+    }
+
     public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
+        if (!s_recordReads.IsEmpty
+            && !IsAnyBlock(stateName)
+            && s_recordReads.TryGetValue(grainId.Key.ToString()!, out RecordReads? counted))
+        {
+            counted.Add();
+        }
+
         if (IsDedupBlock(stateName))
         {
             string room = grainId.Key.ToString()!;

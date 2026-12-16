@@ -181,3 +181,18 @@ First preview.
   - **Breaking for stored records:** `RoomRecord<TState>.Dedup` is one `DedupLog` for the whole room, in lists
     shared by its entries; `RoomRecord<TState>` has the new `DedupResults` and `DedupBlocks` (a `DedupIndex` of two
     `SealedIndex`); `DedupBlock` and `DedupResultChunk` are new; `RoomHistory` has the new `RetryDeletes`.
+- `GrainWire.Abstractions`: `RoomPayload.As<T>()` rejects a payload it cannot read: it throws a
+  `RoomRejectedException` with the code `bad-payload`, and the serializer's exception is its inner one. Before, the
+  serializer's exception came out of `As<T>()` and the client got `handler-error`. Unlike a `Reject` of the room's
+  own, this rejection is not trusted to have changed nothing, because the handler may have changed the state before
+  it read the payload: with `RollbackMode.None` a room with storage reloads its saved state, and an in-memory room
+  keeps what the handler changed. The room logs the rejection once, with the serializer's exception: at
+  Information level, or at Warning in that in-memory room. **Breaking:** an app that catches the serializer's
+  exception around `As<T>()` catches `RoomRejectedException` instead.
+- `GrainWire.Abstractions`: the reason of a `bad-payload` rejection holds at most 500 characters of the serializer's
+  message, for a declared handler and for `RoomPayload.As<T>()`. A client could make the message long, for example
+  with a long dictionary key, and a reply over `MaxOutgoingBytes` closes its connection and never arrives.
+- `GrainWire.Client` and `@grainwire/client`: a room whose rejoin the server rejects with `bad-payload`, because the
+  room cannot read the join data the client sends again after a reconnect, ends for the client with the reason
+  `Removed` (`"removed"`) and the room's message, as any rejected rejoin does, and the client does not try it again.
+  Before `RoomPayload.As<T>()` rejected such a payload, the client got `handler-error` and rejoined for ever.

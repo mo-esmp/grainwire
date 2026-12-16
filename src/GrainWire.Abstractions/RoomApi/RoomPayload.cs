@@ -1,4 +1,7 @@
-﻿namespace GrainWire;
+﻿using GrainWire.Internal;
+using GrainWire.Protocol;
+
+namespace GrainWire;
 
 /// <summary>
 /// App-defined data sent by a client with a join request or a command.
@@ -30,5 +33,28 @@ public readonly struct RoomPayload
     /// </summary>
     /// <typeparam name="T">The type to read the payload as.</typeparam>
     /// <returns>The payload, or default when it is empty.</returns>
-    public T? As<T>() => IsEmpty ? default : (T?)_serializer!.Deserialize(_bytes!, typeof(T));
+    /// <exception cref="RoomRejectedException">
+    /// The payload cannot be read as <typeparamref name="T"/>. The code is <c>bad-payload</c>, the message holds at most
+    /// 500 characters of the serializer's, and the serializer's exception is the inner one. The room rejects the
+    /// request unless the handler catches this. The handler may have changed the state before it read the payload, so
+    /// the room restores the state as its <see cref="RollbackMode"/> says. With <see cref="RollbackMode.None"/> a room with storage reloads its saved
+    /// state, and an in-memory room keeps what the handler changed. The room logs the rejection once, with the
+    /// serializer's exception: at Information level, or at Warning in that in-memory room.
+    /// </exception>
+    public T? As<T>()
+    {
+        if (IsEmpty)
+        {
+            return default;
+        }
+
+        try
+        {
+            return (T?)_serializer!.Deserialize(_bytes!, typeof(T));
+        }
+        catch (Exception ex)
+        {
+            throw new RoomRejectedException(PayloadRejection.Reason("The payload could not be read", ex), Wire.Codes.BadPayload, ex);
+        }
+    }
 }

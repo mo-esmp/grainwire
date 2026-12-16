@@ -344,6 +344,26 @@ describe("GrainWire client against a real server", () => {
     expect(watcherRoom.members.find((m) => m.player === "alice")?.status).toBe("online");
   });
 
+  it("closes a room whose rejoin cannot be read, and does not try again", async () => {
+    const alice = await open("alice");
+    const room = await alice.join<CounterView>("strict-return", newId(), { create: true, data: "nonsense" });
+    const closed: { reason: string; message?: string }[] = [];
+    room.onClosed((info) => closed.push(info));
+
+    await control(`disconnect?clientId=${alice.clientId}`);
+    await until(() => closed.length === 1, "the room closes because its rejoin cannot be read");
+
+    expect(closed[0]?.reason).toBe("removed");
+    expect(closed[0]?.message).toMatch(/^The payload could not be read/);
+    expect(room.closed).toBe(true);
+    await until(() => alice.state === "connected", "alice is connected again");
+
+    // A rejoin tried again would come within a few reconnect delays.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(closed).toHaveLength(1);
+    expect(alice.state).toBe("connected");
+  });
+
   it("tells the app when it is kicked, when the room closes, and when the room is lost", async () => {
     const id = newId();
     const alice = await open("alice");
@@ -422,6 +442,8 @@ describe("GrainWire client against a real server", () => {
     await aliceRoom.request("typing");
     await aliceRoom.request("say", { text: "three" });
     await until(() => states.at(-1) === "connected", "bob reconnects");
+    // The client is connected before it is back in its rooms. "four" is live only when it is sent after that.
+    await until(() => seen.said.length === 3, "bob has the kept events he missed");
     await aliceRoom.request("say", { text: "four" });
     await until(() => seen.said.length === 4, "bob has every kept event");
 
