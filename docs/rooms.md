@@ -71,6 +71,11 @@ protected override async Task<object?> OnCommand(string name, PlayerId player, R
   `UnknownCommand(name)` for the names the room does not have.
 - `data.As<T>()` reads the payload as your type; `data.Raw` is the JSON exactly as it was sent, to
   pass it on unchanged.
+- A payload `As<T>()` cannot read as `T` throws a `RoomRejectedException` with the code `bad-payload`, whose inner
+  exception is the serializer's. Unless your code catches it, the command (or the create or join) is rejected,
+  not failed with `handler-error`. Your code may have changed the state before it read the payload, so, unlike
+  your own `Reject`, this rejection is not trusted to have changed nothing: with `RollbackMode.None` the room
+  reloads its saved state, as it does after any other exception.
 
 ## What a handler can do
 

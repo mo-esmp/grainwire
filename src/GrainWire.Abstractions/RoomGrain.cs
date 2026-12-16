@@ -899,11 +899,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             {
                 Record.State = backup;
             }
-            else if (ex is not (RoomRejectedException or RoomUnknownCommandException))
+            else if (ex is not (RoomRejectedException or RoomUnknownCommandException) or RoomRejectedException { MayHaveChangedState: true })
             {
                 // No copy to go back to. A rejection (or an unknown command, which is one) is trusted to have changed
-                // nothing (that is the RollbackMode.None contract);
-                // anything else may have left the state half-changed, so go back to what was last saved.
+                // nothing (that is the RollbackMode.None contract), except the rejection of a payload that could not
+                // be read: the handler may have changed the state before it read the payload.
+                // Anything else may have left the state half-changed, so go back to what was last saved.
                 if (_storage is not null)
                 {
                     // Reloading also throws away whatever this operation changed before the failure, so the

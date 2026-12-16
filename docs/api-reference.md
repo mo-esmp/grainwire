@@ -107,7 +107,7 @@ The hooks receive and return these types:
 | `CreateResult` | `Allow()`, `Deny(reason)` | Your answer from `OnCreate`. The reason is sent to the client. |
 | `JoinContext` | `Player`, `Claims`, `Data`, `IsCreator` | Who is joining, their claims, the join data they sent, and whether this join created the room. |
 | `JoinResult` | `Accept(role)`, `Reject(reason)` | Your answer from `OnJoin` and `OnRejoin`. The role is optional. |
-| `RoomPayload` | `IsEmpty`, `As<T>()`, `Raw` | Data the client sent with a create, a join, or a command to `OnCommand`. `As<T>()` reads it as your type, or returns `default` when it is empty. `Raw` is the JSON exactly as sent (UTF-8), empty when there is none. |
+| `RoomPayload` | `IsEmpty`, `As<T>()`, `Raw` | Data the client sent with a create, a join, or a command to `OnCommand`. `As<T>()` reads it as your type, or returns `default` when it is empty; a payload it cannot read throws a `RoomRejectedException` with the code `bad-payload`, whose inner exception is the serializer's. `Raw` is the JSON exactly as sent (UTF-8), empty when there is none. |
 
 ```csharp
 protected override Task<CreateResult> OnCreate(CreateContext context)
@@ -150,7 +150,7 @@ Event names may not be empty or start with `$`.
 
 | Exception | Purpose |
 |---|---|
-| `RoomRejectedException` | What `Reject` throws. You can also throw it yourself from a helper method. |
+| `RoomRejectedException` | What `Reject` throws. You can also throw it yourself from a helper method. `RoomPayload.As<T>()` throws it with the code `bad-payload` for a payload it cannot read. |
 | `RoomUnknownCommandException` | What `UnknownCommand` and the default `OnCommand` throw. The client gets `unknown-command`. |
 | `RoomNotCommittedException` | Thrown by `ExecuteAsync` when the change could not be saved and was undone. |
 

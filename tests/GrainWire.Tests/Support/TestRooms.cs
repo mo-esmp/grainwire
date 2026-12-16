@@ -328,6 +328,60 @@ public sealed class OpenRoom : CounterRoomBase
     }
 }
 
+/// <summary>
+/// Changes the state in every hook and in OnCommand, and only then reads its payload. A payload that cannot be read
+/// therefore fails the operation after the state was changed.
+/// </summary>
+public abstract class PayloadRoomBase : RoomGrain<CounterState>
+{
+    protected override Task<CreateResult> OnCreate(CreateContext context)
+    {
+        State.Value += 100;
+        context.Options.As<CreateOptions>();
+        return Task.FromResult(CreateResult.Allow());
+    }
+
+    protected override Task<JoinResult> OnJoin(JoinContext context)
+    {
+        State.Value += 100;
+        context.Data.As<JoinOptions>();
+        return Task.FromResult(JoinResult.Accept());
+    }
+
+    protected override Task<JoinResult> OnRejoin(JoinContext context)
+    {
+        State.Value += 100;
+        context.Data.As<JoinOptions>();
+        return Task.FromResult(JoinResult.Accept());
+    }
+
+    protected override Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)
+    {
+        State.Value += 100;
+        Broadcast("changed", new { value = State.Value, by = player.Value });
+        data.As<AddRequest>();
+        return Task.FromResult<object?>(State.Value);
+    }
+
+    [OnMessage("get")]
+    public int Get() => State.Value;
+
+    /// <summary>Refuses on purpose, without having changed anything.</summary>
+    [OnMessage("refuse")]
+    public void Refuse() => Reject("no", "refused");
+
+    [OnMessage("deactivate")]
+    public void Deactivate() => DeactivateOnIdle();
+}
+
+/// <summary>Saved to the shared test storage, RollbackMode.Copy.</summary>
+[RoomType("payload")]
+public sealed class PayloadRoom : PayloadRoomBase;
+
+/// <summary>Saved to the shared test storage, RollbackMode.None.</summary>
+[RoomType("payload-none")]
+public sealed class PayloadNoneRoom : PayloadRoomBase;
+
 /// <summary>Overrides OnCommand only to defer to the base class, which means "no such command".</summary>
 [RoomType("deferring")]
 public sealed class DeferringRoom : CounterRoomBase
@@ -350,6 +404,12 @@ public static class TestSilo
         silo.AddGrainWire(gw => gw
             .ConfigureRoom("pcounter", o => o.StorageProvider = Storage)
             .ConfigureRoom("trusting", o => o.Rollback = RollbackMode.None)
+            .ConfigureRoom("payload", o => o.StorageProvider = Storage)
+            .ConfigureRoom("payload-none", o =>
+            {
+                o.StorageProvider = Storage;
+                o.Rollback = RollbackMode.None;
+            })
             .ConfigureRoom("tiny", o => o.MaxMembers = 2)
             .ConfigureRoom("quick", Quick)
             .ConfigureRoom("watcher", Quick)
@@ -411,10 +471,16 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     // Whether the room record stored under a key holds a history. Kept apart because the stored bytes are opaque here.
     private static readonly ConcurrentDictionary<string, bool> s_hasHistory = new();
 
+    private static readonly ConcurrentDictionary<string, int> s_reads = new();
+
     public static int WriteCount;
+
+    /// <summary>How many times the state of a room was read from the store: its activation, and every reload.</summary>
+    public static int ReadCount(string room) => s_reads.GetValueOrDefault(room);
 
     public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
+        s_reads.AddOrUpdate(grainId.Key.ToString()!, 1, static (_, count) => count + 1);
         if (s_store.TryGetValue(Key(stateName, grainId), out (byte[] Data, string ETag) stored))
         {
             grainState.State = serializer.Deserialize<T>(stored.Data);

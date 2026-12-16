@@ -154,3 +154,9 @@ First preview.
   Orleans' default storage format an id cost 245 bytes written and 3.4 KB allocated on every commit; it now costs
   about 55 bytes and 0.3 KB, and a handler's result about 16 bytes besides its own. **Breaking for stored
   records:** `RoomRecord<TState>.Dedup` is a `Dictionary<string, DedupLog>`, and `DedupEntry` is removed.
+- `GrainWire.Abstractions`: `RoomPayload.As<T>()` rejects a payload it cannot read: it throws a
+  `RoomRejectedException` with the code `bad-payload`, and the serializer's exception is its inner one. Before, the
+  serializer's exception came out of `As<T>()` and the client got `handler-error`. Unlike a `Reject` of the room's
+  own, this rejection is not trusted to have changed nothing, because the handler may have changed the state before
+  it read the payload: with `RollbackMode.None` the room reloads its saved state. **Breaking:** an app that
+  catches the serializer's exception around `As<T>()` catches `RoomRejectedException` instead.
