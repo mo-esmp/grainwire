@@ -181,9 +181,9 @@ describe("GrainWire client against a real server", () => {
     const id = newId();
     const alice = await open("alice");
     const bob = await open("bob");
-    const aliceRoom = await alice.join<CounterView>("quick", id, { create: true });
+    const aliceRoom = await alice.join<CounterView>("short-grace", id, { create: true });
     const seen = watch(aliceRoom);
-    await bob.join("quick", id);
+    await bob.join("short-grace", id);
     await until(() => seen.presence.some((p) => p.player === "bob" && p.status === "online"), "bob online");
 
     await bob.close();
