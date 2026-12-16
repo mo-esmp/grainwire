@@ -180,7 +180,7 @@ The options of a room type (`RoomOptions`):
 | `Rollback` | `Copy` | How a failed handler is undone. `None` skips the copy; use it only when state is large and every handler checks everything before it changes anything. |
 | `LeaseTimeout` | 25 s | A gateway that has not been heard from for this long is treated as gone. |
 | `LeaseCheckInterval` | 5 s | How often the room looks for gateways that are gone. |
-| `DedupCapacity` | 16,384 | How many command ids the room remembers in all, so a retried command does not run twice: those younger than `DedupWindow`, up to this many, rounded up to whole blocks of 128. The room keeps the handlers' results apart, up to 2 MiB, and none over 16 KiB; a retry whose result is no longer kept gets `unavailable`. |
+| `DedupCapacity` | 16,384 | How many command ids the room remembers in all, so a retried command does not run twice: those younger than `DedupWindow`, the newest first, at least this many however long the player keys are. The room keeps the handlers' results apart, up to 2 MiB, and none over 16 KiB; a retry whose result is no longer kept gets `unavailable`. |
 | `DedupWindow` | 10 min | How long a command id is remembered, up to `DedupCapacity`. An id can be remembered for longer, until the rest of its block ages out. |
 | `History` | see below | How much of the events the room keeps stays readable (`RoomHistoryOptions`). |
 

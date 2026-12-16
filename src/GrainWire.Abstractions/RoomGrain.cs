@@ -1266,7 +1266,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 GrainContext.ActivationServices.GetRequiredKeyedService<IGrainStorage>(chunkProvider), GrainContext.GrainId,
                 StoredBlocks<DedupResultChunk>.DedupResultsPrefix)
             : new MemoryBlocks<DedupResultChunk>(),
-        _options, _log);
+        _options, _time, _log);
 
     /// <summary>
     /// The room's history log, created on first use: over the room type's storage provider when it has one, in

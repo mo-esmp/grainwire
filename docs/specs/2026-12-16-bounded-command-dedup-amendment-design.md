@@ -558,6 +558,11 @@ Pull request 37 builds sections 7.1 to 7.9, with the owner's answers to the ques
   points at a result says whose it is. `DedupIndex.ResultsFirst` is the position of the oldest result still
   indexed, so a result below it has left. This lets a backlog of results be cut into chunks of the usual size
   without rewriting the entries that point at them.
+- **The size of a chunk** is counted as stored: each result in base64 with its quotes and separator, which
+  is 7 bytes for a result of one byte. The ceiling is what one result of 16 KiB takes, 21,851 bytes, so a
+  chunk holds that result or about 3,100 of one byte; counting the raw bytes let 16,384 one-byte results add
+  115 KB to every save (review of #37). The open chunk's count is kept as results are added and sealed, and
+  counted afresh once for a reloaded record.
 - **The index of chunks** counts results, not bytes, and gives each chunk the time it was sealed as its
   newest time, since results carry no time of their own. A chunk can so outlive its newest result by up to
   the time it took to fill; the cap of 128 chunks still bounds it. The two indexes are `SealedIndex`, with
@@ -568,7 +573,9 @@ Pull request 37 builds sections 7.1 to 7.9, with the owner's answers to the ques
   can hold ids of a block that a commit trimmed and whose save then failed (7.3). After a save, the table
   takes the blocks the commit sealed and lets go of those below the saved index; after a failed save, it
   takes them only if the reloaded index names them. If the record cannot be read back either, the table is
-  emptied and read again at the next look.
+  emptied and read again at the next look. Once a look finds every block of the index read, aged out or sealed
+  here, the table is complete for that index, and a look scans no block until a reload; the blocks a saved
+  commit seals keep it complete.
 - **When the table is read.** At the first command that has an id and is not found in the open block, not
   at every first command (7.3): a command without an id never needs it. Each look checks every block whose
   newest entry is inside the window, so an aged-out block is skipped rather than read, and leaves the index
@@ -577,17 +584,28 @@ Pull request 37 builds sections 7.1 to 7.9, with the owner's answers to the ques
   fails. A block that is missing, of another incarnation, of another seal or of another count is *unknown*:
   every look answers `unavailable` until it ages out, and it is not read again (7.6, question 7). A chunk is
   read only for a result in it, and the last one written or read is kept for the next retry; a chunk that is
-  missing or not the one indexed is remembered as lost.
-- **Deletes.** A commit makes at most 16 delete calls per log. The dedup log's two kinds share them, blocks
-  of ids first. New drops are tried before the list of deletes to retry, so the list never stops a block from
-  being tried once. When the list is full, the oldest in it is logged as an error and given up; its block
+  missing or not the one indexed is remembered as lost. The wait after a failed read starts from the room's
+  clock when the failure comes back, not when the look began, so a slow store is not read again at once.
+- **Deletes.** A commit makes at most 16 delete calls per log. The dedup log's two kinds share them: first
+  the blocks and chunks that left and were not tried yet, then those to try again, and at each step each kind
+  gets half of what is left, the other taking what it does not use. So the list never stops a block from being
+  tried once, and deletes of ids that keep failing do not hold back the chunks of results (review of #37). A
+  delete that fails in a commit is tried again at the next one. When the list is full, the oldest in it is logged as an error and given up; its block
   keeps its incarnation and seal, and nothing reads it. A delete reads the state first and clears only what is
   stored, so a close looks under the numbers from `StoredFrom` to `NextBlock` and those in the list, 8 at a
   time, and clears what it finds. The history's deletes are the same code, and its record gains
   `RetryDeletes`.
 - **When the entry is added.** The command handler no longer adds its entry to the record; the commit does,
   after any seal it needs (7.2). A command that fails to commit therefore never touches the open block.
-- **The cap.** `DedupCapacity` is rounded up to whole blocks of 128, and is at least one block.
+- **The cap.** A block of ids leaves when the newer blocks hold `DedupCapacity` ids without it, so the room
+  keeps at least that many however full its blocks are. Blocks sealed by their characters hold fewer than 128:
+  56 with keys of 256 characters and ids of 32, where a cap of `DedupCapacity` / 128 blocks kept 7,216 ids of
+  16,384 (review of #37). The index also names at most `DedupCapacity` / 32 blocks, at least one: a block
+  sealed by its characters holds at least 32 ids when each id and key come to at most 512 characters, and
+  the gateway allows 384. With 512 blocks named, the indexes and the open block and chunk come to about
+  75 KB per save at most.
+- **The index** stays null until the first seal, and the first result position is 1 until then, so a room
+  that never seals writes none and a commit before then makes none.
 - **Measurement (section 10).** The record is measured in Orleans' default storage format by
   `What_the_record_carries_for_remembered_commands_stays_under_a_fixed_size_with_one_sender_or_many`: with ids
   of 32 characters, one sender stays under 9 KiB and 150 senders took at most 9,344 bytes, where a log per

@@ -236,7 +236,19 @@ internal sealed class SealedBlocks<TBlock>(IBlockStore<TBlock> store, string kin
     /// <returns>How many delete calls were made.</returns>
     public async ValueTask<int> DeleteDroppedAsync(IBlockRange range, int budget = MaxDeletesPerCommit)
     {
-        long[] retry = range.RetryDeletes?.ToArray() ?? [];
+        long below = range.StoredFrom;
+        int calls = await DeleteNewAsync(range, budget);
+        return calls + await RetryDeletesAsync(range, below, budget - calls);
+    }
+
+    /// <summary>
+    /// Deletes the next blocks in order that left the index and have not been tried yet, at most
+    /// <paramref name="budget"/> calls. A delete that fails goes into the list to retry; when the list is full, the
+    /// oldest in it is given up on and logged.
+    /// </summary>
+    /// <returns>How many delete calls were made.</returns>
+    public async ValueTask<int> DeleteNewAsync(IBlockRange range, int budget)
+    {
         int calls = 0;
         while (calls < budget && range.StoredFrom < range.FirstIndexed)
         {
@@ -257,27 +269,44 @@ internal sealed class SealedBlocks<TBlock>(IBlockStore<TBlock> store, string kin
             range.StoredFrom = number + 1;
         }
 
-        foreach (long number in retry)
-        {
-            if (calls == budget)
-            {
-                break;
-            }
+        return calls;
+    }
 
-            if (range.RetryDeletes is not { } list || !list.Contains(number))
+    /// <summary>
+    /// Tries again the deletes that failed, oldest first, at most <paramref name="budget"/> calls; one that succeeds
+    /// leaves the list.
+    /// </summary>
+    /// <param name="range">The blocks of one index.</param>
+    /// <param name="below">Only blocks numbered below this are tried: pass the <see cref="IBlockRange.StoredFrom"/> of
+    /// before this commit's <see cref="DeleteNewAsync"/>, so that a delete that has just failed waits for the next
+    /// commit.</param>
+    /// <param name="budget">The most delete calls to make.</param>
+    /// <returns>How many delete calls were made.</returns>
+    public async ValueTask<int> RetryDeletesAsync(IBlockRange range, long below, int budget)
+    {
+        int calls = 0;
+        int i = 0;
+        while (calls < budget && range.RetryDeletes is { } list && i < list.Count)
+        {
+            long number = list[i];
+            if (number >= below)
             {
-                // Given up on above, to make room for a newer one.
+                i++;
                 continue;
             }
 
             calls++;
             if (await TryDeleteAsync(number))
             {
-                list.Remove(number);
+                list.RemoveAt(i);
                 if (list.Count == 0)
                 {
                     range.RetryDeletes = null;
                 }
+            }
+            else
+            {
+                i++;
             }
         }
 

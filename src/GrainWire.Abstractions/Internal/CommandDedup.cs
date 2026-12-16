@@ -51,7 +51,8 @@ internal readonly record struct DedupEntry(string Player, string CommandId, byte
 /// "A bounded record for command de-duplication" (docs/specs/2026-12-16-bounded-command-dedup-amendment-design.md).
 /// </para>
 /// </remarks>
-internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStore<DedupResultChunk> chunks, RoomOptions options, ILogger log)
+internal sealed class CommandDedupLog(
+    IBlockStore<DedupBlock> blocks, IBlockStore<DedupResultChunk> chunks, RoomOptions options, TimeProvider time, ILogger log)
 {
     /// <summary>The open block of ids is sealed before it would hold more than this many commands.</summary>
     internal const int BlockCommands = 128;
@@ -60,10 +61,22 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
     internal const int BlockIdChars = 16 * 1024;
 
     /// <summary>
-    /// The open chunk of results is sealed before its results would pass this many bytes; a result larger than this
-    /// is not kept.
+    /// The fewest commands a sealed block of ids holds when each command's id and key come to at most 512 characters
+    /// (the gateway allows 384: an id of 128 and a key of 256). A block is sealed by its characters only when the next
+    /// entry would take it past <see cref="BlockIdChars"/>, so it holds more than 15,872 characters, in entries of at
+    /// most 512.
     /// </summary>
+    internal const int MinBlockCommands = 32;
+
+    /// <summary>The largest result kept, in bytes. A larger one is not kept, and its retry is answered unavailable.</summary>
     internal const int ChunkResultBytes = 16 * 1024;
+
+    /// <summary>
+    /// The open chunk of results is sealed before its results would pass this many bytes as stored: each result in
+    /// base64 with its quotes and separator (<see cref="StoredBytes(int)"/>). It is what the largest result takes, so
+    /// a chunk holds one result of <see cref="ChunkResultBytes"/>, or about 3,100 of one byte.
+    /// </summary>
+    internal const int ChunkStoredBytes = (4 * ((ChunkResultBytes + 2) / 3)) + 3;
 
     /// <summary>The most sealed chunks of results the index names: 2 MiB of results.</summary>
     internal const int MaxChunks = 128;
@@ -103,8 +116,18 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
     // Chunks of results found missing or not the ones the index names, by number, with their seal.
     private readonly Dictionary<long, long> _lostChunks = [];
 
-    // Below this number the table holds nothing of any block.
+    // Below this number the table holds nothing of any block, and _lostChunks nothing of any chunk.
     private long _purgedBelow;
+    private long _chunksPurgedBelow;
+
+    // The NextBlock of the index of ids for which the table is complete: every block it names was read or sealed here,
+    // or has aged out, and none is unknown. -1 while it is not known to be complete. A look then scans nothing.
+    private long _completeThrough = -1;
+
+    // The open chunk of results whose stored bytes _openResultBytes counts. Another list, a reloaded record's, is
+    // counted again once.
+    private List<string>? _openResults;
+    private long _openResultBytes;
 
     // After a failed read: when the next read may be made, and the wait after the next failure.
     private long _readAfter;
@@ -114,8 +137,12 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
     private DedupResultChunk? _cached;
     private long _cachedNumber = -1;
 
-    /// <summary>The most sealed blocks of ids the index names: <see cref="RoomOptions.DedupCapacity"/> in whole blocks, at least one.</summary>
-    internal int MaxBlocks => Math.Max(1, (int)Math.Min(int.MaxValue, ((long)options.DedupCapacity + BlockCommands - 1) / BlockCommands));
+    /// <summary>
+    /// The most sealed blocks of ids the index names, whatever they hold: <see cref="RoomOptions.DedupCapacity"/> in
+    /// blocks of <see cref="MinBlockCommands"/>, at least one. Blocks leave by the commands they hold (see
+    /// <see cref="Trim"/>); this bound is reached only by blocks of commands whose ids and keys pass 512 characters.
+    /// </summary>
+    internal int MaxBlocks => Math.Max(1, (int)Math.Min(int.MaxValue, ((long)options.DedupCapacity + MinBlockCommands - 1) / MinBlockCommands));
 
     /// <summary>
     /// Looks for a command id: in the open block, then in the sealed blocks, whose ids are read the first time they
@@ -169,7 +196,9 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
     public async ValueTask<bool> SealAndAddAsync<TState>(RoomRecord<TState> record, DedupEntry? entry, long now) where TState : class, new()
     {
         string incarnation = record.Incarnation ?? "";
-        DedupIndex index = record.DedupBlocks ?? new DedupIndex();
+
+        // Null until the first seal: a room that never seals writes no index, and a commit before then makes none.
+        DedupIndex? index = record.DedupBlocks;
 
         // Ids: seal whole blocks of the usual size from the front of the open block while the new entry would not fit.
         int entryCount = entry is null ? 0 : 1;
@@ -181,7 +210,7 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
             DedupLog open = record.Dedup;
             int take = FittingPrefix(open);
             DedupLog sealedPart = Slice(open, 0, take);
-            long number = index.Ids.NextBlock;
+            long number = index?.Ids.NextBlock ?? 0;
             DedupBlock block = new() { Incarnation = incarnation, Seal = Random.Shared.NextInt64(), Entries = sealedPart };
             try
             {
@@ -194,6 +223,7 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
                 break;
             }
 
+            index ??= new DedupIndex();
             index.Ids.Seals.Add(block.Seal);
             index.Ids.Counts.Add(take);
             index.Ids.NewestAt.Add(sealedPart.At[^1]);
@@ -211,15 +241,15 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
             return false;
         }
 
-        // Results: the same, by bytes. A result larger than a chunk is not kept at all.
+        // Results: the same, by their stored size. A result larger than ChunkResultBytes is not kept at all.
         long code = 0;
-        int resultBytes = entry?.Result is { } result && result.Length <= ChunkResultBytes ? result.Length : 0;
+        int resultBytes = entry?.Result is { } result && result.Length <= ChunkResultBytes ? StoredBytes(result.Length) : 0;
         if (entry?.Result is { Length: > ChunkResultBytes })
         {
             code = -1;
         }
 
-        if (!await SealResultsAsync(record, index, incarnation, resultBytes, now))
+        if (!await SealResultsAsync(record, incarnation, resultBytes, now))
         {
             return false;
         }
@@ -229,8 +259,10 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
             if (add.Result is { } kept && code == 0)
             {
                 List<string> chunk = record.DedupResults ??= [];
-                code = OpenChunkFirst(index) + chunk.Count;
+                long bytes = OpenResultBytes(chunk);
+                code = (record.DedupBlocks is { } sealedIndex ? OpenChunkFirst(sealedIndex) : 1) + chunk.Count;
                 chunk.Add(Convert.ToBase64String(kept));
+                _openResultBytes = bytes + resultBytes;
             }
 
             Append(record.Dedup, add.Player, add.CommandId, now, code);
@@ -239,8 +271,8 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
         if (record.DedupBlocks is { } trimmed)
         {
             long cutoff = now - options.DedupWindow.Ticks;
-            Trim(trimmed.Ids, cutoff, MaxBlocks);
-            trimmed.ResultsFirst += Trim(trimmed.Results, cutoff, MaxChunks);
+            Trim(trimmed.Ids, cutoff, MaxBlocks, options.DedupCapacity);
+            trimmed.ResultsFirst += Trim(trimmed.Results, cutoff, MaxChunks, long.MaxValue);
         }
 
         return true;
@@ -253,11 +285,16 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
     /// <param name="saved">The index of the record that was saved, or null when it has none.</param>
     public void Saved(DedupIndex? saved)
     {
+        // The table stays complete when it was complete up to the first block sealed here: the blocks sealed here are
+        // the next numbers, and their ids join it now.
+        long through = _completeThrough;
         foreach ((long number, long seal, DedupLog entries) in _pending)
         {
             AddToTable(number, seal, entries);
+            through = through == number ? number + 1 : -1;
         }
 
+        _completeThrough = saved is not null && through == saved.Ids.NextBlock ? through : -1;
         _pending.Clear();
         _sealedIds.Settled();
         _sealedResults.Settled();
@@ -275,6 +312,8 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
     {
         _cached = null;
         _cachedNumber = -1;
+        _completeThrough = -1;
+        _openResults = null;
         if (!reloaded)
         {
             _sealedIds.Settled();
@@ -308,10 +347,26 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
     /// Deletes stored blocks and chunks that left the index, at most <see cref="SealedBlocks{TBlock}.MaxDeletesPerCommit"/>
     /// delete calls in all. Call after the record that dropped them is saved.
     /// </summary>
+    /// <remarks>
+    /// Blocks and chunks that left now go before the deletes to try again, and the two kinds share each turn: each
+    /// gets half of what is left, and what one does not use goes to the other. So deletes of one kind that keep
+    /// failing never hold back the other kind.
+    /// </remarks>
     public async ValueTask DeleteDroppedAsync(DedupIndex index)
     {
-        int calls = await _sealedIds.DeleteDroppedAsync(index.Ids);
-        await _sealedResults.DeleteDroppedAsync(index.Results, SealedBlocks<DedupResultChunk>.MaxDeletesPerCommit - calls);
+        // Retries are of numbers that failed before this commit: those that fail now wait for the next one.
+        long idsBelow = index.Ids.StoredFrom;
+        long resultsBelow = index.Results.StoredFrom;
+        int left = SealedBlocks<DedupBlock>.MaxDeletesPerCommit;
+
+        int ids = await _sealedIds.DeleteNewAsync(index.Ids, left - (left / 2));
+        int results = await _sealedResults.DeleteNewAsync(index.Results, left - ids);
+        ids += await _sealedIds.DeleteNewAsync(index.Ids, left - ids - results);
+        left -= ids + results;
+
+        ids = await _sealedIds.RetryDeletesAsync(index.Ids, idsBelow, left - (left / 2));
+        results = await _sealedResults.RetryDeletesAsync(index.Results, resultsBelow, left - ids);
+        await _sealedIds.RetryDeletesAsync(index.Ids, idsBelow, left - ids - results);
     }
 
     /// <summary>
@@ -328,9 +383,14 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
     // table cannot be complete now: a read failed or is waiting for its delay, or a block needed is unknown.
     private async ValueTask<bool> ReadIdsAsync(SealedIndex ids, string incarnation, long now)
     {
+        if (_completeThrough == ids.NextBlock)
+        {
+            return true;
+        }
+
         long cutoff = now - options.DedupWindow.Ticks;
         long first = ids.FirstIndexed;
-        List<long> wanted = [];
+        List<long>? wanted = null;
         bool unknown = false;
         for (int i = 0; i < ids.Seals.Count; i++)
         {
@@ -348,12 +408,12 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
                 continue;
             }
 
-            wanted.Add(number);
+            (wanted ??= []).Add(number);
         }
 
-        if (wanted.Count == 0)
+        if (wanted is null)
         {
-            return !unknown;
+            return Complete(ids, unknown);
         }
 
         if (now < _readAfter)
@@ -402,14 +462,24 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
 
             if (failed)
             {
+                // The wait starts when the failure comes back, not when the look began: a slow store that fails must
+                // not be read again at once.
                 _readDelay = _readDelay == TimeSpan.Zero ? FirstReadDelay : TimeSpan.FromTicks(Math.Min(_readDelay.Ticks * 2, MaxReadDelay.Ticks));
-                _readAfter = now + _readDelay.Ticks;
+                _readAfter = time.GetUtcNow().UtcTicks + _readDelay.Ticks;
                 return false;
             }
         }
 
         _readDelay = TimeSpan.Zero;
         _readAfter = 0;
+        return Complete(ids, unknown);
+    }
+
+    // Once a look has nothing left to read: the table is complete for this index unless a block is unknown. Blocks
+    // skipped as aged out stay so, since the cutoff only moves on.
+    private bool Complete(SealedIndex ids, bool unknown)
+    {
+        _completeThrough = unknown ? -1 : ids.NextBlock;
         return !unknown;
     }
 
@@ -511,27 +581,28 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
         return chunk;
     }
 
-    // Seals the open chunk of results in chunks of the usual size while a result of resultBytes would not fit. False
-    // when a chunk could not be stored and the result would take the open chunk past its limit.
-    private async ValueTask<bool> SealResultsAsync<TState>(RoomRecord<TState> record, DedupIndex index, string incarnation, int resultBytes, long now)
+    // Seals the open chunk of results in chunks of the usual size while a result of resultBytes, as stored, would not
+    // fit. False when a chunk could not be stored and the result would take the open chunk past its limit.
+    private async ValueTask<bool> SealResultsAsync<TState>(RoomRecord<TState> record, string incarnation, int resultBytes, long now)
         where TState : class, new()
     {
         bool failed = false;
         for (int seals = 0; seals < MaxSealsPerCommit && record.DedupResults is { Count: > 0 } open
-            && RawBytes(open, open.Count) + resultBytes > ChunkResultBytes; seals++)
+            && OpenResultBytes(open) + resultBytes > ChunkStoredBytes; seals++)
         {
             int take = 1;
-            long bytes = RawBytes(open[0]);
-            while (take < open.Count && bytes + RawBytes(open[take]) <= ChunkResultBytes)
+            long bytes = StoredBytes(open[0]);
+            while (take < open.Count && bytes + StoredBytes(open[take]) <= ChunkStoredBytes)
             {
-                bytes += RawBytes(open[take]);
+                bytes += StoredBytes(open[take]);
                 take++;
             }
 
-            long number = index.Results.NextBlock;
+            DedupIndex? index = record.DedupBlocks;
+            long number = index?.Results.NextBlock ?? 0;
             DedupResultChunk chunk = new()
             {
-                Incarnation = incarnation, Seal = Random.Shared.NextInt64(), First = OpenChunkFirst(index), Results = open.GetRange(0, take),
+                Incarnation = incarnation, Seal = Random.Shared.NextInt64(), First = index is null ? 1 : OpenChunkFirst(index), Results = open.GetRange(0, take),
             };
             try
             {
@@ -545,12 +616,14 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
             }
 
             // Results carry no time of their own; the chunk ages from its seal, which is no earlier than any of them.
+            index ??= new DedupIndex();
             index.Results.Seals.Add(chunk.Seal);
             index.Results.Counts.Add(take);
             index.Results.NewestAt.Add(now);
             index.Results.NextBlock = number + 1;
             record.DedupBlocks = index;
             open.RemoveRange(0, take);
+            _openResultBytes -= bytes;
             if (open.Count == 0)
             {
                 record.DedupResults = null;
@@ -560,7 +633,7 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
             _cachedNumber = number;
         }
 
-        if (failed && resultBytes > 0 && RawBytes(record.DedupResults ?? [], record.DedupResults?.Count ?? 0) + resultBytes > MaxUnsealedBlocks * ChunkResultBytes)
+        if (failed && resultBytes > 0 && OpenResultBytes(record.DedupResults) + resultBytes > MaxUnsealedBlocks * ChunkStoredBytes)
         {
             log.LogError("Chunks of results of remembered commands could not be stored, and the record holds {Count} unsealed results; the command fails.", record.DedupResults?.Count ?? 0);
             return false;
@@ -581,17 +654,25 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
         return first;
     }
 
-    // Blocks leave the index oldest first while their newest entry is older than the cutoff, or while there are more
-    // than max. A block leaves only when all of its entries have aged out, unless the cap pushes it out. Returns how
-    // many entries left with them.
-    private static long Trim(SealedIndex index, long cutoff, int max)
+    // Blocks leave the index oldest first while their newest entry is older than the cutoff, while the newer blocks
+    // hold maxEntries without them, or while there are more than maxBlocks. So the index keeps at least the newest
+    // maxEntries, however full its blocks are; maxBlocks bounds the index whatever the blocks hold. A block leaves only
+    // when all of its entries have aged out, unless a limit pushes it out. Returns how many entries left with them.
+    private static long Trim(SealedIndex index, long cutoff, int maxBlocks, long maxEntries)
     {
         int count = index.Seals.Count;
+        long held = 0;
+        foreach (int blockCount in index.Counts)
+        {
+            held += blockCount;
+        }
+
         int drop = 0;
         long entries = 0;
-        while (drop < count && (count - drop > max || index.NewestAt[drop] < cutoff))
+        while (drop < count && (count - drop > maxBlocks || index.NewestAt[drop] < cutoff || held - index.Counts[drop] >= maxEntries))
         {
             entries += index.Counts[drop];
+            held -= index.Counts[drop];
             drop++;
         }
 
@@ -630,23 +711,32 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
                 }
             }
 
-            foreach (long number in _read.Keys.Where(n => n < first).ToList())
-            {
-                _read.Remove(number);
-            }
-
-            foreach (long number in _unknown.Keys.Where(n => n < first).ToList())
-            {
-                _unknown.Remove(number);
-            }
-
+            RemoveBelow(_read, first);
+            RemoveBelow(_unknown, first);
             _purgedBelow = first;
         }
 
         long firstChunk = saved?.Results.FirstIndexed ?? 0;
-        foreach (long number in _lostChunks.Keys.Where(n => n < firstChunk).ToList())
+        if (firstChunk > _chunksPurgedBelow)
         {
-            _lostChunks.Remove(number);
+            if (_lostChunks.Count > 0)
+            {
+                RemoveBelow(_lostChunks, firstChunk);
+            }
+
+            _chunksPurgedBelow = firstChunk;
+        }
+    }
+
+    // Removing the current entry while enumerating a Dictionary is allowed, and allocates nothing.
+    private static void RemoveBelow(Dictionary<long, long> blocks, long first)
+    {
+        foreach (KeyValuePair<long, long> block in blocks)
+        {
+            if (block.Key < first)
+            {
+                blocks.Remove(block.Key);
+            }
         }
     }
 
@@ -749,21 +839,35 @@ internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStor
         return slice;
     }
 
-    private static long RawBytes(List<string> results, int count)
+    /// <summary>
+    /// What a result of <paramref name="length"/> bytes takes in a stored chunk: its base64, with the quotes and the
+    /// separator a provider's serializer writes around each string of a list.
+    /// </summary>
+    internal static int StoredBytes(int length) => (4 * ((length + 2) / 3)) + 3;
+
+    private static int StoredBytes(string base64) => base64.Length + 3;
+
+    // The stored bytes of the open chunk of results, counted as results are added and sealed, and counted afresh once
+    // for a list it has not counted: a reloaded record's.
+    private long OpenResultBytes(List<string>? open)
     {
-        long bytes = 0;
-        for (int i = 0; i < count; i++)
+        if (open is null)
         {
-            bytes += RawBytes(results[i]);
+            return 0;
         }
 
-        return bytes;
-    }
+        if (!ReferenceEquals(open, _openResults))
+        {
+            long bytes = 0;
+            foreach (string result in open)
+            {
+                bytes += StoredBytes(result);
+            }
 
-    // The bytes a base64 string stands for.
-    private static int RawBytes(string base64)
-    {
-        int padding = base64.EndsWith("==", StringComparison.Ordinal) ? 2 : base64.EndsWith('=') ? 1 : 0;
-        return (base64.Length / 4 * 3) - padding;
+            _openResults = open;
+            _openResultBytes = bytes;
+        }
+
+        return _openResultBytes;
     }
 }

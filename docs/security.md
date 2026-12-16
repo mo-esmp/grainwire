@@ -283,21 +283,25 @@ type, on `RoomOptions`:
 
 | Option | Default | When it is exceeded |
 |---|---|---|
-| `DedupCapacity` | 16,384 command ids | The oldest stored block of ids is deleted, and a retry of one of them runs again. It is rounded up to whole blocks of 128 ids, at least one. |
+| `DedupCapacity` | 16,384 command ids | The oldest stored block of ids is deleted once the newer ones hold this many ids without it, and a retry of one of its ids runs again. So the room keeps at least the newest `DedupCapacity` ids, however long the player keys are. Whatever the blocks hold, it indexes at most `DedupCapacity` / 32 of them. |
 | `DedupWindow` | 10 min | A stored block whose newest id is older than this is deleted. |
 
-The handlers' results are kept apart from the ids, up to 2 MiB in a room (128 chunks of 16 KiB),
-and none larger than 16 KiB. A retry of a command whose result is no longer kept gets
+The handlers' results are kept apart from the ids, up to 2 MiB in a room (128 chunks), and none
+larger than 16 KiB. A retry of a command whose result is no longer kept gets
 `unavailable`, and the command does not run again. None of these limits is an option.
 
 A persistent room saves the newest block of ids, up to 128 ids or 16 KiB of ids and player keys,
-and the newest chunk of results, up to 16 KiB, with its record on every commit; each is sealed
-before the entry that would take it past its limit, and stored once as a state of its own. So
-however many commands and members a room has, what it writes for them on each commit stays under
-about 60 KB. When a block or chunk cannot be stored, its entries stay in the record and the next
-commit tries again; once the record would hold more than four blocks' worth (512 ids or 64 KiB of
-ids and keys) or 64 KiB of results, commands fail with `not-committed` until storage takes them
-again.
+and the newest chunk of results, up to 21,851 bytes as stored, with its record on every commit.
+A result is counted as stored: its base64 with the quotes and separator around it, so the chunk
+holds one result of 16 KiB, or about 3,100 results of one byte. Each is sealed before the entry
+that would take it past its limit, and stored once as a state of its own. So however many commands
+and members a room has, what it writes for them on each commit stays under about 75 KB: about
+21 KB for the block of ids, 21 KB for the chunk of results, and the two indexes, of at most
+`DedupCapacity` / 32 blocks of ids (512 by default) and 128 chunks. With ids of 32 characters and
+short player keys, the block of ids and its index take about 9 KiB. When a block or chunk cannot be
+stored, its entries stay in the record and the next commit tries again; once the record would hold
+more than four blocks' worth (512 ids or 64 KiB of ids and keys) or four chunks' worth of results,
+commands fail with `not-committed` until storage takes them again.
 
 When a stored block of ids cannot be read, a command that needs it gets `unavailable` and does not
 run; the room then waits 1 s before it reads again, doubling up to 30 s, so a store that is down
@@ -306,7 +310,9 @@ stored, is logged as an error, and every command gets `unavailable` until the bl
 `DedupWindow`: any id could have been in it. A lost chunk of results answers `unavailable` to the
 retries of its results only.
 
-Blocks and chunks that leave are deleted, at most 16 delete calls per commit. A delete that fails
+Blocks and chunks that leave are deleted, at most 16 delete calls per commit, shared by the blocks
+of ids and the chunks of results: the ones that left first, then those to try again, half to each
+kind and what one does not use to the other. A delete that fails
 is tried again later; at most 16 wait, and past that the oldest is logged as an error and left in
 storage, where nothing reads it. The same holds for the blocks of kept events.
 

@@ -27,6 +27,9 @@ public class CommandDedupTests
         public bool FailReads { get; set; }
         public bool FailDeletes { get; set; }
 
+        /// <summary>Runs while a read is pending, before it completes or fails.</summary>
+        public Action? DuringRead { get; set; }
+
         public Task WriteAsync(long number, TBlock block)
         {
             if (FailWrites)
@@ -43,6 +46,7 @@ public class CommandDedupTests
             // Reads run concurrently, off the caller's turn.
             await Task.Yield();
             Interlocked.Increment(ref _reads);
+            DuringRead?.Invoke();
             if (FailReads)
             {
                 throw new IOException("Simulated storage failure.");
@@ -66,18 +70,27 @@ public class CommandDedupTests
 
     public sealed class Empty;
 
+    /// <summary>A clock the test sets.</summary>
+    private sealed class Clock : TimeProvider
+    {
+        public long Ticks { get; set; } = s_start;
+
+        public override DateTimeOffset GetUtcNow() => new(Ticks, TimeSpan.Zero);
+    }
+
     private sealed class Fixture(int capacity = 16_384)
     {
         public CountingStore<DedupBlock> Blocks { get; } = new();
         public CountingStore<DedupResultChunk> Chunks { get; } = new();
         public RoomRecord<Empty> Record { get; set; } = new() { Exists = true, Incarnation = Incarnation };
         public RoomOptions Options { get; } = new() { DedupCapacity = capacity };
-        public long Now { get; set; } = s_start;
+        public Clock Clock { get; } = new();
+        public long Now { get => Clock.Ticks; set => Clock.Ticks = value; }
         public CommandDedupLog Log { get; private set; } = null!;
 
         public Fixture Activate()
         {
-            Log = new CommandDedupLog(Blocks, Chunks, Options, NullLogger.Instance);
+            Log = new CommandDedupLog(Blocks, Chunks, Options, Clock, NullLogger.Instance);
             return this;
         }
 
@@ -287,9 +300,9 @@ public class CommandDedupTests
         Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync("a0"));
         Assert.Equal(DedupLookup.Found, await fixture.LookAsync($"a{Block}"));
 
-        // The capacity is rounded up to whole blocks, and is at least one.
-        Assert.Equal(1, new CommandDedupLog(new CountingStore<DedupBlock>(), new CountingStore<DedupResultChunk>(), new RoomOptions { DedupCapacity = 1 }, NullLogger.Instance).MaxBlocks);
-        Assert.Equal(128, new CommandDedupLog(new CountingStore<DedupBlock>(), new CountingStore<DedupResultChunk>(), new RoomOptions(), NullLogger.Instance).MaxBlocks);
+        // Whatever the blocks hold, the index names at most the capacity in blocks of 32, and at least one block.
+        Assert.Equal(1, new Fixture(capacity: 1).Activate().Log.MaxBlocks);
+        Assert.Equal(512, new Fixture().Activate().Log.MaxBlocks);
     }
 
     [Fact]
@@ -474,5 +487,148 @@ public class CommandDedupTests
         await fixture.Log.DeleteAllAsync(fixture.Record.DedupBlocks);
         Assert.Equal(16 + 2, fixture.Blocks.Deletes - before);
         Assert.Equal(23, fixture.Blocks.Stored.Count);
+    }
+
+    // Senders with long keys fill a block by its characters long before 128 ids: 56 here, each with a key of 256
+    // characters and an id of 32. The index still keeps the newest DedupCapacity ids, and a new activation finds the
+    // oldest of them.
+    [Fact]
+    public async Task Blocks_filled_by_their_characters_still_keep_the_newest_capacity_of_ids_across_a_restart()
+    {
+        const int capacity = 1024;
+        Fixture fixture = new Fixture(capacity).Activate();
+        List<(string Player, string Id)> sent = [];
+        for (int i = 0; i < 2000; i++)
+        {
+            (string Player, string Id) command = ($"{i % 1000:D4}{new string('k', 252)}", $"{i:D4}{new string('c', 28)}");
+            sent.Add(command);
+            Assert.True(await fixture.RememberAsync(command.Player, command.Id));
+        }
+
+        Assert.Equal([56], fixture.Record.DedupBlocks!.Ids.Counts.Distinct());
+        fixture.Activate();
+        (string Player, string Id) oldest = sent[^capacity];
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync(oldest.Id, oldest.Player));
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync(sent[^1].Id, sent[^1].Player));
+        Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync(sent[0].Id, sent[0].Player));
+    }
+
+    [Fact]
+    public async Task Deletes_of_ids_that_keep_failing_do_not_hold_back_the_deletes_of_results()
+    {
+        Fixture fixture = new Fixture(capacity: Block).Activate();
+        fixture.Blocks.FailDeletes = true;
+        await fixture.RememberManyAsync("a", (20 * Block) + 1);
+        Assert.Equal(SealedBlocks<DedupBlock>.MaxRetryDeletes, fixture.Record.DedupBlocks!.Ids.RetryDeletes!.Count);
+
+        // Each result fills a chunk of its own: 199 chunks are sealed, and the 71 that left the index are deleted.
+        for (int i = 0; i < 200; i++)
+        {
+            Assert.True(await fixture.RememberAsync("alice", $"r{i}", new byte[16 * 1024]));
+        }
+
+        SealedIndex results = fixture.Record.DedupBlocks.Results;
+        Assert.Equal(CommandDedupLog.MaxChunks, fixture.Chunks.Stored.Count);
+        Assert.Equal(results.FirstIndexed, results.StoredFrom);
+        Assert.Null(results.RetryDeletes);
+    }
+
+    [Fact]
+    public async Task One_byte_results_are_sealed_by_their_stored_size_so_the_open_chunk_stays_under_its_ceiling()
+    {
+        Fixture fixture = new Fixture().Activate();
+        int largest = 0;
+        for (int i = 0; i < 4000; i++)
+        {
+            // Below 200, a byte's base64 has no '+' for the serializer to escape.
+            Assert.True(await fixture.RememberAsync("alice", $"r{i}", [(byte)(i % 200)]));
+            largest = Math.Max(largest, JsonSerializer.Serialize(fixture.Record.DedupResults).Length);
+        }
+
+        // Each result takes "AQ==" with its quotes and separator, 7 bytes: 3,121 of them fill a chunk, not 16,384.
+        Assert.Equal(CommandDedupLog.ChunkStoredBytes / CommandDedupLog.StoredBytes(1), fixture.Record.DedupBlocks!.Results.Counts[0]);
+        Assert.True(largest <= CommandDedupLog.ChunkStoredBytes, $"The open chunk of results took {largest} bytes; its ceiling is {CommandDedupLog.ChunkStoredBytes}.");
+        Assert.Equal(7, (await fixture.FindAsync("alice", "r7")).Result![0]);
+        Assert.Equal(3999 % 200, (await fixture.FindAsync("alice", "r3999")).Result![0]);
+    }
+
+    [Fact]
+    public async Task The_open_chunk_of_a_reloaded_record_is_counted_again()
+    {
+        Fixture fixture = new Fixture().Activate();
+        await fixture.RememberAsync("alice", "a", new byte[15 * 1024]);
+        RoomRecord<Empty> stored = fixture.Copy();
+
+        // This commit seals a's chunk, and its save fails: the record is reloaded with a's 15 KiB open again.
+        Assert.True(await fixture.Log.SealAndAddAsync(fixture.Record, new DedupEntry("alice", "b", new byte[15 * 1024]), fixture.Now));
+        fixture.Record = stored;
+        await fixture.Log.AfterFailedSaveAsync(stored.DedupBlocks, reloaded: true);
+        Assert.Empty(fixture.Chunks.Stored);
+
+        Assert.True(await fixture.RememberAsync("alice", "c", new byte[15 * 1024]));
+        Assert.Equal([1], fixture.Record.DedupBlocks!.Results.Counts);
+        Assert.Single(fixture.Record.DedupResults!);
+        Assert.Equal(15 * 1024, (await fixture.FindAsync("alice", "a")).Result!.Length);
+    }
+
+    [Fact]
+    public async Task The_wait_after_a_failed_read_starts_when_the_failure_comes_back()
+    {
+        Fixture fixture = new Fixture().Activate();
+        await fixture.RememberManyAsync("a", Block + 1);
+        fixture.Activate();
+
+        // A slow store: the read fails five seconds after the look began, longer than the first wait.
+        fixture.Blocks.FailReads = true;
+        fixture.Blocks.DuringRead = () => fixture.Now += TimeSpan.FromSeconds(5).Ticks;
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("a0"));
+        fixture.Blocks.DuringRead = null;
+        int reads = fixture.Blocks.Reads;
+
+        // The next command, at once, reads nothing: the wait began when the failure came back.
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("new"));
+        Assert.Equal(reads, fixture.Blocks.Reads);
+
+        fixture.Blocks.FailReads = false;
+        fixture.Now += CommandDedupLog.FirstReadDelay.Ticks;
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("a0"));
+    }
+
+    [Fact]
+    public async Task A_commit_that_seals_nothing_and_a_look_in_a_complete_table_allocate_nothing()
+    {
+        Fixture fixture = new Fixture().Activate();
+        await fixture.RememberManyAsync("a", 3);
+        Action commit = () =>
+        {
+            ValueTask<bool> sealing = fixture.Log.SealAndAddAsync(fixture.Record, null, fixture.Now);
+            Assert.True(sealing.IsCompletedSuccessfully && sealing.Result);
+            fixture.Log.Saved(fixture.Record.DedupBlocks);
+        };
+        Action look = () =>
+        {
+            ValueTask<(DedupLookup Lookup, byte[]? Result)> finding = fixture.Log.FindAsync(fixture.Record, "alice", "new", fixture.Now);
+            Assert.True(finding.IsCompletedSuccessfully && finding.Result.Lookup == DedupLookup.NotFound);
+        };
+
+        // Before the first seal there is no index to make.
+        Assert.Equal(0, AllocatedBy(commit));
+        Assert.Null(fixture.Record.DedupBlocks);
+
+        // Once blocks are sealed and read, neither a commit nor a look that misses makes anything.
+        await fixture.RememberManyAsync("b", 3 * Block);
+        fixture.Activate();
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("a0"));
+        Assert.Equal(0, AllocatedBy(commit));
+        Assert.Equal(0, AllocatedBy(look));
+    }
+
+    // What an action allocates on this thread, run once more after a first run that warms it up.
+    private static long AllocatedBy(Action action)
+    {
+        action();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        action();
+        return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 }
