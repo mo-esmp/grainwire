@@ -38,8 +38,9 @@ public sealed class RoomOptions
     /// <summary>
     /// How many command ids the room remembers in all for retry de-duplication, so that a retried command returns its
     /// first outcome instead of running twice. Ids younger than <see cref="DedupWindow"/> are remembered up to this
-    /// many, the newest first; it is rounded up to whole blocks of 128 ids. Fewer are remembered when handlers return
-    /// large results: a block holds at most 16 KiB of them.
+    /// many, the newest first; it is rounded up to whole blocks of 128 ids. The handlers' results are kept apart, up to
+    /// 2 MiB in a room and none over 16 KiB: a retry whose result is no longer kept is answered <c>unavailable</c>, and
+    /// does not run.
     /// </summary>
     /// <remarks>
     /// A persistent room saves only the newest block with its record; older blocks are stored once each, and read

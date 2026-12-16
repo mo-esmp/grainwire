@@ -15,6 +15,8 @@ public sealed class CounterState
 public sealed record CreateOptions(bool Deny = false, int? Start = null);
 public sealed record JoinOptions(bool Deny = false, string? Role = null);
 public sealed record AddRequest(int Amount);
+
+public sealed record BlobRequest(int Size);
 public sealed record WhisperRequest(string To, string Text);
 public sealed record TargetRequest(string Player, string? Role = null);
 public sealed record DelayRequest(int Ms);
@@ -109,6 +111,14 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
     {
         State.Log.Add("touch:" + player.Value);
         return Task.CompletedTask;
+    }
+
+    // Returns a result of a given size, and counts its runs in the state's value.
+    [OnMessage("blob")]
+    public string Blob(PlayerId player, BlobRequest request)
+    {
+        State.Value++;
+        return new string('x', request.Size);
     }
 
     [OnMessage("add-then-reject")]
@@ -253,6 +263,10 @@ public sealed class CounterRoom : CounterRoomBase;
 [RoomType("pcounter")]
 public sealed class PersistentCounterRoom : CounterRoomBase;
 
+/// <summary>Saved to the shared test storage, and remembers two blocks of command ids.</summary>
+[RoomType("pcounter-small-dedup")]
+public sealed class SmallDedupCounterRoom : CounterRoomBase;
+
 /// <summary>In memory, RollbackMode.None.</summary>
 [RoomType("trusting")]
 public sealed class TrustingRoom : CounterRoomBase;
@@ -349,6 +363,12 @@ public static class TestSilo
             services.GetRequiredService<Serializer>(), services.GetRequiredService<IGrainStorageSerializer>()));
         silo.AddGrainWire(gw => gw
             .ConfigureRoom("pcounter", o => o.StorageProvider = Storage)
+            .ConfigureRoom("pcounter-small-dedup", o =>
+            {
+                o.StorageProvider = Storage;
+                // Two blocks of 128 ids. The test host compiles this file too, and cannot see the internal constant.
+                o.DedupCapacity = 256;
+            })
             .ConfigureRoom("trusting", o => o.Rollback = RollbackMode.None)
             .ConfigureRoom("tiny", o => o.MaxMembers = 2)
             .ConfigureRoom("quick", Quick)
@@ -378,8 +398,11 @@ public static class TestSilo
 /// Grain storage kept in a static dictionary, so it survives a silo being stopped. Writes can be made to fail per room,
 /// and the size of a room's record in the format of Orleans' own storage providers can be measured.
 /// </summary>
-/// <summary>A room record as a storage provider writes it by default: its size, and the record read back from it.</summary>
-public sealed record ProviderFormatWrite(int Bytes, GrainWire.Storage.RoomRecord<CounterState> Record);
+/// <summary>
+/// A room record as a storage provider writes it by default: its size, the record read back from it, and how many of
+/// its bytes are what it remembers of commands.
+/// </summary>
+public sealed record ProviderFormatWrite(int Bytes, GrainWire.Storage.RoomRecord<CounterState> Record, int DedupBytes);
 
 public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerializer providerFormat) : IGrainStorage
 {
@@ -391,10 +414,22 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     /// <summary>Room ids for which only the writes of blocks of remembered commands fail.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailDedupBlockWrites = new();
 
+    /// <summary>Room ids for which only the writes of chunks of results of remembered commands fail.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailDedupChunkWrites = new();
+
+    /// <summary>Room ids for which the deletes of blocks and chunks of remembered commands fail.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailDedupDeletes = new();
+
+    /// <summary>How many deletes of blocks and chunks of remembered commands each room id has made.</summary>
+    public static readonly ConcurrentDictionary<string, int> DedupDeletes = new();
+
     /// <summary>Room ids for which the reads of blocks of remembered commands fail.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailDedupBlockReads = new();
 
-    /// <summary>How many reads of blocks of remembered commands each room id has made.</summary>
+    /// <summary>How many reads of blocks of remembered command ids each room id has made, by block number.</summary>
+    public static readonly ConcurrentDictionary<(string Room, string Block), int> DedupBlockReadsByBlock = new();
+
+    /// <summary>How many reads of blocks of remembered command ids each room id has made.</summary>
     public static readonly ConcurrentDictionary<string, int> DedupBlockReads = new();
 
     /// <summary>Room ids for which only the writes of blocks of kept events fail.</summary>
@@ -417,6 +452,10 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
 
     private const string BlockPrefix = "grainwire-history-";
     private const string DedupBlockPrefix = "grainwire-dedup-";
+    private const string DedupChunkPrefix = "grainwire-dedup-results-";
+
+    private static bool IsDedupBlock(string stateName) =>
+        stateName.StartsWith(DedupBlockPrefix, StringComparison.Ordinal) && !stateName.StartsWith(DedupChunkPrefix, StringComparison.Ordinal);
 
     // Whether the room record stored under a key holds a history. Kept apart because the stored bytes are opaque here.
     private static readonly ConcurrentDictionary<string, bool> s_hasHistory = new();
@@ -425,10 +464,11 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
 
     public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
-        if (stateName.StartsWith(DedupBlockPrefix, StringComparison.Ordinal))
+        if (IsDedupBlock(stateName))
         {
             string room = grainId.Key.ToString()!;
             DedupBlockReads.AddOrUpdate(room, 1, (_, reads) => reads + 1);
+            DedupBlockReadsByBlock.AddOrUpdate((room, stateName), 1, (_, reads) => reads + 1);
             if (FailDedupBlockReads.ContainsKey(room))
             {
                 throw new IOException("Simulated storage failure.");
@@ -454,11 +494,13 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     public Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
         bool isHistoryBlock = stateName.StartsWith(BlockPrefix, StringComparison.Ordinal);
-        bool isDedupBlock = stateName.StartsWith(DedupBlockPrefix, StringComparison.Ordinal);
-        bool isBlock = isHistoryBlock || isDedupBlock;
+        bool isDedupChunk = stateName.StartsWith(DedupChunkPrefix, StringComparison.Ordinal);
+        bool isDedupBlock = IsDedupBlock(stateName);
+        bool isBlock = isHistoryBlock || isDedupBlock || isDedupChunk;
         string room = grainId.Key.ToString()!;
         if (FailWrites.ContainsKey(room) || (isHistoryBlock && FailBlockWrites.ContainsKey(room))
-            || (isDedupBlock && FailDedupBlockWrites.ContainsKey(room)) || (!isBlock && FailRecordWrites.ContainsKey(room)))
+            || (isDedupBlock && FailDedupBlockWrites.ContainsKey(room)) || (isDedupChunk && FailDedupChunkWrites.ContainsKey(room))
+            || (!isBlock && FailRecordWrites.ContainsKey(room)))
         {
             throw new IOException("Simulated storage failure.");
         }
@@ -481,7 +523,14 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
             BinaryData written = providerFormat.Serialize(measured);
             GrainWire.Storage.RoomRecord<CounterState> readBack = providerFormat.Deserialize<GrainWire.Storage.RoomRecord<CounterState>>(written)
                 ?? throw new InvalidOperationException("The provider format read back no record.");
-            ProviderFormatWrites[room] = new(written.ToMemory().Length, readBack);
+
+            // What the record carries for de-duplication: the same record written without it. The room's turn waits for
+            // this call, so nothing else sees the record while its fields are swapped.
+            (GrainWire.Storage.DedupLog dedup, List<string>? results, GrainWire.Storage.DedupIndex? index) = (measured.Dedup, measured.DedupResults, measured.DedupBlocks);
+            (measured.Dedup, measured.DedupResults, measured.DedupBlocks) = (new(), null, null);
+            int without = providerFormat.Serialize(measured).ToMemory().Length;
+            (measured.Dedup, measured.DedupResults, measured.DedupBlocks) = (dedup, results, index);
+            ProviderFormatWrites[room] = new(written.ToMemory().Length, readBack, written.ToMemory().Length - without);
         }
 
         grainState.ETag = etag;
@@ -497,7 +546,14 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
 
     public Task ClearStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
-        if (FailWrites.ContainsKey(grainId.Key.ToString()!) || (stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) && FailBlockClears.ContainsKey(grainId.Key.ToString()!)))
+        bool isDedup = stateName.StartsWith(DedupBlockPrefix, StringComparison.Ordinal);
+        if (isDedup)
+        {
+            DedupDeletes.AddOrUpdate(grainId.Key.ToString()!, 1, (_, deletes) => deletes + 1);
+        }
+
+        if (FailWrites.ContainsKey(grainId.Key.ToString()!) || (stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) && FailBlockClears.ContainsKey(grainId.Key.ToString()!))
+            || (isDedup && FailDedupDeletes.ContainsKey(grainId.Key.ToString()!)))
         {
             throw new IOException("Simulated storage failure.");
         }
@@ -524,14 +580,32 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     public static int BlockCount(string roomType, string roomId) =>
         s_store.Keys.Count(k => k.StartsWith(BlockPrefix, StringComparison.Ordinal) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
 
-    /// <summary>How many blocks of remembered commands are stored for a room.</summary>
+    /// <summary>How many blocks of remembered command ids are stored for a room.</summary>
     public static int DedupBlockCount(string roomType, string roomId) =>
-        s_store.Keys.Count(k => k.StartsWith(DedupBlockPrefix, StringComparison.Ordinal) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
+        s_store.Keys.Count(k => IsDedupBlock(k) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
 
-    /// <summary>Takes away every block of remembered commands stored for a room, as a store that lost them would.</summary>
-    public static void LoseDedupBlocks(string roomType, string roomId)
+    /// <summary>How many chunks of results of remembered commands are stored for a room.</summary>
+    public static int DedupChunkCount(string roomType, string roomId) =>
+        s_store.Keys.Count(k => k.StartsWith(DedupChunkPrefix, StringComparison.Ordinal) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Takes away the block of remembered command ids of a number stored for a room, or puts it back when
+    /// <paramref name="restore"/> holds what was taken, as a store that lost it would.
+    /// </summary>
+    /// <returns>What was taken away, to put back later.</returns>
+    public static (string Key, (byte[] Data, string ETag) Value)? LoseDedupBlock(string roomType, string roomId, long number)
     {
-        foreach (string key in s_store.Keys.Where(k => k.StartsWith(DedupBlockPrefix, StringComparison.Ordinal) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal)).ToList())
+        string? key = s_store.Keys.FirstOrDefault(k => k.StartsWith($"{DedupBlockPrefix}{number}|", StringComparison.Ordinal) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
+        return key is not null && s_store.TryRemove(key, out (byte[] Data, string ETag) value) ? (key, value) : null;
+    }
+
+    /// <summary>Puts back a block that <see cref="LoseDedupBlock"/> took away.</summary>
+    public static void Restore((string Key, (byte[] Data, string ETag) Value) taken) => s_store[taken.Key] = taken.Value;
+
+    /// <summary>Takes away every chunk of results of remembered commands stored for a room, as a store that lost them would.</summary>
+    public static void LoseDedupChunks(string roomType, string roomId)
+    {
+        foreach (string key in s_store.Keys.Where(k => k.StartsWith(DedupChunkPrefix, StringComparison.Ordinal) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal)).ToList())
         {
             s_store.TryRemove(key, out _);
         }

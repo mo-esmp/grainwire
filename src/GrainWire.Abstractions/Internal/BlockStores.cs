@@ -64,8 +64,11 @@ internal sealed class StoredBlocks<TBlock>(IGrainStorage storage, GrainId grain,
     /// <summary>The prefix of the stored states of sealed blocks of kept events.</summary>
     internal const string HistoryPrefix = "grainwire-history-";
 
-    /// <summary>The prefix of the stored states of sealed blocks of remembered commands.</summary>
+    /// <summary>The prefix of the stored states of sealed blocks of remembered command ids.</summary>
     internal const string DedupPrefix = "grainwire-dedup-";
+
+    /// <summary>The prefix of the stored states of sealed chunks of the results of remembered commands.</summary>
+    internal const string DedupResultsPrefix = "grainwire-dedup-results-";
 
     public async Task WriteAsync(long number, TBlock block)
     {
@@ -112,29 +115,56 @@ internal sealed class StoredBlocks<TBlock>(IGrainStorage storage, GrainId grain,
 }
 
 /// <summary>
-/// What the history and the dedup log do alike with their sealed blocks: write one before the record that names it is
-/// saved, take it away when that save fails, and delete the blocks that left the index or, at close, all of them.
+/// Which sealed blocks of one kind may still be stored: the numbers an index names, those that left it and wait for
+/// their delete, and those whose delete failed and is to be tried again.
+/// </summary>
+internal interface IBlockRange
+{
+    /// <summary>The number of the oldest block that left the index and has not been tried for its delete yet.</summary>
+    long StoredFrom { get; set; }
+
+    /// <summary>The number of the oldest block the index names, or <see cref="NextBlock"/> when it names none.</summary>
+    long FirstIndexed { get; }
+
+    /// <summary>The number the next sealed block gets.</summary>
+    long NextBlock { get; }
+
+    /// <summary>Blocks whose delete failed, to be tried again; null while there are none.</summary>
+    List<long>? RetryDeletes { get; set; }
+}
+
+/// <summary>
+/// What the history and the dedup log do alike with their sealed blocks: write them before the record that is to name
+/// them is saved, take them away when that save fails, and delete the blocks that left the index or, at close, all of
+/// them.
 /// </summary>
 /// <remarks>
-/// Block numbers are consecutive, and blocks leave an index oldest first. So an index needs only three numbers to say
-/// which blocks may be stored: the oldest that may still be (its <c>StoredFrom</c>), the oldest it names, and the
-/// number the next block gets. One instance belongs to one log of one activation.
+/// Block numbers are consecutive, and blocks leave an index oldest first (see <see cref="IBlockRange"/>). A delete
+/// that fails does not hold back the ones after it: its number goes into a short list of deletes to retry. So however
+/// long storage refuses deletes, the numbers that may still be stored are bounded, and so is the work of a close. One
+/// instance belongs to one log of one activation.
 /// </remarks>
 /// <typeparam name="TBlock">The kind of block.</typeparam>
 /// <param name="store">Where the blocks are held.</param>
-/// <param name="kind">What the blocks hold, for the log: "kept events" or "remembered commands".</param>
+/// <param name="kind">What the blocks hold, for the log: "kept events", "remembered commands" or "results".</param>
 /// <param name="log">Where failures are logged.</param>
 internal sealed class SealedBlocks<TBlock>(IBlockStore<TBlock> store, string kind, ILogger log) where TBlock : class
 {
     /// <summary>
-    /// The most blocks one call of <see cref="DeleteDroppedAsync"/> deletes. A delete is a read and a clear in the
-    /// room's turn, and a limit can push hundreds of blocks out at once; the rest wait for the next commits.
+    /// The most delete calls one commit makes for a log. A delete is a read and a clear in the room's turn, and a limit
+    /// can push many blocks out at once; the rest wait for the next commits.
     /// </summary>
     internal const int MaxDeletesPerCommit = 16;
 
-    // The number and the seal of a block that was stored by a commit whose record is not saved yet, or null. Until
-    // the record is saved nothing names that block (see Settled and DiscardAsync).
-    private (long Number, long Seal)? _unsaved;
+    /// <summary>The most failed deletes kept to be tried again. Past it the oldest is given up on and logged.</summary>
+    internal const int MaxRetryDeletes = 16;
+
+    /// <summary>How many deletes a close runs at once.</summary>
+    internal const int ConcurrentDeletes = 8;
+
+    // The numbers and seals of the blocks stored by a commit whose record is not saved yet. Until the record is saved
+    // nothing names them (see Settled and DiscardAsync).
+    private readonly List<(long Number, long Seal)> _unsaved = [];
 
     /// <summary>Where the blocks are held.</summary>
     public IBlockStore<TBlock> Store => store;
@@ -146,18 +176,18 @@ internal sealed class SealedBlocks<TBlock>(IBlockStore<TBlock> store, string kin
     public async ValueTask WriteAsync(long number, long seal, TBlock block)
     {
         await store.WriteAsync(number, block);
-        _unsaved = (number, seal);
+        _unsaved.Add((number, seal));
     }
 
     /// <summary>
-    /// Says that nothing is to be done about the block <see cref="WriteAsync"/> stored: the record that names it was
+    /// Says that nothing is to be done about the blocks <see cref="WriteAsync"/> stored: the record that names them was
     /// saved, or whether it was saved cannot be told.
     /// </summary>
-    public void Settled() => _unsaved = null;
+    public void Settled() => _unsaved.Clear();
 
     /// <summary>
-    /// Deletes the block that <see cref="WriteAsync"/> stored when the save of the record failed, unless the record
-    /// that is in storage names it.
+    /// Deletes the blocks that <see cref="WriteAsync"/> stored when the save of the record failed, unless the record
+    /// that is in storage names them.
     /// </summary>
     /// <remarks>
     /// A storage provider can save the record and still report a failure, a timeout for one. The reloaded record then
@@ -167,80 +197,137 @@ internal sealed class SealedBlocks<TBlock>(IBlockStore<TBlock> store, string kin
     /// the next seal, or deleted when the room closes.
     /// </remarks>
     /// <param name="named">Whether the reloaded record names a block of this number and seal.</param>
-    /// <returns>The number of the block that was taken away, or null when none was.</returns>
-    public async ValueTask<long?> DiscardAsync(Func<long, long, bool> named)
+    /// <returns>The numbers of the blocks that were taken away.</returns>
+    public async ValueTask<List<long>> DiscardAsync(Func<long, long, bool> named)
     {
-        if (_unsaved is not { } stored)
+        List<long> discarded = [];
+        foreach ((long number, long seal) in _unsaved)
         {
-            return null;
-        }
-
-        _unsaved = null;
-        if (named(stored.Number, stored.Seal))
-        {
-            return null;
-        }
-
-        try
-        {
-            await store.DeleteAsync(stored.Number);
-        }
-        catch (Exception ex)
-        {
-            log.LogWarning(ex, "A block of {Kind} ({Block}) of a commit that was not saved could not be deleted.", kind, stored.Number);
-        }
-
-        return stored.Number;
-    }
-
-    /// <summary>
-    /// Deletes stored blocks that left the index, oldest first, at most <see cref="MaxDeletesPerCommit"/> of them.
-    /// Call after the record that dropped them is saved. A block whose delete fails, and every block after it, stays
-    /// reachable through the returned number and is tried again at the next call.
-    /// </summary>
-    /// <param name="storedFrom">The number of the oldest block that may still be stored.</param>
-    /// <param name="firstIndexed">The number of the oldest block the index names, or the next block's when it names none.</param>
-    /// <returns>The new number of the oldest block that may still be stored.</returns>
-    public async ValueTask<long> DeleteDroppedAsync(long storedFrom, long firstIndexed)
-    {
-        for (int deleted = 0; deleted < MaxDeletesPerCommit && storedFrom < firstIndexed; deleted++)
-        {
-            try
+            if (named(number, seal))
             {
-                await store.DeleteAsync(storedFrom);
-            }
-            catch (Exception ex)
-            {
-                log.LogWarning(ex, "A block of {Kind} ({Block}) could not be deleted; it is tried again later.", kind, storedFrom);
-                break;
+                continue;
             }
 
-            storedFrom++;
-        }
-
-        return storedFrom;
-    }
-
-    /// <summary>
-    /// Deletes every stored block of a room that has been closed. Failures are logged: a block left behind names its
-    /// incarnation, so no later room reads it.
-    /// </summary>
-    /// <param name="storedFrom">The number of the oldest block that may still be stored.</param>
-    /// <param name="nextBlock">The number the next block would get.</param>
-    public async ValueTask DeleteAllAsync(long storedFrom, long nextBlock)
-    {
-        // Up to the number the next block would get: a block can be stored under it that no record names, one sealed
-        // by a commit whose save of the record failed.
-        for (long number = storedFrom; number <= nextBlock; number++)
-        {
+            discarded.Add(number);
             try
             {
                 await store.DeleteAsync(number);
             }
             catch (Exception ex)
             {
-                log.LogWarning(ex, "A block of {Kind} ({Block}) of a closed room could not be deleted.", kind, number);
+                log.LogWarning(ex, "A block of {Kind} ({Block}) of a commit that was not saved could not be deleted.", kind, number);
             }
+        }
+
+        _unsaved.Clear();
+        return discarded;
+    }
+
+    /// <summary>Whether blocks of <paramref name="range"/> wait for their delete.</summary>
+    public static bool HasDropped(IBlockRange range) => range.StoredFrom < range.FirstIndexed || range.RetryDeletes is { Count: > 0 };
+
+    /// <summary>
+    /// Deletes stored blocks that left the index: first the next ones in order, then those whose delete failed
+    /// before, at most <paramref name="budget"/> calls in all. A delete that fails goes into the list to retry, and the
+    /// ones after it go on; when the list is full, the oldest in it is given up on. So blocks that keep failing never
+    /// hold back the others, and the numbers that may still be stored stay bounded. Call after the record that dropped
+    /// them is saved.
+    /// </summary>
+    /// <returns>How many delete calls were made.</returns>
+    public async ValueTask<int> DeleteDroppedAsync(IBlockRange range, int budget = MaxDeletesPerCommit)
+    {
+        long[] retry = range.RetryDeletes?.ToArray() ?? [];
+        int calls = 0;
+        while (calls < budget && range.StoredFrom < range.FirstIndexed)
+        {
+            long number = range.StoredFrom;
+            calls++;
+            if (!await TryDeleteAsync(number))
+            {
+                List<long> list = range.RetryDeletes ??= [];
+                if (list.Count == MaxRetryDeletes)
+                {
+                    log.LogError("A block of {Kind} ({Block}) could not be deleted and is given up on; it stays in storage under its incarnation and seal, and nothing reads it.", kind, list[0]);
+                    list.RemoveAt(0);
+                }
+
+                list.Add(number);
+            }
+
+            range.StoredFrom = number + 1;
+        }
+
+        foreach (long number in retry)
+        {
+            if (calls == budget)
+            {
+                break;
+            }
+
+            if (range.RetryDeletes is not { } list || !list.Contains(number))
+            {
+                // Given up on above, to make room for a newer one.
+                continue;
+            }
+
+            calls++;
+            if (await TryDeleteAsync(number))
+            {
+                list.Remove(number);
+                if (list.Count == 0)
+                {
+                    range.RetryDeletes = null;
+                }
+            }
+        }
+
+        return calls;
+    }
+
+    /// <summary>
+    /// Deletes every stored block of a room that has been closed, a few at a time: those from
+    /// <see cref="IBlockRange.StoredFrom"/> up to and including <see cref="IBlockRange.NextBlock"/>, and those whose
+    /// delete is to be tried again. Failures are logged: a block left behind names its incarnation, so no later room
+    /// reads it.
+    /// </summary>
+    public async ValueTask DeleteAllAsync(IBlockRange range)
+    {
+        // Up to the number the next block would get: a block can be stored under it that no record names, one sealed
+        // by a commit whose save of the record failed.
+        List<long> numbers = [.. range.RetryDeletes ?? []];
+        for (long number = range.StoredFrom; number <= range.NextBlock; number++)
+        {
+            numbers.Add(number);
+        }
+
+        for (int start = 0; start < numbers.Count; start += ConcurrentDeletes)
+        {
+            // Only the storage calls run concurrently; each logs its own failure.
+            await Task.WhenAll(numbers.Skip(start).Take(ConcurrentDeletes).Select(async number =>
+            {
+                try
+                {
+                    await store.DeleteAsync(number);
+                }
+                catch (Exception ex)
+                {
+                    log.LogWarning(ex, "A block of {Kind} ({Block}) of a closed room could not be deleted.", kind, number);
+                }
+            }));
+        }
+    }
+
+    private async ValueTask<bool> TryDeleteAsync(long number)
+    {
+        try
+        {
+            await store.DeleteAsync(number);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "A block of {Kind} ({Block}) could not be deleted; it is tried again later.", kind, number);
+            return false;
         }
     }
 }

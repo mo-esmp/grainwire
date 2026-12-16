@@ -286,13 +286,29 @@ type, on `RoomOptions`:
 | `DedupCapacity` | 16,384 command ids | The oldest stored block of ids is deleted, and a retry of one of them runs again. It is rounded up to whole blocks of 128 ids, at least one. |
 | `DedupWindow` | 10 min | A stored block whose newest id is older than this is deleted. |
 
-A persistent room saves the newest block, up to 128 ids or 16 KiB of results, with its record on
-every commit, and each full block once, as a stored state of its own. When a block cannot be
-stored, its ids stay in the record and the next commit tries again; once the record holds four
-blocks' worth (512 ids or 64 KiB of results), commands fail with `not-committed` until storage
-takes blocks again. When an activation's first command cannot read the stored blocks, it and
-every later command get `unavailable`, and none runs, until they can be read. A block that storage
-has lost is logged as an error and its ids are forgotten.
+The handlers' results are kept apart from the ids, up to 2 MiB in a room (128 chunks of 16 KiB),
+and none larger than 16 KiB. A retry of a command whose result is no longer kept gets
+`unavailable`, and the command does not run again. None of these limits is an option.
+
+A persistent room saves the newest block of ids, up to 128 ids or 16 KiB of ids and player keys,
+and the newest chunk of results, up to 16 KiB, with its record on every commit; each is sealed
+before the entry that would take it past its limit, and stored once as a state of its own. So
+however many commands and members a room has, what it writes for them on each commit stays under
+about 60 KB. When a block or chunk cannot be stored, its entries stay in the record and the next
+commit tries again; once the record would hold more than four blocks' worth (512 ids or 64 KiB of
+ids and keys) or 64 KiB of results, commands fail with `not-committed` until storage takes them
+again.
+
+When a stored block of ids cannot be read, a command that needs it gets `unavailable` and does not
+run; the room then waits 1 s before it reads again, doubling up to 30 s, so a store that is down
+sees a bounded number of reads. A block that storage has lost, or that is not the one the room
+stored, is logged as an error, and every command gets `unavailable` until the block ages out of
+`DedupWindow`: any id could have been in it. A lost chunk of results answers `unavailable` to the
+retries of its results only.
+
+Blocks and chunks that leave are deleted, at most 16 delete calls per commit. A delete that fails
+is tried again later; at most 16 wait, and past that the oldest is logged as an error and left in
+storage, where nothing reads it. The same holds for the blocks of kept events.
 
 ### Kept events
 

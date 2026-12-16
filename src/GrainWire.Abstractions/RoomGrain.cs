@@ -624,10 +624,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 reply.Incarnation = Record.Incarnation;
                 op.NeedsSave = true;
 
-                // Recorded before the commit so the de-duplication entry is saved in the same write as the change.
+                // Remembered by the commit, so the de-duplication entry is saved in the same write as the change.
                 if (request.CommandId is not null)
                 {
-                    Remember(player, request.CommandId, data);
+                    op.Remembered = new DedupEntry(player, request.CommandId, data);
                 }
 
                 if (!await CommitAsync(op))
@@ -1006,7 +1006,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 continue;
             }
 
-            record.Dedup.Remove(removal.Player);
+            // The player's remembered commands stay until they age out, so a retry after they join again finds them.
             (removed ??= []).Add(removal);
         }
 
@@ -1015,7 +1015,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // room that is closing keeps nothing; its history and its remembered commands go with it.
         RoomHistory? history = record.History;
         DedupIndex? dedupBlocks = record.DedupBlocks;
-        if (!scope.Close && (!await KeepEventsAsync(scope.Events, op) || (op.NeedsSave && !await SealCommandsAsync(record))))
+        if (!scope.Close && (!await KeepEventsAsync(scope.Events, op) || (op.NeedsSave && !await SealCommandsAsync(record, op))))
         {
             await UndoSealsAsync();
             return false;
@@ -1047,7 +1047,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
 
         _history?.SealSettled();
-        _commands?.SealSettled();
+        _commands?.Saved(record.DedupBlocks);
 
         // Committed. From here on nothing can fail the operation.
 
@@ -1209,14 +1209,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     }
 
     /// <summary>
-    /// Seals the open block of remembered commands when it is full, and lets go of the blocks that aged out. Returns
-    /// false when a full block could not be stored and the record holds too many unsealed commands to go on: the
-    /// operation must not commit, and the caller reloads the record.
+    /// Remembers the operation's command, sealing first what it would take past a ceiling, and lets go of the blocks
+    /// that aged out. Returns false when a block could not be stored and the record holds too many unsealed commands to
+    /// go on: the operation must not commit, and the caller reloads the record.
     /// </summary>
-    private ValueTask<bool> SealCommandsAsync(RoomRecord<TState> record) =>
-        record.Dedup.Count == 0 && record.DedupBlocks is null
+    private ValueTask<bool> SealCommandsAsync(RoomRecord<TState> record, Operation op) =>
+        op.Remembered is null && record.Dedup.Count == 0 && record.DedupResults is null && record.DedupBlocks is null
             ? ValueTask.FromResult(true)
-            : CommandLog().SealAndTrimAsync(record, Now.UtcTicks);
+            : CommandLog().SealAndAddAsync(record, op.Remembered, Now.UtcTicks);
 
     /// <summary>
     /// After an operation failed between sealing a block and saving the record that names it: reloads the record,
@@ -1261,6 +1261,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 GrainContext.ActivationServices.GetRequiredKeyedService<IGrainStorage>(provider), GrainContext.GrainId,
                 StoredBlocks<DedupBlock>.DedupPrefix)
             : new MemoryBlocks<DedupBlock>(),
+        _options.StorageProvider is { } chunkProvider
+            ? new StoredBlocks<DedupResultChunk>(
+                GrainContext.ActivationServices.GetRequiredKeyedService<IGrainStorage>(chunkProvider), GrainContext.GrainId,
+                StoredBlocks<DedupResultChunk>.DedupResultsPrefix)
+            : new MemoryBlocks<DedupResultChunk>(),
         _options, _log);
 
     /// <summary>
@@ -1858,51 +1863,37 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     //
     // Clients may resend a command (for example after a reconnect) without knowing whether it already ran. The room's
     // recent successful commands are remembered (their ids and the handlers' results), so a resend returns the first
-    // outcome instead of running the handler twice. The newest are in the record's open block; older ones in sealed
-    // blocks, whose ids the activation reads at its first look. Being saved, they survive restarts with the state.
+    // outcome instead of running the handler twice. The newest are in the record's open block and chunk; older ones in
+    // sealed blocks and chunks, whose ids the activation reads when a command first needs them. Being saved, they
+    // survive restarts with the state.
 
     /// <summary>
-    /// The recorded outcome of a command the room remembers, an <c>unavailable</c> error when what the room
-    /// remembers cannot be read now, or null when the command is to run.
+    /// The recorded outcome of a command the room remembers, an <c>unavailable</c> error when the room cannot tell now
+    /// whether it ran or cannot return its result, or null when the command is to run.
     /// </summary>
     private async ValueTask<RoomReply?> FindRecordedAsync(string player, string commandId)
     {
-        byte[]? result;
-        if (!Record.Dedup.TryGetValue(player, out DedupLog? log) || !CommandDedup.TryFind(log, commandId, out result))
+        RoomRecord<TState> record = Record;
+        if (record.Dedup.Count == 0 && record.DedupBlocks is null)
         {
-            if (Record.DedupBlocks is not { } index)
-            {
-                return null;
-            }
-
-            (DedupLookup lookup, result) = await CommandLog().FindAsync(index, Record.Incarnation ?? "", player,
-                commandId, Now.UtcTicks);
-            if (lookup == DedupLookup.Unavailable)
-            {
-                // Whether the command ran is not known now. It must not run; the client retries with the same id.
-                return RoomReply.Error(Wire.Codes.Unavailable, "The commands the room remembers could not be read.");
-            }
-
-            if (lookup == DedupLookup.NotFound)
-            {
-                return null;
-            }
+            return null;
         }
 
-        // Only successful commands are remembered, in the room's one incarnation: the outcome is this.
-        RoomReply reply = RoomReply.Ok(data: result);
-        reply.Incarnation = Record.Incarnation;
-        return reply;
-    }
-
-    private void Remember(string player, string commandId, byte[]? result)
-    {
-        if (!Record.Dedup.TryGetValue(player, out DedupLog? log))
+        (DedupLookup lookup, byte[]? result) = await CommandLog().FindAsync(record, player, commandId, Now.UtcTicks);
+        switch (lookup)
         {
-            Record.Dedup[player] = log = new DedupLog();
+            case DedupLookup.Found:
+                // Only successful commands are remembered, in the room's one incarnation: the outcome is this.
+                RoomReply reply = RoomReply.Ok(data: result);
+                reply.Incarnation = record.Incarnation;
+                return reply;
+            case DedupLookup.Unavailable:
+                // The command may have run, or ran and its result is gone. It must not run; the client retries with the
+                // same id until its request times out.
+                return RoomReply.Error(Wire.Codes.Unavailable, "The room cannot return this command's outcome now.");
+            default:
+                return null;
         }
-
-        CommandDedup.Remember(log, commandId, result, Now.UtcTicks);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -2064,6 +2055,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
         // The state was reloaded mid-operation (RollbackMode.None failure); the operation must not commit.
         public bool Poisoned;
+
+        // The command that succeeded, for the commit to remember; null when there is none.
+        public DedupEntry? Remembered;
     }
 
     /// <summary>

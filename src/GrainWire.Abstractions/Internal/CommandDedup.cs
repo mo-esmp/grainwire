@@ -1,10 +1,10 @@
-﻿﻿using GrainWire.Storage;
+﻿using GrainWire.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace GrainWire.Internal;
 
 /// <summary>
-/// What a look for a command id in the sealed blocks found.
+/// What a look for a command id found.
 /// </summary>
 internal enum DedupLookup
 {
@@ -15,421 +15,755 @@ internal enum DedupLookup
     Found,
 
     /// <summary>
-    /// A block the look needed could not be read. Whether the command ran is not known now, so it must not run; the
-    /// client retries.
+    /// The room cannot tell now whether the command ran, or it ran and its result is not kept. It must not run; the
+    /// client retries, and in the end reports that the outcome is unknown.
     /// </summary>
     Unavailable,
 }
 
 /// <summary>
-/// Looks up and records the commands a <see cref="DedupLog"/> remembers.
+/// A command that succeeded, to be remembered by the commit that saves it.
 /// </summary>
-internal static class CommandDedup
-{
-    /// <summary>
-    /// Finds a remembered command.
-    /// </summary>
-    /// <returns>True when <paramref name="commandId"/> is remembered; <paramref name="result"/> is then the handler's result, or null when it returned none.</returns>
-    public static bool TryFind(DedupLog log, string commandId, out byte[]? result)
-    {
-        // Newest first: a retry is most likely of a recent command.
-        List<string> ids = log.CommandIds;
-        for (int i = ids.Count - 1; i >= 0; i--)
-        {
-            if (ids[i] == commandId)
-            {
-                result = log.Results?.GetValueOrDefault(i) is { } stored ? Convert.FromBase64String(stored) : null;
-                return true;
-            }
-        }
-
-        result = null;
-        return false;
-    }
-
-    /// <summary>
-    /// Remembers a command that succeeded. What is remembered is bounded by sealing, not here
-    /// (<see cref="CommandDedupLog.SealAndTrimAsync"/>).
-    /// </summary>
-    /// <param name="log">The player's log in the open block.</param>
-    /// <param name="commandId">The command id, which the room does not remember yet.</param>
-    /// <param name="result">The handler's serialized result, or null when it returned none.</param>
-    /// <param name="now">When the command was handled, in UTC ticks.</param>
-    public static void Remember(DedupLog log, string commandId, byte[]? result, long now)
-    {
-        log.CommandIds.Add(commandId);
-        log.At.Add(now);
-        if (result is not null)
-        {
-            (log.Results ??= [])[log.CommandIds.Count - 1] = Convert.ToBase64String(result);
-        }
-    }
-}
+/// <param name="Player">The player who sent it.</param>
+/// <param name="CommandId">Its command id.</param>
+/// <param name="Result">The handler's serialized result, or null when it returned none.</param>
+internal readonly record struct DedupEntry(string Player, string CommandId, byte[]? Result);
 
 /// <summary>
-/// Keeps what a room remembers of its commands bounded: the open block in the room record (<see cref="RoomRecord{TState}.Dedup"/>)
-/// is sealed into a block of its own once it is full, the record keeps an index of the sealed blocks
-/// (<see cref="RoomRecord{TState}.DedupBlocks"/>), and blocks leave the index when they have aged out of the window
-/// or when there are too many. The ids of the sealed blocks are held in memory, read at the activation's first look.
+/// Keeps what a room remembers of its commands bounded, whatever the command rate and the number of members.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The record holds the open block of ids (<see cref="RoomRecord{TState}.Dedup"/>) and the open chunk of results
+/// (<see cref="RoomRecord{TState}.DedupResults"/>). Each is sealed into a stored state of its own before an entry
+/// would take it past its ceiling, and the record keeps an index of each kind (<see cref="RoomRecord{TState}.DedupBlocks"/>).
+/// Blocks leave an index when they have aged out of the window, or when there are too many. Ids and results are sealed
+/// and dropped apart, so a large result never shortens how long an id is remembered, and an activation reads ids
+/// without reading results.
+/// </para>
+/// <para>
+/// The activation holds the ids of the sealed blocks in a table, read when a command first needs them. The table
+/// always describes the index of the last record saved: what a commit seals or trims is applied to it only once the
+/// save has succeeded.
+/// </para>
+/// <para>
 /// One instance belongs to one activation of one room, and is used from that grain's turns only. See the design
 /// "A bounded record for command de-duplication" (docs/specs/2026-12-16-bounded-command-dedup-amendment-design.md).
+/// </para>
 /// </remarks>
-internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, RoomOptions options, ILogger log)
+internal sealed class CommandDedupLog(IBlockStore<DedupBlock> blocks, IBlockStore<DedupResultChunk> chunks, RoomOptions options, ILogger log)
 {
-    /// <summary>The open block is sealed once it remembers this many commands, in the whole room.</summary>
+    /// <summary>The open block of ids is sealed before it would hold more than this many commands.</summary>
     internal const int BlockCommands = 128;
 
-    /// <summary>The open block is sealed once its results hold this many bytes, as stored (in base64).</summary>
-    internal const int BlockResultBytes = 16 * 1024;
+    /// <summary>The open block of ids is sealed before its ids and player keys would pass this many characters.</summary>
+    internal const int BlockIdChars = 16 * 1024;
 
     /// <summary>
-    /// While blocks cannot be stored, a command still commits until the open block holds this many blocks' worth;
-    /// past it the command fails.
+    /// The open chunk of results is sealed before its results would pass this many bytes; a result larger than this
+    /// is not kept.
+    /// </summary>
+    internal const int ChunkResultBytes = 16 * 1024;
+
+    /// <summary>The most sealed chunks of results the index names: 2 MiB of results.</summary>
+    internal const int MaxChunks = 128;
+
+    /// <summary>
+    /// While blocks cannot be stored, a command still commits until its entry would take the open block or the open
+    /// chunk past this many times its ceiling; past it the command fails.
     /// </summary>
     internal const int MaxUnsealedBlocks = 4;
 
-    /// <summary>How many blocks the activation's first look reads at once.</summary>
+    /// <summary>The most blocks of ids, and the most chunks of results, one commit seals.</summary>
+    internal const int MaxSealsPerCommit = 4;
+
+    /// <summary>How many blocks of ids a look reads at once.</summary>
     internal const int ConcurrentReads = 8;
 
-    private readonly SealedBlocks<DedupBlock> _sealed = new(blocks, "remembered commands", log);
+    /// <summary>How long a look waits after a failed read before it reads again; it doubles with every failure.</summary>
+    internal static readonly TimeSpan FirstReadDelay = TimeSpan.FromSeconds(1);
 
-    // Every id in the sealed blocks the index names and that were read, by player and id: the number of its block,
-    // times two, plus one when its command returned a result. Null until the activation's first look builds it.
-    private Dictionary<(string Player, string CommandId), long>? _ids;
+    /// <summary>The longest wait after failed reads.</summary>
+    internal static readonly TimeSpan MaxReadDelay = TimeSpan.FromSeconds(30);
 
-    // The sealed block that was written or read last, for a retry that needs its result.
-    private DedupBlock? _cached;
+    private readonly SealedBlocks<DedupBlock> _sealedIds = new(blocks, "remembered commands", log);
+    private readonly SealedBlocks<DedupResultChunk> _sealedResults = new(chunks, "results of remembered commands", log);
+
+    // The ids of the sealed blocks that were read or sealed: the number of each one's block and where its result is.
+    // An entry counts only while the index names its block with the seal in _read.
+    private readonly Dictionary<(string Player, string CommandId), (long Block, long Result)> _ids = [];
+
+    // The seal of each block whose ids are in _ids, and of each block found missing or not the one the index names.
+    private readonly Dictionary<long, long> _read = [];
+    private readonly Dictionary<long, long> _unknown = [];
+
+    // Blocks this commit sealed, whose ids join the table once the record that names them is saved.
+    private readonly List<(long Number, long Seal, DedupLog Entries)> _pending = [];
+
+    // Chunks of results found missing or not the ones the index names, by number, with their seal.
+    private readonly Dictionary<long, long> _lostChunks = [];
+
+    // Below this number the table holds nothing of any block.
+    private long _purgedBelow;
+
+    // After a failed read: when the next read may be made, and the wait after the next failure.
+    private long _readAfter;
+    private TimeSpan _readDelay;
+
+    // The chunk of results that was written or read last, for a retry that needs its result.
+    private DedupResultChunk? _cached;
     private long _cachedNumber = -1;
 
-    /// <summary>The most sealed blocks the index names: <see cref="RoomOptions.DedupCapacity"/> in whole blocks, at least one.</summary>
+    /// <summary>The most sealed blocks of ids the index names: <see cref="RoomOptions.DedupCapacity"/> in whole blocks, at least one.</summary>
     internal int MaxBlocks => Math.Max(1, (int)Math.Min(int.MaxValue, ((long)options.DedupCapacity + BlockCommands - 1) / BlockCommands));
 
     /// <summary>
-    /// Looks for a command id in the sealed blocks. The first look of the activation reads every block the index names
-    /// that has not aged out, to learn their ids; a found id whose command returned a result reads its block again,
-    /// unless it was the last one read.
+    /// Looks for a command id: in the open block, then in the sealed blocks, whose ids are read the first time they
+    /// are needed; then for its result.
     /// </summary>
-    /// <param name="index">The record's index of sealed blocks.</param>
-    /// <param name="incarnation">The room's incarnation, which every block it sealed carries.</param>
-    /// <param name="player">The player who sent the command.</param>
-    /// <param name="commandId">The command id.</param>
-    /// <param name="now">The time now, in UTC ticks.</param>
     /// <returns>
-    /// What was found, and the handler's result when it was found and the command returned one. A block that cannot be
-    /// read gives <see cref="DedupLookup.Unavailable"/> and does not throw. A block that is missing, or is not the one
-    /// the index names, is logged and its ids are forgotten.
+    /// What was found, and the handler's result when it was found and the command returned one. A block of ids that
+    /// cannot be read, or that is missing or not the one the index names while it has not aged out, gives
+    /// <see cref="DedupLookup.Unavailable"/> for every command: the id could be in it. So does a found command whose
+    /// result is not kept or cannot be read. Nothing here throws.
     /// </returns>
-    public async ValueTask<(DedupLookup Lookup, byte[]? Result)> FindAsync(DedupIndex index, string incarnation, string player, string commandId, long now)
+    public async ValueTask<(DedupLookup Lookup, byte[]? Result)> FindAsync<TState>(RoomRecord<TState> record, string player, string commandId, long now)
+        where TState : class, new()
     {
-        if (_ids is null && !await BuildAsync(index, incarnation, now))
+        if (IndexOf(record.Dedup, player, commandId) is { } open)
         {
-            return (DedupLookup.Unavailable, null);
+            return await ResultAsync(record, ResultOf(record.Dedup, open));
         }
 
-        // BuildAsync sets the table when it succeeds.
-        if (!_ids!.TryGetValue((player, commandId), out long entry))
+        if (record.DedupBlocks is not { } index || index.Ids.Seals.Count == 0)
         {
             return (DedupLookup.NotFound, null);
         }
 
-        if ((entry & 1) == 0)
+        if (!await ReadIdsAsync(index.Ids, record.Incarnation ?? "", now))
         {
-            return (DedupLookup.Found, null);
+            return (DedupLookup.Unavailable, null);
         }
 
-        long number = entry >> 1;
-        DedupBlock? block = _cached;
-        if (number != _cachedNumber)
+        if (_ids.TryGetValue((player, commandId), out (long Block, long Result) found)
+            && index.Ids.SealOf(found.Block) is { } seal && _read.TryGetValue(found.Block, out long read) && read == seal)
         {
-            try
-            {
-                block = await blocks.ReadAsync(number);
-            }
-            catch (Exception ex)
-            {
-                log.LogWarning(ex, "A block of remembered commands ({Block}) could not be read; the command waits.", number);
-                return (DedupLookup.Unavailable, null);
-            }
-
-            if (!Matches(block, index, number, incarnation))
-            {
-                Lost(number);
-                return (DedupLookup.NotFound, null);
-            }
-
-            _cached = block;
-            _cachedNumber = number;
+            return await ResultAsync(record, found.Result);
         }
 
-        // Not null: the cached number is set only with a block, and a block read above passed Matches.
-        if (block!.Entries.TryGetValue(player, out DedupLog? found) && CommandDedup.TryFind(found, commandId, out byte[]? result))
-        {
-            return (DedupLookup.Found, result);
-        }
-
-        // The block matched its seal and still lacks the id: it is not the block that was read for the table.
-        Lost(number);
         return (DedupLookup.NotFound, null);
     }
 
     /// <summary>
-    /// Seals the open block when it is full, then lets go of the blocks that aged out or are too many. Call once per
-    /// commit that saves, after the commands are remembered and before the record is saved.
+    /// Seals what would pass its ceiling, remembers <paramref name="entry"/>, and lets go of the blocks that aged out or
+    /// are too many. Call once per commit that saves, before the record is saved.
     /// </summary>
+    /// <param name="record">The room record.</param>
+    /// <param name="entry">The command to remember, or null when the commit remembers none.</param>
+    /// <param name="now">The time now, in UTC ticks.</param>
     /// <returns>
-    /// False when the open block is full and could not be stored, and it holds <see cref="MaxUnsealedBlocks"/> blocks'
-    /// worth: the caller must not save the record. A block that cannot be stored below that leaves the record as it was
-    /// and returns true: the next commit tries again.
+    /// False when a block could not be stored and the entry would take the open block or chunk past
+    /// <see cref="MaxUnsealedBlocks"/> times its ceiling: the caller must not save the record. A block that cannot be
+    /// stored below that leaves its entries open and returns true: the next commit tries again.
     /// </returns>
-    public async ValueTask<bool> SealAndTrimAsync<TState>(RoomRecord<TState> record, long now) where TState : class, new()
+    public async ValueTask<bool> SealAndAddAsync<TState>(RoomRecord<TState> record, DedupEntry? entry, long now) where TState : class, new()
     {
-        Dictionary<string, DedupLog> open = record.Dedup;
-        int count = 0;
-        long bytes = 0;
-        long newest = long.MinValue;
-        foreach (DedupLog player in open.Values)
+        string incarnation = record.Incarnation ?? "";
+        DedupIndex index = record.DedupBlocks ?? new DedupIndex();
+
+        // Ids: seal whole blocks of the usual size from the front of the open block while the new entry would not fit.
+        int entryCount = entry is null ? 0 : 1;
+        int entryChars = entry is { } e ? e.CommandId.Length + (record.Dedup.Players.Contains(e.Player) ? 0 : e.Player.Length) : 0;
+        bool idsFailed = false;
+        for (int seals = 0; seals < MaxSealsPerCommit && record.Dedup.Count > 0
+            && (record.Dedup.Count + entryCount > BlockCommands || IdChars(record.Dedup) + entryChars > BlockIdChars); seals++)
         {
-            count += player.CommandIds.Count;
-            if (player.At.Count > 0)
-            {
-                newest = Math.Max(newest, player.At[^1]);
-            }
-
-            if (player.Results is { } results)
-            {
-                foreach (string result in results.Values)
-                {
-                    bytes += result.Length;
-                }
-            }
-        }
-
-        if (count >= BlockCommands || bytes >= BlockResultBytes)
-        {
-            DedupIndex index = record.DedupBlocks ?? new DedupIndex();
-            long number = index.NextBlock;
-
-            // The block takes the open block itself: the record gets a new, empty one. The seal ties the stored block
-            // to this record, as the history's does.
-            DedupBlock block = new() { Incarnation = record.Incarnation, Seal = Random.Shared.NextInt64(), Entries = open };
+            DedupLog open = record.Dedup;
+            int take = FittingPrefix(open);
+            DedupLog sealedPart = Slice(open, 0, take);
+            long number = index.Ids.NextBlock;
+            DedupBlock block = new() { Incarnation = incarnation, Seal = Random.Shared.NextInt64(), Entries = sealedPart };
             try
             {
-                await _sealed.WriteAsync(number, block.Seal, block);
+                await _sealedIds.WriteAsync(number, block.Seal, block);
             }
             catch (Exception ex)
             {
-                if (count >= MaxUnsealedBlocks * BlockCommands || bytes >= MaxUnsealedBlocks * (long)BlockResultBytes)
-                {
-                    log.LogError(ex, "A block of remembered commands ({Block}) could not be stored, and the record holds {Count} unsealed commands; the command fails.", number, count);
-                    return false;
-                }
-
                 log.LogWarning(ex, "A block of remembered commands ({Block}) could not be stored; its commands stay in the record and the next commit tries again.", number);
-                Trim(record.DedupBlocks, now);
-                return true;
+                idsFailed = true;
+                break;
             }
 
-            index.Seals.Add(block.Seal);
-            index.Counts.Add(count);
-            index.NewestAt.Add(newest);
-            index.NextBlock = number + 1;
+            index.Ids.Seals.Add(block.Seal);
+            index.Ids.Counts.Add(take);
+            index.Ids.NewestAt.Add(sealedPart.At[^1]);
+            index.Ids.NextBlock = number + 1;
             record.DedupBlocks = index;
-            record.Dedup = [];
-            if (_ids is not null)
-            {
-                Add(_ids, number, block);
-            }
-
-            _cached = block;
-            _cachedNumber = number;
+            record.Dedup = Slice(open, take, open.Count - take);
+            entryChars = entry is { } again ? again.CommandId.Length + (record.Dedup.Players.Contains(again.Player) ? 0 : again.Player.Length) : 0;
+            _pending.Add((number, block.Seal, sealedPart));
         }
 
-        Trim(record.DedupBlocks, now);
-        return true;
-    }
-
-    /// <summary>
-    /// Says that nothing is to be done about the block <see cref="SealAndTrimAsync"/> stored: the record that names it
-    /// was saved.
-    /// </summary>
-    public void SealSettled() => _sealed.Settled();
-
-    /// <summary>
-    /// Puts the log in step with a record that was reloaded after its save failed: deletes the block that
-    /// <see cref="SealAndTrimAsync"/> stored unless the reloaded record names it, and forgets the ids it holds in
-    /// memory, so that the next look reads them again from the reloaded index.
-    /// </summary>
-    /// <param name="saved">The index of the reloaded record, or null when it has none.</param>
-    /// <param name="reloaded">False when the record could not be read either: then nothing is known, and the block is left alone.</param>
-    public async ValueTask AfterFailedSaveAsync(DedupIndex? saved, bool reloaded)
-    {
-        if (reloaded)
+        if (idsFailed && entry is not null
+            && (record.Dedup.Count + 1 > MaxUnsealedBlocks * BlockCommands || IdChars(record.Dedup) + entryChars > MaxUnsealedBlocks * BlockIdChars))
         {
-            await _sealed.DiscardAsync((number, seal) => saved is not null && number >= saved.FirstIndexed && number < saved.NextBlock
-                && saved.Seals[(int)(number - saved.FirstIndexed)] == seal);
+            log.LogError("Blocks of remembered commands could not be stored, and the record holds {Count} unsealed commands; the command fails.", record.Dedup.Count);
+            return false;
         }
-        else
+
+        // Results: the same, by bytes. A result larger than a chunk is not kept at all.
+        long code = 0;
+        int resultBytes = entry?.Result is { } result && result.Length <= ChunkResultBytes ? result.Length : 0;
+        if (entry?.Result is { Length: > ChunkResultBytes })
         {
-            _sealed.Settled();
+            code = -1;
         }
 
-        _ids = null;
-        _cached = null;
-        _cachedNumber = -1;
-    }
-
-    /// <summary>Whether blocks have left <paramref name="index"/> and still wait for their delete.</summary>
-    public static bool HasDropped(DedupIndex index) => index.StoredFrom < index.FirstIndexed;
-
-    /// <summary>
-    /// Deletes stored blocks that left the index, oldest first, a few per call (see
-    /// <see cref="SealedBlocks{TBlock}.DeleteDroppedAsync"/>). Call after the record that dropped them is saved.
-    /// </summary>
-    public async ValueTask DeleteDroppedAsync(DedupIndex index) =>
-        index.StoredFrom = await _sealed.DeleteDroppedAsync(index.StoredFrom, index.FirstIndexed);
-
-    /// <summary>
-    /// Deletes every stored block of a room that has been closed. Failures are logged: a block left behind names its
-    /// incarnation, so no later room reads it.
-    /// </summary>
-    public ValueTask DeleteAllAsync(DedupIndex index) => _sealed.DeleteAllAsync(index.StoredFrom, index.NextBlock);
-
-    // Reads every block the index names that has not aged out, a few at a time, and builds the table of their ids.
-    // A block that cannot be read fails the build; one that is missing or does not match is logged and left out.
-    private async ValueTask<bool> BuildAsync(DedupIndex index, string incarnation, long now)
-    {
-        long cutoff = now - options.DedupWindow.Ticks;
-        long first = index.FirstIndexed;
-        List<long> wanted = [];
-        for (int i = 0; i < index.Seals.Count; i++)
-        {
-            // An aged-out block leaves the index at the next commit that saves; its ids are not needed before then.
-            if (index.NewestAt[i] >= cutoff)
-            {
-                wanted.Add(first + i);
-            }
-        }
-
-        Dictionary<(string Player, string CommandId), long> ids = [];
-        for (int start = 0; start < wanted.Count; start += ConcurrentReads)
-        {
-            long[] numbers = [.. wanted.Skip(start).Take(ConcurrentReads)];
-            DedupBlock?[] read;
-            try
-            {
-                // Only the storage calls run concurrently; what they return is taken here, on the grain's scheduler.
-                read = await Task.WhenAll(numbers.Select(blocks.ReadAsync));
-            }
-            catch (Exception ex)
-            {
-                log.LogWarning(ex, "The blocks of remembered commands could not be read; commands wait until they can be.");
-                return false;
-            }
-
-            for (int i = 0; i < numbers.Length; i++)
-            {
-                if (Matches(read[i], index, numbers[i], incarnation))
-                {
-                    // Matches checked that the block is there.
-                    Add(ids, numbers[i], read[i]!);
-                }
-                else
-                {
-                    log.LogError("A block of remembered commands ({Block}) is missing or is not the one the room sealed; its commands are forgotten.", numbers[i]);
-                }
-            }
-        }
-
-        _ids = ids;
-        return true;
-    }
-
-    private static bool Matches(DedupBlock? block, DedupIndex index, long number, string incarnation)
-    {
-        long i = number - index.FirstIndexed;
-        if (block is null || i < 0 || i >= index.Seals.Count || block.Incarnation != incarnation || block.Seal != index.Seals[(int)i])
+        if (!await SealResultsAsync(record, index, incarnation, resultBytes, now))
         {
             return false;
         }
 
-        int count = 0;
-        foreach (DedupLog player in block.Entries.Values)
+        if (entry is { } add)
         {
-            count += player.CommandIds.Count;
+            if (add.Result is { } kept && code == 0)
+            {
+                List<string> chunk = record.DedupResults ??= [];
+                code = OpenChunkFirst(index) + chunk.Count;
+                chunk.Add(Convert.ToBase64String(kept));
+            }
+
+            Append(record.Dedup, add.Player, add.CommandId, now, code);
         }
 
-        return count == index.Counts[(int)i];
+        if (record.DedupBlocks is { } trimmed)
+        {
+            long cutoff = now - options.DedupWindow.Ticks;
+            Trim(trimmed.Ids, cutoff, MaxBlocks);
+            trimmed.ResultsFirst += Trim(trimmed.Results, cutoff, MaxChunks);
+        }
+
+        return true;
     }
 
-    private static void Add(Dictionary<(string Player, string CommandId), long> ids, long number, DedupBlock block)
+    /// <summary>
+    /// Says that the record <see cref="SealAndAddAsync"/> changed was saved (or, for a room without storage, that the
+    /// commit is done): the table takes the blocks it sealed and lets go of those it trimmed.
+    /// </summary>
+    /// <param name="saved">The index of the record that was saved, or null when it has none.</param>
+    public void Saved(DedupIndex? saved)
     {
-        foreach ((string player, DedupLog entries) in block.Entries)
+        foreach ((long number, long seal, DedupLog entries) in _pending)
         {
-            for (int i = 0; i < entries.CommandIds.Count; i++)
+            AddToTable(number, seal, entries);
+        }
+
+        _pending.Clear();
+        _sealedIds.Settled();
+        _sealedResults.Settled();
+        Purge(saved);
+    }
+
+    /// <summary>
+    /// Puts the log in step with the record reloaded after its save failed: deletes each block and chunk this commit
+    /// stored that the reloaded record does not name, and keeps the table describing the reloaded index. If that index
+    /// names what this commit sealed, the save happened after all, and the table takes it.
+    /// </summary>
+    /// <param name="saved">The index of the reloaded record, or null when it has none.</param>
+    /// <param name="reloaded">False when the record could not be read either: then nothing is known, the blocks are left alone, and the table is emptied.</param>
+    public async ValueTask AfterFailedSaveAsync(DedupIndex? saved, bool reloaded)
+    {
+        _cached = null;
+        _cachedNumber = -1;
+        if (!reloaded)
+        {
+            _sealedIds.Settled();
+            _sealedResults.Settled();
+            _pending.Clear();
+            _ids.Clear();
+            _read.Clear();
+            _unknown.Clear();
+            return;
+        }
+
+        await _sealedIds.DiscardAsync((number, seal) => saved?.Ids.SealOf(number) == seal);
+        await _sealedResults.DiscardAsync((number, seal) => saved?.Results.SealOf(number) == seal);
+        foreach ((long number, long seal, DedupLog entries) in _pending)
+        {
+            if (saved?.Ids.SealOf(number) == seal)
             {
-                ids[(player, entries.CommandIds[i])] = (number * 2) + (entries.Results?.ContainsKey(i) == true ? 1 : 0);
+                AddToTable(number, seal, entries);
             }
         }
+
+        _pending.Clear();
+        Purge(saved);
     }
 
-    // A block found missing or changed after the table was built: its ids are forgotten, as at the build.
-    private void Lost(long number)
+    /// <summary>Whether blocks or chunks have left <paramref name="index"/> and wait for their delete.</summary>
+    public static bool HasDropped(DedupIndex index) =>
+        SealedBlocks<DedupBlock>.HasDropped(index.Ids) || SealedBlocks<DedupResultChunk>.HasDropped(index.Results);
+
+    /// <summary>
+    /// Deletes stored blocks and chunks that left the index, at most <see cref="SealedBlocks{TBlock}.MaxDeletesPerCommit"/>
+    /// delete calls in all. Call after the record that dropped them is saved.
+    /// </summary>
+    public async ValueTask DeleteDroppedAsync(DedupIndex index)
     {
-        log.LogError("A block of remembered commands ({Block}) is missing or is not the one the room sealed; its commands are forgotten.", number);
-        Forget(number, number + 1);
+        int calls = await _sealedIds.DeleteDroppedAsync(index.Ids);
+        await _sealedResults.DeleteDroppedAsync(index.Results, SealedBlocks<DedupResultChunk>.MaxDeletesPerCommit - calls);
     }
 
-    // Takes the ids of the blocks numbered from first up to end out of the table.
-    private void Forget(long first, long end)
+    /// <summary>
+    /// Deletes every stored block and chunk of a room that has been closed. Failures are logged: a block left behind
+    /// names its incarnation, so no later room reads it.
+    /// </summary>
+    public async ValueTask DeleteAllAsync(DedupIndex index)
     {
-        if (_ids is not null)
+        await _sealedIds.DeleteAllAsync(index.Ids);
+        await _sealedResults.DeleteAllAsync(index.Results);
+    }
+
+    // Reads the blocks of ids the index names, has not read and that have not aged out, a few at a time. False when the
+    // table cannot be complete now: a read failed or is waiting for its delay, or a block needed is unknown.
+    private async ValueTask<bool> ReadIdsAsync(SealedIndex ids, string incarnation, long now)
+    {
+        long cutoff = now - options.DedupWindow.Ticks;
+        long first = ids.FirstIndexed;
+        List<long> wanted = [];
+        bool unknown = false;
+        for (int i = 0; i < ids.Seals.Count; i++)
         {
-            foreach (KeyValuePair<(string Player, string CommandId), long> id in _ids)
+            // An aged-out block leaves the index at the next commit that saves; its ids are not needed before then.
+            long number = first + i;
+            long seal = ids.Seals[i];
+            if (ids.NewestAt[i] < cutoff || (_read.TryGetValue(number, out long read) && read == seal))
             {
-                long number = id.Value >> 1;
-                if (number >= first && number < end)
+                continue;
+            }
+
+            if (_unknown.TryGetValue(number, out long lost) && lost == seal)
+            {
+                unknown = true;
+                continue;
+            }
+
+            wanted.Add(number);
+        }
+
+        if (wanted.Count == 0)
+        {
+            return !unknown;
+        }
+
+        if (now < _readAfter)
+        {
+            return false;
+        }
+
+        for (int start = 0; start < wanted.Count; start += ConcurrentReads)
+        {
+            // Only the storage calls run concurrently; what they return is taken here, on the grain's scheduler. Each is
+            // awaited on its own, so that the blocks read are kept when another read fails.
+            List<(long Number, Task<DedupBlock?> Read)> batch = [];
+            foreach (long number in wanted.Skip(start).Take(ConcurrentReads))
+            {
+                batch.Add((number, ReadBlockAsync(number)));
+            }
+
+            bool failed = false;
+            foreach ((long number, Task<DedupBlock?> read) in batch)
+            {
+                DedupBlock? block;
+                try
+                {
+                    block = await read;
+                }
+                catch (Exception ex)
+                {
+                    log.LogWarning(ex, "A block of remembered commands ({Block}) could not be read; commands wait until it can be.", number);
+                    failed = true;
+                    continue;
+                }
+
+                long seal = ids.Seals[(int)(number - first)];
+                if (block is not null && block.Incarnation == incarnation && block.Seal == seal && block.Entries.Count == ids.Counts[(int)(number - first)])
+                {
+                    AddToTable(number, seal, block.Entries);
+                }
+                else
+                {
+                    // Any id could be in it: commands wait until the block ages out of the index.
+                    log.LogError("A block of remembered commands ({Block}) is missing or is not the one the room sealed; commands are answered unavailable until it ages out.", number);
+                    _unknown[number] = seal;
+                    unknown = true;
+                }
+            }
+
+            if (failed)
+            {
+                _readDelay = _readDelay == TimeSpan.Zero ? FirstReadDelay : TimeSpan.FromTicks(Math.Min(_readDelay.Ticks * 2, MaxReadDelay.Ticks));
+                _readAfter = now + _readDelay.Ticks;
+                return false;
+            }
+        }
+
+        _readDelay = TimeSpan.Zero;
+        _readAfter = 0;
+        return !unknown;
+    }
+
+    private Task<DedupBlock?> ReadBlockAsync(long number)
+    {
+        try
+        {
+            return blocks.ReadAsync(number);
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<DedupBlock?>(ex);
+        }
+    }
+
+    // The outcome of a command found, from where its result is.
+    private async ValueTask<(DedupLookup, byte[]?)> ResultAsync<TState>(RoomRecord<TState> record, long code) where TState : class, new()
+    {
+        if (code == 0)
+        {
+            return (DedupLookup.Found, null);
+        }
+
+        if (code < 0)
+        {
+            // The command ran; its result was too large to keep.
+            return (DedupLookup.Unavailable, null);
+        }
+
+        DedupIndex? index = record.DedupBlocks;
+        long openFirst = index is null ? 1 : OpenChunkFirst(index);
+        if (code >= openFirst)
+        {
+            return record.DedupResults is { } open && code - openFirst < open.Count
+                ? (DedupLookup.Found, Convert.FromBase64String(open[(int)(code - openFirst)]))
+                : (DedupLookup.Unavailable, null);
+        }
+
+        // Not null: a result below the open chunk was sealed, and only a sealed chunk makes the index.
+        SealedIndex results = index!.Results;
+        long position = index.ResultsFirst;
+        if (code < position)
+        {
+            // Its chunk has left the index: the command ran, and its result is no longer kept.
+            return (DedupLookup.Unavailable, null);
+        }
+
+        for (int i = 0; i < results.Seals.Count; i++)
+        {
+            if (code < position + results.Counts[i])
+            {
+                DedupResultChunk? chunk = await ReadChunkAsync(results, i, position, record.Incarnation ?? "");
+                return chunk is null
+                    ? (DedupLookup.Unavailable, null)
+                    : (DedupLookup.Found, Convert.FromBase64String(chunk.Results[(int)(code - position)]));
+            }
+
+            position += results.Counts[i];
+        }
+
+        // Not reached: the chunks of the index run up to the open one.
+        return (DedupLookup.Unavailable, null);
+    }
+
+    private async ValueTask<DedupResultChunk?> ReadChunkAsync(SealedIndex results, int i, long first, string incarnation)
+    {
+        long number = results.FirstIndexed + i;
+        long seal = results.Seals[i];
+        if (number == _cachedNumber && _cached is { } cached && cached.Seal == seal)
+        {
+            return cached;
+        }
+
+        if (_lostChunks.TryGetValue(number, out long lost) && lost == seal)
+        {
+            return null;
+        }
+
+        DedupResultChunk? chunk;
+        try
+        {
+            chunk = await chunks.ReadAsync(number);
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "A chunk of results of remembered commands ({Block}) could not be read.", number);
+            return null;
+        }
+
+        if (chunk is null || chunk.Incarnation != incarnation || chunk.Seal != seal || chunk.First != first || chunk.Results.Count != results.Counts[i])
+        {
+            log.LogError("A chunk of results of remembered commands ({Block}) is missing or is not the one the room sealed; the retries of its results are answered unavailable.", number);
+            _lostChunks[number] = seal;
+            return null;
+        }
+
+        _cached = chunk;
+        _cachedNumber = number;
+        return chunk;
+    }
+
+    // Seals the open chunk of results in chunks of the usual size while a result of resultBytes would not fit. False
+    // when a chunk could not be stored and the result would take the open chunk past its limit.
+    private async ValueTask<bool> SealResultsAsync<TState>(RoomRecord<TState> record, DedupIndex index, string incarnation, int resultBytes, long now)
+        where TState : class, new()
+    {
+        bool failed = false;
+        for (int seals = 0; seals < MaxSealsPerCommit && record.DedupResults is { Count: > 0 } open
+            && RawBytes(open, open.Count) + resultBytes > ChunkResultBytes; seals++)
+        {
+            int take = 1;
+            long bytes = RawBytes(open[0]);
+            while (take < open.Count && bytes + RawBytes(open[take]) <= ChunkResultBytes)
+            {
+                bytes += RawBytes(open[take]);
+                take++;
+            }
+
+            long number = index.Results.NextBlock;
+            DedupResultChunk chunk = new()
+            {
+                Incarnation = incarnation, Seal = Random.Shared.NextInt64(), First = OpenChunkFirst(index), Results = open.GetRange(0, take),
+            };
+            try
+            {
+                await _sealedResults.WriteAsync(number, chunk.Seal, chunk);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "A chunk of results of remembered commands ({Block}) could not be stored; its results stay in the record and the next commit tries again.", number);
+                failed = true;
+                break;
+            }
+
+            // Results carry no time of their own; the chunk ages from its seal, which is no earlier than any of them.
+            index.Results.Seals.Add(chunk.Seal);
+            index.Results.Counts.Add(take);
+            index.Results.NewestAt.Add(now);
+            index.Results.NextBlock = number + 1;
+            record.DedupBlocks = index;
+            open.RemoveRange(0, take);
+            if (open.Count == 0)
+            {
+                record.DedupResults = null;
+            }
+
+            _cached = chunk;
+            _cachedNumber = number;
+        }
+
+        if (failed && resultBytes > 0 && RawBytes(record.DedupResults ?? [], record.DedupResults?.Count ?? 0) + resultBytes > MaxUnsealedBlocks * ChunkResultBytes)
+        {
+            log.LogError("Chunks of results of remembered commands could not be stored, and the record holds {Count} unsealed results; the command fails.", record.DedupResults?.Count ?? 0);
+            return false;
+        }
+
+        return true;
+    }
+
+    // The position the first result of the open chunk has.
+    private static long OpenChunkFirst(DedupIndex index)
+    {
+        long first = index.ResultsFirst;
+        foreach (int count in index.Results.Counts)
+        {
+            first += count;
+        }
+
+        return first;
+    }
+
+    // Blocks leave the index oldest first while their newest entry is older than the cutoff, or while there are more
+    // than max. A block leaves only when all of its entries have aged out, unless the cap pushes it out. Returns how
+    // many entries left with them.
+    private static long Trim(SealedIndex index, long cutoff, int max)
+    {
+        int count = index.Seals.Count;
+        int drop = 0;
+        long entries = 0;
+        while (drop < count && (count - drop > max || index.NewestAt[drop] < cutoff))
+        {
+            entries += index.Counts[drop];
+            drop++;
+        }
+
+        if (drop > 0)
+        {
+            index.Seals.RemoveRange(0, drop);
+            index.Counts.RemoveRange(0, drop);
+            index.NewestAt.RemoveRange(0, drop);
+        }
+
+        return entries;
+    }
+
+    private void AddToTable(long number, long seal, DedupLog entries)
+    {
+        for (int i = 0; i < entries.Count; i++)
+        {
+            _ids[(entries.Players[entries.Player[i]], entries.CommandIds[i])] = (number, ResultOf(entries, i));
+        }
+
+        _read[number] = seal;
+        _unknown.Remove(number);
+    }
+
+    // Lets go of what the table holds of blocks the saved index no longer names.
+    private void Purge(DedupIndex? saved)
+    {
+        long first = saved?.Ids.FirstIndexed ?? 0;
+        if (first > _purgedBelow)
+        {
+            foreach (KeyValuePair<(string Player, string CommandId), (long Block, long Result)> id in _ids)
+            {
+                if (id.Value.Block < first)
                 {
                     _ids.Remove(id.Key);
                 }
             }
+
+            foreach (long number in _read.Keys.Where(n => n < first).ToList())
+            {
+                _read.Remove(number);
+            }
+
+            foreach (long number in _unknown.Keys.Where(n => n < first).ToList())
+            {
+                _unknown.Remove(number);
+            }
+
+            _purgedBelow = first;
         }
 
-        if (_cachedNumber >= first && _cachedNumber < end)
+        long firstChunk = saved?.Results.FirstIndexed ?? 0;
+        foreach (long number in _lostChunks.Keys.Where(n => n < firstChunk).ToList())
         {
-            _cached = null;
-            _cachedNumber = -1;
+            _lostChunks.Remove(number);
         }
     }
 
-    // Blocks leave the index oldest first while their newest command is older than the window, or while there are
-    // more than MaxBlocks. A block leaves only when all of its commands have aged out, unless the cap pushes it out.
-    // They stay reachable through StoredFrom until DeleteDroppedAsync deletes them.
-    private void Trim(DedupIndex? index, long now)
+    // ---------------------------------------------------------------- the shared lists of a block
+
+    /// <summary>The index of the entry of <paramref name="player"/> and <paramref name="commandId"/> in <paramref name="log"/>, or null.</summary>
+    internal static int? IndexOf(DedupLog log, string player, string commandId)
     {
-        if (index is null)
+        int ordinal = log.Players.IndexOf(player);
+        if (ordinal < 0)
         {
-            return;
+            return null;
         }
 
-        long cutoff = now - options.DedupWindow.Ticks;
-        int count = index.Seals.Count;
-        int drop = 0;
-        while (drop < count && (count - drop > MaxBlocks || index.NewestAt[drop] < cutoff))
+        // Newest first: a retry is most likely of a recent command.
+        for (int i = log.Count - 1; i >= 0; i--)
         {
-            drop++;
+            if (log.Player[i] == ordinal && log.CommandIds[i] == commandId)
+            {
+                return i;
+            }
         }
 
-        if (drop == 0)
+        return null;
+    }
+
+    /// <summary>Where the result of entry <paramref name="i"/> is (see <see cref="DedupLog.Result"/>).</summary>
+    internal static long ResultOf(DedupLog log, int i) => log.Result is { } results ? results[i] : 0;
+
+    /// <summary>Adds an entry at the end of <paramref name="log"/>.</summary>
+    internal static void Append(DedupLog log, string player, string commandId, long now, long result)
+    {
+        int ordinal = log.Players.IndexOf(player);
+        if (ordinal < 0)
         {
-            return;
+            ordinal = log.Players.Count;
+            log.Players.Add(player);
         }
 
-        long first = index.FirstIndexed;
-        Forget(first, first + drop);
-        index.Seals.RemoveRange(0, drop);
-        index.Counts.RemoveRange(0, drop);
-        index.NewestAt.RemoveRange(0, drop);
+        if (result != 0 && log.Result is null)
+        {
+            log.Result = [.. Enumerable.Repeat(0L, log.Count)];
+        }
+
+        log.CommandIds.Add(commandId);
+        log.At.Add(now);
+        log.Player.Add(ordinal);
+        log.Result?.Add(result);
+    }
+
+    // The characters of a block's ids and of its distinct player keys.
+    private static int IdChars(DedupLog log)
+    {
+        int chars = 0;
+        foreach (string id in log.CommandIds)
+        {
+            chars += id.Length;
+        }
+
+        foreach (string player in log.Players)
+        {
+            chars += player.Length;
+        }
+
+        return chars;
+    }
+
+    // The longest prefix of the open block that fits a block: at most BlockCommands entries and BlockIdChars of ids
+    // and keys, and at least one entry, whatever its length.
+    private static int FittingPrefix(DedupLog log)
+    {
+        HashSet<int> players = [];
+        int chars = 0;
+        int take = 0;
+        while (take < log.Count && take < BlockCommands)
+        {
+            int next = log.CommandIds[take].Length + (players.Contains(log.Player[take]) ? 0 : log.Players[log.Player[take]].Length);
+            if (take > 0 && chars + next > BlockIdChars)
+            {
+                break;
+            }
+
+            players.Add(log.Player[take]);
+            chars += next;
+            take++;
+        }
+
+        return take;
+    }
+
+    // The entries from start, as a block of their own with only their own players.
+    private static DedupLog Slice(DedupLog log, int start, int count)
+    {
+        DedupLog slice = new();
+        for (int i = start; i < start + count; i++)
+        {
+            Append(slice, log.Players[log.Player[i]], log.CommandIds[i], log.At[i], ResultOf(log, i));
+        }
+
+        return slice;
+    }
+
+    private static long RawBytes(List<string> results, int count)
+    {
+        long bytes = 0;
+        for (int i = 0; i < count; i++)
+        {
+            bytes += RawBytes(results[i]);
+        }
+
+        return bytes;
+    }
+
+    // The bytes a base64 string stands for.
+    private static int RawBytes(string base64)
+    {
+        int padding = base64.EndsWith("==", StringComparison.Ordinal) ? 2 : base64.EndsWith('=') ? 1 : 0;
+        return (base64.Length / 4 * 3) - padding;
     }
 }

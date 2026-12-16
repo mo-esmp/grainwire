@@ -126,111 +126,82 @@ public class RoomPersistenceTests(ClusterFixture fixture)
         Assert.NotEqual(epoch, sync.Snapshot.Epoch);              // ...new stream epoch
     }
 
-    // Every commit writes the whole record, and the room's newest remembered commands are in it, up to a block of 128.
-    // Each one must cost the record little: at 245 bytes apiece, a room whose member sent 25 commands a second wrote
-    // 370 KB, and allocated 5 MB to write it, on every command by its 60th second.
-    [Fact]
-    public async Task A_remembered_command_id_adds_little_to_the_record_each_commit_writes()
-    {
-        // A touch returns nothing, and adds one line to the state's log besides its command id.
-        int stateLine = "\"touch:alice\",".Length;
-        (ProviderFormatWrite before, ProviderFormatWrite after, List<string> sent) = await MeasureRememberedCommandsAsync("touch", null);
-
-        DedupLog log = after.Record.Dedup["alice"];
-        Assert.Equal(sent, log.CommandIds);
-        Assert.Null(log.Results);
-        int growth = after.Bytes - before.Bytes;
-        Assert.True(growth <= MeasuredCommands * (stateLine + 64), $"{MeasuredCommands} remembered command ids added {growth} bytes to the record.");
-    }
-
-    // A handler that returns a result has it remembered too, for the retry. It must not repeat the command id, nor
-    // carry a type name of its own.
-    [Fact]
-    public async Task A_remembered_result_adds_little_more_than_itself_to_the_record_each_commit_writes()
-    {
-        (ProviderFormatWrite before, ProviderFormatWrite after, List<string> sent) = await MeasureRememberedCommandsAsync("add", new AddRequest(1));
-
-        DedupLog log = after.Record.Dedup["alice"];
-        Assert.Equal(sent, log.CommandIds);
-        Assert.Equal(sent.Count, log.Results?.Count);
-        Assert.True(CommandDedup.TryFind(log, sent[^1], out byte[]? result));
-        Assert.Equal(sent.Count, FakeGateway.Read<int>(result));
-
-        // Each result is a counter's value, three digits at most: "120" is "MTIw" in base64, under a key of three
-        // digits. 24 bytes cover that with the quotes and separators.
-        int growth = after.Bytes - before.Bytes;
-        Assert.True(growth <= MeasuredCommands * (64 + 24), $"{MeasuredCommands} remembered commands with results added {growth} bytes to the record.");
-    }
-
-    // Below a block's worth: all of them are still in the record.
-    private const int MeasuredCommands = 100;
-
-    // Sends 20 commands, then MeasuredCommands more, each with a fresh command id as the clients make them, and returns
-    // the record written after each set, as a storage provider writes it by default, and every command id sent.
-    private async Task<(ProviderFormatWrite Before, ProviderFormatWrite After, List<string> Sent)> MeasureRememberedCommandsAsync(string type, object? payload)
+    // Every commit writes the whole record, and the room's newest remembered commands are in it: the open block of ids,
+    // up to 128, and the open chunk of results. At 245 bytes a command, a room whose member sent 25 commands a second
+    // wrote 370 KB on every command by its 60th second; in a log per player, 127 senders cost seven times one. Whatever
+    // the number of commands and of senders, what a commit writes for them stays under a fixed size.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(150)]
+    public async Task What_the_record_carries_for_remembered_commands_stays_under_a_fixed_size_with_one_sender_or_many(int senders)
     {
         FakeGateway gateway = NewGateway();
         (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway);
-        List<string> sent = [];
+        for (int i = 0; i < senders; i++)
+        {
+            Assert.Equal(ReplyStatus.Ok, (await gateway.Join(room, $"p{i}", $"c{i}", create: false)).Status);
+        }
+
         SharedTestStorage.ProviderFormatWrites[room.Id] = null;
         try
         {
-            await SendAsync(20);
-            ProviderFormatWrite? before = SharedTestStorage.ProviderFormatWrites[room.Id];
-            Assert.NotNull(before);
-            Assert.Equal(sent, before.Record.Dedup["alice"].CommandIds);
+            int largest = 0;
+            int commands = (4 * CommandDedupLog.BlockCommands) + 60;
+            List<(string Player, string Id)> sent = [];
+            for (int i = 0; i < commands; i++)
+            {
+                // A new sender for every command, in turn; ids of 32 characters, as the clients make them.
+                string player = $"p{i % senders}";
+                sent.Add((player, await SendCommandAsync(gateway, room, incarnation, "touch", null, player, $"c{i % senders}")));
+                largest = Math.Max(largest, SharedTestStorage.ProviderFormatWrites[room.Id]!.DedupBytes);
+            }
 
-            await SendAsync(MeasuredCommands);
-            ProviderFormatWrite? after = SharedTestStorage.ProviderFormatWrites[room.Id];
-            Assert.NotNull(after);
-            return (before, after, sent);
+            // 128 ids of 32 characters with their times and senders, and an index of four blocks. Many senders add only
+            // their keys, each once: 128 short keys of at most 8 bytes with their quotes. (In a log per player, 127
+            // senders cost seven times one.)
+            int bound = (9 * 1024) + (senders > 1 ? CommandDedupLog.BlockCommands * 8 : 0);
+            Assert.True(largest <= bound, $"With {senders} senders the record carried {largest} bytes for remembered commands; the bound is {bound}.");
+            Assert.Equal(4, SharedTestStorage.DedupBlockCount("pcounter", room.Id));
+            Assert.Equal(60, SharedTestStorage.ProviderFormatWrites[room.Id]!.Record.Dedup.Count);
+
+            // The first of them is in the oldest block. After a restart its retry still gets its first outcome.
+            await Reactivate(gateway, room);
+            RoomReply retried = await gateway.Command(room, sent[0].Player, "c0", "touch", commandId: sent[0].Id, incarnation: incarnation);
+            Assert.Equal(ReplyStatus.Ok, retried.Status);
         }
         finally
         {
             SharedTestStorage.ProviderFormatWrites.TryRemove(room.Id, out _);
         }
-
-        async Task SendAsync(int count)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                sent.Add(await SendCommandAsync(gateway, room, incarnation, type, payload));
-            }
-        }
     }
 
-    // However many commands the room remembers, what each commit writes for them stays under a block's worth: the
-    // record holds the open block and an index, and every 128 commands one block is stored on its own.
+    // Results are sealed into chunks of their own at 16 KiB, so a room whose handlers return results carries at most
+    // that much more, however many it remembers; and its oldest result is still returned after a restart.
     [Fact]
-    public async Task The_record_each_commit_writes_stays_small_however_many_commands_the_room_remembers()
+    public async Task What_the_record_carries_for_remembered_results_stays_under_a_fixed_size()
     {
         FakeGateway gateway = NewGateway();
         (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway);
         SharedTestStorage.ProviderFormatWrites[room.Id] = null;
         try
         {
-            await gateway.Command(room, "alice", "a1", "add", new AddRequest(0));
-            int empty = SharedTestStorage.ProviderFormatWrites[room.Id]!.Bytes;
             int largest = 0;
             List<string> sent = [];
-            for (int i = 0; i < (4 * CommandDedupLog.BlockCommands) + 60; i++)
+            for (int i = 0; i < 300; i++)
             {
-                sent.Add(await SendCommandAsync(gateway, room, incarnation, "add", new AddRequest(1)));
-                largest = Math.Max(largest, SharedTestStorage.ProviderFormatWrites[room.Id]!.Bytes);
+                sent.Add(await SendCommandAsync(gateway, room, incarnation, "blob", new BlobRequest(1000)));
+                largest = Math.Max(largest, SharedTestStorage.ProviderFormatWrites[room.Id]!.DedupBytes);
             }
 
-            // 128 commands with results at 64 + 24 bytes each, and an index of four blocks at 64 bytes each.
-            int bound = empty + (CommandDedupLog.BlockCommands * (64 + 24)) + (4 * 64);
-            Assert.True(largest <= bound, $"The record grew to {largest} bytes; the bound is {bound}.");
-            Assert.Equal(4, SharedTestStorage.DedupBlockCount("pcounter", room.Id));
-            Assert.Equal(60, SharedTestStorage.ProviderFormatWrites[room.Id]!.Record.Dedup["alice"].CommandIds.Count);
+            // The ids as above, and 16 KiB of results in base64.
+            int bound = (9 * 1024) + (CommandDedupLog.ChunkResultBytes * 4 / 3) + 1024;
+            Assert.True(largest <= bound, $"The record carried {largest} bytes for remembered commands with results; the bound is {bound}.");
+            Assert.True(SharedTestStorage.DedupChunkCount("pcounter", room.Id) >= 17);
 
-            // The first of them is in the oldest block. After a restart its retry still gets its first outcome.
             await Reactivate(gateway, room);
-            RoomReply retried = await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: sent[0], incarnation: incarnation);
-            Assert.Equal(ReplyStatus.Ok, retried.Status);
-            Assert.Equal(1, FakeGateway.Read<int>(retried.Data));
-            Assert.Equal(sent.Count, FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "add", new AddRequest(0))).Data));
+            RoomReply retried = await gateway.Command(room, "alice", "a1", "blob", new BlobRequest(1000), commandId: sent[0], incarnation: incarnation);
+            Assert.Equal(1000, FakeGateway.Read<string>(retried.Data).Length);
+            Assert.Equal(300, FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "add", new AddRequest(0))).Data));
         }
         finally
         {
@@ -260,7 +231,7 @@ public class RoomPersistenceTests(ClusterFixture fixture)
     }
 
     [Fact]
-    public async Task A_block_of_remembered_commands_that_cannot_be_stored_leaves_them_in_the_record_and_the_next_command_seals_it()
+    public async Task Blocks_of_remembered_commands_that_cannot_be_stored_leave_them_in_the_record_up_to_a_ceiling_and_are_sealed_when_storage_is_back()
     {
         FakeGateway gateway = NewGateway();
         (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway);
@@ -268,17 +239,24 @@ public class RoomPersistenceTests(ClusterFixture fixture)
         SharedTestStorage.FailDedupBlockWrites[room.Id] = true;
         try
         {
-            // The block is full, cannot be stored, and every command still commits.
-            await SealAsync(gateway, room, incarnation);
+            // Blocks cannot be stored, and commands still commit up to four blocks' worth; the next one fails.
+            for (int i = 1; i < CommandDedupLog.MaxUnsealedBlocks * CommandDedupLog.BlockCommands; i++)
+            {
+                await SendCommandAsync(gateway, room, incarnation, "touch", null);
+            }
+
             Assert.Equal(0, SharedTestStorage.DedupBlockCount("pcounter", room.Id));
+            RoomReply refused = await gateway.Command(room, "alice", "a1", "touch", commandId: "past-the-ceiling", incarnation: incarnation);
+            Assert.Equal(Wire.Codes.NotCommitted, refused.Code);
         }
         finally
         {
             SharedTestStorage.FailDedupBlockWrites.TryRemove(room.Id, out _);
         }
 
+        // Storage is back: the backlog goes as four blocks of the usual size.
         await SendCommandAsync(gateway, room, incarnation, "touch", null);
-        Assert.Equal(1, SharedTestStorage.DedupBlockCount("pcounter", room.Id));
+        Assert.Equal(4, SharedTestStorage.DedupBlockCount("pcounter", room.Id));
         await Reactivate(gateway, room);
         RoomReply retried = await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: first, incarnation: incarnation);
         Assert.Equal(1, FakeGateway.Read<int>(retried.Data));
@@ -290,12 +268,13 @@ public class RoomPersistenceTests(ClusterFixture fixture)
         FakeGateway gateway = NewGateway();
         (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway);
         string first = await SendCommandAsync(gateway, room, incarnation, "add", new AddRequest(1));
-        for (int i = 0; i < CommandDedupLog.BlockCommands - 2; i++)
+        for (int i = 0; i < CommandDedupLog.BlockCommands - 1; i++)
         {
             await SendCommandAsync(gateway, room, incarnation, "touch", null);
         }
 
-        // The 128th command fills the block. The block is stored, then the record that names it is refused.
+        // The block is full, and the next command seals it first. The block is stored, then the record that names it
+        // is refused.
         SharedTestStorage.FailRecordWrites[room.Id] = true;
         try
         {
@@ -323,7 +302,7 @@ public class RoomPersistenceTests(ClusterFixture fixture)
     {
         FakeGateway gateway = NewGateway();
         (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway);
-        for (int i = 0; i < CommandDedupLog.BlockCommands - 1; i++)
+        for (int i = 0; i < CommandDedupLog.BlockCommands; i++)
         {
             await SendCommandAsync(gateway, room, incarnation, "touch", null);
         }
@@ -369,25 +348,123 @@ public class RoomPersistenceTests(ClusterFixture fixture)
             SharedTestStorage.FailDedupBlockReads.TryRemove(room.Id, out _);
         }
 
+        // After a failed read the room waits a second before it reads again, however many commands arrive.
+        Assert.Equal(Wire.Codes.Unavailable, (await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: first, incarnation: incarnation)).Code);
+        await Task.Delay(CommandDedupLog.FirstReadDelay + TimeSpan.FromMilliseconds(200));
+
         // Nothing ran meanwhile, and once the blocks can be read the retry gets its first outcome.
         RoomReply retried = await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: first, incarnation: incarnation);
         Assert.Equal(1, FakeGateway.Read<int>(retried.Data));
         Assert.Equal(1, FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "add", new AddRequest(0))).Data));
     }
 
-    // Only a store that has lost data gets here. The room cannot tell such a retry from a new command, and runs it.
+    // Only a store that has lost data gets here. Any id could have been in the block, so neither a retry nor a new
+    // command runs until it ages out; the room says so to the clients, which retry and then report the outcome unknown.
     [Fact]
-    public async Task The_commands_of_a_block_storage_lost_are_forgotten_and_the_room_goes_on()
+    public async Task While_a_block_of_remembered_commands_is_lost_no_command_runs_and_its_block_is_not_read_again()
     {
         FakeGateway gateway = NewGateway();
         (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway);
         string first = await SendCommandAsync(gateway, room, incarnation, "add", new AddRequest(1));
         await SealAsync(gateway, room, incarnation);
         await Reactivate(gateway, room);
-        SharedTestStorage.LoseDedupBlocks("pcounter", room.Id);
+        Assert.NotNull(SharedTestStorage.LoseDedupBlock("pcounter", room.Id, 0));
+        SharedTestStorage.DedupBlockReads.TryRemove(room.Id, out _);
 
-        RoomReply ranAgain = await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: first, incarnation: incarnation);
-        Assert.Equal(2, FakeGateway.Read<int>(ranAgain.Data));
+        RoomReply retry = await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: first, incarnation: incarnation);
+        Assert.Equal(Wire.Codes.Unavailable, retry.Code);
+        RoomReply fresh = await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: "fresh", incarnation: incarnation);
+        Assert.Equal(Wire.Codes.Unavailable, fresh.Code);
+        Assert.Equal(1, SharedTestStorage.DedupBlockReads[room.Id]);
+
+        // Commands without an id are not looked for, and nothing ran meanwhile.
+        Assert.Equal(1, FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "add", new AddRequest(0))).Data));
+    }
+
+    // A chunk of results lost: the retries of its results are unavailable; every other command goes on.
+    [Fact]
+    public async Task When_a_chunk_of_results_is_lost_only_the_retries_of_its_results_are_unavailable()
+    {
+        FakeGateway gateway = NewGateway();
+        (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway);
+        string first = await SendCommandAsync(gateway, room, incarnation, "blob", new BlobRequest(10_000));
+        string second = await SendCommandAsync(gateway, room, incarnation, "blob", new BlobRequest(10_000));
+        string touched = await SendCommandAsync(gateway, room, incarnation, "touch", null);
+        Assert.Equal(1, SharedTestStorage.DedupChunkCount("pcounter", room.Id));
+        await Reactivate(gateway, room);
+        SharedTestStorage.LoseDedupChunks("pcounter", room.Id);
+
+        Assert.Equal(Wire.Codes.Unavailable, (await gateway.Command(room, "alice", "a1", "blob", new BlobRequest(10_000), commandId: first, incarnation: incarnation)).Code);
+        Assert.Equal(10_000, FakeGateway.Read<string>((await gateway.Command(room, "alice", "a1", "blob", new BlobRequest(10_000), commandId: second, incarnation: incarnation)).Data).Length);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: touched, incarnation: incarnation)).Status);
+        Assert.Equal(2, FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "add", new AddRequest(0))).Data));
+    }
+
+    // At the cap, a commit that seals one block more trims the oldest. When its save fails, the record in storage still
+    // names the oldest block, and a retry of a command in it must not run.
+    [Fact]
+    public async Task A_failed_save_at_the_cap_does_not_forget_the_oldest_block()
+    {
+        FakeGateway gateway = NewGateway();
+        (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway, "pcounter-small-dedup");
+        string first = await SendCommandAsync(gateway, room, incarnation, "add", new AddRequest(1));
+        await SealAsync(gateway, room, incarnation);
+        await SealAsync(gateway, room, incarnation);
+        Assert.Equal(2, SharedTestStorage.DedupBlockCount("pcounter-small-dedup", room.Id));
+
+        // The open block holds one command; 127 more fill it, and the next command seals a third block.
+        for (int i = 0; i < CommandDedupLog.BlockCommands - 1; i++)
+        {
+            await SendCommandAsync(gateway, room, incarnation, "touch", null);
+        }
+
+        SharedTestStorage.FailRecordWrites[room.Id] = true;
+        try
+        {
+            RoomReply failed = await gateway.Command(room, "alice", "a1", "touch", commandId: "seals-and-trims", incarnation: incarnation);
+            Assert.Equal(Wire.Codes.NotCommitted, failed.Code);
+        }
+        finally
+        {
+            SharedTestStorage.FailRecordWrites.TryRemove(room.Id, out _);
+        }
+
+        RoomReply retried = await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: first, incarnation: incarnation);
+        Assert.Equal(1, FakeGateway.Read<int>(retried.Data));
+        Assert.Equal(1, FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "add", new AddRequest(0))).Data));
+    }
+
+    // A delete that keeps failing holds back no other, and what is left for a close stays bounded.
+    [Fact]
+    public async Task Deletes_that_keep_failing_do_not_hold_back_the_others_and_a_close_makes_a_bounded_number_of_them()
+    {
+        FakeGateway gateway = NewGateway();
+        (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway, "pcounter-small-dedup");
+        SharedTestStorage.FailDedupDeletes[room.Id] = true;
+        try
+        {
+            for (int i = 0; i < 25; i++)
+            {
+                await SealAsync(gateway, room, incarnation);
+            }
+        }
+        finally
+        {
+            SharedTestStorage.FailDedupDeletes.TryRemove(room.Id, out _);
+        }
+
+        // 24 blocks were sealed and 22 left the index of 2. Each delete was tried; the oldest 6 were given up on, and the
+        // newest 16 wait for their retry. Once deletes go through, the next commits make them and the new one.
+        Assert.Equal(24, SharedTestStorage.DedupBlockCount("pcounter-small-dedup", room.Id));
+        await SealAsync(gateway, room, incarnation);
+        Assert.Equal(6 + 2, SharedTestStorage.DedupBlockCount("pcounter-small-dedup", room.Id));
+
+        // The close deletes the two blocks indexed; it also looks under the number the next block would get, and the
+        // first chunk's, and finds nothing there to clear.
+        SharedTestStorage.DedupDeletes.TryRemove(room.Id, out _);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+        Assert.Equal(2, SharedTestStorage.DedupDeletes[room.Id]);
+        Assert.Equal(6, SharedTestStorage.DedupBlockCount("pcounter-small-dedup", room.Id));
     }
 
     [Fact]
@@ -395,24 +472,28 @@ public class RoomPersistenceTests(ClusterFixture fixture)
     {
         FakeGateway gateway = NewGateway();
         (RoomAddress room, string? incarnation, string _) = await AliceAndBob(gateway);
+        await SendCommandAsync(gateway, room, incarnation, "blob", new BlobRequest(10_000));
         await SealAsync(gateway, room, incarnation);
+        await SendCommandAsync(gateway, room, incarnation, "blob", new BlobRequest(10_000));
         Assert.Equal(1, SharedTestStorage.DedupBlockCount("pcounter", room.Id));
+        Assert.Equal(1, SharedTestStorage.DedupChunkCount("pcounter", room.Id));
 
         Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
         Assert.Equal(0, SharedTestStorage.DedupBlockCount("pcounter", room.Id));
+        Assert.Equal(0, SharedTestStorage.DedupChunkCount("pcounter", room.Id));
         Assert.False(SharedTestStorage.Contains("pcounter", room.Id));
     }
 
-    // Sends one command of alice's with a fresh command id, as the clients make them, and returns the id.
-    private static async Task<string> SendCommandAsync(FakeGateway gateway, RoomAddress room, string? incarnation, string type, object? payload)
+    // Sends one command with a fresh command id, as the clients make them, and returns the id.
+    private static async Task<string> SendCommandAsync(FakeGateway gateway, RoomAddress room, string? incarnation, string type, object? payload, string player = "alice", string clientId = "a1")
     {
         string commandId = Guid.NewGuid().ToString("N");
-        RoomReply reply = await gateway.Command(room, "alice", "a1", type, payload, commandId: commandId, incarnation: incarnation);
+        RoomReply reply = await gateway.Command(room, player, clientId, type, payload, commandId: commandId, incarnation: incarnation);
         Assert.Equal(ReplyStatus.Ok, reply.Status);
         return commandId;
     }
 
-    // Sends a block's worth of alice's commands, which seals the open block when nothing else is in it.
+    // Sends a block's worth of alice's commands, which seals the open block when it holds a command or more.
     private static async Task SealAsync(FakeGateway gateway, RoomAddress room, string? incarnation)
     {
         for (int i = 0; i < CommandDedupLog.BlockCommands; i++)

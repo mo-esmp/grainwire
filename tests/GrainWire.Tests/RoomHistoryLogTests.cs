@@ -427,17 +427,20 @@ public class RoomHistoryLogTests
         Assert.Equal(300, fixture.History.StoredFrom);
         Assert.Equal(19, calls);
 
-        // A delete that fails part of the way leaves that block and every later one on record.
+        // Deletes that fail hold back none after them: each goes into the list to retry, and the next call makes them.
         Fixture failing = new(new RoomHistoryOptions { MaxEvents = 100_000, MaxAge = TimeSpan.FromHours(1) });
         await failing.KeepMany(40, size: 5000);
         failing.Now += TimeSpan.FromHours(2).Ticks;
         await failing.Keep();
         failing.Blocks.FailDeletes = true;
         await failing.Log.DeleteDroppedAsync(failing.History);
-        Assert.Equal((0L, 10), (failing.History.StoredFrom, failing.Blocks.Stored.Count));
+        Assert.Equal((10L, 10), (failing.History.StoredFrom, failing.Blocks.Stored.Count));
+        Assert.Equal(Enumerable.Range(0, 10).Select(n => (long)n), failing.History.RetryDeletes);
         failing.Blocks.FailDeletes = false;
         await failing.Log.DeleteDroppedAsync(failing.History);
         Assert.Empty(failing.Blocks.Stored);
+        Assert.Null(failing.History.RetryDeletes);
+        Assert.False(RoomHistoryLog.HasDropped(failing.History));
 
         // Closing deletes what is left, also the blocks that had left the index.
         Fixture closing = new(new RoomHistoryOptions { MaxEvents = 100_000, MaxAge = TimeSpan.FromHours(1) });
@@ -534,7 +537,8 @@ public class RoomHistoryLogTests
         fixture.Blocks.FailDeletes = true;
         await fixture.Log.DeleteDroppedAsync(fixture.History);
         Assert.True(RoomHistoryLog.HasDropped(fixture.History));
-        Assert.Equal(0, fixture.History.StoredFrom);
+        Assert.Equal(1, fixture.History.StoredFrom);
+        Assert.Equal([0L], fixture.History.RetryDeletes);
         Assert.Equal(2, fixture.Blocks.Stored.Count);
 
         fixture.Blocks.FailDeletes = false;

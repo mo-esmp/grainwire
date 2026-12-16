@@ -126,9 +126,9 @@ internal sealed class RoomHistoryLog(IBlockStore<HistoryBlock> blocks, RoomHisto
     /// <param name="saved">The history of the reloaded record, or null when that record has none.</param>
     public async ValueTask DiscardSealAsync(RoomHistory? saved)
     {
-        long? discarded = await _sealed.DiscardAsync((number, seal) =>
+        List<long> discarded = await _sealed.DiscardAsync((number, seal) =>
             saved is not null && saved.Blocks.Exists(info => info.Number == number && info.Seal == seal));
-        if (discarded is { } number && _cachedNumber == number)
+        if (discarded.Contains(_cachedNumber))
         {
             _cached = null;
             _cachedNumber = -1;
@@ -136,20 +136,19 @@ internal sealed class RoomHistoryLog(IBlockStore<HistoryBlock> blocks, RoomHisto
     }
 
     /// <summary>Whether blocks have left the index of <paramref name="history"/> and still wait for their delete.</summary>
-    public static bool HasDropped(RoomHistory history) => history.StoredFrom < FirstIndexed(history);
+    public static bool HasDropped(RoomHistory history) => SealedBlocks<HistoryBlock>.HasDropped(history);
 
     /// <summary>
     /// Deletes stored blocks that left the index, oldest first, a few per call (see
     /// <see cref="SealedBlocks{TBlock}.DeleteDroppedAsync"/>). Call after the record that dropped them is saved.
     /// </summary>
-    public async ValueTask DeleteDroppedAsync(RoomHistory history) =>
-        history.StoredFrom = await _sealed.DeleteDroppedAsync(history.StoredFrom, FirstIndexed(history));
+    public async ValueTask DeleteDroppedAsync(RoomHistory history) => await _sealed.DeleteDroppedAsync(history);
 
     /// <summary>
     /// Deletes every stored block of a room that has been closed. Failures are logged: a block left behind names its
     /// incarnation, so no later room reads it.
     /// </summary>
-    public ValueTask DeleteAllAsync(RoomHistory history) => _sealed.DeleteAllAsync(history.StoredFrom, history.NextBlock);
+    public ValueTask DeleteAllAsync(RoomHistory history) => _sealed.DeleteAllAsync(history);
 
     /// <summary>
     /// Reads the kept events addressed to <paramref name="player"/> with a position above <paramref name="after"/>
@@ -276,9 +275,6 @@ internal sealed class RoomHistoryLog(IBlockStore<HistoryBlock> blocks, RoomHisto
 
         return found;
     }
-
-    /// <summary>The number of the oldest block the index still names, or the next block's number when it names none.</summary>
-    private static long FirstIndexed(RoomHistory history) => history.Blocks.Count > 0 ? history.Blocks[0].Number : history.NextBlock;
 
     private async ValueTask<HistoryBlock?> LoadAsync(HistoryBlockInfo info, string incarnation)
     {

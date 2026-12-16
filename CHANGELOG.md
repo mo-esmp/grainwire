@@ -156,13 +156,24 @@ First preview.
   records:** `RoomRecord<TState>.Dedup` is a `Dictionary<string, DedupLog>`, and `DedupEntry` is removed.
 - `GrainWire.Abstractions`: what a room remembers for retries is bounded, whatever the command rate and the
   number of members ([the design](docs/specs/2026-12-16-bounded-command-dedup-amendment-design.md), #36). The
-  record holds the newest 128 command ids of the whole room; each full block of them is stored once as a state of
-  its own (`grainwire-dedup-{n}`), and the record keeps an index of the blocks. Before, every commit wrote up to
-  4,096 ids per player, and the 256 newest of every member at any age: 14 MB for a room of 1,000 members.
+  record holds the newest block of command ids of the whole room, at most 128 ids and 16 KiB of ids and player
+  keys, each key once, and the newest chunk of handler results, at most 16 KiB. Each full block is stored once as
+  a state of its own (`grainwire-dedup-{n}`), each full chunk too (`grainwire-dedup-results-{n}`), and the record
+  keeps an index of each. Before, every commit wrote up to 4,096 ids per player, and the 256 newest of every member
+  at any age: 14 MB for a room of 1,000 members.
   - **Breaking:** `DedupCapacity` now counts the command ids of the whole room, and defaults to 16,384; it was
     256 per player. The 256 newest ids of a player are no longer kept past `DedupWindow`. A player who is removed
     and joins again within the window gets the outcomes of their earlier commands.
-  - A retry whose block cannot be read is answered `unavailable` and does not run; both clients retry it.
-  - **Breaking for stored records:** `RoomRecord<TState>` has the new `DedupBlocks` (a `DedupIndex`),
-    `DedupBlock` is new, `RoomRecord<TState>.Dedup` holds only the open block, and `DedupLog.First` is removed:
-    `DedupLog.Results` is keyed by the index in `CommandIds`.
+  - A room keeps the results of its commands up to 2 MiB, and none over 16 KiB. A retry of a command whose result
+    is no longer kept is answered `unavailable` and does not run; both clients retry it, then report the outcome
+    unknown.
+  - A retry while a block of ids cannot be read is answered `unavailable` and does not run, and so is every
+    command while a block that storage lost has not aged out. After a failed read, the room waits a second before
+    it reads again, up to 30 s.
+  - While blocks cannot be stored, commands commit until the record holds four blocks' worth of ids or 64 KiB of
+    results; past that they fail with `not-committed`.
+  - A block of kept events, or of remembered commands, whose delete fails no longer holds back the deletes of the
+    blocks after it: it is tried again later, up to 16 of them.
+  - **Breaking for stored records:** `RoomRecord<TState>.Dedup` is one `DedupLog` for the whole room, in lists
+    shared by its entries; `RoomRecord<TState>` has the new `DedupResults` and `DedupBlocks` (a `DedupIndex` of two
+    `SealedIndex`); `DedupBlock` and `DedupResultChunk` are new; `RoomHistory` has the new `RetryDeletes`.

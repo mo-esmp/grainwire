@@ -1,28 +1,33 @@
-﻿﻿using GrainWire.Internal;
+﻿using System.Text.Json;
+using GrainWire.Internal;
 using GrainWire.Storage;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GrainWire.Tests;
 
 /// <summary>
-/// The commands a room remembers for retries, on their own: no cluster, no grain. The open block in the record, the
-/// sealed blocks in a store, the index, and what the limits and failures let go.
+/// The commands a room remembers for retries, on their own: no cluster, no grain. The open block of ids and the open
+/// chunk of results in the record, the sealed ones in stores, the indexes, and what the limits and failures do.
 /// </summary>
 public class CommandDedupTests
 {
     private const string Incarnation = "c1a0";
+    private const int Block = CommandDedupLog.BlockCommands;
     private static readonly long s_start = new DateTimeOffset(2026, 12, 16, 12, 0, 0, TimeSpan.Zero).UtcTicks;
 
     /// <summary>A block store that counts what is asked of it and can be made to fail.</summary>
-    private sealed class CountingBlocks : IBlockStore<DedupBlock>
+    private sealed class CountingStore<TBlock> : IBlockStore<TBlock> where TBlock : class
     {
-        public Dictionary<long, DedupBlock> Stored { get; } = [];
-        public int Reads { get; private set; }
+        private int _reads;
+
+        public Dictionary<long, TBlock> Stored { get; } = [];
+        public int Reads => _reads;
+        public int Deletes { get; private set; }
         public bool FailWrites { get; set; }
         public bool FailReads { get; set; }
         public bool FailDeletes { get; set; }
 
-        public Task WriteAsync(long number, DedupBlock block)
+        public Task WriteAsync(long number, TBlock block)
         {
             if (FailWrites)
             {
@@ -33,10 +38,11 @@ public class CommandDedupTests
             return Task.CompletedTask;
         }
 
-        public async Task<DedupBlock?> ReadAsync(long number)
+        public async Task<TBlock?> ReadAsync(long number)
         {
+            // Reads run concurrently, off the caller's turn.
             await Task.Yield();
-            Reads++;
+            Interlocked.Increment(ref _reads);
             if (FailReads)
             {
                 throw new IOException("Simulated storage failure.");
@@ -47,6 +53,7 @@ public class CommandDedupTests
 
         public Task DeleteAsync(long number)
         {
+            Deletes++;
             if (FailDeletes)
             {
                 throw new IOException("Simulated storage failure.");
@@ -57,159 +64,177 @@ public class CommandDedupTests
         }
     }
 
-    private sealed class Empty;
+    public sealed class Empty;
 
     private sealed class Fixture(int capacity = 16_384)
     {
-        public CountingBlocks Blocks { get; } = new();
-        public RoomRecord<Empty> Record { get; } = new() { Exists = true, Incarnation = Incarnation };
+        public CountingStore<DedupBlock> Blocks { get; } = new();
+        public CountingStore<DedupResultChunk> Chunks { get; } = new();
+        public RoomRecord<Empty> Record { get; set; } = new() { Exists = true, Incarnation = Incarnation };
         public RoomOptions Options { get; } = new() { DedupCapacity = capacity };
         public long Now { get; set; } = s_start;
         public CommandDedupLog Log { get; private set; } = null!;
 
         public Fixture Activate()
         {
-            Log = new CommandDedupLog(Blocks, Options, NullLogger.Instance);
+            Log = new CommandDedupLog(Blocks, Chunks, Options, NullLogger.Instance);
             return this;
         }
 
-        /// <summary>Remembers one command the way a commit does: remember, then seal and trim, then save.</summary>
+        /// <summary>Remembers one command the way a commit does: seal and add, then save, then delete what left.</summary>
         public async Task<bool> RememberAsync(string player, string commandId, byte[]? result = null)
         {
-            if (!Record.Dedup.TryGetValue(player, out DedupLog? log))
+            if (!await Log.SealAndAddAsync(Record, new DedupEntry(player, commandId, result), Now))
             {
-                Record.Dedup[player] = log = new DedupLog();
+                return false;
             }
 
-            CommandDedup.Remember(log, commandId, result, Now);
-            bool sealedOk = await Log.SealAndTrimAsync(Record, Now);
-            Log.SealSettled();
+            Log.Saved(Record.DedupBlocks);
             if (Record.DedupBlocks is { } index && CommandDedupLog.HasDropped(index))
             {
                 await Log.DeleteDroppedAsync(index);
             }
 
-            return sealedOk;
+            return true;
         }
 
-        /// <summary>Remembers <paramref name="count"/> commands of one player, named with a prefix and their number.</summary>
-        public async Task RememberManyAsync(string player, string prefix, int count)
+        /// <summary>Remembers <paramref name="count"/> commands, named with a prefix and their number.</summary>
+        public async Task RememberManyAsync(string prefix, int count, string? player = null)
         {
             for (int i = 0; i < count; i++)
             {
-                Assert.True(await RememberAsync(player, $"{prefix}{i}"));
+                Assert.True(await RememberAsync(player ?? "alice", $"{prefix}{i}"));
             }
         }
 
-        /// <summary>Looks for a command the way a command does: the open block, then the sealed blocks.</summary>
-        public async Task<(DedupLookup Lookup, byte[]? Result)> FindAsync(string player, string commandId)
-        {
-            if (Record.Dedup.TryGetValue(player, out DedupLog? log) && CommandDedup.TryFind(log, commandId, out byte[]? open))
-            {
-                return (DedupLookup.Found, open);
-            }
+        public async Task<(DedupLookup Lookup, byte[]? Result)> FindAsync(string player, string commandId) =>
+            await Log.FindAsync(Record, player, commandId, Now);
 
-            return Record.DedupBlocks is { } index
-                ? await Log.FindAsync(index, Incarnation, player, commandId, Now)
-                : (DedupLookup.NotFound, null);
-        }
+        public async Task<DedupLookup> LookAsync(string commandId, string player = "alice") => (await FindAsync(player, commandId)).Lookup;
+
+        /// <summary>The record as storage has it: a copy, for a reload.</summary>
+        public RoomRecord<Empty> Copy() => JsonSerializer.Deserialize<RoomRecord<Empty>>(JsonSerializer.Serialize(Record))!;
     }
 
     [Fact]
-    public void A_remembered_command_is_found_with_its_result_and_one_without_a_result_is_found_without_one()
-    {
-        DedupLog log = new();
-        CommandDedup.Remember(log, "a", [1, 2], s_start);
-        CommandDedup.Remember(log, "b", null, s_start);
-
-        Assert.True(CommandDedup.TryFind(log, "a", out byte[]? a));
-        Assert.Equal([1, 2], a);
-        Assert.True(CommandDedup.TryFind(log, "b", out byte[]? b));
-        Assert.Null(b);
-        Assert.False(CommandDedup.TryFind(log, "c", out _));
-        Assert.Single(log.Results!);
-    }
-
-    [Fact]
-    public async Task The_open_block_is_sealed_at_128_commands_of_the_whole_room_and_the_record_keeps_only_the_index()
+    public async Task A_block_of_ids_is_sealed_before_the_entry_that_would_pass_128_commands_and_keeps_each_sender_once()
     {
         Fixture fixture = new Fixture().Activate();
-        await fixture.RememberManyAsync("alice", "a", 100);
-        await fixture.RememberManyAsync("bob", "b", 27);
+        for (int i = 0; i < Block; i++)
+        {
+            Assert.True(await fixture.RememberAsync($"player-{i % 50}", $"c{i}"));
+        }
+
         Assert.Empty(fixture.Blocks.Stored);
-        Assert.Equal(127, fixture.Record.Dedup.Values.Sum(l => l.CommandIds.Count));
+        Assert.Equal(Block, fixture.Record.Dedup.Count);
+        Assert.Equal(50, fixture.Record.Dedup.Players.Count);
 
-        Assert.True(await fixture.RememberAsync("carol", "c0"));
+        Assert.True(await fixture.RememberAsync("carol", "last"));
 
-        Assert.Empty(fixture.Record.Dedup);
         DedupBlock block = Assert.Single(fixture.Blocks.Stored).Value;
         Assert.Equal(Incarnation, block.Incarnation);
-        Assert.Equal(["alice", "bob", "carol"], block.Entries.Keys.Order());
-        DedupIndex index = fixture.Record.DedupBlocks!;
-        Assert.Equal([128], index.Counts);
-        Assert.Equal([block.Seal], index.Seals);
-        Assert.Equal(1, index.NextBlock);
-        Assert.Equal(0, index.FirstIndexed);
+        Assert.Equal(Block, block.Entries.Count);
+        Assert.Equal(50, block.Entries.Players.Count);
+        Assert.Null(block.Entries.Result);
+        Assert.Equal(["carol"], fixture.Record.Dedup.Players);
+        Assert.Equal(["last"], fixture.Record.Dedup.CommandIds);
+        SealedIndex ids = fixture.Record.DedupBlocks!.Ids;
+        Assert.Equal([Block], ids.Counts);
+        Assert.Equal([block.Seal], ids.Seals);
+        Assert.Equal((0L, 1L), (ids.FirstIndexed, ids.NextBlock));
     }
 
     [Fact]
-    public async Task The_open_block_is_sealed_at_16_KiB_of_results()
+    public async Task A_block_of_ids_is_sealed_before_its_ids_and_keys_would_pass_16_KiB()
     {
-        // 6,000 bytes are 8,000 in base64: the third result crosses 16 KiB.
+        // Ids of 1,000 characters: 16 of them and the key fit, the 17th does not.
         Fixture fixture = new Fixture().Activate();
-        await fixture.RememberAsync("alice", "a0", new byte[6000]);
-        await fixture.RememberAsync("alice", "a1", new byte[6000]);
-        Assert.Empty(fixture.Blocks.Stored);
-
-        await fixture.RememberAsync("alice", "a2", new byte[6000]);
-        Assert.Single(fixture.Blocks.Stored);
-        Assert.Equal([3], fixture.Record.DedupBlocks!.Counts);
-    }
-
-    [Fact]
-    public async Task A_new_activation_reads_every_block_once_at_its_first_look_and_a_result_once_more()
-    {
-        Fixture fixture = new Fixture().Activate();
-        for (int i = 0; i < 3 * CommandDedupLog.BlockCommands; i++)
+        for (int i = 0; i < 17; i++)
         {
-            await fixture.RememberAsync("alice", $"a{i}", i % 2 == 0 ? [(byte)i] : null);
+            Assert.True(await fixture.RememberAsync("p", $"{i:D3}{new string('x', 997)}"));
         }
 
-        Assert.Equal(3, fixture.Blocks.Stored.Count);
+        Assert.Equal([16], fixture.Record.DedupBlocks!.Ids.Counts);
+        Assert.Equal(1, fixture.Record.Dedup.Count);
+    }
+
+    [Fact]
+    public async Task A_chunk_of_results_is_sealed_before_the_result_that_would_pass_16_KiB_and_two_of_15_KiB_make_two_chunks()
+    {
+        Fixture fixture = new Fixture().Activate();
+        await fixture.RememberAsync("alice", "a", new byte[15 * 1024]);
+        Assert.Empty(fixture.Chunks.Stored);
+
+        await fixture.RememberAsync("alice", "b", new byte[15 * 1024]);
+        DedupResultChunk chunk = Assert.Single(fixture.Chunks.Stored).Value;
+        Assert.Equal(1, chunk.First);
+        Assert.Single(chunk.Results);
+        Assert.Single(fixture.Record.DedupResults!);
+
+        await fixture.RememberAsync("alice", "c", new byte[15 * 1024]);
+        Assert.Equal(2, fixture.Chunks.Stored.Count);
+
+        // Ids are not sealed for it: three entries fit a block.
+        Assert.Empty(fixture.Blocks.Stored);
+        (DedupLookup lookup, byte[]? result) = await fixture.FindAsync("alice", "a");
+        Assert.Equal(DedupLookup.Found, lookup);
+        Assert.Equal(15 * 1024, result!.Length);
+    }
+
+    [Fact]
+    public async Task A_result_over_16_KiB_is_not_kept_its_id_is_and_its_retry_is_unavailable()
+    {
+        Fixture fixture = new Fixture().Activate();
+        Assert.True(await fixture.RememberAsync("alice", "big", new byte[(16 * 1024) + 1]));
+
+        Assert.Null(fixture.Record.DedupResults);
+        Assert.Empty(fixture.Chunks.Stored);
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("big"));
+        Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync("other"));
+    }
+
+    [Fact]
+    public async Task A_new_activation_reads_each_block_of_ids_once_and_a_chunk_only_for_a_result_in_it()
+    {
+        Fixture fixture = new Fixture().Activate();
+        // Every other command returns 200 bytes: 81 results make a chunk.
+        for (int i = 0; i < 3 * Block; i++)
+        {
+            await fixture.RememberAsync("alice", $"a{i}", i % 2 == 0 ? Enumerable.Repeat((byte)i, 200).ToArray() : null);
+        }
+
+        Assert.Equal(2, fixture.Blocks.Stored.Count);
+        Assert.Equal(2, fixture.Chunks.Stored.Count);
         fixture.Activate();
 
-        // The first look reads the three blocks. An id whose command returned nothing needs nothing more.
-        (DedupLookup lookup, byte[]? result) = await fixture.FindAsync("alice", "a1");
-        Assert.Equal(DedupLookup.Found, lookup);
-        Assert.Null(result);
-        Assert.Equal(3, fixture.Blocks.Reads);
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("a1"));
+        Assert.Equal((2, 0), (fixture.Blocks.Reads, fixture.Chunks.Reads));
 
-        // An id whose command returned a result reads its block again for it, once.
-        (lookup, result) = await fixture.FindAsync("alice", "a130");
-        Assert.Equal(DedupLookup.Found, lookup);
-        Assert.Equal([130], result);
-        Assert.Equal(4, fixture.Blocks.Reads);
-        Assert.Equal([132], (await fixture.FindAsync("alice", "a132")).Result);
-        Assert.Equal(4, fixture.Blocks.Reads);
+        // a2's and a4's results are in chunk 0, a200's in chunk 1, a330's in the open one.
+        Assert.Equal(2, (await fixture.FindAsync("alice", "a2")).Result![0]);
+        Assert.Equal(4, (await fixture.FindAsync("alice", "a4")).Result![0]);
+        Assert.Equal(200, (await fixture.FindAsync("alice", "a200")).Result![0]);
+        Assert.Equal(330 % 256, (await fixture.FindAsync("alice", "a330")).Result![0]);
+        Assert.Equal((2, 2), (fixture.Blocks.Reads, fixture.Chunks.Reads));
 
         // A new id, or the same id from another player, is not a retry.
-        Assert.Equal(DedupLookup.NotFound, (await fixture.FindAsync("alice", "new")).Lookup);
-        Assert.Equal(DedupLookup.NotFound, (await fixture.FindAsync("bob", "a1")).Lookup);
-        Assert.Equal(4, fixture.Blocks.Reads);
+        Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync("new"));
+        Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync("a1", "bob"));
+        Assert.Equal((2, 2), (fixture.Blocks.Reads, fixture.Chunks.Reads));
     }
 
     [Fact]
     public async Task Blocks_sealed_after_the_first_look_are_found_without_reading_them()
     {
         Fixture fixture = new Fixture().Activate();
-        await fixture.RememberManyAsync("alice", "a", CommandDedupLog.BlockCommands);
+        await fixture.RememberManyAsync("a", Block + 1);
         fixture.Activate();
-        Assert.Equal(DedupLookup.Found, (await fixture.FindAsync("alice", "a0")).Lookup);
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("a0"));
         Assert.Equal(1, fixture.Blocks.Reads);
 
-        await fixture.RememberManyAsync("alice", "b", CommandDedupLog.BlockCommands);
+        await fixture.RememberManyAsync("b", Block);
         Assert.Equal(2, fixture.Blocks.Stored.Count);
-        Assert.Equal(DedupLookup.Found, (await fixture.FindAsync("alice", "b0")).Lookup);
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("b0"));
         Assert.Equal(1, fixture.Blocks.Reads);
     }
 
@@ -219,195 +244,235 @@ public class CommandDedupTests
         TimeSpan window = new RoomOptions().DedupWindow;
         Fixture fixture = new Fixture().Activate();
 
-        // Block 0 is sealed now. Block 1 holds a command from now and one from five minutes on.
-        await fixture.RememberManyAsync("alice", "a", CommandDedupLog.BlockCommands);
-        await fixture.RememberManyAsync("alice", "b", CommandDedupLog.BlockCommands - 1);
+        // Block 0 is sealed now. Block 1 holds commands from now and one from five minutes on.
+        await fixture.RememberManyAsync("a", Block);
+        await fixture.RememberManyAsync("b", Block - 1);
         fixture.Now = s_start + TimeSpan.FromMinutes(5).Ticks;
         await fixture.RememberAsync("alice", "b-late");
+        await fixture.RememberAsync("alice", "c0");
         Assert.Equal(2, fixture.Blocks.Stored.Count);
 
         // Just past the window, block 0 goes at the next commit; block 1 has a command inside it and stays, whole.
         fixture.Now = s_start + window.Ticks + 1;
-        await fixture.RememberAsync("alice", "c0");
-
+        await fixture.RememberAsync("alice", "c1");
         Assert.Equal([1L], fixture.Blocks.Stored.Keys);
-        Assert.Equal(1, fixture.Record.DedupBlocks!.FirstIndexed);
-        Assert.Equal(1, fixture.Record.DedupBlocks.StoredFrom);
-        Assert.Equal(DedupLookup.NotFound, (await fixture.FindAsync("alice", "a0")).Lookup);
-        Assert.Equal(DedupLookup.Found, (await fixture.FindAsync("alice", "b0")).Lookup);
+        Assert.Equal(1, fixture.Record.DedupBlocks!.Ids.FirstIndexed);
+        Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync("a0"));
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("b0"));
+    }
 
-        // A new activation does not read a block that has aged out, before a commit lets it go.
-        fixture.Now = s_start + TimeSpan.FromMinutes(5).Ticks + window.Ticks + 1;
-        fixture.Activate();
-        int reads = fixture.Blocks.Reads;
-        Assert.Equal(DedupLookup.NotFound, (await fixture.FindAsync("alice", "b0")).Lookup);
-        Assert.Equal(reads, fixture.Blocks.Reads);
+    [Fact]
+    public async Task Past_128_chunks_the_oldest_results_go_and_their_retries_are_unavailable_while_their_ids_stay()
+    {
+        Fixture fixture = new Fixture().Activate();
+        for (int i = 0; i < CommandDedupLog.MaxChunks + 2; i++)
+        {
+            Assert.True(await fixture.RememberAsync("alice", $"r{i}", new byte[16 * 1024]));
+        }
+
+        Assert.Equal(CommandDedupLog.MaxChunks, fixture.Chunks.Stored.Count);
+        Assert.Equal(2, fixture.Record.DedupBlocks!.ResultsFirst);
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("r0"));
+        Assert.Equal(16 * 1024, (await fixture.FindAsync("alice", "r1")).Result!.Length);
+        Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync("new"));
     }
 
     [Fact]
     public async Task Past_the_capacity_the_oldest_blocks_leave_the_index_and_are_deleted()
     {
-        Fixture fixture = new Fixture(capacity: 2 * CommandDedupLog.BlockCommands).Activate();
-        await fixture.RememberManyAsync("alice", "a", 3 * CommandDedupLog.BlockCommands);
+        Fixture fixture = new Fixture(capacity: 2 * Block).Activate();
+        await fixture.RememberManyAsync("a", (3 * Block) + 1);
 
         Assert.Equal([1L, 2L], fixture.Blocks.Stored.Keys.Order());
-        Assert.Equal(2, fixture.Record.DedupBlocks!.Seals.Count);
-        Assert.Equal(DedupLookup.NotFound, (await fixture.FindAsync("alice", "a0")).Lookup);
-        Assert.Equal(DedupLookup.Found, (await fixture.FindAsync("alice", $"a{CommandDedupLog.BlockCommands}")).Lookup);
+        Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync("a0"));
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync($"a{Block}"));
 
         // The capacity is rounded up to whole blocks, and is at least one.
-        Assert.Equal(1, new CommandDedupLog(new CountingBlocks(), new RoomOptions { DedupCapacity = 1 }, NullLogger.Instance).MaxBlocks);
-        Assert.Equal(128, new CommandDedupLog(new CountingBlocks(), new RoomOptions(), NullLogger.Instance).MaxBlocks);
+        Assert.Equal(1, new CommandDedupLog(new CountingStore<DedupBlock>(), new CountingStore<DedupResultChunk>(), new RoomOptions { DedupCapacity = 1 }, NullLogger.Instance).MaxBlocks);
+        Assert.Equal(128, new CommandDedupLog(new CountingStore<DedupBlock>(), new CountingStore<DedupResultChunk>(), new RoomOptions(), NullLogger.Instance).MaxBlocks);
     }
 
     [Fact]
-    public async Task A_block_that_cannot_be_stored_leaves_its_commands_in_the_record_up_to_four_blocks_worth()
+    public async Task While_blocks_cannot_be_stored_commands_commit_up_to_four_blocks_worth_and_the_backlog_is_sealed_in_blocks_of_the_usual_size()
     {
         Fixture fixture = new Fixture().Activate();
         fixture.Blocks.FailWrites = true;
-        int limit = CommandDedupLog.MaxUnsealedBlocks * CommandDedupLog.BlockCommands;
-        for (int i = 0; i < limit - 1; i++)
+        int limit = CommandDedupLog.MaxUnsealedBlocks * Block;
+        await fixture.RememberManyAsync("a", limit);
+        Assert.Null(fixture.Record.DedupBlocks);
+        Assert.Equal(limit, fixture.Record.Dedup.Count);
+
+        // The next entry would pass four blocks' worth: the command fails, and the caller does not save.
+        Assert.False(await fixture.Log.SealAndAddAsync(fixture.Record, new DedupEntry("alice", "fails", null), fixture.Now));
+
+        // Once storage takes blocks again, the backlog goes as four blocks of 128.
+        fixture.Blocks.FailWrites = false;
+        Assert.True(await fixture.RememberAsync("alice", "next"));
+        Assert.Equal([Block, Block, Block, Block], fixture.Record.DedupBlocks!.Ids.Counts);
+        Assert.Equal(["next"], fixture.Record.Dedup.CommandIds);
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("a0"));
+    }
+
+    [Fact]
+    public async Task While_chunks_cannot_be_stored_results_are_held_up_to_64_KiB()
+    {
+        Fixture fixture = new Fixture().Activate();
+        fixture.Chunks.FailWrites = true;
+        for (int i = 0; i < 4; i++)
         {
-            Assert.True(await fixture.RememberAsync("alice", $"a{i}"));
+            Assert.True(await fixture.RememberAsync("alice", $"r{i}", new byte[16 * 1024]));
         }
 
-        Assert.Null(fixture.Record.DedupBlocks);
-        Assert.Equal(limit - 1, fixture.Record.Dedup["alice"].CommandIds.Count);
+        Assert.False(await fixture.Log.SealAndAddAsync(fixture.Record, new DedupEntry("alice", "fails", new byte[1]), fixture.Now));
 
-        // At four blocks' worth the command fails: the caller does not save the record.
-        Assert.False(await fixture.RememberAsync("alice", "fails"));
-
-        // Once storage takes blocks again, all of it is sealed as one block.
-        fixture.Blocks.FailWrites = false;
-        fixture.Record.Dedup["alice"].CommandIds.RemoveAt(limit - 1);
-        fixture.Record.Dedup["alice"].At.RemoveAt(limit - 1);
-        Assert.True(await fixture.RememberAsync("alice", "next"));
-        Assert.Equal([limit], fixture.Record.DedupBlocks!.Counts);
-        Assert.Empty(fixture.Record.Dedup);
+        fixture.Chunks.FailWrites = false;
+        Assert.True(await fixture.RememberAsync("alice", "next", new byte[1]));
+        Assert.Equal([1, 1, 1, 1], fixture.Record.DedupBlocks!.Results.Counts);
+        Assert.Equal(16 * 1024, (await fixture.FindAsync("alice", "r0")).Result!.Length);
     }
 
     [Fact]
-    public async Task A_block_that_cannot_be_read_makes_the_look_unavailable_until_it_can_be()
+    public async Task An_unreadable_block_makes_every_look_unavailable_and_reads_wait_longer_after_each_failure()
     {
         Fixture fixture = new Fixture().Activate();
-        await fixture.RememberManyAsync("alice", "a", CommandDedupLog.BlockCommands);
+        await fixture.RememberManyAsync("a", (9 * Block) + 1);
         fixture.Activate();
 
         fixture.Blocks.FailReads = true;
-        Assert.Equal(DedupLookup.Unavailable, (await fixture.FindAsync("alice", "a0")).Lookup);
-        Assert.Equal(DedupLookup.Unavailable, (await fixture.FindAsync("alice", "new")).Lookup);
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("a0"));
+        int reads = fixture.Blocks.Reads;
 
+        // Within the delay nothing is read, however many commands arrive.
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync($"new{i}"));
+        }
+
+        Assert.Equal(reads, fixture.Blocks.Reads);
+
+        // After it, the reads are tried again; the next delay is twice as long.
+        fixture.Now += CommandDedupLog.FirstReadDelay.Ticks;
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("a0"));
+        Assert.True(fixture.Blocks.Reads > reads);
+        reads = fixture.Blocks.Reads;
+        fixture.Now += CommandDedupLog.FirstReadDelay.Ticks;
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("a0"));
+        Assert.Equal(reads, fixture.Blocks.Reads);
+
+        // Once the store reads again, the blocks are read once each and the look goes on.
         fixture.Blocks.FailReads = false;
-        Assert.Equal(DedupLookup.Found, (await fixture.FindAsync("alice", "a0")).Lookup);
-        Assert.Equal(DedupLookup.NotFound, (await fixture.FindAsync("alice", "new")).Lookup);
+        fixture.Now += CommandDedupLog.FirstReadDelay.Ticks;
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("a0"));
+        Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync("new"));
     }
 
     [Fact]
-    public async Task A_result_whose_block_cannot_be_read_is_unavailable_and_is_found_once_it_can_be()
+    public async Task A_missing_block_refuses_every_command_until_it_ages_out_and_nothing_is_read_twice()
     {
         Fixture fixture = new Fixture().Activate();
-        await fixture.RememberAsync("alice", "a0", [7]);
-        await fixture.RememberManyAsync("alice", "x", CommandDedupLog.BlockCommands - 1);
-        await fixture.RememberManyAsync("alice", "b", CommandDedupLog.BlockCommands);
+        await fixture.RememberManyAsync("a", (9 * Block) + 1);
         fixture.Activate();
-        Assert.Equal(DedupLookup.Found, (await fixture.FindAsync("alice", "b0")).Lookup);
+        Dictionary<long, DedupBlock> stored = new(fixture.Blocks.Stored);
+        fixture.Blocks.Stored.Remove(8);
 
-        fixture.Blocks.FailReads = true;
-        Assert.Equal(DedupLookup.Unavailable, (await fixture.FindAsync("alice", "a0")).Lookup);
-        fixture.Blocks.FailReads = false;
-        (DedupLookup lookup, byte[]? result) = await fixture.FindAsync("alice", "a0");
-        Assert.Equal(DedupLookup.Found, lookup);
-        Assert.Equal([7], result);
+        // Block 8 is missing: it is unknown, and every look is unavailable until it ages out.
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("new"));
+        Assert.Equal(9, fixture.Blocks.Reads);
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("a0"));
+        Assert.Equal(9, fixture.Blocks.Reads);
+
+        // When it has aged out, the room goes on without reading anything again.
+        fixture.Blocks.Stored[8] = stored[8];
+        fixture.Now += fixture.Options.DedupWindow.Ticks + 1;
+        Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync("new"));
+        Assert.Equal(9, fixture.Blocks.Reads);
     }
 
     [Fact]
-    public async Task A_missing_block_or_one_sealed_by_something_else_is_forgotten_and_the_others_are_still_found()
+    public async Task A_block_of_another_incarnation_or_seal_is_unknown_and_neither_a_retry_nor_a_new_command_runs()
     {
         Fixture fixture = new Fixture().Activate();
-        await fixture.RememberManyAsync("alice", "a", CommandDedupLog.BlockCommands);
-        await fixture.RememberManyAsync("alice", "b", CommandDedupLog.BlockCommands);
-        await fixture.RememberManyAsync("alice", "c", CommandDedupLog.BlockCommands);
-        await fixture.RememberManyAsync("alice", "d", CommandDedupLog.BlockCommands);
+        await fixture.RememberManyAsync("a", (2 * Block) + 1);
+        fixture.Blocks.Stored[0] = new DedupBlock { Incarnation = "earlier", Seal = fixture.Record.DedupBlocks!.Ids.Seals[0], Entries = fixture.Blocks.Stored[0].Entries };
+        fixture.Activate();
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("a0"));
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("new"));
 
-        // Block 0 is lost; block 1 is one an earlier room with this id left; block 2 has another seal.
-        fixture.Blocks.Stored.Remove(0);
-        fixture.Blocks.Stored[1] = new DedupBlock { Incarnation = "earlier", Seal = fixture.Record.DedupBlocks!.Seals[1], Entries = fixture.Blocks.Stored[1].Entries };
-        fixture.Blocks.Stored[2] = new DedupBlock { Incarnation = Incarnation, Seal = 42, Entries = fixture.Blocks.Stored[2].Entries };
+        fixture.Blocks.Stored[0] = new DedupBlock { Incarnation = Incarnation, Seal = 42, Entries = fixture.Blocks.Stored[0].Entries };
+        fixture.Activate();
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync($"a{Block}"));
+    }
+
+    [Fact]
+    public async Task A_lost_chunk_refuses_only_the_retries_of_its_results()
+    {
+        Fixture fixture = new Fixture().Activate();
+        await fixture.RememberAsync("alice", "r0", new byte[15 * 1024]);
+        await fixture.RememberAsync("alice", "r1", new byte[15 * 1024]);
+        await fixture.RememberAsync("alice", "plain");
+        fixture.Chunks.Stored.Clear();
         fixture.Activate();
 
-        Assert.Equal(DedupLookup.NotFound, (await fixture.FindAsync("alice", "a0")).Lookup);
-        Assert.Equal(DedupLookup.NotFound, (await fixture.FindAsync("alice", "b0")).Lookup);
-        Assert.Equal(DedupLookup.NotFound, (await fixture.FindAsync("alice", "c0")).Lookup);
-        Assert.Equal(DedupLookup.Found, (await fixture.FindAsync("alice", "d0")).Lookup);
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("r0"));
+        Assert.Equal(DedupLookup.Unavailable, await fixture.LookAsync("r0"));
+        Assert.Equal(1, fixture.Chunks.Reads);
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("r1"));
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("plain"));
+        Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync("new"));
     }
 
+    // The review's case: at the cap, a commit that seals one block more trims the oldest. If its save fails, the
+    // record in storage still names the oldest block, and the table must still hold its ids.
     [Fact]
-    public async Task A_block_lost_after_the_first_look_is_forgotten_when_a_result_is_read_from_it()
+    public async Task A_failed_save_at_the_cap_keeps_the_ids_of_the_block_it_would_have_trimmed()
     {
-        Fixture fixture = new Fixture().Activate();
-        await fixture.RememberAsync("alice", "a0", [7]);
-        await fixture.RememberManyAsync("alice", "x", CommandDedupLog.BlockCommands - 1);
-        await fixture.RememberManyAsync("alice", "b", CommandDedupLog.BlockCommands);
-        fixture.Activate();
-        Assert.Equal(DedupLookup.Found, (await fixture.FindAsync("alice", "x1")).Lookup);
+        Fixture fixture = new Fixture(capacity: 2 * Block).Activate();
+        await fixture.RememberManyAsync("a", (2 * Block) + 1);
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("a0"));
+        await fixture.RememberManyAsync("b", Block - 1);
+        RoomRecord<Empty> stored = fixture.Copy();
+        Assert.True(await fixture.Log.SealAndAddAsync(fixture.Record, new DedupEntry("alice", "seals-and-trims", null), fixture.Now));
+        Assert.Equal(1, fixture.Record.DedupBlocks!.Ids.FirstIndexed);
 
-        fixture.Blocks.Stored.Remove(0);
-        Assert.Equal(DedupLookup.NotFound, (await fixture.FindAsync("alice", "a0")).Lookup);
-        Assert.Equal(DedupLookup.NotFound, (await fixture.FindAsync("alice", "x1")).Lookup);
-        Assert.Equal(DedupLookup.Found, (await fixture.FindAsync("alice", "b0")).Lookup);
-    }
-
-    [Fact]
-    public async Task After_a_failed_save_a_block_the_saved_record_does_not_name_is_deleted_and_one_it_names_is_kept()
-    {
-        Fixture fixture = new Fixture().Activate();
-        await fixture.RememberManyAsync("alice", "a", CommandDedupLog.BlockCommands);
-        DedupIndex before = Copy(fixture.Record.DedupBlocks!);
-
-        // A commit seals block 1, and its save fails. The record in storage is the one from before: block 1 goes.
-        await fixture.RememberManyAsync("alice", "b", CommandDedupLog.BlockCommands - 1);
-        CommandDedup.Remember(fixture.Record.Dedup["alice"], "b-last", null, fixture.Now);
-        Assert.True(await fixture.Log.SealAndTrimAsync(fixture.Record, fixture.Now));
-        Assert.Equal(2, fixture.Blocks.Stored.Count);
-        await fixture.Log.AfterFailedSaveAsync(before, reloaded: true);
-        Assert.Equal([0L], fixture.Blocks.Stored.Keys);
-
-        // The room reloaded the record from before. Then the same again, but the save had happened before it
-        // reported a failure: the saved record names block 1.
-        fixture.Record.DedupBlocks = before;
-        fixture.Record.Dedup = [];
-        await fixture.RememberManyAsync("alice", "c", CommandDedupLog.BlockCommands - 1);
-        CommandDedup.Remember(fixture.Record.Dedup["alice"], "c-last", null, fixture.Now);
-        Assert.True(await fixture.Log.SealAndTrimAsync(fixture.Record, fixture.Now));
-        await fixture.Log.AfterFailedSaveAsync(Copy(fixture.Record.DedupBlocks!), reloaded: true);
+        // The save fails; the room reloads the record as it was before this commit.
+        fixture.Record = stored;
+        await fixture.Log.AfterFailedSaveAsync(stored.DedupBlocks, reloaded: true);
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("a0"));
         Assert.Equal([0L, 1L], fixture.Blocks.Stored.Keys.Order());
-        Assert.Equal(DedupLookup.Found, (await fixture.FindAsync("alice", "c-last")).Lookup);
     }
 
     [Fact]
-    public async Task Closing_deletes_every_block_up_to_the_next_number_and_a_failed_delete_is_tried_again_later()
+    public async Task A_save_reported_as_failed_that_happened_keeps_its_block_and_the_table_takes_it()
     {
-        Fixture fixture = new Fixture(capacity: CommandDedupLog.BlockCommands).Activate();
-        await fixture.RememberManyAsync("alice", "a", CommandDedupLog.BlockCommands);
-        fixture.Blocks.FailDeletes = true;
-        await fixture.RememberManyAsync("alice", "b", CommandDedupLog.BlockCommands);
+        Fixture fixture = new Fixture().Activate();
+        await fixture.RememberManyAsync("a", Block);
+        Assert.Equal(DedupLookup.NotFound, await fixture.LookAsync("nothing-sealed-yet"));
+        Assert.True(await fixture.Log.SealAndAddAsync(fixture.Record, new DedupEntry("alice", "seals", null), fixture.Now));
 
-        // Block 0 left the index; its delete failed, so it is still reachable.
-        DedupIndex index = fixture.Record.DedupBlocks!;
-        Assert.Equal(0, index.StoredFrom);
-        Assert.Equal(1, index.FirstIndexed);
-        Assert.Equal(2, fixture.Blocks.Stored.Count);
-
-        // A block a failed save left behind under the next number goes too.
-        fixture.Blocks.Stored[index.NextBlock] = new DedupBlock();
-        fixture.Blocks.FailDeletes = false;
-        await fixture.Log.DeleteAllAsync(index);
-        Assert.Empty(fixture.Blocks.Stored);
+        await fixture.Log.AfterFailedSaveAsync(fixture.Copy().DedupBlocks, reloaded: true);
+        Assert.Single(fixture.Blocks.Stored);
+        int reads = fixture.Blocks.Reads;
+        Assert.Equal(DedupLookup.Found, await fixture.LookAsync("a0"));
+        Assert.Equal(reads, fixture.Blocks.Reads);
     }
 
-    private static DedupIndex Copy(DedupIndex index) => new()
+    [Fact]
+    public async Task A_delete_that_keeps_failing_holds_back_nothing_and_closing_stays_bounded()
     {
-        Seals = [.. index.Seals], Counts = [.. index.Counts], NewestAt = [.. index.NewestAt],
-        NextBlock = index.NextBlock, StoredFrom = index.StoredFrom,
-    };
+        Fixture fixture = new Fixture(capacity: Block).Activate();
+        fixture.Blocks.FailDeletes = true;
+        await fixture.RememberManyAsync("a", (40 * Block) + 1);
+
+        // 39 blocks left the index; each delete was tried once, the newest 16 wait to be tried again.
+        SealedIndex ids = fixture.Record.DedupBlocks!.Ids;
+        Assert.Equal(ids.FirstIndexed, ids.StoredFrom);
+        Assert.Equal(SealedBlocks<DedupBlock>.MaxRetryDeletes, ids.RetryDeletes!.Count);
+        Assert.Equal(Enumerable.Range(23, 16).Select(n => (long)n), ids.RetryDeletes);
+
+        fixture.Blocks.FailDeletes = false;
+        int before = fixture.Blocks.Deletes;
+        await fixture.Log.DeleteAllAsync(fixture.Record.DedupBlocks);
+        Assert.Equal(16 + 2, fixture.Blocks.Deletes - before);
+        Assert.Equal(23, fixture.Blocks.Stored.Count);
+    }
 }

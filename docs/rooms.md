@@ -287,8 +287,10 @@ members and their roles, the newest remembered command ids, the deadlines, and t
 events. If saving fails, the operation is undone and the caller gets the error `not-committed`.
 Older kept events are stored apart from the room record; see
 [Where the history is stored](#where-the-history-is-stored). So are older remembered command ids,
-128 to a stored state named `grainwire-dedup-{n}`, so that what each save writes stays small
-however busy the room is. A room reads them back at the first command after it activates.
+up to 128 to a stored state named `grainwire-dedup-{n}`, and older results, up to 16 KiB to a
+state named `grainwire-dedup-results-{n}`, so that what each save writes stays small however busy
+the room is. A room reads the ids back at the first command with a command id after it activates,
+and a state of results only for a retry whose result is in it.
 
 After a restart, a persistent room carries on. Clients get a fresh snapshot without doing
 anything, every member starts as "reconnecting", and the grace period starts over, so nobody is
