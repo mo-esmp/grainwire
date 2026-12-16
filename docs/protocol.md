@@ -300,9 +300,13 @@ or an event sent to them alone. That includes broadcasts kept before they joined
 
 - Every request without `noreply` gets exactly one of `ok`, `rejected`, `error`.
 - `ok` means the command was committed under the room's persistence mode.
-- The server remembers the outcome of each `cmd` per player (at least the last 256, and
-  everything from the last 10 minutes). A retry with the same `cmd` returns the recorded outcome
-  and does not run the command again.
+- The server remembers every `cmd` of a player from the last 10 minutes, up to the newest 16,384
+  in a room, and the results their handlers returned, up to 2 MiB in a room. A retry with the same
+  `cmd` returns the recorded outcome and does not run the command again. A retry later than that,
+  or after more than 16,384 commands in the room, may run again: stop retrying a `cmd` well inside
+  10 minutes. When the result is no longer kept, or the room cannot read what it remembers just
+  then, it answers `error` with `unavailable`, and the command does not run; retry with the same
+  `cmd`, and report the outcome unknown when the request times out.
 - If no reply arrives in time, the outcome is **unknown**, not "rejected". Sync to learn the state.
 - Only successful commands are recorded. A retried rejected command is simply evaluated again.
 

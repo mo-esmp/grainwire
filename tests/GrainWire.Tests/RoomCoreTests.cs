@@ -176,6 +176,114 @@ public class RoomCoreTests(ClusterFixture fixture)
         Assert.Equal(2, bob.Count);
     }
 
+    // The room remembers 128 commands in its open block, then seals them into a block of their own. An in-memory room
+    // keeps its sealed blocks in memory, and finds a retry in them as a persistent room does in storage.
+    [Fact]
+    public async Task A_retry_of_a_command_in_a_sealed_block_returns_its_outcome_and_the_same_id_from_another_player_runs()
+    {
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers();
+        Assert.Equal(4, FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "add", new AddRequest(4), commandId: "with-result")).Data));
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: "without-result")).Status);
+        await SealAsync(gateway, room, "alice", "a1");
+
+        RoomReply retried = await gateway.Command(room, "alice", "a1", "add", new AddRequest(4), commandId: "with-result");
+        Assert.Equal(ReplyStatus.Ok, retried.Status);
+        Assert.Equal(4, FakeGateway.Read<int>(retried.Data));
+        RoomReply touched = await gateway.Command(room, "alice", "a1", "touch", commandId: "without-result");
+        Assert.Equal(ReplyStatus.Ok, touched.Status);
+        Assert.Null(touched.Data);
+
+        RoomReply other = await gateway.Command(room, "bob", "b1", "add", new AddRequest(1), commandId: "with-result");
+        Assert.Equal(5, FakeGateway.Read<int>(other.Data));
+    }
+
+    // A player's remembered commands stay until they age out, whether they are still in the open block or sealed, so a
+    // player who is removed and joins again within the window gets their outcomes, just before the seal and after it.
+    [Fact]
+    public async Task A_player_who_is_removed_and_joins_again_gets_the_same_outcome_just_before_the_seal_and_after_it()
+    {
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers();
+        Assert.Equal(3, FakeGateway.Read<int>((await gateway.Command(room, "bob", "b1", "add", new AddRequest(3), commandId: "bob-1")).Data));
+        for (int i = 0; i < CommandDedupLog.BlockCommands - 1; i++)
+        {
+            Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: $"fill-{i}")).Status);
+        }
+
+        // The open block is full, and bob's command in it.
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "kick", new TargetRequest("bob"))).Status);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Join(room, "bob", "b2", create: false)).Status);
+        Assert.Equal(3, FakeGateway.Read<int>((await gateway.Command(room, "bob", "b2", "add", new AddRequest(3), commandId: "bob-1")).Data));
+
+        // The next command seals it; bob is removed again and back.
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: "seals")).Status);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "kick", new TargetRequest("bob"))).Status);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Join(room, "bob", "b3", create: false)).Status);
+        Assert.Equal(3, FakeGateway.Read<int>((await gateway.Command(room, "bob", "b3", "add", new AddRequest(3), commandId: "bob-1")).Data));
+        Assert.Equal(3, FakeGateway.Read<int>((await gateway.Command(room, "bob", "b3", "add", new AddRequest(0))).Data));
+    }
+
+    // A reply that is lost, and its retry, across each boundary of what the room remembers: the id in the open block,
+    // in a sealed block, its result in the open chunk and in a sealed one, its chunk gone, and its result too large to
+    // keep. In every case the handler ran once; the last two answer unavailable, and the client reports the outcome
+    // unknown.
+    [Fact]
+    public async Task A_retry_after_a_lost_reply_never_runs_the_handler_twice_across_each_boundary()
+    {
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers();
+        int runs = 0;
+        async Task<RoomReply> Blob(string id, int size)
+        {
+            RoomReply reply = await gateway.Command(room, "alice", "a1", "blob", new BlobRequest(size), commandId: id);
+            return reply;
+        }
+
+        async Task<int> RunsAsync() => FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "add", new AddRequest(0))).Data);
+
+        // Too large to keep, then one result in what will be a sealed chunk, then one in the open chunk.
+        Assert.Equal(ReplyStatus.Ok, (await Blob("too-large", CommandDedupLog.ChunkResultBytes + 1)).Status);
+        Assert.Equal(ReplyStatus.Ok, (await Blob("in-a-sealed-chunk", 15 * 1024)).Status);
+        Assert.Equal(ReplyStatus.Ok, (await Blob("in-the-open-chunk", 15 * 1024)).Status);
+        runs += 3;
+
+        Assert.Equal(Wire.Codes.Unavailable, (await Blob("too-large", CommandDedupLog.ChunkResultBytes + 1)).Code);
+        Assert.Equal(15 * 1024, FakeGateway.Read<string>((await Blob("in-a-sealed-chunk", 15 * 1024)).Data).Length);
+        Assert.Equal(15 * 1024, FakeGateway.Read<string>((await Blob("in-the-open-chunk", 15 * 1024)).Data).Length);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: "in-a-sealed-block")).Status);
+        Assert.Equal(runs, await RunsAsync());
+
+        // Sealed: the ids, the touch's among them, move into a block.
+        await SealAsync(gateway, room, "alice", "a1");
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: "in-a-sealed-block")).Status);
+        Assert.Equal(15 * 1024, FakeGateway.Read<string>((await Blob("in-a-sealed-chunk", 15 * 1024)).Data).Length);
+        Assert.Equal(Wire.Codes.Unavailable, (await Blob("too-large", CommandDedupLog.ChunkResultBytes + 1)).Code);
+        Assert.Equal(runs, await RunsAsync());
+    }
+
+    // The review's rate: commands that each return 16 KiB, the reply of the first lost. 150 of them pass the 2 MiB of
+    // results a room keeps, so the first one's result is gone by its retry; its id is not, and it does not run again.
+    [Fact]
+    public async Task When_results_pass_what_a_room_keeps_a_retry_of_the_oldest_answers_unavailable_and_does_not_run()
+    {
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers();
+        for (int i = 0; i < 150; i++)
+        {
+            Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "blob", new BlobRequest((16 * 1024) - 2), commandId: $"blob-{i}")).Status);
+        }
+
+        Assert.Equal(Wire.Codes.Unavailable, (await gateway.Command(room, "alice", "a1", "blob", new BlobRequest((16 * 1024) - 2), commandId: "blob-0")).Code);
+        Assert.Equal((16 * 1024) - 2, FakeGateway.Read<string>((await gateway.Command(room, "alice", "a1", "blob", new BlobRequest((16 * 1024) - 2), commandId: "blob-149")).Data).Length);
+        Assert.Equal(150, FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "add", new AddRequest(0))).Data));
+    }
+
+    /// <summary>Sends enough commands with ids to seal the room's open block of remembered commands.</summary>
+    internal static async Task SealAsync(FakeGateway gateway, RoomAddress room, string player, string clientId)
+    {
+        for (int i = 0; i < CommandDedupLog.BlockCommands; i++)
+        {
+            Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, player, clientId, "touch", commandId: Guid.NewGuid().ToString("N"))).Status);
+        }
+    }
+
     [Fact]
     public async Task Commands_are_validated_by_the_room()
     {

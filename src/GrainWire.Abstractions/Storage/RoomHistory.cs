@@ -9,7 +9,7 @@
 /// first position plus <c>i</c>, so no entry stores its own position.
 /// </remarks>
 [GenerateSerializer]
-public sealed class RoomHistory
+public sealed class RoomHistory : GrainWire.Internal.IBlockRange
 {
     /// <summary>
     /// The position of the oldest kept event that can still be read. One above <see cref="Head"/> when none can.
@@ -43,13 +43,22 @@ public sealed class RoomHistory
     public long NextBlock { get; set; }
 
     /// <summary>
-    /// The number of the oldest sealed block that may still be stored. Block numbers are consecutive and blocks
-    /// leave <see cref="Blocks"/> oldest first, so the blocks from this number up to the first of
-    /// <see cref="Blocks"/> (or <see cref="NextBlock"/>, when it is empty) are exactly the ones that have left the
-    /// index and still wait for their delete. It moves up only when a delete has succeeded.
+    /// The number of the oldest sealed block that left the index and has not been tried for its delete yet. Block
+    /// numbers are consecutive and blocks leave <see cref="Blocks"/> oldest first, so the blocks from this number up
+    /// to the first of <see cref="Blocks"/> (or <see cref="NextBlock"/>, when it is empty) are the ones that still
+    /// wait for their delete. It moves up with every delete tried; one that failed goes into <see cref="RetryDeletes"/>.
     /// </summary>
     [Id(5)]
     public long StoredFrom { get; set; }
+
+    /// <summary>
+    /// Sealed blocks whose delete failed, to be tried again; at most 16. Null while there are none.
+    /// </summary>
+    [Id(6)]
+    public List<long>? RetryDeletes { get; set; }
+
+    /// <inheritdoc />
+    long GrainWire.Internal.IBlockRange.FirstIndexed => Blocks.Count > 0 ? Blocks[0].Number : NextBlock;
 
     /// <summary>
     /// The position of the newest kept event, or 0 when the room has kept none.
