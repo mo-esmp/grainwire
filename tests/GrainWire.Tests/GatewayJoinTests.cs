@@ -324,6 +324,10 @@ public sealed class JoinGate : IOutgoingGrainCallFilter
     public HeldRoomCall HoldDetach(string clientId) =>
         Hold(new HeldRoomCall(argument => argument is DetachRequest detach && detach.Connections.Exists(connection => connection.ClientId == clientId), beforeTheRoom: true));
 
+    /// <summary>Holds the next command of <paramref name="player"/> before the room is asked.</summary>
+    public HeldRoomCall HoldCommand(string player) =>
+        Hold(new HeldRoomCall(argument => argument is CommandRequest command && command.Player.Value == player, beforeTheRoom: true));
+
     /// <summary>Holds the next batch of <paramref name="room"/> that tells a connection it is out of the room, before the gateway gets it.</summary>
     public HeldRoomCall HoldCloseNotice(string room) =>
         Hold(new HeldRoomCall(argument => argument is DeliveryBatch batch && batch.Room == room && batch.Items.Exists(item => item.Type == Wire.Types.Closed), beforeTheRoom: true));

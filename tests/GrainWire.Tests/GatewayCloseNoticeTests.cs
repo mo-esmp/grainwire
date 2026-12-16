@@ -332,6 +332,141 @@ public sealed class GatewayCloseNoticeTests(CloseNoticeFixture fixture) : IClass
     }
 
     [Fact]
+    public async Task A_room_answer_on_its_way_while_the_notice_is_being_sent_follows_it()
+    {
+        string room = $"counter/{Guid.NewGuid():N}";
+        string other = $"counter/{Guid.NewGuid():N}";
+        TaskCompletionSource wait = fixture.HoldNoticeWait();
+        await using TestClient alice = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "alice");
+        await using TestClient bob = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "bob");
+        await alice.Join(room);
+        await bob.Join(room, create: false);
+
+        // Bob's command is past the gateway's check and on its way to the room when the kick's notice is being sent.
+        HeldRoomCall command = fixture.Gate.HoldCommand("bob");
+        string held = Guid.NewGuid().ToString("N");
+        Task<JsonElement> answer = bob.Command(room, "add", new { amount = 1 }, commandId: held);
+        await command.Reached.WaitAsync(s_limit);
+        using PausedSend paused = fixture.PauseSend(bob.ClientId, "\"reason\":\"kicked\"");
+        try
+        {
+            Assert.Equal("ok", (await alice.Command(room, "kick", new { player = "bob" })).Status());
+            await paused.Reached.WaitAsync(s_limit);
+            command.Release();
+
+            // Bob's requests are handled one at a time: once his next one is answered, the gateway is done with this one.
+            Assert.Equal("not-joined", (await bob.Command(other, "add", new { amount = 1 })).Code());
+            Assert.DoesNotContain(bob.Of(room), m => m.Str("cmd") == held);
+
+            paused.Release();
+            JsonElement reply = await answer.WaitAsync(s_limit);
+            Assert.Equal(("error", "not-member"), (reply.Status(), reply.Code()));
+            List<JsonElement> inbox = bob.Of(room);
+            Assert.True(inbox.FindIndex(m => m.Str("t") == "$closed") < inbox.FindIndex(m => m.Str("cmd") == held));
+        }
+        finally
+        {
+            fixture.Gateway.OutboundFilter = null;
+            wait.SetResult();
+        }
+    }
+
+    [Fact]
+    public async Task A_reply_follows_the_notice_of_the_last_member_while_a_lease_renewal_runs()
+    {
+        string room = $"counter/{Guid.NewGuid():N}";
+        string other = $"counter/{Guid.NewGuid():N}";
+        TaskCompletionSource wait = fixture.HoldNoticeWait();
+        await using TestClient bob = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "bob");
+        await bob.Join(room);
+
+        // Bob, alone in the room, closes it; the notice takes him out, so the room's table is empty while it is sent.
+        using PausedSend paused = fixture.PauseSend(bob.ClientId, "\"reason\":\"closed\"");
+        try
+        {
+            Task<JsonElement> closing = bob.Command(room, "close");
+            await paused.Reached.WaitAsync(s_limit);
+            await RenewAsync();
+            Assert.True(fixture.Gateway.HoldsRoom(room));
+
+            string held = Guid.NewGuid().ToString("N");
+            Task<JsonElement> answer = bob.Command(room, "add", new { amount = 1 }, commandId: held);
+            Assert.Equal("not-joined", (await bob.Command(other, "add", new { amount = 1 })).Code());
+            Assert.DoesNotContain(bob.Of(room), m => m.Str("cmd") == held);
+
+            paused.Release();
+            Assert.Equal("ok", (await closing.WaitAsync(s_limit)).Status());
+            JsonElement reply = await answer.WaitAsync(s_limit);
+            Assert.Equal(("error", "not-joined"), (reply.Status(), reply.Code()));
+            List<JsonElement> inbox = bob.Of(room);
+            Assert.True(inbox.FindIndex(m => m.Str("t") == "$closed") < inbox.FindIndex(m => m.Str("cmd") == held));
+        }
+        finally
+        {
+            fixture.Gateway.OutboundFilter = null;
+            wait.SetResult();
+        }
+
+        // Once the notice is over, the next renewal lets the empty table go.
+        await RenewAsync();
+        Assert.False(fixture.Gateway.HoldsRoom(room));
+    }
+
+    [Fact]
+    public async Task A_join_accepted_while_the_old_notice_is_being_sent_answers_behind_it()
+    {
+        string room = $"counter/{Guid.NewGuid():N}";
+        TaskCompletionSource wait = fixture.HoldNoticeWait();
+        await using TestClient alice = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "alice");
+        await using TestClient bob = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "bob");
+        await alice.Join(room);
+        await bob.Join(room, create: false);
+
+        // Bob is kicked; his command is answered "not-member" and held for the notice.
+        HeldRoomCall notice = fixture.Gate.HoldCloseNotice(room);
+        Assert.Equal("ok", (await alice.Command(room, "kick", new { player = "bob" })).Status());
+        await notice.Reached.WaitAsync(s_limit);
+        string held = Guid.NewGuid().ToString("N");
+        Task<JsonElement> answer = bob.Command(room, "add", new { amount = 1 }, commandId: held);
+        await fixture.WhenNoticeWaitStarts().WaitAsync(s_limit);
+
+        // The notice is being sent to bob when he joins again on the same connection, and the room lets him in.
+        TaskCompletionSource joinWaits = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Gateway.JoinWaitsForNotice = () => joinWaits.TrySetResult();
+        using PausedSend paused = fixture.PauseSend(bob.ClientId, "\"reason\":\"kicked\"");
+        try
+        {
+            notice.Release();
+            await paused.Reached.WaitAsync(s_limit);
+            int snapshotsBefore = bob.Of(room, "$snapshot").Count;
+            Task<JsonElement> joining = bob.Join(room, create: false);
+            await Task.WhenAny(joinWaits.Task, joining).WaitAsync(s_limit);
+            paused.Release();
+
+            Assert.Equal("ok", (await joining.WaitAsync(s_limit)).Status());
+            JsonElement reply = await answer.WaitAsync(s_limit);
+            Assert.Equal(("error", "not-member"), (reply.Status(), reply.Code()));
+
+            // The old notice and the reply it held come first; the join's snapshot and answer after them.
+            List<JsonElement> inbox = bob.Of(room);
+            int closed = inbox.FindIndex(m => m.Str("t") == "$closed");
+            int oldReply = inbox.FindIndex(m => m.Str("cmd") == held);
+            int snapshot = inbox.FindLastIndex(m => m.Str("t") == "$snapshot");
+            Assert.Equal(snapshotsBefore + 1, bob.Of(room, "$snapshot").Count);
+            Assert.True(closed < oldReply && oldReply < snapshot, string.Join(" | ", inbox.Select(m => m.GetRawText())));
+        }
+        finally
+        {
+            fixture.Gateway.OutboundFilter = null;
+            fixture.Gateway.JoinWaitsForNotice = null;
+            wait.SetResult();
+        }
+
+        // Bob is in the room again: the old notice did not take him out.
+        Assert.Equal("ok", (await bob.Command(room, "add", new { amount = 1 })).Status());
+    }
+
+    [Fact]
     public async Task A_player_who_joins_again_while_the_gateway_waits_for_the_notice_stays_in_the_room()
     {
         string room = $"counter/{Guid.NewGuid():N}";
@@ -362,6 +497,9 @@ public sealed class GatewayCloseNoticeTests(CloseNoticeFixture fixture) : IClass
 /// </summary>
 public sealed class CloseNoticeFixture : IAsyncLifetime
 {
+    // When the gateway last started a wait for a notice, since HoldNoticeWait.
+    private Task _waitStarted = Task.CompletedTask;
+
     // Set in InitializeAsync, which xUnit awaits before any test of the class runs.
     public TestNode Node { get; private set; } = null!;
 
@@ -373,7 +511,10 @@ public sealed class CloseNoticeFixture : IAsyncLifetime
     /// Makes the gateway's wait for a close notice last until the test completes the result. The gateway's
     /// continuation runs inline, so once <c>SetResult</c> returns, the end of the wait has sent what it sends.
     /// </summary>
-    public TaskCompletionSource HoldNoticeWait() => HoldNoticeWait(out _);
+    public TaskCompletionSource HoldNoticeWait() => HoldNoticeWait(out _waitStarted);
+
+    /// <summary>Completes when the gateway starts a wait for a notice, after the last <see cref="HoldNoticeWait()"/>.</summary>
+    public Task WhenNoticeWaitStarts() => _waitStarted;
 
     /// <inheritdoc cref="HoldNoticeWait()"/>
     /// <param name="started">Completes when the gateway starts a wait.</param>
