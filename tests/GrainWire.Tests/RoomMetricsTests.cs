@@ -164,8 +164,10 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
     [Fact]
     public async Task Two_hosts_in_one_process_report_only_their_own_rooms()
     {
+        // Two hosts of their own: the class's shared silo has rooms that other tests left active, of every type.
+        await using TestNode first = await TestNode.StartSiloOnly(new TestClusterInfo(), primary: true);
         await using TestNode other = await TestNode.StartSiloOnly(new TestClusterInfo(), primary: true);
-        using MetricRecorder mine = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+        using MetricRecorder mine = new(first.App.Services, RoomMetrics.MeterName);
         using MetricRecorder theirs = new(other.App.Services, RoomMetrics.MeterName);
 
         await new FakeGateway(other.Grains).Join(Rooms.New("counter"), "alice", "a1");
