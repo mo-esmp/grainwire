@@ -1,4 +1,5 @@
 ﻿using System.Collections.ObjectModel;
+using GrainWire.Protocol;
 using GrainWire.Server.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -188,6 +189,74 @@ public class RoomAttachmentsTests
         Assert.Empty(room.TakeUntold());
     }
 
+    private static DeliveryBatch Batch(long number, string epoch = "e1", long order = 10) =>
+        new() { Room = "counter/r1", Epoch = epoch, EpochOrder = order, Number = number };
+
+    [Fact]
+    public void A_close_notice_sent_before_the_room_let_a_connection_in_again_leaves_it_in_the_room()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection connection = Connection();
+        Assert.True(room.TryAdd(connection, joinedAfter: new BatchMark("e1", 10, 5)));
+
+        Assert.False(room.TryTakeForNotice(connection, Batch(4)));
+        Assert.False(room.TryTakeForNotice(connection, Batch(5)));
+        Assert.False(room.TryTakeForNotice(connection, Batch(9, epoch: "e0", order: 9)));
+        Assert.True(InTable(room, connection));
+
+        Assert.True(room.TryTakeForNotice(connection, Batch(6)));
+        Assert.False(InTable(room, connection));
+        Assert.False(connection.IsIn(room.Key));
+
+        // Taken out already: a second notice, or the lease renewal's, finds nobody.
+        Assert.False(room.TryTakeForNotice(connection, Batch(7)));
+    }
+
+    [Fact]
+    public void A_close_notice_of_a_newer_epoch_takes_the_connection_out()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection connection = Connection();
+        Assert.True(room.TryAdd(connection, joinedAfter: new BatchMark("e1", 10, 5)));
+        Assert.True(room.TryTakeForNotice(connection, Batch(1, epoch: "e2", order: 11)));
+    }
+
+    [Fact]
+    public void A_joins_mark_is_forgotten_once_its_batch_has_been_published_or_the_connection_leaves()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection first = Connection("client-0000000000000001");
+        GatewayConnection second = Connection("client-0000000000000002");
+        GatewayConnection third = Connection("client-0000000000000003");
+        Assert.True(room.TryAdd(first, joinedAfter: new BatchMark("e1", 10, 5)));
+        Assert.True(room.TryAdd(second, joinedAfter: new BatchMark("e1", 10, 7)));
+        Assert.True(room.TryAdd(third, joinedAfter: new BatchMark("e1", 10, 9)));
+
+        room.Published(Batch(5));
+        Assert.False(room.HasMark(first));
+        Assert.True(room.HasMark(second));
+
+        room.Remove(second);
+        Assert.False(room.HasMark(second));
+
+        // A join without a mark replaces the one before.
+        Assert.True(room.TryAdd(third));
+        Assert.False(room.HasMark(third));
+        Assert.True(room.TryTakeForNotice(third, Batch(8)));
+    }
+
+    [Fact]
+    public void A_wait_that_ends_after_the_rooms_notice_took_the_connection_out_tells_nobody()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection connection = Connection();
+        Assert.True(room.TryAdd(connection));
+        Assert.True(room.AwaitNotices([connection]));
+
+        Assert.True(room.TryTakeForNotice(connection, Batch(1)));
+        Assert.Empty(room.TakeUntold());
+    }
+
     [Fact]
     public void Replies_held_for_a_close_notice_go_out_behind_it_and_the_connection_leaves_the_room()
     {
@@ -205,14 +274,26 @@ public class RoomAttachmentsTests
         Assert.Null(none);
         Assert.True(InTable(room, connection));
 
-        Assert.Equal([first, second], room.RemoveTold(connection));
+        Assert.True(room.TryTakeForNotice(connection, Batch(1)));
         Assert.False(InTable(room, connection));
         Assert.False(connection.IsIn(room.Key));
 
-        // The end of the wait finds the hold over; a reply that comes after the notice is not held.
-        Assert.Empty(room.EndHold(connection, hold));
-        Assert.False(room.TryHoldReply(connection, [3], out none));
+        // A reply that comes while the notice is being sent is held behind it too, and the end of the wait leaves
+        // them to the notice's sender.
+        byte[] third = [3];
+        Assert.True(room.TryHoldReply(connection, third, out none));
         Assert.Null(none);
+        Assert.Empty(room.EndHold(connection, hold));
+        Assert.Empty(room.ReleaseHeld(connection));
+        byte[] notJoined = [4];
+        Assert.True(room.TryHoldBehindNotice(connection, notJoined));
+        Assert.Equal([first, second, third, notJoined], room.TakeTold(connection));
+
+        // Once the notice is out, a reply is not held.
+        Assert.False(room.TryHoldReply(connection, [5], out none));
+        Assert.Null(none);
+        Assert.False(room.TryHoldBehindNotice(connection, [6]));
+        Assert.Empty(room.TakeTold(connection));
     }
 
     [Fact]
@@ -271,7 +352,8 @@ public class RoomAttachmentsTests
         Assert.False(room.TryHoldReply(connection, [0], out RoomAttachments.HeldReplies? none));
         Assert.Null(none);
         Assert.True(InTable(room, connection));
-        Assert.Equal(RoomAttachments.MaxHeldReplies, room.RemoveTold(connection).Count);
+        Assert.True(room.TryTakeForNotice(connection, Batch(1)));
+        Assert.Equal(RoomAttachments.MaxHeldReplies, room.TakeTold(connection).Count);
     }
 
     [Fact]

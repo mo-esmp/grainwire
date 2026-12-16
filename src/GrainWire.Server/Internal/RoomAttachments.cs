@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using GrainWire.Protocol;
 
 namespace GrainWire.Server.Internal;
 
@@ -22,6 +23,11 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     // The connections that a lease renewal found out of the room and that the room's own close notice has not
     // reached. Null when the gateway is not waiting for one, which is nearly always.
     private HashSet<GatewayConnection>? _awaitingNotice;
+
+    // For connections the room let in again while a close notice from before may still be on its way: the last
+    // batch the room had sent when it answered. Dropped once that batch has been published, so nearly always null.
+    // Written under the lock; delivery reads it without one to skip the lock when it is null.
+    private volatile Dictionary<GatewayConnection, BatchMark>? _joinedAfter;
 
     // The replies to requests that the room answered as from a connection out of it, held until the room's own close
     // notice has gone out to the connection ahead of them. Null when none is held, which is nearly always.
@@ -59,12 +65,17 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     /// (<see cref="GatewayConnection.ReserveHeld"/>) until the join has ended. The caller ends the join, and takes the
     /// connection out again if the room refuses it.
     /// </param>
+    /// <param name="joinedAfter">
+    /// When the room has answered the connection's join: the last batch the room had sent this gateway then. A close
+    /// notice for the connection in that batch or an earlier one is about a membership the join has replaced, and
+    /// <see cref="TryTakeForNotice"/> leaves the connection in the room.
+    /// </param>
     /// <returns>
     /// False when the table was retired, and nothing changed; the caller gets the room's new table from the
     /// directory and adds there. True when the table is in use, also when a newer connection kept its place and
     /// nothing changed.
     /// </returns>
-    public bool TryAdd(GatewayConnection connection, bool joining = false)
+    public bool TryAdd(GatewayConnection connection, bool joining = false, BatchMark? joinedAfter = null)
     {
         lock (_gate)
         {
@@ -87,6 +98,17 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
 
             // A connection that joins, or joins again, is not one the room's earlier answer was about.
             _awaitingNotice?.Remove(connection);
+            if (joinedAfter is { } mark)
+            {
+                Dictionary<GatewayConnection, BatchMark> marks = _joinedAfter ?? [];
+                marks[connection] = mark;
+                _joinedAfter = marks;
+            }
+            else if (!joining)
+            {
+                ForgetMark(connection);
+            }
+
             Connections[connection.ClientId] = connection;
             connection.AddRoom(this);
             return true;
@@ -102,8 +124,97 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
         lock (_gate)
         {
             _awaitingNotice?.Remove(connection);
+            ForgetMark(connection);
             connection.RemoveRoom(this);
             Connections.TryRemove(new KeyValuePair<string, GatewayConnection>(connection.ClientId, connection));
+        }
+    }
+
+    /// <summary>
+    /// Takes a connection out of the room for a close notice the room sent it, if the notice is still for it: the
+    /// connection is in the table, and the notice was not sent before the room let it in again. Taking it out and
+    /// deciding are one step under the lock that <see cref="TakeUntold"/> takes too, so the room's notice and the
+    /// lease renewal's never both close the room for one connection.
+    /// </summary>
+    /// <param name="connection">The connection the notice names.</param>
+    /// <param name="batch">The batch that carries the notice.</param>
+    /// <returns>
+    /// True when the connection was taken out, and the caller sends the notice and then <see cref="TakeTold"/>'s
+    /// replies; false when the notice is to be dropped.
+    /// </returns>
+    public bool TryTakeForNotice(GatewayConnection connection, DeliveryBatch batch)
+    {
+        lock (_gate)
+        {
+            if (!Connections.TryGetValue(connection.ClientId, out GatewayConnection? listed) || !ReferenceEquals(listed, connection))
+            {
+                return false;
+            }
+
+            if (_joinedAfter is { } marks && marks.TryGetValue(connection, out BatchMark mark) && !mark.IsBefore(batch))
+            {
+                return false;
+            }
+
+            Remove(connection);
+
+            // Until the notice has gone out, a reply that says the connection is out of the room is held too, so that
+            // none reaches the client ahead of it.
+            if (_heldReplies is not null && _heldReplies.TryGetValue(connection, out HeldReplies? held))
+            {
+                held.Telling = true;
+            }
+            else
+            {
+                (_heldReplies ??= [])[connection] = new HeldReplies { Telling = true };
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Forgets the marks of joins whose last batch has now been published: no notice that was sent before those joins
+    /// can come after it. Delivery calls it after every batch, and it takes no lock while there is no mark.
+    /// </summary>
+    public void Published(DeliveryBatch batch)
+    {
+        if (_joinedAfter is null)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_joinedAfter is not { } marks)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<GatewayConnection, BatchMark> entry in marks)
+            {
+                if (entry.Value.IsPassedBy(batch))
+                {
+                    marks.Remove(entry.Key);
+                }
+            }
+
+            if (marks.Count == 0)
+            {
+                _joinedAfter = null;
+            }
+        }
+    }
+
+    /// <summary>The mark of a connection, if any, for tests.</summary>
+    internal bool HasMark(GatewayConnection connection) => _joinedAfter?.ContainsKey(connection) == true;
+
+    /// <summary>Forgets a connection's mark. Call with the lock held.</summary>
+    private void ForgetMark(GatewayConnection connection)
+    {
+        if (_joinedAfter is { } marks && marks.Remove(connection) && marks.Count == 0)
+        {
+            _joinedAfter = null;
         }
     }
 
@@ -172,7 +283,7 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     /// <c>not-member</c>. A room that kicks a member or closes sends a notice with the reason and the message in a
     /// one-way batch, and its answer to a request it handles afterwards can overtake that batch. Sent at once, the
     /// reply would end the room for the client without either, and the connection, taken out of the room, would
-    /// never get the notice. Held, it goes out behind the notice (<see cref="RemoveTold"/>), or when the wait for the
+    /// never get the notice. Held, it goes out behind the notice (<see cref="TakeTold"/>), or when the wait for the
     /// notice ends (<see cref="EndHold"/>).
     /// </summary>
     /// <param name="connection">The connection that made the request.</param>
@@ -182,8 +293,8 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     /// over; null when the connection had replies held already, whose wait ends them all.
     /// </param>
     /// <returns>
-    /// False when the connection is not in the room: it has been told, or has left, and the caller sends the reply
-    /// now. The room is also taken out of the connection's own list, in case a newer connection with its client id
+    /// False when the connection is not in the room, and the room's notice is not being sent to it: it has been told,
+    /// or has left, and the caller sends the reply now. The room is also taken out of the connection's own list, in case a newer connection with its client id
     /// holds its place here. False too when the connection has <see cref="MaxHeldReplies"/> replies held: the caller
     /// sends this one at once, as it did before replies were held. True when the reply is held.
     /// </returns>
@@ -192,13 +303,16 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
         started = null;
         lock (_gate)
         {
-            if (!Connections.TryGetValue(connection.ClientId, out GatewayConnection? listed) || !ReferenceEquals(listed, connection))
+            bool listed = Connections.TryGetValue(connection.ClientId, out GatewayConnection? entry) && ReferenceEquals(entry, connection);
+            HeldReplies? held = null;
+            _heldReplies?.TryGetValue(connection, out held);
+            if (!listed && held is not { Telling: true })
             {
                 Remove(connection);
                 return false;
             }
 
-            if (_heldReplies is not null && _heldReplies.TryGetValue(connection, out HeldReplies? held))
+            if (held is not null)
             {
                 if (reply is null)
                 {
@@ -226,23 +340,41 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     }
 
     /// <summary>
-    /// The room's close notice has gone out to the connection: takes the connection out of the room, and ends the
-    /// hold on its replies, which the caller sends now, behind the notice.
+    /// Holds a reply for the room while the room's close notice is being sent to the connection, so that it follows the
+    /// notice: one the gateway gives itself, <c>not-joined</c>, because the notice has taken the connection out already.
     /// </summary>
-    /// <returns>The replies that were held; often none.</returns>
-    public IReadOnlyList<byte[]> RemoveTold(GatewayConnection connection)
+    /// <returns>True when the reply is held; false when no notice is being sent to the connection, or at <see cref="MaxHeldReplies"/>, and the caller sends it now.</returns>
+    public bool TryHoldBehindNotice(GatewayConnection connection, byte[] reply)
     {
         lock (_gate)
         {
-            Remove(connection);
-            return TakeHeld(connection, null);
+            if (_heldReplies is null || !_heldReplies.TryGetValue(connection, out HeldReplies? held) || !held.Telling || held.Replies.Count >= MaxHeldReplies)
+            {
+                return false;
+            }
+
+            held.Replies.Add(reply);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The room's close notice, for which <see cref="TryTakeForNotice"/> took the connection out, has gone out: ends the
+    /// hold on the connection's replies, which the caller sends now, behind the notice.
+    /// </summary>
+    /// <returns>The replies that were held; nearly always none.</returns>
+    public IReadOnlyList<byte[]> TakeTold(GatewayConnection connection)
+    {
+        lock (_gate)
+        {
+            return TakeHeld(connection, telling: true);
         }
     }
 
     /// <summary>
     /// The wait for the room's close notice is over and the notice has not come: takes the connection out of the
-    /// room, as the reply says it is, and ends the hold. Nothing changes when the hold has ended already: the notice
-    /// came, or the room let the connection in again.
+    /// room, as the reply says it is, and ends the hold. Nothing changes when the hold has ended already, because the
+    /// notice came or the room let the connection in again, or when the notice is being sent now: its sender sends the replies.
     /// </summary>
     /// <param name="connection">The connection.</param>
     /// <param name="hold">The hold that <see cref="TryHoldReply"/> started.</param>
@@ -251,13 +383,13 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     {
         lock (_gate)
         {
-            if (_heldReplies is null || !_heldReplies.TryGetValue(connection, out HeldReplies? held) || !ReferenceEquals(held, hold))
+            if (_heldReplies is null || !_heldReplies.TryGetValue(connection, out HeldReplies? held) || !ReferenceEquals(held, hold) || held.Telling)
             {
                 return [];
             }
 
             Remove(connection);
-            return TakeHeld(connection, hold);
+            return TakeHeld(connection, telling: false);
         }
     }
 
@@ -265,19 +397,19 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     /// The room let the connection in again while its replies were held: ends the hold and keeps the connection in
     /// the room. The replies, which speak of the time before, are the caller's to send ahead of the join's own.
     /// </summary>
-    /// <returns>The replies that were held; nearly always none.</returns>
+    /// <returns>The replies that were held; nearly always none. None while a close notice is being sent: they follow it.</returns>
     public IReadOnlyList<byte[]> ReleaseHeld(GatewayConnection connection)
     {
         lock (_gate)
         {
-            return TakeHeld(connection, null);
+            return TakeHeld(connection, telling: false);
         }
     }
 
-    /// <summary>Takes the connection's hold out, if it is <paramref name="hold"/> or, with null, any hold. Called under the lock.</summary>
-    private List<byte[]> TakeHeld(GatewayConnection connection, HeldReplies? hold)
+    /// <summary>Takes the connection's hold out if a notice is being sent to it, or is not, as <paramref name="telling"/> says. Called under the lock.</summary>
+    private List<byte[]> TakeHeld(GatewayConnection connection, bool telling)
     {
-        if (_heldReplies is null || !_heldReplies.TryGetValue(connection, out HeldReplies? held) || (hold is not null && !ReferenceEquals(held, hold)))
+        if (_heldReplies is null || !_heldReplies.TryGetValue(connection, out HeldReplies? held) || held.Telling != telling)
         {
             return [];
         }
@@ -320,5 +452,8 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     {
         /// <summary>The replies, in the order the requests were answered.</summary>
         public List<byte[]> Replies { get; } = [];
+
+        /// <summary>True from when the room's close notice took the connection out until the notice has gone out.</summary>
+        public bool Telling { get; set; }
     }
 }

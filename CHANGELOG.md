@@ -81,7 +81,14 @@ First preview.
     message, and never got the notice. The room's answer, `not-member` or `room-not-found`, could reach the
     gateway first, and the gateway then took the connection out of the room. The gateway now holds such a reply
     until the room's notice has gone out ahead of it, for at most 1 s, and the connection's other requests go
-    on meanwhile. When no notice comes, the reply goes out as before, up to 1 s later.
+    on meanwhile. When no notice comes, the reply goes out as before, up to 1 s later. A reply for the room
+    that comes while the notice is being sent, `not-joined` among them, follows it too.
+  - Fixed: a close notice the room sent before a player joined again, a kick still on its way, took the player
+    out of the room after the join had succeeded. The gateway now drops such a notice, using the batch the room
+    names in its answer to the join (`RoomReply.BatchEpoch` and `RoomReply.BatchNumber`, below). A gateway that
+    talks to rooms of an earlier version behaves as before.
+- `GrainWire.Abstractions`: new `RoomReply.BatchEpoch` and `RoomReply.BatchNumber`. A room sets them on the
+  answer to a join that succeeded, to the last batch it had sent the gateway that asked.
 - `GrainWire.Abstractions`: new `DeliveryTarget.Generation`, the generation of the connection a delivery is
   for. Rooms set it on everything they send to a gateway.
 - `GrainWire.Abstractions`: **Breaking:** `Wire.GatewaySender` is removed; the gateway no longer publishes

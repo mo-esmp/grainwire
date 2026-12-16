@@ -356,6 +356,25 @@ public class RoomCoreTests(ClusterFixture fixture)
     }
 
     [Fact]
+    public async Task A_join_answer_names_the_last_batch_the_room_sent_the_gateway()
+    {
+        (FakeGateway? gateway, RoomAddress room, string _) = await TwoPlayers();
+        await gateway.Command(room, "alice", "a1", "kick", new TargetRequest("bob"));
+        Delivered kicked = (await gateway.WaitFor("b1", e => e.Any(d => d.Type == Wire.Types.Closed))).Single(d => d.Type == Wire.Types.Closed);
+
+        RoomReply joined = await gateway.Join(room, "bob", "b1", create: false);
+        Assert.Equal(ReplyStatus.Ok, joined.Status);
+
+        // His return is told to alice in one more batch, the last the room had sent when it answered.
+        Delivered back = (await gateway.WaitFor("a1", e => e.Count(d => d.Type == Wire.Types.Presence) == 3))
+            .Last(d => d.Type == Wire.Types.Presence);
+        Assert.Equal("online", back.Data.GetProperty("status").GetString());
+        Assert.Equal(kicked.Order.Batch + 1, back.Order.Batch);
+        Assert.Equal((back.Epoch, back.Order.Batch), (joined.BatchEpoch.Epoch, joined.BatchNumber));
+        Assert.Equal(gateway.HighestEpochOrder, joined.BatchEpoch.Order);
+    }
+
+    [Fact]
     public async Task Closing_a_room_tells_everyone_and_deletes_it()
     {
         (FakeGateway? gateway, RoomAddress room, string _) = await TwoPlayers();
