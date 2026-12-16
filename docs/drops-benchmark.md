@@ -244,10 +244,14 @@ worth building is the owner's call.
 - Bytes allocated are not compared: these runs used the default collector.
 
 **These QoS 0 latencies are higher than [the 2026-11-29 report](benchmarks.md)'s**: request to reply p50 was 1.3 ms
-there, against 4.7 ms here, for the same workload and similar gateway CPU time (13.0 s there, 11.9 s here). The
-gateway has changed since (MqttWire preview.6 and the gateway-wide limits). No run of the commit of 2026-11-29 was
-made on this day, so this report cannot say whether the code or the machine moved. Finding out needs both commits
-run in the same session, as AGENTS.md says.
+there, against 4.7 ms here, for the same workload and similar gateway CPU time (13.0 s there, 11.9 s here). A later
+check on the same day found no regression. It ran `run --runs 3 --only small` seven times, alternating `962ae71`
+(the commit of 2026-11-29) and `main` at `ce81f0d`, with the same benchmark source. Both gave a p50 of 1.1 to
+1.4 ms on a quiet machine. Each run is either fast (1.1 to 1.6 ms) or slow (4.5 to 12.7 ms): the old code had
+slow runs too, while the machine was busy, with longer setups, less CPU time used and longer GC pauses. This
+section's runs are most likely in that slow mode, though nothing recorded what else ran then. So the latencies
+of this report may be higher than the code's on a quiet machine. The counts (grain calls, presence events,
+snapshots, events caught up and lost) and the noise-checked CPU and bytes per drop do not depend on it.
 
 ## 6. Kept rooms allocate in proportion to what they hold
 
@@ -280,6 +284,9 @@ its own issue: a room that keeps its events for long would pay this on every com
 - **What a session would cost.** That needs sessions.
 - **One machine.** The silo, the gateways and 2,000 players share 10 cores, so the busy settings measure a machine
   near its limit as much as the protocol.
+- **Latencies on a quiet machine.** Section 5 says why the latencies here may sit in the machine's slow mode. The
+  differences between a run with drops and its control, made minutes apart, are less exposed than the absolute
+  values.
 
 ## 8. Every run
 
