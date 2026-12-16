@@ -509,6 +509,8 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
         await aliceRoom.RequestAsync("typing");
         await aliceRoom.RequestAsync("say", new { Text = "three" });
         await Until(() => states.LastOrDefault() == ConnectionState.Connected, "bob reconnects");
+        // The client is connected before it is back in its rooms. "four" is live only when it is sent after that.
+        await Until(() => said.Count == 3, "bob has the kept events he missed");
         await aliceRoom.RequestAsync("say", new { Text = "four" });
         await Until(() => said.Count == 4, "bob has every kept event");
 

@@ -442,6 +442,8 @@ describe("GrainWire client against a real server", () => {
     await aliceRoom.request("typing");
     await aliceRoom.request("say", { text: "three" });
     await until(() => states.at(-1) === "connected", "bob reconnects");
+    // The client is connected before it is back in its rooms. "four" is live only when it is sent after that.
+    await until(() => seen.said.length === 3, "bob has the kept events he missed");
     await aliceRoom.request("say", { text: "four" });
     await until(() => seen.said.length === 4, "bob has every kept event");
 
