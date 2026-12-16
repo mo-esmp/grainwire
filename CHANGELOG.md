@@ -160,3 +160,7 @@ First preview.
   own, this rejection is not trusted to have changed nothing, because the handler may have changed the state before
   it read the payload: with `RollbackMode.None` the room reloads its saved state. **Breaking:** an app that
   catches the serializer's exception around `As<T>()` catches `RoomRejectedException` instead.
+- `GrainWire.Client` and `@grainwire/client`: a room whose rejoin the server rejects with `bad-payload`, because the
+  room cannot read the join data the client sends again after a reconnect, ends for the client with the reason
+  `Removed` (`"removed"`) and the room's message, as any rejected rejoin does, and the client does not try it again.
+  Before `RoomPayload.As<T>()` rejected such a payload, the client got `handler-error` and rejoined for ever.

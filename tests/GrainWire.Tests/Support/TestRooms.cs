@@ -249,6 +249,27 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
 [RoomType("counter")]
 public sealed class CounterRoom : CounterRoomBase;
 
+/// <summary>
+/// Accepts a join without reading its data, and cannot read the data at a rejoin: a client that joined with data this
+/// room cannot read is rejected when it rejoins after its connection was cut.
+/// </summary>
+[RoomType("strict-return")]
+public sealed class StrictReturnRoom : CounterRoomBase
+{
+    /// <summary>How many times each room id's OnRejoin has run.</summary>
+    public static readonly ConcurrentDictionary<string, int> Rejoins = new();
+
+    protected override Task<JoinResult> OnJoin(JoinContext context) =>
+        Task.FromResult(JoinResult.Accept(context.IsCreator ? "owner" : "guest"));
+
+    protected override Task<JoinResult> OnRejoin(JoinContext context)
+    {
+        Rejoins.AddOrUpdate(RoomId, 1, (_, count) => count + 1);
+        context.Data.As<JoinOptions>();
+        return Task.FromResult(JoinResult.Accept());
+    }
+}
+
 /// <summary>Saved to the shared test storage.</summary>
 [RoomType("pcounter")]
 public sealed class PersistentCounterRoom : CounterRoomBase;
