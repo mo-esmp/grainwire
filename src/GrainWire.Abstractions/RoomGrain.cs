@@ -116,6 +116,17 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     // The operation currently running, or null between operations.
     private Operation? _op;
 
+    // The table of the rooms active on this silo and this activation's entry in it. _listed says whether the entry is in
+    // the table now, so that an operation that changes nothing there does not touch it.
+    private readonly RoomTable _table;
+    private readonly RoomSummary _summary;
+    private readonly RoomMetrics? _ownMetrics;
+    private bool _listed;
+
+    // How many members are online. Changed where a member's status changes, and counted again only when the runtime
+    // is rebuilt (ReconcileRuntime and Teardown), so that no ordinary operation walks the members.
+    private int _online;
+
     /// <summary>
     /// Creates the room grain: reads the room type's <see cref="RoomOptions"/>, the serializer and the clock from the
     /// activation services, and sets up storage when the room type has a storage provider.
@@ -144,9 +155,23 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 .Create<RoomRecord<TState>>(GrainContext, new PersistentStateAttribute(StateName, provider));
         }
 
-        // Runs after stored state is loaded and before OnActivateAsync.
+        // A silo without AddGrainWire gives each room a table and metrics of its own, as options and serializer fall back.
+        if (services.GetService<RoomTable>() is { } table)
+        {
+            _table = table;
+        }
+        else
+        {
+            _table = new RoomTable();
+            _ownMetrics = new RoomMetrics(_table);
+        }
+
+        _summary = new RoomSummary(GrainContext, _info.RoomType, stored: _storage is not null);
+
+        // Starts after stored state is loaded and before OnActivateAsync. Stops, even when the activation fails, when
+        // the room has been deactivated.
         GrainContext.ObservableLifecycle.Subscribe(GetType().FullName!, GrainLifecycleStage.SetupState + 1,
-            OnRoomActivating);
+            OnRoomActivating, OnRoomStopped);
     }
 
     // ---------------------------------------------------------------- what handlers can use
@@ -444,6 +469,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                     return RoomReply.Error(Wire.Codes.RoomNotFound);
                 }
 
+                // Listed from here: OnCreate and the creator's OnJoin can hang, and the room is then worth a look.
+                _summary.Creating = true;
+                _listed = true;
+                _table.Add(_summary);
                 CreateResult? creation = null;
                 Exception? createFailure = await Guarded(async () =>
                     creation = await OnCreate(new CreateContext(request.Player, claims, Payload(request.Options))));
@@ -521,6 +550,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
                 Record.Members[player] = new MemberRecord { Player = player, Role = join!.Role, JoinedAt = Now };
                 _runtime[player] = new MemberRuntime { Status = PresenceStatus.Online, Seq = _seqFloor };
+                _online++;
 
                 // Tells the other members (not the joiner) that someone arrived.
                 op.Current.Events.Add(PresenceEvent(player, PresenceStatus.Online, join.Role));
@@ -533,6 +563,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             {
                 return RoomReply.Error(Wire.Codes.NotCommitted);
             }
+
+            _summary.Creating = false;
 
             // The joiner gets a full snapshot; its stream position (At) is where the events it receives next continue.
             // A client that followed this incarnation before says how far it got in the room's history, and the
@@ -868,7 +900,42 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         return _op = new Operation();
     }
 
-    private void End() => _op = null;
+    private void End()
+    {
+        _op = null;
+        UpdateTable();
+    }
+
+    /// <summary>
+    /// Brings the table in line with the room: listed while the record exists, and not otherwise. Copies the member
+    /// counts into the summary.
+    /// </summary>
+    private void UpdateTable()
+    {
+        if (Record.Exists)
+        {
+            _summary.Members = Record.Members.Count;
+            _summary.Online = _online;
+            if (!_listed)
+            {
+                _listed = true;
+                _table.Add(_summary);
+            }
+        }
+        else
+        {
+            _summary.Creating = false;
+            _summary.Members = 0;
+            _summary.Online = 0;
+            if (_listed)
+            {
+                _listed = false;
+                _table.Remove(_summary);
+            }
+        }
+    }
+
+    private void RecountOnline() => _online = _runtime.Values.Count(r => r.Status == PresenceStatus.Online);
 
     private Scope CurrentScope() => (_op ?? throw new InvalidOperationException(
         "This can only be called while the room is handling a command, a hook, or inside ExecuteAsync.")).Current;
@@ -1085,6 +1152,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 if (!_runtime.Remove(removal.Player, out MemberRuntime? runtime))
                 {
                     continue;
+                }
+
+                if (runtime.Status == PresenceStatus.Online)
+                {
+                    _online--;
                 }
 
                 _seqFloor = Math.Max(_seqFloor, runtime.Seq + 1);
@@ -1442,6 +1514,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             }
         }
 
+        RecountOnline();
+
         // 2. Drop every deadline timer; they are re-armed from the record below.
         foreach (string? name in _deadlineTimers.Keys.ToList())
         {
@@ -1472,6 +1546,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             }
         }
 
+        RecountOnline();
+
         // 4. Arm a timer per saved deadline. Ones already overdue fire after retryDelay.
         DateTimeOffset earliest = Now + retryDelay;
         foreach ((string? name, DateTimeOffset due) in record.Deadlines)
@@ -1484,6 +1560,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     {
         // After a restart every member starts as "reconnecting" with a fresh grace period, so nobody forfeits because a server failed.
         ReconcileRuntime(retryDelay: TimeSpan.Zero);
+        UpdateTable();
 
         // Periodically drops gateways that stopped renewing. KeepAlive = false: this timer alone does not keep an
         // idle room activated.
@@ -1492,6 +1569,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             {
                 DueTime = _options.LeaseCheckInterval, Period = _options.LeaseCheckInterval, KeepAlive = false
             });
+        return Task.CompletedTask;
+    }
+
+    private Task OnRoomStopped(CancellationToken cancellationToken)
+    {
+        _listed = false;
+        _table.Remove(_summary);
+        _ownMetrics?.Dispose();
         return Task.CompletedTask;
     }
 
@@ -1511,6 +1596,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         _history = null;
         _commands = null;
         _runtime.Clear();
+        _online = 0;
         _connectionOwner.Clear();
         _deadlineFailures.Clear();
         foreach (string? name in _deadlineTimers.Keys.ToList())
@@ -1640,6 +1726,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// </summary>
     private void SetPresence(string player, MemberRuntime runtime, PresenceStatus status)
     {
+        _online += (status == PresenceStatus.Online ? 1 : 0) - (runtime.Status == PresenceStatus.Online ? 1 : 0);
         runtime.Status = status;
         runtime.GraceTimer?.Dispose();
         runtime.GraceTimer = null;

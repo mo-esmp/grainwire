@@ -1,4 +1,6 @@
-﻿using System.Text.Json;
+﻿using System.Diagnostics.Metrics;
+using System.Text.Json;
+using GrainWire.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -21,6 +23,11 @@ public static class GrainWireSiloExtensions
         builder.Services.TryAddSingleton<IRoomSerializer>(_ => new JsonRoomSerializer());
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<ILifecycleParticipant<ISiloLifecycle>, RoomGrainValidator>();
+        builder.Services.TryAddSingleton<RoomTable>();
+        builder.Services.TryAddSingleton(services =>
+            new RoomMetrics(services.GetRequiredService<RoomTable>(), services.GetService<IMeterFactory>()));
+        builder.Services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<ILifecycleParticipant<ISiloLifecycle>, RoomMetricsStarter>());
         configure?.Invoke(new GrainWireSiloBuilder(builder.Services));
         return builder;
     }

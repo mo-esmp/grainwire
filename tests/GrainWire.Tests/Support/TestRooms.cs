@@ -14,7 +14,7 @@ public sealed class CounterState
     [Id(1)] public List<string> Log { get; set; } = [];
 }
 
-public sealed record CreateOptions(bool Deny = false, int? Start = null);
+public sealed record CreateOptions(bool Deny = false, int? Start = null, bool Hold = false, bool Throw = false);
 public sealed record JoinOptions(bool Deny = false, string? Role = null);
 public sealed record AddRequest(int Amount);
 
@@ -65,12 +65,28 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
     /// </summary>
     public static readonly ConcurrentDictionary<string, TaskCompletionSource> Held = new();
 
-    protected override Task<CreateResult> OnCreate(CreateContext context)
+    /// <summary>
+    /// Room ids whose creation waits in OnCreate (when the options say <c>Hold</c>) until the test completes the room's
+    /// entry. The test adds the entry before it asks for the room.
+    /// </summary>
+    public static readonly ConcurrentDictionary<string, TaskCompletionSource> HeldCreations = new();
+
+    protected override async Task<CreateResult> OnCreate(CreateContext context)
     {
         CreateOptions? options = context.Options.As<CreateOptions>();
+        if (options?.Hold == true)
+        {
+            await HeldCreations.GetOrAdd(RoomId, static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+
+        if (options?.Throw == true)
+        {
+            throw new InvalidOperationException("Simulated creation failure.");
+        }
+
         if (options?.Deny == true)
         {
-            return Task.FromResult(CreateResult.Deny("creation denied"));
+            return CreateResult.Deny("creation denied");
         }
 
         if (options?.Start is { } start)
@@ -78,7 +94,7 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
             State.Value = start;
         }
 
-        return Task.FromResult(CreateResult.Allow());
+        return CreateResult.Allow();
     }
 
     protected override Task<JoinResult> OnJoin(JoinContext context)
@@ -348,6 +364,19 @@ public sealed class QuietLeaveRoom : CounterRoomBase
 [RoomType("pshort")]
 public sealed class ShortHistoryRoom : CounterRoomBase;
 
+/// <summary>Persistent, and fails to activate every time after the first.</summary>
+[RoomType("fails-to-activate")]
+public sealed class FailsToActivateRoom : CounterRoomBase
+{
+    /// <summary>How often each room id has been activated.</summary>
+    public static readonly ConcurrentDictionary<string, int> Activations = new();
+
+    public override Task OnActivateAsync(CancellationToken cancellationToken) =>
+        Activations.AddOrUpdate(RoomId, 1, static (_, count) => count + 1) > 1
+            ? throw new InvalidOperationException("Simulated activation failure.")
+            : Task.CompletedTask;
+}
+
 /// <summary>Records presence changes in its state through OnPresenceChanged.</summary>
 [RoomType("watcher")]
 public sealed class WatcherRoom : CounterRoomBase
@@ -505,6 +534,7 @@ public static class TestSilo
             .ConfigureRoom("short-grace", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
             .ConfigureRoom("watcher", Quick)
             .ConfigureRoom("quiet", Quick)
+            .ConfigureRoom("fails-to-activate", o => o.StorageProvider = Storage)
             .ConfigureRoom("pshort", o =>
             {
                 o.StorageProvider = Storage;
