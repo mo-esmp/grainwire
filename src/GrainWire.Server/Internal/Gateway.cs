@@ -27,6 +27,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private static readonly MqttPublishResult s_tooManyRequests = MqttPublishResult.Refuse(MqttReasonCode.QuotaExceeded, Wire.Codes.TooManyRequests);
     private static readonly MqttSubscribeResult s_notOwnInbox = MqttSubscribeResult.Refuse(MqttReasonCode.NotAuthorized, "A connection may only subscribe to its own inbox.");
 
+    // How long a room's own close notice may be behind a lease renewal that shows the connection is out of the room.
+    // Well over the 250 ms the sequencer gives a missing batch, since the notice can be waiting behind one.
+    private static readonly TimeSpan s_noticeWait = TimeSpan.FromSeconds(1);
+
     private readonly IGrainFactory _grains;
     private readonly IClusterManifestProvider _manifest;
     private readonly IConnectionAuthenticator _authenticator;
@@ -460,7 +464,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             if (reply.Status == ReplyStatus.Ok)
             {
                 joined = true;
-                RoomAttachments attachments = joining ?? Attach(connection, roomKey, room);
+
+                // Into the room with the room's mark in one step, also for a connection that is in it already: a
+                // close notice from before the join, still on its way, must not take it out again.
+                RoomAttachments attachments = Attach(connection, roomKey, room, joinedAfter: BatchMark.Of(reply));
                 if (connection.IsClosed)
                 {
                     // The join completed after the connection ended: undo it.
@@ -639,11 +646,14 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                             continue;
                         }
 
-                        SendToConnection(connection, notice, batch.Room);
-                        if (item.Type == Wire.Types.Closed)
+                        // Out of the room first, and sent only by the path that took it out: a lease renewal's
+                        // own close notice for the connection may be due at the same moment (CloseUntoldAsync).
+                        if (item.Type == Wire.Types.Closed && !attachments.TryTakeForNotice(connection, batch))
                         {
-                            DropRoom(connection, attachments);
+                            continue;
                         }
+
+                        SendToConnection(connection, notice, batch.Room);
                     }
 
                     continue;
@@ -658,6 +668,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                     }
                 }
             }
+
+            attachments.Published(batch);
         }
         catch (Exception ex)
         {
@@ -884,6 +896,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         await Parallel.ForEachAsync(rooms, new ParallelOptions { MaxDegreeOfParallelism = 32, CancellationToken = cancellationToken }, async (attachments, token) => await RenewRoomAsync(attachments, token));
     }
 
+    /// <summary>Test hook: the wait for a close notice that a lease renewal may have overtaken.</summary>
+    internal Func<Task> NoticeWait { get; set; } = static () => Task.Delay(s_noticeWait);
+
     private async Task RenewRoomAsync(RoomAttachments attachments, CancellationToken cancellationToken)
     {
         // A connection whose join is still with the room is not the room's yet. Listed, a new member would be
@@ -928,22 +943,29 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         {
             if (!reply.RoomExists)
             {
-                foreach (GatewayConnection connection in listed)
-                {
-                    CloseLocally(connection, attachments, Wire.ClosedReasons.Lost);
-                }
-
+                CloseUnlessTold(listed, attachments, Wire.ClosedReasons.Lost);
                 return;
             }
 
+            // Called with none too, so that a renewal that finds everyone in the room ends a wait for those who were
+            // not. The list the request was made from is free by now, and is reused for the few that are not.
             ConcurrentDictionary<string, GatewayConnection> members = attachments.Connections;
-            foreach (ConnectionId notMember in reply.NotMembers)
+            IReadOnlyCollection<GatewayConnection> gone = [];
+            if (reply.NotMembers.Count > 0)
             {
-                if (members.TryGetValue(notMember.ClientId, out GatewayConnection? connection) && connection.Generation == notMember.Generation)
+                listed.Clear();
+                foreach (ConnectionId notMember in reply.NotMembers)
                 {
-                    CloseLocally(connection, attachments, Wire.ClosedReasons.Removed);
+                    if (members.TryGetValue(notMember.ClientId, out GatewayConnection? connection) && connection.Generation == notMember.Generation)
+                    {
+                        listed.Add(connection);
+                    }
                 }
+
+                gone = listed;
             }
+
+            CloseUnlessTold(gone, attachments, Wire.ClosedReasons.Removed);
 
             foreach (ConnectionSnapshot snapshot in reply.Snapshots)
             {
@@ -959,15 +981,43 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
     }
 
-    private void CloseLocally(GatewayConnection connection, RoomAttachments attachments, string reason)
+    /// <summary>
+    /// Closes the room for connections that a lease renewal found out of it, unless the room's own notice does so
+    /// first. A room that kicks a member or closes sends a notice with the reason and the message in a one-way batch,
+    /// and the answer to a renewal it handles afterwards can overtake that batch. The renewal knows neither, so it
+    /// speaks only for a notice that has not come within <see cref="NoticeWait"/>: one that was lost, or that was
+    /// never sent because the room's server failed.
+    /// </summary>
+    /// <param name="gone">Every connection the renewal found out of the room; empty when it found none.</param>
+    /// <param name="attachments">The room's table.</param>
+    /// <param name="reason">What to tell a connection the room's notice does not reach.</param>
+    private void CloseUnlessTold(IReadOnlyCollection<GatewayConnection> gone, RoomAttachments attachments, string reason)
     {
-        if (!connection.IsIn(attachments.Key))
+        if (attachments.AwaitNotices(gone))
         {
-            return;
+            // Not awaited: the renewals of other rooms must not be held up by it. One wait per room at most.
+            _ = CloseUntoldAsync(attachments, reason);
         }
+    }
 
-        DropRoom(connection, attachments);
-        SendToConnection(connection, Envelopes.Closed(attachments.Key, null, reason, null), attachments.Key);
+    private async Task CloseUntoldAsync(RoomAttachments attachments, string reason)
+    {
+        try
+        {
+            await NoticeWait();
+
+            // The same bytes for each, made only when someone is left to tell.
+            byte[]? notice = null;
+            foreach (GatewayConnection connection in attachments.TakeUntold())
+            {
+                notice ??= Envelopes.Closed(attachments.Key, null, reason, null);
+                SendToConnection(connection, notice, attachments.Key);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Could not close room {Room} for the connections that are no longer in it.", attachments.Key);
+        }
     }
 
     /// <summary>
@@ -979,12 +1029,13 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// <param name="roomKey">The room's address as <c>type/id</c>.</param>
     /// <param name="room">The room's address.</param>
     /// <param name="joining">True when the room has not answered the connection's join yet: see <see cref="RoomAttachments.TryAdd"/>.</param>
-    private RoomAttachments Attach(GatewayConnection connection, string roomKey, RoomAddress room, bool joining = false)
+    /// <param name="joinedAfter">When the room has let the connection in: see <see cref="RoomAttachments.TryAdd"/>.</param>
+    private RoomAttachments Attach(GatewayConnection connection, string roomKey, RoomAddress room, bool joining = false, BatchMark? joinedAfter = null)
     {
         while (true)
         {
             RoomAttachments attachments = _directory.GetOrAdd(roomKey, static (key, address) => new RoomAttachments(key, address), room);
-            if (attachments.TryAdd(connection, joining))
+            if (attachments.TryAdd(connection, joining, joinedAfter))
             {
                 return attachments;
             }

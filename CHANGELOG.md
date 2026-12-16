@@ -72,6 +72,16 @@ First preview.
     ended, a private one included, could reach the next connection with that client id: the same tab
     reconnected, or another player. A gateway now needs rooms that name the generation
     (`DeliveryTarget.Generation`, below): run gateways and silos of the same version.
+  - Fixed: a client could be told `removed` when its player was kicked, or `lost` when the room was closed, and
+    miss the message that came with it. The answer to a lease renewal could reach the gateway before the room's
+    own notice. The gateway now gives that notice 1 s to arrive before it speaks for the room, so a client whose
+    notice was lost, or whose in-memory room was lost with its server, is told up to 1 s later than before.
+  - Fixed: a close notice the room sent before a player joined again, a kick still on its way, took the player
+    out of the room after the join had succeeded. The gateway now drops such a notice, using the batch the room
+    names in its answer to the join (`RoomReply.BatchEpoch` and `RoomReply.BatchNumber`, below). A gateway that
+    talks to rooms of an earlier version behaves as before.
+- `GrainWire.Abstractions`: new `RoomReply.BatchEpoch` and `RoomReply.BatchNumber`. A room sets them on the
+  answer to a join that succeeded, to the last batch it had sent the gateway that asked.
 - `GrainWire.Abstractions`: new `DeliveryTarget.Generation`, the generation of the connection a delivery is
   for. Rooms set it on everything they send to a gateway.
 - `GrainWire.Abstractions`: **Breaking:** `Wire.GatewaySender` is removed; the gateway no longer publishes
