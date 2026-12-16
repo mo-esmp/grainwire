@@ -227,7 +227,7 @@ illegal move is the room doing its job, so rejections are only counted.
 | `hook` | `OnCreate`, `OnJoin`, `OnRejoin`, `OnPresenceChanged`, `OnPlayerLeft` or `OnDeadline` threw |
 | `execute` | Work that the room's own code ran through `ExecuteAsync` threw. The exception still goes to the caller. |
 | `snapshot` | `GetSnapshot` threw, or its result could not be serialized |
-| `save` | The record, or a block of kept events, could not be written |
+| `save` | The record, a block of kept events, or a block or chunk of remembered commands could not be written. Every failed write counts, also when the commit goes on and tries again later. A block that cannot be read or deleted is no problem. |
 | `reload` | The saved state could not be read back after a failure |
 
 Each has the time, the kind, the name of the command or hook, the player who sent the command if

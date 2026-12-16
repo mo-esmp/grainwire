@@ -353,6 +353,20 @@ public sealed class ShortGraceRoom : CounterRoomBase;
 [RoomType("pquick")]
 public sealed class PersistentQuickRoom : CounterRoomBase;
 
+/// <summary>
+/// Persistent with a very short grace period and the default lease timeout: members are removed quickly, and a pause
+/// of the test process does not cut off the gateway of those who stay.
+/// </summary>
+[RoomType("pshort-grace")]
+public sealed class PersistentShortGraceRoom : CounterRoomBase;
+
+/// <summary>In memory, and cannot build a snapshot.</summary>
+[RoomType("bad-snapshot")]
+public sealed class BadSnapshotRoom : CounterRoomBase
+{
+    protected override object? GetSnapshot(PlayerId viewer) => throw new InvalidOperationException("Simulated snapshot failure.");
+}
+
 /// <summary>Like "quick", and says nothing when a member's grace period runs out: no event moves anyone's stream then.</summary>
 [RoomType("quiet")]
 public sealed class QuietLeaveRoom : CounterRoomBase
@@ -532,6 +546,11 @@ public static class TestSilo
             .ConfigureRoom("tiny", o => o.MaxMembers = 2)
             .ConfigureRoom("quick", Quick)
             .ConfigureRoom("short-grace", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
+            .ConfigureRoom("pshort-grace", o =>
+            {
+                o.StorageProvider = Storage;
+                o.GracePeriod = TimeSpan.FromMilliseconds(500);
+            })
             .ConfigureRoom("watcher", Quick)
             .ConfigureRoom("quiet", Quick)
             .ConfigureRoom("fails-to-activate", o => o.StorageProvider = Storage)

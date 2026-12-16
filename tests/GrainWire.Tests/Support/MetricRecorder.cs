@@ -82,6 +82,10 @@ public sealed class MetricRecorder : IDisposable
             .Where(m => tags.All(t => m.Tags.TryGetValue(t.Key, out string? value) && value == t.Value))
             .Sum(m => m.Value);
 
+    /// <summary>How many measurements of the instrument carry all the given tags.</summary>
+    public int Count(string instrument, params (string Key, string Value)[] tags) =>
+        Of(instrument).Count(m => tags.All(t => m.Tags.TryGetValue(t.Key, out string? value) && value == t.Value));
+
     public void Dispose() => _listener.Dispose();
 
     private void Add(Instrument instrument, double value, ReadOnlySpan<KeyValuePair<string, object?>> tags)

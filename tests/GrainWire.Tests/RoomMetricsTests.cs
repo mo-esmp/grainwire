@@ -177,4 +177,229 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
         Assert.Equal(0, mine.Sum(Active));
         Assert.Equal(0, mine.Sum(Online));
     }
+
+    private const string Duration = "grainwire.room.command.duration";
+    private const string Problems = "grainwire.room.problems";
+    private const string Type = "grainwire.room.type";
+
+    private static (string, string) Command(string name) => ("grainwire.command", name);
+
+    private static (string, string) Outcome(string outcome) => ("grainwire.outcome", outcome);
+
+    private static (string, string) Kind(string kind) => ("grainwire.problem.kind", kind);
+
+    private static (string, string) Reason(string reason) => ("grainwire.departure.reason", reason);
+
+    [Fact]
+    public async Task One_scripted_run_gives_every_instrument_its_value_and_tags()
+    {
+        // A stored room with a short grace period and the default lease: renewing alice's lease while carol's grace
+        // runs out would make the test depend on how long the process pauses.
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("pshort-grace");
+        (string, string) type = (Type, "pshort-grace");
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+        List<int> viewSizes = [];
+
+        RoomReply alice = await gateway.Join(room, "alice", "a1");
+        viewSizes.Add(alice.Snapshot!.View!.Length);
+        RoomReply bob = await gateway.Join(room, "bob", "b1", create: false);
+        viewSizes.Add(bob.Snapshot!.View!.Length);
+
+        // The same member again, from another connection, is no new member.
+        RoomReply again = await gateway.Join(room, "bob", "b2", create: false);
+        viewSizes.Add(again.Snapshot!.View!.Length);
+        Assert.Equal(1, recorder.Sum("grainwire.room.created", type));
+        Assert.Equal(2, recorder.Sum("grainwire.room.joins", type));
+
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "add", new AddRequest(1))).Status);
+        Assert.Equal(ReplyStatus.Rejected, (await gateway.Command(room, "alice", "a1", "add-then-reject", new AddRequest(1))).Status);
+        Assert.Equal(Wire.Codes.HandlerError, (await gateway.Command(room, "alice", "a1", "add-then-throw", new AddRequest(1))).Code);
+
+        SharedTestStorage.FailWrites[room.Id] = true;
+        try
+        {
+            Assert.Equal(Wire.Codes.NotCommitted, (await gateway.Command(room, "alice", "a1", "add", new AddRequest(1))).Code);
+        }
+        finally
+        {
+            SharedTestStorage.FailWrites.TryRemove(room.Id, out _);
+        }
+
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "kick", new TargetRequest("bob"))).Status);
+
+        RoomReply carol = await gateway.Join(room, "carol", "c1", create: false);
+        viewSizes.Add(carol.Snapshot!.View!.Length);
+        await gateway.Detach(room, "c1");
+        await Until(() => recorder.Sum("grainwire.room.departures", type, Reason("grace_expired")) == 1, "carol's grace period to run out");
+
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+
+        Assert.Equal(1, recorder.Sum("grainwire.room.created", type));
+        Assert.Equal(3, recorder.Sum("grainwire.room.joins", type));
+        Assert.Equal(1, recorder.Sum("grainwire.room.departures", type, Reason("kicked")));
+        Assert.Equal(1, recorder.Sum("grainwire.room.departures", type, Reason("grace_expired")));
+        Assert.Equal(2, recorder.Sum("grainwire.room.departures", type));
+        Assert.Equal(1, recorder.Sum("grainwire.room.closed", type));
+
+        Assert.Equal(1, recorder.Count(Duration, type, Command("add"), Outcome("ok")));
+        Assert.Equal(1, recorder.Count(Duration, type, Command("add"), Outcome("error")));
+        Assert.Equal(1, recorder.Count(Duration, type, Command("add-then-reject"), Outcome("rejected")));
+        Assert.Equal(1, recorder.Count(Duration, type, Command("add-then-throw"), Outcome("error")));
+        Assert.Equal(1, recorder.Count(Duration, type, Command("kick"), Outcome("ok")));
+        Assert.Equal(1, recorder.Count(Duration, type, Command("close"), Outcome("ok")));
+        Assert.Equal(6, recorder.Count(Duration, type));
+        Assert.All(recorder.Of(Duration).Where(m => m.Tags[Type] == "pshort-grace"), m => Assert.True(m.Value >= 0));
+
+        Assert.True(recorder.Count("grainwire.room.save.duration", type, Outcome("ok")) >= 1);
+        Assert.Equal(1, recorder.Count("grainwire.room.save.duration", type, Outcome("error")));
+
+        // Every snapshot built for a join, in the order they were built.
+        Assert.Equal(viewSizes, recorder.Of("grainwire.room.snapshot.size").Where(m => m.Tags[Type] == "pshort-grace").Select(m => (int)m.Value));
+
+        Assert.Equal(1, recorder.Sum(Problems, type, Kind("command")));
+        Assert.Equal(1, recorder.Sum(Problems, type, Kind("save")));
+        Assert.Equal(2, recorder.Sum(Problems, type));
+    }
+
+    [Fact]
+    public async Task A_command_without_a_declared_handler_is_reported_as_OTHER()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("open");
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+        await gateway.Join(room, "alice", "a1");
+
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "double")).Status);
+
+        Assert.Equal(1, recorder.Count(Duration, (Type, "open"), Command("_OTHER"), Outcome("ok")));
+        Assert.DoesNotContain(recorder.Of(Duration), m => m.Tags["grainwire.command"] == "double");
+    }
+
+    [Theory]
+    [InlineData("forbidden role")]
+    [InlineData("unknown name")]
+    [InlineData("not a member")]
+    [InlineData("stale room")]
+    [InlineData("repeated id")]
+    public async Task A_command_refused_before_it_runs_is_not_timed(string case_)
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("tiny");
+        await gateway.Join(room, "alice", "a1");
+        await gateway.Join(room, "bob", "b1", create: false);
+        RoomReply first = await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: "once");
+        Assert.Equal(ReplyStatus.Ok, first.Status);
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+
+        RoomReply refused = case_ switch
+        {
+            "forbidden role" => await gateway.Command(room, "bob", "b1", "kick", new TargetRequest("alice")),
+            "unknown name" => await gateway.Command(room, "alice", "a1", "no-such-command"),
+            "not a member" => await gateway.Command(room, "carol", "c1", "add", new AddRequest(1)),
+            "stale room" => await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), incarnation: "another"),
+            _ => await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: "once"),
+        };
+
+        // The repeated command is answered from what the room remembers, and is no refusal.
+        Assert.Equal(case_ == "repeated id", refused.Status == ReplyStatus.Ok);
+        Assert.Equal(0, recorder.Count(Duration, (Type, "tiny")));
+        Assert.Equal(0, recorder.Count(Problems, (Type, "tiny")));
+    }
+
+    [Fact]
+    public async Task A_room_whose_snapshot_fails_counts_a_problem_and_logs_it()
+    {
+        LogCapture log = new("GrainWire.Tests.Support.BadSnapshot");
+        await using TestNode own = await TestNode.StartSiloWithGateway(new TestClusterInfo(), primary: true, services: log.AddTo);
+        using MetricRecorder recorder = new(own.App.Services, RoomMetrics.MeterName);
+        FakeGateway gateway = new(own.Grains);
+
+        // The caller still gets the exception: what the client is told stays as it was.
+        await Assert.ThrowsAnyAsync<Exception>(() => gateway.Join(Rooms.New("bad-snapshot"), "alice", "a1"));
+
+        Assert.Equal(1, recorder.Sum(Problems, (Type, "bad-snapshot"), Kind("snapshot")));
+        Assert.Equal(1, recorder.Sum(Problems, (Type, "bad-snapshot")));
+        LogEntry entry = Assert.Single(log.Entries(), e => e.Level == LogLevel.Error);
+        Assert.IsType<InvalidOperationException>(entry.Exception);
+    }
+
+    [Fact]
+    public async Task An_unreadable_payload_is_a_rejected_command_and_no_problem_in_a_stored_room_without_a_copy_to_restore()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("payload-none");
+        await gateway.Join(room, "alice", "a1");
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+
+        RoomReply reply = await gateway.Command(room, "alice", "a1", "anything", "nonsense");
+
+        // The room reloaded and dropped the operation, which is no error of the room's.
+        Assert.Equal(Wire.Codes.BadPayload, reply.Code);
+        Assert.Equal(1, recorder.Count(Duration, (Type, "payload-none"), Command("_OTHER"), Outcome("rejected")));
+        Assert.Equal(0, recorder.Count(Problems, (Type, "payload-none")));
+    }
+
+    [Fact]
+    public async Task A_block_of_remembered_commands_that_cannot_be_written_is_a_save_problem_each_time_and_not_twice_when_it_fails_the_command()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("pcounter-small-dedup");
+        (string, string) type = (Type, "pcounter-small-dedup");
+        await gateway.Join(room, "alice", "a1");
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+        SharedTestStorage.FailDedupBlockWrites[room.Id] = true;
+        try
+        {
+            // The open block holds 128 commands: the 129th is the first that would seal it.
+            for (int i = 0; i < CommandDedupLog.BlockCommands; i++)
+            {
+                Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: $"c{i}")).Status);
+            }
+
+            Assert.Equal(0, recorder.Sum(Problems, type, Kind("save")));
+            Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: "c128")).Status);
+            Assert.Equal(1, recorder.Sum(Problems, type, Kind("save")));
+            Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: "c129")).Status);
+            Assert.Equal(2, recorder.Sum(Problems, type, Kind("save")));
+
+            // Up to four blocks' worth commit; the next one fails, and its failed write is counted once.
+            for (int i = CommandDedupLog.BlockCommands + 2; i < CommandDedupLog.MaxUnsealedBlocks * CommandDedupLog.BlockCommands; i++)
+            {
+                await gateway.Command(room, "alice", "a1", "touch", commandId: $"c{i}");
+            }
+
+            double before = recorder.Sum(Problems, type, Kind("save"));
+            RoomReply refused = await gateway.Command(room, "alice", "a1", "touch", commandId: "past-the-ceiling");
+            Assert.Equal(Wire.Codes.NotCommitted, refused.Code);
+            Assert.Equal(before + 1, recorder.Sum(Problems, type, Kind("save")));
+            Assert.Equal(1, recorder.Count(Duration, type, Command("touch"), Outcome("error")));
+        }
+        finally
+        {
+            SharedTestStorage.FailDedupBlockWrites.TryRemove(room.Id, out _);
+        }
+    }
+
+    public static TheoryData<string> AllCodes()
+    {
+        TheoryData<string> codes = [];
+        foreach (System.Reflection.FieldInfo field in typeof(Wire.Codes).GetFields())
+        {
+            codes.Add((string)field.GetRawConstantValue()!);
+        }
+
+        return codes;
+    }
+
+    [Theory]
+    [MemberData(nameof(AllCodes))]
+    public void Each_outcome_is_what_the_reply_means(string code)
+    {
+        bool failure = code is Wire.Codes.HandlerError or Wire.Codes.NotCommitted or Wire.Codes.Unavailable;
+
+        Assert.Equal("ok", Outcomes.Of(RoomReply.Ok(code)));
+        Assert.Equal(failure ? "error" : "rejected", Outcomes.Of(RoomReply.Rejected(code)));
+        Assert.Equal(failure ? "error" : "rejected", Outcomes.Of(RoomReply.Error(code)));
+    }
 }

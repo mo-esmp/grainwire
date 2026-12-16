@@ -50,9 +50,14 @@ internal readonly record struct DedupEntry(string Player, string CommandId, byte
 /// One instance belongs to one activation of one room, and is used from that grain's turns only. See the design
 /// "A bounded record for command de-duplication" (docs/specs/2026-12-16-bounded-command-dedup-amendment-design.md).
 /// </para>
+/// <para>
+/// A block or chunk that cannot be written is logged here, and <c>writeFailed</c> is called with the exception each
+/// time, also when the commit goes on and tries again later.
+/// </para>
 /// </remarks>
 internal sealed class CommandDedupLog(
-    IBlockStore<DedupBlock> blocks, IBlockStore<DedupResultChunk> chunks, RoomOptions options, TimeProvider time, ILogger log)
+    IBlockStore<DedupBlock> blocks, IBlockStore<DedupResultChunk> chunks, RoomOptions options, TimeProvider time, ILogger log,
+    Action<Exception>? writeFailed = null)
 {
     /// <summary>The open block of ids is sealed before it would hold more than this many commands.</summary>
     internal const int BlockCommands = 128;
@@ -219,6 +224,7 @@ internal sealed class CommandDedupLog(
             catch (Exception ex)
             {
                 log.LogWarning(ex, "A block of remembered commands ({Block}) could not be stored; its commands stay in the record and the next commit tries again.", number);
+                writeFailed?.Invoke(ex);
                 idsFailed = true;
                 break;
             }
@@ -611,6 +617,7 @@ internal sealed class CommandDedupLog(
             catch (Exception ex)
             {
                 log.LogWarning(ex, "A chunk of results of remembered commands ({Block}) could not be stored; its results stay in the record and the next commit tries again.", number);
+                writeFailed?.Invoke(ex);
                 failed = true;
                 break;
             }

@@ -1,0 +1,37 @@
+using GrainWire.Protocol;
+
+namespace GrainWire.Internal;
+
+/// <summary>
+/// The values of the tag <c>grainwire.outcome</c>, which means the same in every meter: <c>error</c> says that
+/// something is wrong on the server, <c>rejected</c> is every other refusal, so that an operator can alert on
+/// <c>error</c>.
+/// </summary>
+internal static class Outcomes
+{
+    /// <summary>The request succeeded.</summary>
+    public const string Ok = "ok";
+
+    /// <summary>The request was refused, whatever status its reply has on the wire.</summary>
+    public const string Rejected = "rejected";
+
+    /// <summary>A handler threw, a save failed, or the room could not be reached.</summary>
+    public const string Error = "error";
+
+    /// <summary>The outcome that a reply stands for.</summary>
+    /// <param name="reply">The room's reply.</param>
+    /// <returns>
+    /// <see cref="Error"/> for the codes <c>handler-error</c>, <c>not-committed</c> and <c>unavailable</c>
+    /// (unless the status is <c>Ok</c>), <see cref="Ok"/> for status <c>Ok</c>, and <see cref="Rejected"/> for the rest.
+    /// </returns>
+    public static string Of(RoomReply reply)
+    {
+        ArgumentNullException.ThrowIfNull(reply);
+        if (reply.Status == ReplyStatus.Ok)
+        {
+            return Ok;
+        }
+
+        return reply.Code is Wire.Codes.HandlerError or Wire.Codes.NotCommitted or Wire.Codes.Unavailable ? Error : Rejected;
+    }
+}

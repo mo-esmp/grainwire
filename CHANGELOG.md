@@ -8,6 +8,10 @@ First preview.
   (command de-duplication), per-player ordered events, presence with grace periods, roles,
   private events, kicking, closing, durable deadlines, and optional persistence through any
   Orleans storage provider.
+  - New: the meter `GrainWire` reports what rooms do, through `System.Diagnostics.Metrics`: the active rooms
+    and members online (observable), rooms created and closed, joins, departures by reason, how long commands
+    and saves take by outcome, the size of snapshots, and problems by kind. See [Metrics](docs/metrics.md).
+    No package is added, and nothing is reported or timed while nobody listens.
 - `GrainWire.Server`: the MQTT gateway over WebSockets. Inbox-only subscriptions,
   a publish allow-list, limits, ordered delivery, lease renewal and recovery. Runs inside a silo
   or as a standalone Orleans client.
