@@ -123,27 +123,10 @@ public sealed class BenchClient : IAsyncDisposable
         {
             long now = Stopwatch.GetTimestamp();
             Interlocked.Increment(ref s_received);
-            Utf8JsonReader reader = new(e.ApplicationMessage.Payload);
-            string? type = null, command = null, room = null, epoch = null;
-            long sentAt = 0, seq = 0;
-            bool ok = false;
-            while (reader.Read())
-            {
-                if (reader.TokenType != JsonTokenType.PropertyName)
-                {
-                    continue;
-                }
-
-                if (reader.ValueTextEquals("t"u8)) { reader.Read(); type = reader.GetString(); }
-                else if (reader.ValueTextEquals("cmd"u8)) { reader.Read(); command = reader.GetString(); }
-                else if (reader.ValueTextEquals("status"u8)) { reader.Read(); ok = reader.ValueTextEquals("ok"u8); }
-                else if (reader.ValueTextEquals("ts"u8)) { reader.Read(); sentAt = reader.GetInt64(); }
-                else if (reader.CurrentDepth == 1 && reader.ValueTextEquals("room"u8)) { reader.Read(); room = reader.GetString(); }
-                else if (reader.CurrentDepth == 1 && reader.ValueTextEquals("seq"u8)) { reader.Read(); seq = reader.GetInt64(); }
-                else if (reader.CurrentDepth == 1 && reader.ValueTextEquals("se"u8)) { reader.Read(); epoch = reader.GetString(); }
-                else if (reader.ValueTextEquals("pad"u8) || reader.ValueTextEquals("blob"u8)) { reader.Read(); }
-            }
-
+            InboxMessage message = InboxMessage.Parse(e.ApplicationMessage.Payload);
+            string? type = message.Type, command = message.Command, room = message.Room, epoch = message.Epoch;
+            long sentAt = message.Ts, seq = message.Seq;
+            bool ok = message.Ok;
             if (type == "$reply" && command is not null && _replies.TryRemove(command, out TaskCompletionSource<bool>? waiting))
             {
                 waiting.TrySetResult(ok);

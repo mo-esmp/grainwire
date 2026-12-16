@@ -94,7 +94,11 @@ static async Task<int> RunSilo(int http, int siloPort, int gatewayPort, bool cou
     {
         silo.UseLocalhostClustering(siloPort, gatewayPort, null, "gw-bench", "gw-bench");
         silo.AddMemoryGrainStorage("bench");
-        silo.AddGrainWire(gw => gw.ConfigureRoom("bench", room => room.StorageProvider = "bench"));
+        silo.AddGrainWire(gw =>
+        {
+            gw.ConfigureRoom("bench", room => room.StorageProvider = "bench");
+            gw.ConfigureRoom("bench-kept", room => room.StorageProvider = "bench");
+        });
         if (countGrainCalls)
         {
             silo.AddIncomingGrainCallFilter(counter);
