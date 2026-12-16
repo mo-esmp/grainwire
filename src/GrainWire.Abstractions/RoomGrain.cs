@@ -565,6 +565,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             reply.Incarnation = Record.Incarnation;
             reply.Snapshot = await BuildSnapshotAsync(player,
                 request.Incarnation == Record.Incarnation ? request.History : null);
+
+            // A close notice from before this join, a kick for example, can still be on its way to the gateway and
+            // reach it after this reply. Its batch is at or below this mark, and the gateway does not deliver it.
+            reply.BatchEpoch = new KnownEpoch(_epoch, _epochOrder);
+            reply.BatchNumber = _batchNumbers.GetValueOrDefault(request.Gateway.Id.Value);
             return reply;
         }
         finally
