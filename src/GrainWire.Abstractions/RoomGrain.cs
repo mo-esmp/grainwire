@@ -624,7 +624,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 // Recorded before the commit so the de-duplication entry is saved in the same write as the change.
                 if (request.CommandId is not null)
                 {
-                    Remember(player, request.CommandId, reply);
+                    Remember(player, request.CommandId, data);
                 }
 
                 if (!await CommitAsync(op))
@@ -1796,59 +1796,32 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     // ---------------------------------------------------------------- de-duplication
     //
     // Clients may resend a command (for example after a reconnect) without knowing whether it already ran. Each
-    // player's recent successful replies are kept in the record by command id, so a resend returns the first
-    // outcome instead of running the handler twice. Being in the record, the log survives restarts with the state.
+    // player's recent successful commands are kept in the record (their ids and the handlers' results), so a resend
+    // returns the first outcome instead of running the handler twice. Being in the record, the log survives restarts
+    // with the state.
 
     private bool TryGetRecorded(string player, string commandId, [NotNullWhen(true)] out RoomReply? reply)
     {
-        if (Record.Dedup.TryGetValue(player, out List<DedupEntry>? entries))
+        if (Record.Dedup.TryGetValue(player, out DedupLog? log) && CommandDedup.TryFind(log, commandId, out byte[]? result))
         {
-            // Newest first: a retry is most likely of a recent command.
-            for (int i = entries.Count - 1; i >= 0; i--)
-            {
-                if (entries[i].CommandId == commandId)
-                {
-                    reply = entries[i].Reply;
-                    return true;
-                }
-            }
+            // Only successful commands are remembered, in the room's one incarnation: the outcome is this.
+            reply = RoomReply.Ok(data: result);
+            reply.Incarnation = Record.Incarnation;
+            return true;
         }
 
         reply = null;
         return false;
     }
 
-    private void Remember(string player, string commandId, RoomReply reply)
+    private void Remember(string player, string commandId, byte[]? result)
     {
-        if (!Record.Dedup.TryGetValue(player, out List<DedupEntry>? entries))
+        if (!Record.Dedup.TryGetValue(player, out DedupLog? log))
         {
-            Record.Dedup[player] = entries = [];
+            Record.Dedup[player] = log = new DedupLog();
         }
 
-        // The snapshot is left out: it is large, and it would be out of date by the time a retry reads it.
-        entries.Add(new DedupEntry { CommandId = commandId, At = Now, Reply = reply.WithoutSnapshot() });
-
-        // Keep the newest DedupCapacity entries, and anything younger than DedupWindow, whichever is more.
-        // Entries are in time order, so trimming walks from the oldest. hardExcess is a safety cap: past
-        // 16 × DedupCapacity entries the oldest go even if they are still inside the window.
-        int excess = entries.Count - _options.DedupCapacity;
-        if (excess <= 0)
-        {
-            return;
-        }
-
-        DateTimeOffset cutoff = Now - _options.DedupWindow;
-        int hardExcess = entries.Count - (_options.DedupCapacity * 16);
-        int remove = 0;
-        while (remove < excess && (entries[remove].At < cutoff || remove < hardExcess))
-        {
-            remove++;
-        }
-
-        if (remove > 0)
-        {
-            entries.RemoveRange(0, remove);
-        }
+        CommandDedup.Remember(log, commandId, result, Now.UtcTicks, _options.DedupCapacity, _options.DedupWindow);
     }
 
     // ---------------------------------------------------------------- helpers
