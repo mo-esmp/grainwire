@@ -46,7 +46,11 @@ public sealed class LogCapture(string categoryPrefix) : ILoggerProvider
 
         public bool IsEnabled(LogLevel logLevel) => true;
 
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            // A real provider writes the exception out, so one that cannot be written fails here too.
+            _ = exception?.ToString();
             capture._events.Enqueue(new LogEntry(category, logLevel, eventId, formatter(state, exception), exception));
+        }
     }
 }

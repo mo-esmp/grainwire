@@ -159,9 +159,12 @@ First preview.
   serializer's exception came out of `As<T>()` and the client got `handler-error`. Unlike a `Reject` of the room's
   own, this rejection is not trusted to have changed nothing, because the handler may have changed the state before
   it read the payload: with `RollbackMode.None` a room with storage reloads its saved state, and an in-memory room
-  keeps what the handler changed. The room logs the rejection at Information level, with the serializer's
-  exception. **Breaking:** an app that catches the serializer's exception around `As<T>()` catches
+  keeps what the handler changed. The room logs the rejection once, with the serializer's exception: at
+  Information level, or at Warning in that in-memory room. **Breaking:** an app that catches the serializer's exception around `As<T>()` catches
   `RoomRejectedException` instead.
+- `GrainWire.Abstractions`: the reason of a `bad-payload` rejection holds at most 500 characters of the serializer's
+  message, for a declared handler and for `RoomPayload.As<T>()`. A client could make the message long, for example
+  with a long dictionary key, and a reply over `MaxOutgoingBytes` closes its connection and never arrives.
 - `GrainWire.Client` and `@grainwire/client`: a room whose rejoin the server rejects with `bad-payload`, because the
   room cannot read the join data the client sends again after a reconnect, ends for the client with the reason
   `Removed` (`"removed"`) and the room's message, as any rejected rejoin does, and the client does not try it again.

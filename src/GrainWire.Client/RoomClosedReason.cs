@@ -9,7 +9,10 @@ public enum RoomClosedReason
     /// <summary>This player was kicked.</summary>
     Kicked,
 
-    /// <summary>This player is no longer a member.</summary>
+    /// <summary>
+    /// The room ended for this client without being closed: the player was removed or their grace period ran out, or
+    /// the room refused this client's rejoin. A refused rejoin does not remove the player on the server.
+    /// </summary>
     Removed,
 
     /// <summary>The room's state was lost on the server.</summary>

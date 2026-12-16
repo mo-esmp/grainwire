@@ -1,7 +1,9 @@
 ﻿using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using GrainWire.Internal;
 using GrainWire.Protocol;
+using GrainWire.Server.Internal;
 using GrainWire.Tests.Support;
 
 namespace GrainWire.Tests;
@@ -22,18 +24,18 @@ public sealed class UnreadablePayloadTests(ClusterFixture fixture)
         FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "get")).Data);
 
     /// <summary>
-    /// Makes the room deactivate and waits until a call has loaded it again from storage: the count of reads goes up.
+    /// Makes the room deactivate and waits until a call has loaded it again from storage: its record is read.
     /// A read changes nothing, so asking for the value until then is safe.
     /// </summary>
     private static async Task Reactivate(FakeGateway gateway, RoomAddress room)
     {
-        int reads = SharedTestStorage.ReadCount(room.Id);
+        using SharedTestStorage.RecordReads reads = SharedTestStorage.CountRecordReads(room.Id);
         await gateway.Command(room, "alice", "a1", "deactivate");
         DateTime deadline = DateTime.UtcNow.AddSeconds(5);
         while (true)
         {
             await Get(gateway, room);
-            if (SharedTestStorage.ReadCount(room.Id) > reads)
+            if (reads.Count > 0)
             {
                 return;
             }
@@ -157,14 +159,17 @@ public sealed class UnreadablePayloadTests(ClusterFixture fixture)
     {
         FakeGateway gateway = NewGateway();
         RoomAddress room = await RoomWithAliceAndBob(gateway, "payload-none");
-        int reads = SharedTestStorage.ReadCount(room.Id);
+        using SharedTestStorage.RecordReads reads = SharedTestStorage.CountRecordReads(room.Id);
 
         RoomReply reply = await gateway.Command(room, "alice", "a1", "refuse");
 
         Assert.Equal(ReplyStatus.Rejected, reply.Status);
         Assert.Equal("refused", reply.Code);
-        Assert.True(reads > 0);
-        Assert.Equal(reads, SharedTestStorage.ReadCount(room.Id));
+        Assert.Equal(0, reads.Count);
+
+        // A payload that cannot be read does make the room reload, so a reload would have been counted.
+        AssertBadPayload(await gateway.Command(room, "alice", "a1", "add", Nonsense));
+        Assert.Equal(1, reads.Count);
     }
 
     [Fact]
@@ -172,16 +177,73 @@ public sealed class UnreadablePayloadTests(ClusterFixture fixture)
     {
         FakeGateway gateway = NewGateway();
         RoomAddress room = await RoomWithAliceAndBob(gateway, "payload");
-        List<LogEntry> Mine() => [.. ClusterFixture.PayloadRoomLog.Entries().Where(e => e.Message.Contains(room.Id, StringComparison.Ordinal))];
 
         Assert.Equal(ReplyStatus.Rejected, (await gateway.Command(room, "alice", "a1", "refuse")).Status);
-        Assert.Empty(Mine());
+        Assert.Empty(LoggedBy(room));
 
         AssertBadPayload(await gateway.Command(room, "alice", "a1", "add", Nonsense));
 
-        LogEntry logged = Assert.Single(Mine());
+        LogEntry logged = Assert.Single(LoggedBy(room));
         Assert.Equal(LogLevel.Information, logged.Level);
         Assert.IsType<JsonException>(logged.Exception);
         Assert.Contains("add", logged.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task An_in_memory_room_with_RollbackMode_None_logs_one_warning_that_its_state_may_be_inconsistent()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = await RoomWithAliceAndBob(gateway, "payload-memory");
+
+        AssertBadPayload(await gateway.Command(room, "alice", "a1", "add", Nonsense));
+
+        LogEntry logged = Assert.Single(LoggedBy(room));
+        Assert.Equal(LogLevel.Warning, logged.Level);
+        Assert.IsType<JsonException>(logged.Exception);
+        Assert.Contains("may be inconsistent", logged.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("payload", "hostile", HostilePayload.Huge)]
+    [InlineData("payload", "hostile", HostilePayload.Throwing)]
+    [InlineData("payload", "declared-hostile", HostilePayload.Huge)]
+    [InlineData("payload", "declared-hostile", HostilePayload.Throwing)]
+    [InlineData("payload-memory", "hostile", HostilePayload.Huge)]
+    [InlineData("payload-memory", "hostile", HostilePayload.Throwing)]
+    public async Task A_serializers_exception_with_a_huge_or_a_throwing_message_still_gives_a_small_rejection(string type, string command, string payload)
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = await RoomWithAliceAndBob(gateway, type);
+
+        RoomReply reply = await gateway.Command(room, "alice", "a1", command, payload);
+
+        AssertBadPayload(reply);
+        Assert.InRange(Envelopes.Reply(room.ToString(), "c1", reply).Length, 1, 4096);
+        // Declared handlers do not log what they could not read.
+        Assert.Equal(command == "hostile" ? 1 : 0, LoggedBy(room).Count);
+    }
+
+    [Fact]
+    public void A_long_key_a_client_sends_does_not_come_back_whole_in_the_rejection()
+    {
+        // System.Text.Json names the place it could not read, and with a dictionary the client chose that name.
+        string json = "{\"" + new string('k', 60_000) + "\":\"x\"}";
+        RoomPayload payload = new(Encoding.UTF8.GetBytes(json), new JsonRoomSerializer());
+
+        RoomRejectedException rejected = Assert.Throws<RoomRejectedException>(() => payload.As<Dictionary<string, int>>());
+
+        Assert.InRange(rejected.Message.Length, 1, 600);
+        Assert.Contains("kkk", rejected.InnerException!.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_message_is_not_cut_in_the_middle_of_a_character()
+    {
+        string cut = PayloadRejection.Reason("Unreadable", new FormatException("x" + string.Concat(Enumerable.Repeat("\U0001F600", 400))));
+
+        Assert.EndsWith("\U0001F600\u2026", cut, StringComparison.Ordinal);
+    }
+
+    private static List<LogEntry> LoggedBy(RoomAddress room) =>
+        [.. ClusterFixture.PayloadRoomLog.Entries().Where(e => e.Message.Contains(room.Id, StringComparison.Ordinal))];
 }

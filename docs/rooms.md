@@ -76,7 +76,8 @@ protected override async Task<object?> OnCommand(string name, PlayerId player, R
   not failed with `handler-error`. Your code may have changed the state before it read the payload, so, unlike
   your own `Reject`, this rejection is not trusted to have changed nothing: with `RollbackMode.None` a room with
   storage reloads its saved state, as it does after any other exception, and an in-memory room keeps what your code
-  changed. The room logs it at Information level with the serializer's exception.
+  changed. The room logs it once with the serializer's exception: at Information level, or as a Warning in that
+  in-memory room, because its state may be inconsistent.
 
 ## What a handler can do
 

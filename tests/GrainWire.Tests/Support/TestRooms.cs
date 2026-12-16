@@ -1,4 +1,6 @@
 ﻿using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Serialization;
 using Orleans.Storage;
@@ -20,6 +22,30 @@ public sealed record TargetRequest(string Player, string? Role = null);
 public sealed record DelayRequest(int Ms);
 public sealed record BurstRequest(int Amount, int Pad = 200);
 public sealed record SayRequest(string Text, int Pad = 0);
+/// <summary>
+/// A payload whose reading fails with an exception that is hard to report: <see cref="Huge"/> gives one with a very long
+/// message, <see cref="Throwing"/> one whose message cannot even be read.
+/// </summary>
+[JsonConverter(typeof(HostilePayloadConverter))]
+public sealed record HostilePayload
+{
+    public const string Huge = "huge";
+    public const string Throwing = "throwing";
+}
+
+public sealed class HostilePayloadConverter : JsonConverter<HostilePayload>
+{
+    public override HostilePayload Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        throw (reader.GetString() == HostilePayload.Throwing ? new UnreadableException() : new FormatException(new string('"', 65_536)));
+
+    public override void Write(Utf8JsonWriter writer, HostilePayload value, JsonSerializerOptions options) => throw new NotSupportedException();
+}
+
+public sealed class UnreadableException : Exception
+{
+    public override string Message => throw new InvalidOperationException("This exception has no message.");
+}
+
 public sealed record CounterView(int Value, string Viewer, List<string> Log);
 
 /// <summary>A room with one handler for each behaviour the tests need.</summary>
@@ -387,9 +413,20 @@ public abstract class PayloadRoomBase : RoomGrain<CounterState>
     {
         State.Value += 100;
         Broadcast("changed", new { value = State.Value, by = player.Value });
-        data.As<AddRequest>();
+        if (name == "hostile")
+        {
+            data.As<HostilePayload>();
+        }
+        else
+        {
+            data.As<AddRequest>();
+        }
+
         return Task.FromResult<object?>(State.Value);
     }
+
+    [OnMessage("declared-hostile")]
+    public void DeclaredHostile(HostilePayload payload) => State.Value += 100;
 
     [OnMessage("get")]
     public int Get() => State.Value;
@@ -409,6 +446,10 @@ public sealed class PayloadRoom : PayloadRoomBase;
 /// <summary>Saved to the shared test storage, RollbackMode.None.</summary>
 [RoomType("payload-none")]
 public sealed class PayloadNoneRoom : PayloadRoomBase;
+
+/// <summary>In memory, RollbackMode.None: there is nothing to restore the state from.</summary>
+[RoomType("payload-memory")]
+public sealed class PayloadMemoryRoom : PayloadRoomBase;
 
 /// <summary>Overrides OnCommand only to defer to the base class, which means "no such command".</summary>
 [RoomType("deferring")]
@@ -438,6 +479,7 @@ public static class TestSilo
                 o.StorageProvider = Storage;
                 o.Rollback = RollbackMode.None;
             })
+            .ConfigureRoom("payload-memory", o => o.Rollback = RollbackMode.None)
             .ConfigureRoom("tiny", o => o.MaxMembers = 2)
             .ConfigureRoom("quick", Quick)
             .ConfigureRoom("short-grace", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
@@ -495,21 +537,47 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     /// </summary>
     public static readonly ConcurrentDictionary<string, ProviderFormatWrite?> ProviderFormatWrites = new();
 
+    // Room ids whose record reads are counted, by CountRecordReads.
+    private static readonly ConcurrentDictionary<string, RecordReads> s_recordReads = new();
+
     private const string BlockPrefix = "grainwire-history-";
 
     // Whether the room record stored under a key holds a history. Kept apart because the stored bytes are opaque here.
     private static readonly ConcurrentDictionary<string, bool> s_hasHistory = new();
 
-    private static readonly ConcurrentDictionary<string, int> s_reads = new();
-
     public static int WriteCount;
 
-    /// <summary>How many times the state of a room was read from the store: its activation, and every reload.</summary>
-    public static int ReadCount(string room) => s_reads.GetValueOrDefault(room);
+    /// <summary>
+    /// Counts the reads of one room's record, its activations and reloads, until the result is disposed. Reads of its
+    /// blocks of kept events are not counted.
+    /// </summary>
+    public static RecordReads CountRecordReads(string room)
+    {
+        RecordReads reads = new(room);
+        return s_recordReads.TryAdd(room, reads) ? reads : throw new InvalidOperationException($"The reads of room {room} are counted already.");
+    }
+
+    /// <summary>The reads counted by <see cref="CountRecordReads"/>.</summary>
+    public sealed class RecordReads(string room) : IDisposable
+    {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public void Add() => Interlocked.Increment(ref _count);
+
+        public void Dispose() => s_recordReads.TryRemove(room, out _);
+    }
 
     public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
-        s_reads.AddOrUpdate(grainId.Key.ToString()!, 1, static (_, count) => count + 1);
+        if (!s_recordReads.IsEmpty
+            && !stateName.StartsWith(BlockPrefix, StringComparison.Ordinal)
+            && s_recordReads.TryGetValue(grainId.Key.ToString()!, out RecordReads? reads))
+        {
+            reads.Add();
+        }
+
         if (s_store.TryGetValue(Key(stateName, grainId), out (byte[] Data, string ETag) stored))
         {
             grainState.State = serializer.Deserialize<T>(stored.Data);

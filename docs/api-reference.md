@@ -441,9 +441,14 @@ Why a room ended:
 |---|---|---|
 | `Closed` | The room was closed. | `CloseRoom` |
 | `Kicked` | You were kicked. | `Kick` |
-| `Removed` | You are no longer a member. | `RemoveMember`, your grace period ran out, or the room refused your rejoin (`OnRejoin` rejected it, or could not read the join data) |
+| `Removed` | This client closed the room because it is out of it, or could not get back in. | `RemoveMember`, your grace period ran out, or the room refused this client's rejoin (`OnRejoin` rejected it, or could not read the join data) |
 | `Lost` | The room's state was lost on the server. | A server failure, for a room without storage |
 | `Left` | You left the room yourself. | `LeaveAsync` / `leave` on this client |
+
+`Removed` does not always mean that the player is no longer a member. A refused rejoin ends the room for
+this client only and removes nobody: the player stays a member while another of their connections is in
+the room, and otherwise until the grace period runs out. They can join again in that time, with data the
+room accepts, and keep their role.
 
 ### Errors
 
