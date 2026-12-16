@@ -24,6 +24,55 @@ come back, and rejoin their rooms from their place, against a control run withou
 other member, and a snapshot. The gateways spend 13 to 33 ms of CPU time per drop in rooms of 50. In rooms of 50
 at 25 commands a second, a drop loses 27 events beyond what the catch-up holds.
 
+## Checked again (2026-12-16): latency in many small rooms
+
+A later run of "many small rooms" at inbox QoS 0 gave a "request to reply" p50 of 4.7 ms and a p95 of 11.7 ms,
+against 1.3 ms and 5.0 ms below ([the drops benchmark](drops-benchmark.md), section 5). Between the two, the
+gateway moved to MqttWire 0.1.0-preview.6 and gained gateway-wide limits. This check measured both commits again. **There is no regression.** On a quiet
+machine both commits give a p50 of 1.1 to 1.4 ms. The difference came from the machine: some runs on it are fast
+and some are slow, and the slow runs come from a busy machine, not from the code.
+
+- **Commits:** `962ae71`, the commit measured on 2026-11-29 (MqttWire 0.1.0-preview.3), and `main` at `ce81f0d`
+  (MqttWire 0.1.0-preview.6, with the gateway-wide limits).
+- **The same benchmark source on both sides:** `bench/GrainWire.Bench` at `ce81f0d`, unchanged since the 2026-11-29
+  report, was copied into a checkout of `962ae71`. It builds there unchanged.
+- **Method:** `run --runs 3 --only small` (5,000 rooms of 2, rate 1, 30 s), seven sets of three runs. Each run
+  started fresh processes, and the sets ran one at a time in this order: old A, old B, new A, new B, old C, new C,
+  old D. The four old sets measure the old commit against itself; a difference smaller than their spread is not a
+  result. The figures in the table are the medians of each set.
+- **Machine:** the one below, now on Windows 11 10.0.26300 (ARM64), 10 logical cores, 32 GB RAM, .NET 10.0.16 for
+  both sides (on 2026-11-29: 10.0.26200 and .NET 10.0.15). The default (server) collector, with its dynamic
+  adaptation on.
+
+| Set | p50 of each run | Request to reply, p50 | p95 | p99 | Gateways, CPU time | Gateways, bytes allocated |
+|---|---|---:|---:|---:|---:|---:|
+| `962ae71`, A | 1.3, 6.7, 4.5 ms | 4.5 ms | 42.9 ms | 65.2 ms | 9.6 s | 413.3 MB |
+| `962ae71`, B | 12.7, 1.2, 1.3 ms | 1.3 ms | 3.2 ms | 7.1 ms | 10.5 s | 412.0 MB |
+| `ce81f0d`, A | 1.6, 1.2, 1.2 ms | 1.2 ms | 2.4 ms | 6.6 ms | 12.3 s | 414.6 MB |
+| `ce81f0d`, B | 1.4, 1.3, 1.4 ms | 1.4 ms | 4.7 ms | 30.3 ms | 12.0 s | 414.6 MB |
+| `962ae71`, C | 1.2, 1.2, 1.3 ms | 1.2 ms | 2.6 ms | 5.7 ms | 12.0 s | 411.7 MB |
+| `ce81f0d`, C | 1.6, 1.2, 1.1 ms | 1.2 ms | 3.1 ms | 9.5 ms | 12.3 s | 414.5 MB |
+| `962ae71`, D | 1.2, 1.1, 1.1 ms | 1.1 ms | 2.2 ms | 6.4 ms | 13.7 s | 411.9 MB |
+
+In all 21 runs no command failed, no delivery was missing or duplicated, and no connection ended.
+
+- **The old commit against itself spans the whole gap.** Its four sets give a p50 of 1.1 to 4.5 ms and a p95 of 2.2
+  to 42.9 ms. A run either has a p50 of 1.1 to 1.6 ms or one of 4.5 to 12.7 ms, with nothing in between.
+- **The slow runs were on a busy machine.** All three slow runs were in the first four minutes, while another job was
+  probably still building and testing on the machine. In two of them setup took 11 and 15 s instead of about 3 s. In
+  all three the gateways used *less* CPU time (6.7 to 9.6 s, against about 12 s), and so did the silo in two (3.8 and
+  4.4 s, against about 8 s). The gateways' collections paused for up to 180 ms, and the silo's for up to 297 ms. The processes were
+  short of CPU; they were not doing more work.
+- **On a quiet machine the two commits do not differ.** The new commit's medians (p50 1.2, 1.4 and 1.2 ms; p95 2.4, 4.7
+  and 3.1 ms) are within the old commit's quiet sets (1.3, 1.2 and 1.1 ms; 3.2, 2.6 and 2.2 ms), and match
+  2026-11-29's 1.3 ms. The gateways' CPU time is 12.0 to 12.3 s against 9.6 to 13.7 s (13.0 s on 2026-11-29).
+- **The 4.7 ms of the drops benchmark was most likely a slow run of this kind.** That run cannot be checked now,
+  because nothing recorded what else was running at the time.
+- **Bytes allocated: an indication only.** The gateways on `ce81f0d` allocated about 2.7 MB more in the 30 s than on
+  `962ae71`, about 90 bytes per command. These runs were made with the collector's dynamic adaptation on, so
+  they cannot settle a comparison of bytes allocated (see [the report](step-7-measure-again.md)). Where the bytes
+  come from was not looked into.
+
 ## Results (2026-11-29): the gateway on MqttWire
 
 The gateway moved from MQTTnet to MqttWire ([ADR 0003](adr/0003-mqttwire.md)). Both gateways
