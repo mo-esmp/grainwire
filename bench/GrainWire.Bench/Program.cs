@@ -43,7 +43,7 @@ bool Flag(string name) => Array.IndexOf(args, name) >= 0;
 
 return mode switch
 {
-    "silo" => await RunSilo(Arg("--http", 0), Arg("--silo-port", 0), Arg("--gateway-port", 0)),
+    "silo" => await RunSilo(Arg("--http", 0), Arg("--silo-port", 0), Arg("--gateway-port", 0), Flag("--count-grain-calls")),
     "gateway" => await RunGateway(Arg("--http", 0), Arg("--gateway-port", 0), Flag("--claims"), Arg("--max-outgoing-queue", 0), Arg("--max-outgoing-bytes", 0)),
     "run" => await RunBenchmark(
         new LoadOptions(Arg("--rooms", 5000), Arg("--members", 1000), Arg("--seconds", 30), Arg("--runs", 1), Text("--only"), Arg("--rate", 1),
@@ -86,17 +86,27 @@ static void MapStats(WebApplication app)
     app.MapGet("/counters", ProcessCounters.Current);
 }
 
-static async Task<int> RunSilo(int http, int siloPort, int gatewayPort)
+static async Task<int> RunSilo(int http, int siloPort, int gatewayPort, bool countGrainCalls)
 {
     WebApplicationBuilder builder = NewBuilder(http);
+    GrainCallCounter counter = new();
     builder.UseOrleans(silo =>
     {
         silo.UseLocalhostClustering(siloPort, gatewayPort, null, "gw-bench", "gw-bench");
         silo.AddMemoryGrainStorage("bench");
         silo.AddGrainWire(gw => gw.ConfigureRoom("bench", room => room.StorageProvider = "bench"));
+        if (countGrainCalls)
+        {
+            silo.AddIncomingGrainCallFilter(counter);
+        }
     });
     WebApplication app = builder.Build();
     MapStats(app);
+    if (countGrainCalls)
+    {
+        app.MapGet("/grain-calls", counter.Read);
+    }
+
     await app.RunAsync();
     return 0;
 }
