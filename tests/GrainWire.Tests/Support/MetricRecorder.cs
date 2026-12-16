@@ -15,6 +15,7 @@ public sealed class MetricRecorder : IDisposable
     private readonly MeterListener _listener = new();
     private readonly List<Measured> _measured = [];
     private readonly HashSet<string> _observable = new(StringComparer.Ordinal);
+    private readonly List<string> _published = [];
 
     public MetricRecorder(IServiceProvider host, string meterName)
     {
@@ -28,6 +29,7 @@ public sealed class MetricRecorder : IDisposable
 
             lock (_measured)
             {
+                _published.Add(instrument.Name);
                 if (instrument.IsObservable)
                 {
                     _observable.Add(instrument.Name);
@@ -40,6 +42,18 @@ public sealed class MetricRecorder : IDisposable
         _listener.SetMeasurementEventCallback<long>((i, value, tags, _) => Add(i, value, tags));
         _listener.SetMeasurementEventCallback<double>((i, value, tags, _) => Add(i, value, tags));
         _listener.Start();
+    }
+
+    /// <summary>The names of the instruments of the host's meter that exist, one entry for each.</summary>
+    public IReadOnlyList<string> Published
+    {
+        get
+        {
+            lock (_measured)
+            {
+                return [.. _published];
+            }
+        }
     }
 
     /// <summary>Asks every observable instrument for its values now. What it reported before is dropped.</summary>

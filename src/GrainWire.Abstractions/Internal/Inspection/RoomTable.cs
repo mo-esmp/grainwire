@@ -21,6 +21,7 @@ internal sealed class RoomTable
     {
         ArgumentNullException.ThrowIfNull(summary);
         _rooms[summary.Id] = summary;
+        summary.Listed = true;
     }
 
     /// <summary>
@@ -31,6 +32,39 @@ internal sealed class RoomTable
     {
         ArgumentNullException.ThrowIfNull(summary);
         _rooms.TryRemove(new KeyValuePair<GrainId, RoomSummary>(summary.Id, summary));
+        summary.Listed = false;
+    }
+
+    /// <summary>
+    /// Brings a room's entry in line with the room, at the end of one of its operations: listed while the record
+    /// exists, and not otherwise, with the member counts copied into the summary. The table is touched only when
+    /// the room enters or leaves it.
+    /// </summary>
+    /// <param name="summary">The room's summary.</param>
+    /// <param name="exists">Whether the room's record exists.</param>
+    /// <param name="members">How many members the room has.</param>
+    /// <param name="online">How many of them are online.</param>
+    public void Update(RoomSummary summary, bool exists, int members, int online)
+    {
+        if (exists)
+        {
+            summary.Members = members;
+            summary.Online = online;
+            if (!summary.Listed)
+            {
+                Add(summary);
+            }
+        }
+        else
+        {
+            summary.Creating = false;
+            summary.Members = 0;
+            summary.Online = 0;
+            if (summary.Listed)
+            {
+                Remove(summary);
+            }
+        }
     }
 
     /// <summary>

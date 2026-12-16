@@ -2,6 +2,7 @@ using GrainWire.Internal;
 using GrainWire.Protocol;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
+using static GrainWire.Tests.Support.Polling;
 
 namespace GrainWire.Tests;
 
@@ -13,16 +14,6 @@ public class RoomTableTests(SingleSiloFixture fixture) : IClassFixture<SingleSil
     private FakeGateway NewGateway() => new(fixture.Node.Grains);
 
     private bool InTable(RoomAddress room) => Table.TryGet(room.ToGrainId(), out _);
-
-    private static async Task Until(Func<bool> condition, string what)
-    {
-        DateTime deadline = DateTime.UtcNow.AddSeconds(15);
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "Timed out waiting for: " + what);
-            await Task.Delay(20);
-        }
-    }
 
     [Fact]
     public async Task A_created_room_is_in_the_table_and_a_probe_for_a_missing_one_is_not()
@@ -120,11 +111,13 @@ public class RoomTableTests(SingleSiloFixture fixture) : IClassFixture<SingleSil
         }
     }
 
-    [Fact]
-    public async Task A_room_leaves_the_table_when_it_closes()
+    [Theory]
+    [InlineData("counter")]
+    [InlineData("pcounter")]
+    public async Task A_room_leaves_the_table_when_it_closes(string type)
     {
         FakeGateway gateway = NewGateway();
-        RoomAddress room = Rooms.New("counter");
+        RoomAddress room = Rooms.New(type);
         await gateway.Join(room, "alice", "a1");
         Assert.True(InTable(room));
 

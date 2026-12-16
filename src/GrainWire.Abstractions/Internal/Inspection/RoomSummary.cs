@@ -67,6 +67,9 @@ internal sealed class RoomSummary
         set => Volatile.Write(ref _members, value);
     }
 
+    /// <summary>Whether the summary is in a table now. Written by <see cref="RoomTable"/>, in the room's turn.</summary>
+    internal bool Listed { get; set; }
+
     /// <summary>The number of members who are online.</summary>
     public int Online
     {

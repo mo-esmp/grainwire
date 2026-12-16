@@ -116,12 +116,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     // The operation currently running, or null between operations.
     private Operation? _op;
 
-    // The table of the rooms active on this silo and this activation's entry in it. _listed says whether the entry is in
-    // the table now, so that an operation that changes nothing there does not touch it.
+    // The table of the rooms active on this silo and this activation's entry in it.
     private readonly RoomTable _table;
     private readonly RoomSummary _summary;
-    private readonly RoomMetrics? _ownMetrics;
-    private bool _listed;
 
     // How many members are online. Changed where a member's status changes, and counted again only when the runtime
     // is rebuilt (ReconcileRuntime and Teardown), so that no ordinary operation walks the members.
@@ -155,16 +152,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 .Create<RoomRecord<TState>>(GrainContext, new PersistentStateAttribute(StateName, provider));
         }
 
-        // A silo without AddGrainWire gives each room a table and metrics of its own, as options and serializer fall back.
-        if (services.GetService<RoomTable>() is { } table)
-        {
-            _table = table;
-        }
-        else
-        {
-            _table = new RoomTable();
-            _ownMetrics = new RoomMetrics(_table);
-        }
+        // A silo without AddGrainWire shares one table and one set of metrics in the process, as options and
+        // serializer fall back.
+        _table = services.GetService<RoomTable>() ?? FallbackInspection.Table;
 
         _summary = new RoomSummary(GrainContext, _info.RoomType, stored: _storage is not null);
 
@@ -471,7 +461,6 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
                 // Listed from here: OnCreate and the creator's OnJoin can hang, and the room is then worth a look.
                 _summary.Creating = true;
-                _listed = true;
                 _table.Add(_summary);
                 CreateResult? creation = null;
                 Exception? createFailure = await Guarded(async () =>
@@ -564,7 +553,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 return RoomReply.Error(Wire.Codes.NotCommitted);
             }
 
-            _summary.Creating = false;
+            if (created)
+            {
+                _summary.Creating = false;
+            }
 
             // The joiner gets a full snapshot; its stream position (At) is where the events it receives next continue.
             // A client that followed this incarnation before says how far it got in the room's history, and the
@@ -906,34 +898,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         UpdateTable();
     }
 
-    /// <summary>
-    /// Brings the table in line with the room: listed while the record exists, and not otherwise. Copies the member
-    /// counts into the summary.
-    /// </summary>
-    private void UpdateTable()
-    {
-        if (Record.Exists)
-        {
-            _summary.Members = Record.Members.Count;
-            _summary.Online = _online;
-            if (!_listed)
-            {
-                _listed = true;
-                _table.Add(_summary);
-            }
-        }
-        else
-        {
-            _summary.Creating = false;
-            _summary.Members = 0;
-            _summary.Online = 0;
-            if (_listed)
-            {
-                _listed = false;
-                _table.Remove(_summary);
-            }
-        }
-    }
+    private void UpdateTable() => _table.Update(_summary, Record.Exists, Record.Members.Count, _online);
 
     private void RecountOnline() => _online = _runtime.Values.Count(r => r.Status == PresenceStatus.Online);
 
@@ -1514,6 +1479,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             }
         }
 
+        // Counted before the early return below too: a room that no longer exists has dropped every runtime, so it has
+        // nobody online, and nothing counts again before the room is next reconciled.
         RecountOnline();
 
         // 2. Drop every deadline timer; they are re-armed from the record below.
@@ -1574,9 +1541,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
     private Task OnRoomStopped(CancellationToken cancellationToken)
     {
-        _listed = false;
         _table.Remove(_summary);
-        _ownMetrics?.Dispose();
         return Task.CompletedTask;
     }
 
