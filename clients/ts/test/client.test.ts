@@ -817,3 +817,25 @@ describe("a room that keeps events", () => {
     expect(sent("sys/history").length).toBe(4);
   });
 });
+
+describe("a rejoin the room cannot read", () => {
+  it("ends the room as removed and is not tried again, however long the client waits", async () => {
+    const { room } = await joined();
+    expect(sent("sys/join").length).toBe(1);
+
+    // The connection is cut and comes back: the client joins again with the data it first joined with.
+    gateway.handlers.get("close")?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice" } } });
+    await vi.advanceTimersByTimeAsync(0);
+    const rejoin = await untilSent("sys/join", 2);
+    await deliver({ t: "$reply", room: key, cmd: rejoin.cmd, status: "rejected", code: "bad-payload", reason: "The payload could not be read." });
+
+    expect(room.closed).toBe(true);
+    expect(room.closedReason).toBe("removed");
+
+    // Several reconnect delays later, exactly one join was sent on the new connection: the one that was rejected.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent("sys/join").length).toBe(2);
+  });
+});

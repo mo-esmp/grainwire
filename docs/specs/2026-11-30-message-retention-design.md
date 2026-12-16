@@ -426,7 +426,10 @@ the report goes in the pull request.
 - `HistoryEvent.data` in the TypeScript client stays typed as `TData`, like the payload of an
   `on()` handler (2026-11-30, in the review of the pull request).
 - A commit deletes at most 16 stored blocks that have left the index (2026-11-30, in the review
-  of the pull request; section 13, item 15).
+  of the pull request; section 13, item 15). A delete that fails no longer holds back the ones
+  after it: its number goes on a list of at most 16 to retry, and past that the oldest is given
+  up and logged (2026-12-16, [bounded command dedup](2026-12-16-bounded-command-dedup-amendment-design.md),
+  section 7.5).
 
 ## 9. Proposed by Claude (owner to check)
 

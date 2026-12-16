@@ -365,6 +365,32 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
     }
 
     [Fact]
+    public async Task A_rejoin_the_room_cannot_read_closes_the_room_and_is_not_tried_again()
+    {
+        string id = NewId();
+        GrainWireClient alice = await Open("alice");
+        Room<CounterView> room = await alice.JoinAsync<CounterView>("strict-return", id, new JoinOptions { Create = true, Data = "nonsense" });
+        ConcurrentQueue<ClosedInfo> closed = new();
+        room.OnClosed(closed.Enqueue);
+
+        await server.Disconnect(alice.ClientId);
+        await Until(() => closed.Count == 1, "the room closes because its rejoin cannot be read");
+
+        ClosedInfo info = closed.Single();
+        Assert.Equal(RoomClosedReason.Removed, info.Reason);
+        Assert.StartsWith("The payload could not be read", info.Message);
+        Assert.True(room.IsClosed);
+        await Until(() => alice.State == ConnectionState.Connected, "alice is connected again");
+        Assert.Equal(1, StrictReturnRoom.Rejoins[id]);
+
+        // A rejoin tried again would come within a few reconnect delays.
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        Assert.Single(closed);
+        Assert.Equal(ConnectionState.Connected, alice.State);
+        Assert.Equal(1, StrictReturnRoom.Rejoins[id]);
+    }
+
+    [Fact]
     public async Task Tells_the_app_when_it_is_kicked_when_the_room_closes_and_when_the_room_is_lost()
     {
         string id = NewId();
@@ -483,6 +509,8 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
         await aliceRoom.RequestAsync("typing");
         await aliceRoom.RequestAsync("say", new { Text = "three" });
         await Until(() => states.LastOrDefault() == ConnectionState.Connected, "bob reconnects");
+        // The client is connected before it is back in its rooms. "four" is live only when it is sent after that.
+        await Until(() => said.Count == 3, "bob has the kept events he missed");
         await aliceRoom.RequestAsync("say", new { Text = "four" });
         await Until(() => said.Count == 4, "bob has every kept event");
 

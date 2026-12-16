@@ -1,4 +1,6 @@
 ﻿using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Serialization;
 using Orleans.Storage;
@@ -15,11 +17,37 @@ public sealed class CounterState
 public sealed record CreateOptions(bool Deny = false, int? Start = null);
 public sealed record JoinOptions(bool Deny = false, string? Role = null);
 public sealed record AddRequest(int Amount);
+
+public sealed record BlobRequest(int Size);
 public sealed record WhisperRequest(string To, string Text);
 public sealed record TargetRequest(string Player, string? Role = null);
 public sealed record DelayRequest(int Ms);
 public sealed record BurstRequest(int Amount, int Pad = 200);
 public sealed record SayRequest(string Text, int Pad = 0);
+/// <summary>
+/// A payload whose reading fails with an exception that is hard to report: <see cref="Huge"/> gives one with a very long
+/// message, <see cref="Throwing"/> one whose message cannot even be read.
+/// </summary>
+[JsonConverter(typeof(HostilePayloadConverter))]
+public sealed record HostilePayload
+{
+    public const string Huge = "huge";
+    public const string Throwing = "throwing";
+}
+
+public sealed class HostilePayloadConverter : JsonConverter<HostilePayload>
+{
+    public override HostilePayload Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        throw (reader.GetString() == HostilePayload.Throwing ? new UnreadableException() : new FormatException(new string('"', 65_536)));
+
+    public override void Write(Utf8JsonWriter writer, HostilePayload value, JsonSerializerOptions options) => throw new NotSupportedException();
+}
+
+public sealed class UnreadableException : Exception
+{
+    public override string Message => throw new InvalidOperationException("This exception has no message.");
+}
+
 public sealed record CounterView(int Value, string Viewer, List<string> Log);
 
 /// <summary>A room with one handler for each behaviour the tests need.</summary>
@@ -109,6 +137,14 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
     {
         State.Log.Add("touch:" + player.Value);
         return Task.CompletedTask;
+    }
+
+    // Returns a result of a given size, and counts its runs in the state's value.
+    [OnMessage("blob")]
+    public string Blob(PlayerId player, BlobRequest request)
+    {
+        State.Value++;
+        return new string('x', request.Size);
     }
 
     [OnMessage("add-then-reject")]
@@ -249,9 +285,34 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
 [RoomType("counter")]
 public sealed class CounterRoom : CounterRoomBase;
 
+/// <summary>
+/// Accepts a join without reading its data, and cannot read the data at a rejoin: a client that joined with data this
+/// room cannot read is rejected when it rejoins after its connection was cut.
+/// </summary>
+[RoomType("strict-return")]
+public sealed class StrictReturnRoom : CounterRoomBase
+{
+    /// <summary>How many times each room id's OnRejoin has run.</summary>
+    public static readonly ConcurrentDictionary<string, int> Rejoins = new();
+
+    protected override Task<JoinResult> OnJoin(JoinContext context) =>
+        Task.FromResult(JoinResult.Accept(context.IsCreator ? "owner" : "guest"));
+
+    protected override Task<JoinResult> OnRejoin(JoinContext context)
+    {
+        Rejoins.AddOrUpdate(RoomId, 1, (_, count) => count + 1);
+        context.Data.As<JoinOptions>();
+        return Task.FromResult(JoinResult.Accept());
+    }
+}
+
 /// <summary>Saved to the shared test storage.</summary>
 [RoomType("pcounter")]
 public sealed class PersistentCounterRoom : CounterRoomBase;
+
+/// <summary>Saved to the shared test storage, and remembers two blocks of command ids.</summary>
+[RoomType("pcounter-small-dedup")]
+public sealed class SmallDedupCounterRoom : CounterRoomBase;
 
 /// <summary>In memory, RollbackMode.None.</summary>
 [RoomType("trusting")]
@@ -264,6 +325,13 @@ public sealed class TinyRoom : CounterRoomBase;
 /// <summary>In memory with a very short grace period and lease timeout.</summary>
 [RoomType("quick")]
 public sealed class QuickRoom : CounterRoomBase;
+
+/// <summary>
+/// In memory with a very short grace period and the default lease timeout: members are removed quickly, and a pause of
+/// the test process does not cut off the gateway of those who stay.
+/// </summary>
+[RoomType("short-grace")]
+public sealed class ShortGraceRoom : CounterRoomBase;
 
 /// <summary>Persistent with a very short grace period and lease timeout.</summary>
 [RoomType("pquick")]
@@ -328,6 +396,75 @@ public sealed class OpenRoom : CounterRoomBase
     }
 }
 
+/// <summary>
+/// Changes the state in every hook and in OnCommand, and only then reads its payload. A payload that cannot be read
+/// therefore fails the operation after the state was changed.
+/// </summary>
+public abstract class PayloadRoomBase : RoomGrain<CounterState>
+{
+    protected override Task<CreateResult> OnCreate(CreateContext context)
+    {
+        State.Value += 100;
+        context.Options.As<CreateOptions>();
+        return Task.FromResult(CreateResult.Allow());
+    }
+
+    protected override Task<JoinResult> OnJoin(JoinContext context)
+    {
+        State.Value += 100;
+        context.Data.As<JoinOptions>();
+        return Task.FromResult(JoinResult.Accept());
+    }
+
+    protected override Task<JoinResult> OnRejoin(JoinContext context)
+    {
+        State.Value += 100;
+        context.Data.As<JoinOptions>();
+        return Task.FromResult(JoinResult.Accept());
+    }
+
+    protected override Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)
+    {
+        State.Value += 100;
+        Broadcast("changed", new { value = State.Value, by = player.Value });
+        if (name == "hostile")
+        {
+            data.As<HostilePayload>();
+        }
+        else
+        {
+            data.As<AddRequest>();
+        }
+
+        return Task.FromResult<object?>(State.Value);
+    }
+
+    [OnMessage("declared-hostile")]
+    public void DeclaredHostile(HostilePayload payload) => State.Value += 100;
+
+    [OnMessage("get")]
+    public int Get() => State.Value;
+
+    /// <summary>Refuses on purpose, without having changed anything.</summary>
+    [OnMessage("refuse")]
+    public void Refuse() => Reject("no", "refused");
+
+    [OnMessage("deactivate")]
+    public void Deactivate() => DeactivateOnIdle();
+}
+
+/// <summary>Saved to the shared test storage, RollbackMode.Copy.</summary>
+[RoomType("payload")]
+public sealed class PayloadRoom : PayloadRoomBase;
+
+/// <summary>Saved to the shared test storage, RollbackMode.None.</summary>
+[RoomType("payload-none")]
+public sealed class PayloadNoneRoom : PayloadRoomBase;
+
+/// <summary>In memory, RollbackMode.None: there is nothing to restore the state from.</summary>
+[RoomType("payload-memory")]
+public sealed class PayloadMemoryRoom : PayloadRoomBase;
+
 /// <summary>Overrides OnCommand only to defer to the base class, which means "no such command".</summary>
 [RoomType("deferring")]
 public sealed class DeferringRoom : CounterRoomBase
@@ -349,9 +486,23 @@ public static class TestSilo
             services.GetRequiredService<Serializer>(), services.GetRequiredService<IGrainStorageSerializer>()));
         silo.AddGrainWire(gw => gw
             .ConfigureRoom("pcounter", o => o.StorageProvider = Storage)
+            .ConfigureRoom("pcounter-small-dedup", o =>
+            {
+                o.StorageProvider = Storage;
+                // Two blocks of 128 ids. The test host compiles this file too, and cannot see the internal constant.
+                o.DedupCapacity = 256;
+            })
             .ConfigureRoom("trusting", o => o.Rollback = RollbackMode.None)
+            .ConfigureRoom("payload", o => o.StorageProvider = Storage)
+            .ConfigureRoom("payload-none", o =>
+            {
+                o.StorageProvider = Storage;
+                o.Rollback = RollbackMode.None;
+            })
+            .ConfigureRoom("payload-memory", o => o.Rollback = RollbackMode.None)
             .ConfigureRoom("tiny", o => o.MaxMembers = 2)
             .ConfigureRoom("quick", Quick)
+            .ConfigureRoom("short-grace", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
             .ConfigureRoom("watcher", Quick)
             .ConfigureRoom("quiet", Quick)
             .ConfigureRoom("pshort", o =>
@@ -378,8 +529,11 @@ public static class TestSilo
 /// Grain storage kept in a static dictionary, so it survives a silo being stopped. Writes can be made to fail per room,
 /// and the size of a room's record in the format of Orleans' own storage providers can be measured.
 /// </summary>
-/// <summary>A room record as a storage provider writes it by default: its size, and the record read back from it.</summary>
-public sealed record ProviderFormatWrite(int Bytes, GrainWire.Storage.RoomRecord<CounterState> Record);
+/// <summary>
+/// A room record as a storage provider writes it by default: its size, the record read back from it, and how many of
+/// its bytes are what it remembers of commands.
+/// </summary>
+public sealed record ProviderFormatWrite(int Bytes, GrainWire.Storage.RoomRecord<CounterState> Record, int DedupBytes);
 
 public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerializer providerFormat) : IGrainStorage
 {
@@ -388,10 +542,31 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     /// <summary>Room ids whose writes fail.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailWrites = new();
 
+    /// <summary>Room ids for which only the writes of blocks of remembered commands fail.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailDedupBlockWrites = new();
+
+    /// <summary>Room ids for which only the writes of chunks of results of remembered commands fail.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailDedupChunkWrites = new();
+
+    /// <summary>Room ids for which the deletes of blocks and chunks of remembered commands fail.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailDedupDeletes = new();
+
+    /// <summary>How many deletes of blocks and chunks of remembered commands each room id has made.</summary>
+    public static readonly ConcurrentDictionary<string, int> DedupDeletes = new();
+
+    /// <summary>Room ids for which the reads of blocks of remembered commands fail.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailDedupBlockReads = new();
+
+    /// <summary>How many reads of blocks of remembered command ids each room id has made, by block number.</summary>
+    public static readonly ConcurrentDictionary<(string Room, string Block), int> DedupBlockReadsByBlock = new();
+
+    /// <summary>How many reads of blocks of remembered command ids each room id has made.</summary>
+    public static readonly ConcurrentDictionary<string, int> DedupBlockReads = new();
+
     /// <summary>Room ids for which only the writes of blocks of kept events fail.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailBlockWrites = new();
 
-    /// <summary>Room ids for which the writes of the room record fail, while blocks of kept events are stored.</summary>
+    /// <summary>Room ids for which the writes of the room record fail, while blocks are stored.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailRecordWrites = new();
 
     /// <summary>Room ids for which a write of the room record is saved and then reported as failed, as after a timeout.</summary>
@@ -406,15 +581,67 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     /// </summary>
     public static readonly ConcurrentDictionary<string, ProviderFormatWrite?> ProviderFormatWrites = new();
 
+    // Room ids whose record reads are counted, by CountRecordReads.
+    private static readonly ConcurrentDictionary<string, RecordReads> s_recordReads = new();
+
     private const string BlockPrefix = "grainwire-history-";
+    private const string DedupBlockPrefix = "grainwire-dedup-";
+    private const string DedupChunkPrefix = "grainwire-dedup-results-";
+
+    private static bool IsDedupBlock(string stateName) =>
+        stateName.StartsWith(DedupBlockPrefix, StringComparison.Ordinal) && !stateName.StartsWith(DedupChunkPrefix, StringComparison.Ordinal);
+
+    // A block of kept events, of remembered commands or of their results: everything stored for a room but its record.
+    private static bool IsAnyBlock(string stateName) =>
+        stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) || stateName.StartsWith(DedupBlockPrefix, StringComparison.Ordinal);
 
     // Whether the room record stored under a key holds a history. Kept apart because the stored bytes are opaque here.
     private static readonly ConcurrentDictionary<string, bool> s_hasHistory = new();
 
     public static int WriteCount;
 
+    /// <summary>
+    /// Counts the reads of one room's record, its activations and reloads, until the result is disposed. Reads of its
+    /// blocks, of kept events and of remembered commands, are not counted.
+    /// </summary>
+    public static RecordReads CountRecordReads(string room)
+    {
+        RecordReads reads = new(room);
+        return s_recordReads.TryAdd(room, reads) ? reads : throw new InvalidOperationException($"The reads of room {room} are counted already.");
+    }
+
+    /// <summary>The reads counted by <see cref="CountRecordReads"/>.</summary>
+    public sealed class RecordReads(string room) : IDisposable
+    {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public void Add() => Interlocked.Increment(ref _count);
+
+        public void Dispose() => s_recordReads.TryRemove(room, out _);
+    }
+
     public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
+        if (!s_recordReads.IsEmpty
+            && !IsAnyBlock(stateName)
+            && s_recordReads.TryGetValue(grainId.Key.ToString()!, out RecordReads? counted))
+        {
+            counted.Add();
+        }
+
+        if (IsDedupBlock(stateName))
+        {
+            string room = grainId.Key.ToString()!;
+            DedupBlockReads.AddOrUpdate(room, 1, (_, reads) => reads + 1);
+            DedupBlockReadsByBlock.AddOrUpdate((room, stateName), 1, (_, reads) => reads + 1);
+            if (FailDedupBlockReads.ContainsKey(room))
+            {
+                throw new IOException("Simulated storage failure.");
+            }
+        }
+
         if (s_store.TryGetValue(Key(stateName, grainId), out (byte[] Data, string ETag) stored))
         {
             grainState.State = serializer.Deserialize<T>(stored.Data);
@@ -433,9 +660,14 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
 
     public Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
-        bool isBlock = stateName.StartsWith(BlockPrefix, StringComparison.Ordinal);
+        bool isHistoryBlock = stateName.StartsWith(BlockPrefix, StringComparison.Ordinal);
+        bool isDedupChunk = stateName.StartsWith(DedupChunkPrefix, StringComparison.Ordinal);
+        bool isDedupBlock = IsDedupBlock(stateName);
+        bool isBlock = isHistoryBlock || isDedupBlock || isDedupChunk;
         string room = grainId.Key.ToString()!;
-        if (FailWrites.ContainsKey(room) || (isBlock ? FailBlockWrites.ContainsKey(room) : FailRecordWrites.ContainsKey(room)))
+        if (FailWrites.ContainsKey(room) || (isHistoryBlock && FailBlockWrites.ContainsKey(room))
+            || (isDedupBlock && FailDedupBlockWrites.ContainsKey(room)) || (isDedupChunk && FailDedupChunkWrites.ContainsKey(room))
+            || (!isBlock && FailRecordWrites.ContainsKey(room)))
         {
             throw new IOException("Simulated storage failure.");
         }
@@ -458,7 +690,14 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
             BinaryData written = providerFormat.Serialize(measured);
             GrainWire.Storage.RoomRecord<CounterState> readBack = providerFormat.Deserialize<GrainWire.Storage.RoomRecord<CounterState>>(written)
                 ?? throw new InvalidOperationException("The provider format read back no record.");
-            ProviderFormatWrites[room] = new(written.ToMemory().Length, readBack);
+
+            // What the record carries for de-duplication: the same record written without it. The room's turn waits for
+            // this call, so nothing else sees the record while its fields are swapped.
+            (GrainWire.Storage.DedupLog dedup, List<string>? results, GrainWire.Storage.DedupIndex? index) = (measured.Dedup, measured.DedupResults, measured.DedupBlocks);
+            (measured.Dedup, measured.DedupResults, measured.DedupBlocks) = (new(), null, null);
+            int without = providerFormat.Serialize(measured).ToMemory().Length;
+            (measured.Dedup, measured.DedupResults, measured.DedupBlocks) = (dedup, results, index);
+            ProviderFormatWrites[room] = new(written.ToMemory().Length, readBack, written.ToMemory().Length - without);
         }
 
         grainState.ETag = etag;
@@ -474,7 +713,14 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
 
     public Task ClearStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
-        if (FailWrites.ContainsKey(grainId.Key.ToString()!) || (stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) && FailBlockClears.ContainsKey(grainId.Key.ToString()!)))
+        bool isDedup = stateName.StartsWith(DedupBlockPrefix, StringComparison.Ordinal);
+        if (isDedup)
+        {
+            DedupDeletes.AddOrUpdate(grainId.Key.ToString()!, 1, (_, deletes) => deletes + 1);
+        }
+
+        if (FailWrites.ContainsKey(grainId.Key.ToString()!) || (stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) && FailBlockClears.ContainsKey(grainId.Key.ToString()!))
+            || (isDedup && FailDedupDeletes.ContainsKey(grainId.Key.ToString()!)))
         {
             throw new IOException("Simulated storage failure.");
         }
@@ -500,6 +746,37 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     /// <summary>How many blocks of kept events are stored for a room.</summary>
     public static int BlockCount(string roomType, string roomId) =>
         s_store.Keys.Count(k => k.StartsWith(BlockPrefix, StringComparison.Ordinal) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
+
+    /// <summary>How many blocks of remembered command ids are stored for a room.</summary>
+    public static int DedupBlockCount(string roomType, string roomId) =>
+        s_store.Keys.Count(k => IsDedupBlock(k) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
+
+    /// <summary>How many chunks of results of remembered commands are stored for a room.</summary>
+    public static int DedupChunkCount(string roomType, string roomId) =>
+        s_store.Keys.Count(k => k.StartsWith(DedupChunkPrefix, StringComparison.Ordinal) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Takes away the block of remembered command ids of a number stored for a room, or puts it back when
+    /// <paramref name="restore"/> holds what was taken, as a store that lost it would.
+    /// </summary>
+    /// <returns>What was taken away, to put back later.</returns>
+    public static (string Key, (byte[] Data, string ETag) Value)? LoseDedupBlock(string roomType, string roomId, long number)
+    {
+        string? key = s_store.Keys.FirstOrDefault(k => k.StartsWith($"{DedupBlockPrefix}{number}|", StringComparison.Ordinal) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
+        return key is not null && s_store.TryRemove(key, out (byte[] Data, string ETag) value) ? (key, value) : null;
+    }
+
+    /// <summary>Puts back a block that <see cref="LoseDedupBlock"/> took away.</summary>
+    public static void Restore((string Key, (byte[] Data, string ETag) Value) taken) => s_store[taken.Key] = taken.Value;
+
+    /// <summary>Takes away every chunk of results of remembered commands stored for a room, as a store that lost them would.</summary>
+    public static void LoseDedupChunks(string roomType, string roomId)
+    {
+        foreach (string key in s_store.Keys.Where(k => k.StartsWith(DedupChunkPrefix, StringComparison.Ordinal) && k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal)).ToList())
+        {
+            s_store.TryRemove(key, out _);
+        }
+    }
 
     public static bool Contains(string roomType, string roomId) => s_store.Keys.Any(k => k.EndsWith($"gw-room-{roomType}/{roomId}", StringComparison.Ordinal));
 

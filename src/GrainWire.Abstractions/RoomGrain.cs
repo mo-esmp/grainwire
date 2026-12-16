@@ -110,6 +110,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     // Keeps and reads the room's events. Created when the room first keeps or reads one, never before.
     private RoomHistoryLog? _history;
 
+    // Seals and looks up the commands the room remembers for retries. Created when the room first needs it.
+    private CommandDedupLog? _commands;
+
     // The operation currently running, or null between operations.
     private Operation? _op;
 
@@ -586,7 +589,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
 
         // 2. De-duplicate: a retried command returns its recorded outcome and does nothing else.
-        if (request.CommandId is { } commandId && TryGetRecorded(player, commandId, out RoomReply? recorded))
+        if (request.CommandId is { } commandId && await FindRecordedAsync(player, commandId) is { } recorded)
         {
             return recorded;
         }
@@ -626,10 +629,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 reply.Incarnation = Record.Incarnation;
                 op.NeedsSave = true;
 
-                // Recorded before the commit so the de-duplication entry is saved in the same write as the change.
+                // Remembered by the commit, so the de-duplication entry is saved in the same write as the change.
                 if (request.CommandId is not null)
                 {
-                    Remember(player, request.CommandId, data);
+                    op.Remembered = new DedupEntry(player, request.CommandId, data);
                 }
 
                 if (!await CommitAsync(op))
@@ -904,17 +907,23 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             {
                 Record.State = backup;
             }
-            else if (ex is not (RoomRejectedException or RoomUnknownCommandException))
+            else if (ex is not (RoomUnknownCommandException or RoomRejectedException { MayHaveChangedState: false }))
             {
                 // No copy to go back to. A rejection (or an unknown command, which is one) is trusted to have changed
-                // nothing (that is the RollbackMode.None contract);
-                // anything else may have left the state half-changed, so go back to what was last saved.
+                // nothing (that is the RollbackMode.None contract), except the rejection of a payload that could not
+                // be read: the handler may have changed the state before it read the payload.
+                // Anything else may have left the state half-changed, so go back to what was last saved.
                 if (_storage is not null)
                 {
                     // Reloading also throws away whatever this operation changed before the failure, so the
                     // operation as a whole must not commit.
                     await ReloadAsync();
                     op.Poisoned = true;
+                }
+                else if (ex is RoomRejectedException unreadable)
+                {
+                    // A client can send such a payload whenever it likes, so it is no Error.
+                    LogUnreadablePayload(LogLevel.Warning, unreadable, what: null);
                 }
                 else
                 {
@@ -1008,15 +1017,18 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 continue;
             }
 
-            record.Dedup.Remove(removal.Player);
+            // The player's remembered commands stay until they age out, so a retry after they join again finds them.
             (removed ??= []).Add(removal);
         }
 
         // Kept events get their history positions now: the handler has succeeded, and the save below commits the
-        // positions together with everything else. A room that is closing keeps nothing; its history goes with it.
+        // positions together with everything else. A full block of remembered commands is sealed in the same way. A
+        // room that is closing keeps nothing; its history and its remembered commands go with it.
         RoomHistory? history = record.History;
-        if (!scope.Close && !await KeepEventsAsync(scope.Events, op))
+        DedupIndex? dedupBlocks = record.DedupBlocks;
+        if (!scope.Close && (!await KeepEventsAsync(scope.Events, op) || (op.NeedsSave && !await SealCommandsAsync(record, op))))
         {
+            await UndoSealsAsync();
             return false;
         }
 
@@ -1040,29 +1052,13 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 // The record in memory now holds changes that are not in storage. Reload to get back to the last
                 // saved state; nothing from this operation has been sent, so clients never saw it.
                 _log.LogError(ex, "Room {Room} could not save; the operation was rolled back.", RoomId);
-
-                // Reload first. A block of kept events that this operation stored is taken away only when the record
-                // that is in storage does not name it: a provider can save the record and still report a failure,
-                // and that record then points at the block for every event in it. When the record cannot be read
-                // either, nothing is known and the block is left alone.
-                bool reloaded = await ReloadAsync();
-                if (_history is not null)
-                {
-                    if (reloaded)
-                    {
-                        await _history.DiscardSealAsync(Record.History);
-                    }
-                    else
-                    {
-                        _history.SealSettled();
-                    }
-                }
-
+                await UndoSealsAsync();
                 return false;
             }
         }
 
         _history?.SealSettled();
+        _commands?.Saved(record.DedupBlocks);
 
         // Committed. From here on nothing can fail the operation.
 
@@ -1132,11 +1128,19 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             }
 
             Send(batches);
-            if (history is not null && _storage is not null)
+            if (_storage is not null)
             {
                 // The record is gone from storage; the sealed blocks follow it. An in-memory room's blocks are
-                // dropped with the log in Teardown.
-                await HistoryLog().DeleteAllAsync(history);
+                // dropped with the logs in Teardown.
+                if (history is not null)
+                {
+                    await HistoryLog().DeleteAllAsync(history);
+                }
+
+                if (dedupBlocks is not null)
+                {
+                    await CommandLog().DeleteAllAsync(dedupBlocks);
+                }
             }
 
             Teardown();
@@ -1150,6 +1154,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 // names them, and after the events of this operation have left. A few at a time; what is left
                 // waits for the next operation.
                 await HistoryLog().DeleteDroppedAsync(trimmed);
+            }
+
+            if (record.DedupBlocks is { } index && CommandDedupLog.HasDropped(index))
+            {
+                // The same for blocks of remembered commands that aged out or were too many.
+                await CommandLog().DeleteDroppedAsync(index);
             }
 
             if (_storage is null && record.Exists && record.Members.Count == 0)
@@ -1201,13 +1211,73 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
         catch (Exception ex) when (_storage is not null)
         {
-            // Only a persistent room's block store can fail. The record in memory holds entries that are not saved.
+            // Only a persistent room's block store can fail. The record in memory holds entries that are not saved;
+            // the caller reloads it.
             _log.LogError(ex, "Room {Room} could not store a block of kept events; the operation was rolled back.",
                 RoomId);
-            await ReloadAsync();
             return false;
         }
     }
+
+    /// <summary>
+    /// Remembers the operation's command, sealing first what it would take past a ceiling, and lets go of the blocks
+    /// that aged out. Returns false when a block could not be stored and the record holds too many unsealed commands to
+    /// go on: the operation must not commit, and the caller reloads the record.
+    /// </summary>
+    private ValueTask<bool> SealCommandsAsync(RoomRecord<TState> record, Operation op) =>
+        op.Remembered is null && record.Dedup.Count == 0 && record.DedupResults is null && record.DedupBlocks is null
+            ? ValueTask.FromResult(true)
+            : CommandLog().SealAndAddAsync(record, op.Remembered, Now.UtcTicks);
+
+    /// <summary>
+    /// After an operation failed between sealing a block and saving the record that names it: reloads the record,
+    /// then takes away each block the operation stored that the record in storage does not name. A provider can save
+    /// the record and still report a failure, and that record then points at the block. When the record cannot be
+    /// read either, nothing is known and the blocks are left alone.
+    /// </summary>
+    private async ValueTask UndoSealsAsync()
+    {
+        if (_storage is null)
+        {
+            // Nothing of an in-memory room can fail between a seal and a save.
+            return;
+        }
+
+        bool reloaded = await ReloadAsync();
+        if (_history is not null)
+        {
+            if (reloaded)
+            {
+                await _history.DiscardSealAsync(Record.History);
+            }
+            else
+            {
+                _history.SealSettled();
+            }
+        }
+
+        if (_commands is not null)
+        {
+            await _commands.AfterFailedSaveAsync(Record.DedupBlocks, reloaded);
+        }
+    }
+
+    /// <summary>
+    /// The room's log of remembered commands, created on first use: over the room type's storage provider when it
+    /// has one, in memory otherwise.
+    /// </summary>
+    private CommandDedupLog CommandLog() => _commands ??= new CommandDedupLog(
+        _options.StorageProvider is { } provider
+            ? new StoredBlocks<DedupBlock>(
+                GrainContext.ActivationServices.GetRequiredKeyedService<IGrainStorage>(provider), GrainContext.GrainId,
+                StoredBlocks<DedupBlock>.DedupPrefix)
+            : new MemoryBlocks<DedupBlock>(),
+        _options.StorageProvider is { } chunkProvider
+            ? new StoredBlocks<DedupResultChunk>(
+                GrainContext.ActivationServices.GetRequiredKeyedService<IGrainStorage>(chunkProvider), GrainContext.GrainId,
+                StoredBlocks<DedupResultChunk>.DedupResultsPrefix)
+            : new MemoryBlocks<DedupResultChunk>(),
+        _options, _time, _log);
 
     /// <summary>
     /// The room's history log, created on first use: over the room type's storage provider when it has one, in
@@ -1215,9 +1285,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// </summary>
     private RoomHistoryLog HistoryLog() => _history ??= new RoomHistoryLog(
         _options.StorageProvider is { } provider
-            ? new StoredHistoryBlocks(
-                GrainContext.ActivationServices.GetRequiredKeyedService<IGrainStorage>(provider), GrainContext.GrainId)
-            : new MemoryHistoryBlocks(),
+            ? new StoredBlocks<HistoryBlock>(
+                GrainContext.ActivationServices.GetRequiredKeyedService<IGrainStorage>(provider), GrainContext.GrainId,
+                StoredBlocks<HistoryBlock>.HistoryPrefix)
+            : new MemoryBlocks<HistoryBlock>(),
         _options.History, _log);
 
     /// <summary>
@@ -1441,8 +1512,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             runtime.GraceTimer?.Dispose();
         }
 
-        // With the log go an in-memory room's sealed blocks.
+        // With the logs go an in-memory room's sealed blocks.
         _history = null;
+        _commands = null;
         _runtime.Clear();
         _connectionOwner.Clear();
         _deadlineFailures.Clear();
@@ -1800,33 +1872,39 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
     // ---------------------------------------------------------------- de-duplication
     //
-    // Clients may resend a command (for example after a reconnect) without knowing whether it already ran. Each
-    // player's recent successful commands are kept in the record (their ids and the handlers' results), so a resend
-    // returns the first outcome instead of running the handler twice. Being in the record, the log survives restarts
-    // with the state.
+    // Clients may resend a command (for example after a reconnect) without knowing whether it already ran. The room's
+    // recent successful commands are remembered (their ids and the handlers' results), so a resend returns the first
+    // outcome instead of running the handler twice. The newest are in the record's open block and chunk; older ones in
+    // sealed blocks and chunks, whose ids the activation reads when a command first needs them. Being saved, they
+    // survive restarts with the state.
 
-    private bool TryGetRecorded(string player, string commandId, [NotNullWhen(true)] out RoomReply? reply)
+    /// <summary>
+    /// The recorded outcome of a command the room remembers, an <c>unavailable</c> error when the room cannot tell now
+    /// whether it ran or cannot return its result, or null when the command is to run.
+    /// </summary>
+    private async ValueTask<RoomReply?> FindRecordedAsync(string player, string commandId)
     {
-        if (Record.Dedup.TryGetValue(player, out DedupLog? log) && CommandDedup.TryFind(log, commandId, out byte[]? result))
+        RoomRecord<TState> record = Record;
+        if (record.Dedup.Count == 0 && record.DedupBlocks is null)
         {
-            // Only successful commands are remembered, in the room's one incarnation: the outcome is this.
-            reply = RoomReply.Ok(data: result);
-            reply.Incarnation = Record.Incarnation;
-            return true;
+            return null;
         }
 
-        reply = null;
-        return false;
-    }
-
-    private void Remember(string player, string commandId, byte[]? result)
-    {
-        if (!Record.Dedup.TryGetValue(player, out DedupLog? log))
+        (DedupLookup lookup, byte[]? result) = await CommandLog().FindAsync(record, player, commandId, Now.UtcTicks);
+        switch (lookup)
         {
-            Record.Dedup[player] = log = new DedupLog();
+            case DedupLookup.Found:
+                // Only successful commands are remembered, in the room's one incarnation: the outcome is this.
+                RoomReply reply = RoomReply.Ok(data: result);
+                reply.Incarnation = record.Incarnation;
+                return reply;
+            case DedupLookup.Unavailable:
+                // The command may have run, or ran and its result is gone. It must not run; the client retries with the
+                // same id until its request times out.
+                return RoomReply.Error(Wire.Codes.Unavailable, "The room cannot return this command's outcome now.");
+            default:
+                return null;
         }
-
-        CommandDedup.Remember(log, commandId, result, Now.UtcTicks, _options.DedupCapacity, _options.DedupWindow);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -1918,6 +1996,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     {
         if (failure is RoomRejectedException rejected)
         {
+            // The client is told why; the room's developer learns which payload type could not be read. A rejection the
+            // room made on purpose is not logged: it is the room working as written. An in-memory room with
+            // RollbackMode.None has logged this one already, where it could not restore the state (see Guarded).
+            if (rejected.MayHaveChangedState && (_storage is not null || _options.Rollback != RollbackMode.None))
+            {
+                LogUnreadablePayload(LogLevel.Information, rejected, what);
+            }
+
             return RoomReply.Rejected(rejected.Code ?? rejectionCode, rejected.Message);
         }
 
@@ -1928,6 +2014,52 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
         _log.LogError(failure, "{What} failed in room {RoomType}/{Room}.", what, RoomType, RoomId);
         return RoomReply.Error(Wire.Codes.HandlerError, "The room could not process this request.");
+    }
+
+    /// <summary>
+    /// Logs a payload that <see cref="RoomPayload.As{T}"/> could not read. Never throws: the exception comes from the
+    /// app's serializer, and one that a logging provider cannot write out must not cost the client its rejection.
+    /// </summary>
+    /// <param name="level">The level to log at.</param>
+    /// <param name="rejected">The rejection, with the serializer's exception as its inner one.</param>
+    /// <param name="what">The hook or command that read the payload; null when the room could not restore its state.</param>
+    private void LogUnreadablePayload(LogLevel level, RoomRejectedException rejected, string? what)
+    {
+        if (!_log.IsEnabled(level))
+        {
+            return;
+        }
+
+        try
+        {
+            Write(rejected.InnerException);
+        }
+        catch (Exception)
+        {
+            try
+            {
+                Write(null);
+            }
+            catch (Exception)
+            {
+                // The provider itself is broken, and there is nowhere left to say so.
+            }
+        }
+
+        void Write(Exception? exception)
+        {
+            if (what is null)
+            {
+                _log.Log(level, exception,
+                    "Room {RoomType}/{Room} uses RollbackMode.None and could not read a payload: its state may be inconsistent.",
+                    RoomType, RoomId);
+            }
+            else
+            {
+                _log.Log(level, exception, "{What} rejected a payload it could not read in room {RoomType}/{Room}.",
+                    what, RoomType, RoomId);
+            }
+        }
     }
 
     // The same reply whether the room refused the name up front or OnCommand did.
@@ -1988,6 +2120,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
         // The state was reloaded mid-operation (RollbackMode.None failure); the operation must not commit.
         public bool Poisoned;
+
+        // The command that succeeded, for the commit to remember; null when there is none.
+        public DedupEntry? Remembered;
     }
 
     /// <summary>

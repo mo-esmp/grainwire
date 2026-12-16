@@ -216,7 +216,7 @@ public class GatewayTests(GatewayClusterFixture cluster)
     [Fact]
     public async Task When_the_grace_period_runs_out_the_others_are_told_the_player_left()
     {
-        string room = NewRoom("quick");
+        string room = NewRoom("short-grace");
         await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
         TestClient bob = await TestClient.ConnectAsync(cluster.NodeB.MqttUrl, "bob");
         await alice.Join(room);
