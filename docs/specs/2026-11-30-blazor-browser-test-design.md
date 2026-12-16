@@ -9,6 +9,10 @@ Amends:
   Blazor client run by hand, and section 3, which left this test for later.
 - [The chat sample](2026-11-19-chat-sample-design.md), "Tests", which says "No Playwright".
 
+Amended 2026-12-16: CI no longer runs these tests, or the chess sample's browser test. Both run only on a
+developer's machine, with the commands in `AGENTS.md` and `CONTRIBUTING.md`; the `blazor-samples` job of
+section 4 and the `chess-sample` job were removed. Sections 1 and 6 still describe the tests as they were in CI.
+
 ## 1. Intent
 
 `GrainWire.Client` is tested on .NET. In a browser it runs on WebAssembly, on one thread, with the browser's own

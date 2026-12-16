@@ -127,8 +127,8 @@ Follow `.editorconfig`; these supplement it:
 
 ## Build, CI & Docs
 
-* Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too.
-* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack; the TypeScript typecheck, build, tests and pack; the chess sample's browser test; and the browser tests of the Blazor clients. A green run on Windows is not enough, since timing differs; check CI after every push.
+* Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too. For a change to a sample, a client or the gateway, run the chess sample's browser test and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
+* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack; and the TypeScript typecheck, build, tests and pack. The browser tests run only locally. A green run on Windows is not enough, since timing differs; check CI after every push.
 * `docs/specs` is the authority. Code that has to diverge from a spec records it in `docs/adr` (or updates the spec) in the same pull request. A change to an approved design is written as a dated amendment design that names the section it amends.
 * Keep these in step with the code in the same pull request:
   * `CHANGELOG.md`: an entry for every change a user can see, by package.
