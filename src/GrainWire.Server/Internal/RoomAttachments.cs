@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using GrainWire.Protocol;
 
 namespace GrainWire.Server.Internal;
 
@@ -22,6 +23,11 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     // The connections that a lease renewal found out of the room and that the room's own close notice has not
     // reached. Null when the gateway is not waiting for one, which is nearly always.
     private HashSet<GatewayConnection>? _awaitingNotice;
+
+    // For connections the room let in again while a close notice from before may still be on its way: the last
+    // batch the room had sent when it answered. Dropped once that batch has been published, so nearly always null.
+    // Written under the lock; delivery reads it without one to skip the lock when it is null.
+    private volatile Dictionary<GatewayConnection, BatchMark>? _joinedAfter;
 
     public string Key { get; } = key;
 
@@ -52,12 +58,17 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     /// (<see cref="GatewayConnection.ReserveHeld"/>) until the join has ended. The caller ends the join, and takes the
     /// connection out again if the room refuses it.
     /// </param>
+    /// <param name="joinedAfter">
+    /// When the room has answered the connection's join: the last batch the room had sent this gateway then. A close
+    /// notice for the connection in that batch or an earlier one is about a membership the join has replaced, and
+    /// <see cref="TryTakeForNotice"/> leaves the connection in the room.
+    /// </param>
     /// <returns>
     /// False when the table was retired, and nothing changed; the caller gets the room's new table from the
     /// directory and adds there. True when the table is in use, also when a newer connection kept its place and
     /// nothing changed.
     /// </returns>
-    public bool TryAdd(GatewayConnection connection, bool joining = false)
+    public bool TryAdd(GatewayConnection connection, bool joining = false, BatchMark? joinedAfter = null)
     {
         lock (_gate)
         {
@@ -80,6 +91,17 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
 
             // A connection that joins, or joins again, is not one the room's earlier answer was about.
             _awaitingNotice?.Remove(connection);
+            if (joinedAfter is { } mark)
+            {
+                Dictionary<GatewayConnection, BatchMark> marks = _joinedAfter ?? [];
+                marks[connection] = mark;
+                _joinedAfter = marks;
+            }
+            else if (!joining)
+            {
+                ForgetMark(connection);
+            }
+
             Connections[connection.ClientId] = connection;
             connection.AddRoom(this);
             return true;
@@ -95,8 +117,82 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
         lock (_gate)
         {
             _awaitingNotice?.Remove(connection);
+            ForgetMark(connection);
             connection.RemoveRoom(this);
             Connections.TryRemove(new KeyValuePair<string, GatewayConnection>(connection.ClientId, connection));
+        }
+    }
+
+    /// <summary>
+    /// Takes a connection out of the room for a close notice the room sent it, if the notice is still for it: the
+    /// connection is in the table, and the notice was not sent before the room let it in again. Taking it out and
+    /// deciding are one step under the lock that <see cref="TakeUntold"/> takes too, so the room's notice and the
+    /// lease renewal's never both close the room for one connection.
+    /// </summary>
+    /// <param name="connection">The connection the notice names.</param>
+    /// <param name="batch">The batch that carries the notice.</param>
+    /// <returns>True when the connection was taken out, and the caller sends the notice; false when it is to be dropped.</returns>
+    public bool TryTakeForNotice(GatewayConnection connection, DeliveryBatch batch)
+    {
+        lock (_gate)
+        {
+            if (!Connections.TryGetValue(connection.ClientId, out GatewayConnection? listed) || !ReferenceEquals(listed, connection))
+            {
+                return false;
+            }
+
+            if (_joinedAfter is { } marks && marks.TryGetValue(connection, out BatchMark mark) && !mark.IsBefore(batch))
+            {
+                return false;
+            }
+
+            Remove(connection);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Forgets the marks of joins whose last batch has now been published: no notice that was sent before those joins
+    /// can come after it. Delivery calls it after every batch, and it takes no lock while there is no mark.
+    /// </summary>
+    public void Published(DeliveryBatch batch)
+    {
+        if (_joinedAfter is null)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_joinedAfter is not { } marks)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<GatewayConnection, BatchMark> entry in marks)
+            {
+                if (entry.Value.IsPassedBy(batch))
+                {
+                    marks.Remove(entry.Key);
+                }
+            }
+
+            if (marks.Count == 0)
+            {
+                _joinedAfter = null;
+            }
+        }
+    }
+
+    /// <summary>The mark of a connection, if any, for tests.</summary>
+    internal bool HasMark(GatewayConnection connection) => _joinedAfter?.ContainsKey(connection) == true;
+
+    /// <summary>Forgets a connection's mark. Call with the lock held.</summary>
+    private void ForgetMark(GatewayConnection connection)
+    {
+        if (_joinedAfter is { } marks && marks.Remove(connection) && marks.Count == 0)
+        {
+            _joinedAfter = null;
         }
     }
 

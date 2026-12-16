@@ -1,4 +1,5 @@
 ﻿using System.Collections.ObjectModel;
+using GrainWire.Protocol;
 using GrainWire.Server.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -185,6 +186,74 @@ public class RoomAttachmentsTests
         RoomAttachments room = Room();
         Assert.True(room.TryAdd(Connection()));
         Assert.False(room.AwaitNotices([]));
+        Assert.Empty(room.TakeUntold());
+    }
+
+    private static DeliveryBatch Batch(long number, string epoch = "e1", long order = 10) =>
+        new() { Room = "counter/r1", Epoch = epoch, EpochOrder = order, Number = number };
+
+    [Fact]
+    public void A_close_notice_sent_before_the_room_let_a_connection_in_again_leaves_it_in_the_room()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection connection = Connection();
+        Assert.True(room.TryAdd(connection, joinedAfter: new BatchMark("e1", 10, 5)));
+
+        Assert.False(room.TryTakeForNotice(connection, Batch(4)));
+        Assert.False(room.TryTakeForNotice(connection, Batch(5)));
+        Assert.False(room.TryTakeForNotice(connection, Batch(9, epoch: "e0", order: 9)));
+        Assert.True(InTable(room, connection));
+
+        Assert.True(room.TryTakeForNotice(connection, Batch(6)));
+        Assert.False(InTable(room, connection));
+        Assert.False(connection.IsIn(room.Key));
+
+        // Taken out already: a second notice, or the lease renewal's, finds nobody.
+        Assert.False(room.TryTakeForNotice(connection, Batch(7)));
+    }
+
+    [Fact]
+    public void A_close_notice_of_a_newer_epoch_takes_the_connection_out()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection connection = Connection();
+        Assert.True(room.TryAdd(connection, joinedAfter: new BatchMark("e1", 10, 5)));
+        Assert.True(room.TryTakeForNotice(connection, Batch(1, epoch: "e2", order: 11)));
+    }
+
+    [Fact]
+    public void A_joins_mark_is_forgotten_once_its_batch_has_been_published_or_the_connection_leaves()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection first = Connection("client-0000000000000001");
+        GatewayConnection second = Connection("client-0000000000000002");
+        GatewayConnection third = Connection("client-0000000000000003");
+        Assert.True(room.TryAdd(first, joinedAfter: new BatchMark("e1", 10, 5)));
+        Assert.True(room.TryAdd(second, joinedAfter: new BatchMark("e1", 10, 7)));
+        Assert.True(room.TryAdd(third, joinedAfter: new BatchMark("e1", 10, 9)));
+
+        room.Published(Batch(5));
+        Assert.False(room.HasMark(first));
+        Assert.True(room.HasMark(second));
+
+        room.Remove(second);
+        Assert.False(room.HasMark(second));
+
+        // A join without a mark replaces the one before.
+        Assert.True(room.TryAdd(third));
+        Assert.False(room.HasMark(third));
+        Assert.True(room.TryTakeForNotice(third, Batch(8)));
+    }
+
+    [Fact]
+    public void A_wait_that_ends_after_the_rooms_notice_took_the_connection_out_tells_nobody()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection connection = Connection();
+        Assert.True(room.TryAdd(connection));
+        Assert.True(room.AwaitNotices([connection]));
+
+        Assert.True(room.TryTakeForNotice(connection, Batch(1)));
         Assert.Empty(room.TakeUntold());
     }
 }

@@ -454,6 +454,19 @@ public sealed class RoomReply
     [Id(6)] public KeptPage? Page { get; set; }
 
     /// <summary>
+    /// On a join that succeeded: the epoch of the last batch the room had sent to the gateway that asked, when it
+    /// answered. With <see cref="BatchNumber"/>, it tells the gateway which close notices for the connection were
+    /// sent before the join and are about a membership the join has replaced.
+    /// </summary>
+    [Id(7)] public KnownEpoch BatchEpoch { get; set; }
+
+    /// <summary>
+    /// On a join that succeeded: the number of the last batch the room had sent to the gateway that asked, when it
+    /// answered (see <see cref="DeliveryBatch.Number"/>); 0 when it had sent that gateway none in this epoch.
+    /// </summary>
+    [Id(8)] public long BatchNumber { get; set; }
+
+    /// <summary>
     /// The kept events of <see cref="Page"/>, oldest first, or null when the reply is not a page of history.
     /// </summary>
     public List<KeptEvent>? Events => Page?.Events;

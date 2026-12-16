@@ -464,7 +464,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             if (reply.Status == ReplyStatus.Ok)
             {
                 joined = true;
-                RoomAttachments attachments = joining ?? Attach(connection, roomKey, room);
+
+                // Into the room with the room's mark in one step, also for a connection that is in it already: a
+                // close notice from before the join, still on its way, must not take it out again.
+                RoomAttachments attachments = Attach(connection, roomKey, room, joinedAfter: BatchMark.Of(reply));
                 if (connection.IsClosed)
                 {
                     // The join completed after the connection ended: undo it.
@@ -643,11 +646,14 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                             continue;
                         }
 
-                        SendToConnection(connection, notice, batch.Room);
-                        if (item.Type == Wire.Types.Closed)
+                        // Out of the room first, and sent only by the path that took it out: a lease renewal's
+                        // own close notice for the connection may be due at the same moment (CloseUntoldAsync).
+                        if (item.Type == Wire.Types.Closed && !attachments.TryTakeForNotice(connection, batch))
                         {
-                            DropRoom(connection, attachments);
+                            continue;
                         }
+
+                        SendToConnection(connection, notice, batch.Room);
                     }
 
                     continue;
@@ -662,6 +668,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                     }
                 }
             }
+
+            attachments.Published(batch);
         }
         catch (Exception ex)
         {
@@ -939,14 +947,22 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 return;
             }
 
+            // Called with none too, so that a renewal that finds everyone in the room ends a wait for those who were
+            // not. The list the request was made from is free by now, and is reused for the few that are not.
             ConcurrentDictionary<string, GatewayConnection> members = attachments.Connections;
-            List<GatewayConnection> gone = [];
-            foreach (ConnectionId notMember in reply.NotMembers)
+            IReadOnlyCollection<GatewayConnection> gone = [];
+            if (reply.NotMembers.Count > 0)
             {
-                if (members.TryGetValue(notMember.ClientId, out GatewayConnection? connection) && connection.Generation == notMember.Generation)
+                listed.Clear();
+                foreach (ConnectionId notMember in reply.NotMembers)
                 {
-                    gone.Add(connection);
+                    if (members.TryGetValue(notMember.ClientId, out GatewayConnection? connection) && connection.Generation == notMember.Generation)
+                    {
+                        listed.Add(connection);
+                    }
                 }
+
+                gone = listed;
             }
 
             CloseUnlessTold(gone, attachments, Wire.ClosedReasons.Removed);
@@ -989,9 +1005,13 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         try
         {
             await NoticeWait();
+
+            // The same bytes for each, made only when someone is left to tell.
+            byte[]? notice = null;
             foreach (GatewayConnection connection in attachments.TakeUntold())
             {
-                SendToConnection(connection, Envelopes.Closed(attachments.Key, null, reason, null), attachments.Key);
+                notice ??= Envelopes.Closed(attachments.Key, null, reason, null);
+                SendToConnection(connection, notice, attachments.Key);
             }
         }
         catch (Exception ex)
@@ -1009,12 +1029,13 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// <param name="roomKey">The room's address as <c>type/id</c>.</param>
     /// <param name="room">The room's address.</param>
     /// <param name="joining">True when the room has not answered the connection's join yet: see <see cref="RoomAttachments.TryAdd"/>.</param>
-    private RoomAttachments Attach(GatewayConnection connection, string roomKey, RoomAddress room, bool joining = false)
+    /// <param name="joinedAfter">When the room has let the connection in: see <see cref="RoomAttachments.TryAdd"/>.</param>
+    private RoomAttachments Attach(GatewayConnection connection, string roomKey, RoomAddress room, bool joining = false, BatchMark? joinedAfter = null)
     {
         while (true)
         {
             RoomAttachments attachments = _directory.GetOrAdd(roomKey, static (key, address) => new RoomAttachments(key, address), room);
-            if (attachments.TryAdd(connection, joining))
+            if (attachments.TryAdd(connection, joining, joinedAfter))
             {
                 return attachments;
             }
