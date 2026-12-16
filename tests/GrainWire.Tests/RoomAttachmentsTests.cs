@@ -146,4 +146,45 @@ public class RoomAttachmentsTests
         await Task.WhenAll(joiner, dropper).WaitAsync(TimeSpan.FromSeconds(60));
         Assert.Equal(0, disagreements);
     }
+
+    [Fact]
+    public void Only_a_connection_no_notice_has_reached_is_taken_out_when_the_wait_for_notices_ends()
+    {
+        RoomAttachments room = Room();
+        GatewayConnection untold = Connection("client-0000000000000001");
+        GatewayConnection told = Connection("client-0000000000000002");
+        GatewayConnection rejoined = Connection("client-0000000000000003");
+        GatewayConnection memberAgain = Connection("client-0000000000000004");
+        GatewayConnection joining = Connection("client-0000000000000005");
+        GatewayConnection late = Connection("client-0000000000000006");
+        GatewayConnection[] listed = [untold, told, rejoined, memberAgain, late];
+        Assert.All(listed, connection => Assert.True(room.TryAdd(connection)));
+        Assert.True(room.TryAdd(joining, joining: true));
+
+        Assert.True(room.AwaitNotices([untold, told, rejoined, memberAgain, joining]));
+        room.Remove(told);
+        Assert.True(room.TryAdd(rejoined));
+
+        // The next renewal, with the wait still on: one connection is a member again, and one is new to it.
+        Assert.False(room.AwaitNotices([untold, late]));
+
+        Assert.Equal([untold], room.TakeUntold());
+        Assert.False(InTable(room, untold));
+        Assert.False(untold.IsIn(room.Key));
+        GatewayConnection[] members = [rejoined, memberAgain, joining, late];
+        Assert.All(members, connection => Assert.True(InTable(room, connection) && connection.IsIn(room.Key)));
+
+        // The renewal after the wait gives the late one a wait of its own.
+        Assert.True(room.AwaitNotices([late]));
+        Assert.Equal([late], room.TakeUntold());
+    }
+
+    [Fact]
+    public void A_renewal_that_finds_everyone_in_the_room_starts_no_wait()
+    {
+        RoomAttachments room = Room();
+        Assert.True(room.TryAdd(Connection()));
+        Assert.False(room.AwaitNotices([]));
+        Assert.Empty(room.TakeUntold());
+    }
 }

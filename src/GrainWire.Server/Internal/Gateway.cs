@@ -27,6 +27,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private static readonly MqttPublishResult s_tooManyRequests = MqttPublishResult.Refuse(MqttReasonCode.QuotaExceeded, Wire.Codes.TooManyRequests);
     private static readonly MqttSubscribeResult s_notOwnInbox = MqttSubscribeResult.Refuse(MqttReasonCode.NotAuthorized, "A connection may only subscribe to its own inbox.");
 
+    // How long a room's own close notice may be behind a lease renewal that shows the connection is out of the room.
+    // Well over the 250 ms the sequencer gives a missing batch, since the notice can be waiting behind one.
+    private static readonly TimeSpan s_noticeWait = TimeSpan.FromSeconds(1);
+
     private readonly IGrainFactory _grains;
     private readonly IClusterManifestProvider _manifest;
     private readonly IConnectionAuthenticator _authenticator;
@@ -884,6 +888,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         await Parallel.ForEachAsync(rooms, new ParallelOptions { MaxDegreeOfParallelism = 32, CancellationToken = cancellationToken }, async (attachments, token) => await RenewRoomAsync(attachments, token));
     }
 
+    /// <summary>Test hook: the wait for a close notice that a lease renewal may have overtaken.</summary>
+    internal Func<Task> NoticeWait { get; set; } = static () => Task.Delay(s_noticeWait);
+
     private async Task RenewRoomAsync(RoomAttachments attachments, CancellationToken cancellationToken)
     {
         // A connection whose join is still with the room is not the room's yet. Listed, a new member would be
@@ -928,22 +935,21 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         {
             if (!reply.RoomExists)
             {
-                foreach (GatewayConnection connection in listed)
-                {
-                    CloseLocally(connection, attachments, Wire.ClosedReasons.Lost);
-                }
-
+                CloseUnlessTold(listed, attachments, Wire.ClosedReasons.Lost);
                 return;
             }
 
             ConcurrentDictionary<string, GatewayConnection> members = attachments.Connections;
+            List<GatewayConnection> gone = [];
             foreach (ConnectionId notMember in reply.NotMembers)
             {
                 if (members.TryGetValue(notMember.ClientId, out GatewayConnection? connection) && connection.Generation == notMember.Generation)
                 {
-                    CloseLocally(connection, attachments, Wire.ClosedReasons.Removed);
+                    gone.Add(connection);
                 }
             }
+
+            CloseUnlessTold(gone, attachments, Wire.ClosedReasons.Removed);
 
             foreach (ConnectionSnapshot snapshot in reply.Snapshots)
             {
@@ -959,15 +965,39 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
     }
 
-    private void CloseLocally(GatewayConnection connection, RoomAttachments attachments, string reason)
+    /// <summary>
+    /// Closes the room for connections that a lease renewal found out of it, unless the room's own notice does so
+    /// first. A room that kicks a member or closes sends a notice with the reason and the message in a one-way batch,
+    /// and the answer to a renewal it handles afterwards can overtake that batch. The renewal knows neither, so it
+    /// speaks only for a notice that has not come within <see cref="NoticeWait"/>: one that was lost, or that was
+    /// never sent because the room's server failed.
+    /// </summary>
+    /// <param name="gone">Every connection the renewal found out of the room; empty when it found none.</param>
+    /// <param name="attachments">The room's table.</param>
+    /// <param name="reason">What to tell a connection the room's notice does not reach.</param>
+    private void CloseUnlessTold(IReadOnlyCollection<GatewayConnection> gone, RoomAttachments attachments, string reason)
     {
-        if (!connection.IsIn(attachments.Key))
+        if (attachments.AwaitNotices(gone))
         {
-            return;
+            // Not awaited: the renewals of other rooms must not be held up by it. One wait per room at most.
+            _ = CloseUntoldAsync(attachments, reason);
         }
+    }
 
-        DropRoom(connection, attachments);
-        SendToConnection(connection, Envelopes.Closed(attachments.Key, null, reason, null), attachments.Key);
+    private async Task CloseUntoldAsync(RoomAttachments attachments, string reason)
+    {
+        try
+        {
+            await NoticeWait();
+            foreach (GatewayConnection connection in attachments.TakeUntold())
+            {
+                SendToConnection(connection, Envelopes.Closed(attachments.Key, null, reason, null), attachments.Key);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Could not close room {Room} for the connections that are no longer in it.", attachments.Key);
+        }
     }
 
     /// <summary>

@@ -19,6 +19,10 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     private readonly Lock _gate = new();
     private bool _retired;
 
+    // The connections that a lease renewal found out of the room and that the room's own close notice has not
+    // reached. Null when the gateway is not waiting for one, which is nearly always.
+    private HashSet<GatewayConnection>? _awaitingNotice;
+
     public string Key { get; } = key;
 
     public RoomAddress Address { get; } = address;
@@ -74,6 +78,8 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
                 connection.BeginJoin(this);
             }
 
+            // A connection that joins, or joins again, is not one the room's earlier answer was about.
+            _awaitingNotice?.Remove(connection);
             Connections[connection.ClientId] = connection;
             connection.AddRoom(this);
             return true;
@@ -88,8 +94,69 @@ internal sealed class RoomAttachments(string key, RoomAddress address)
     {
         lock (_gate)
         {
+            _awaitingNotice?.Remove(connection);
             connection.RemoveRoom(this);
             Connections.TryRemove(new KeyValuePair<string, GatewayConnection>(connection.ClientId, connection));
+        }
+    }
+
+    /// <summary>
+    /// Notes the connections that a lease renewal found out of the room, so that the room's own close notice, which
+    /// the renewal's answer can overtake, has time to arrive. A connection that is told, leaves, ends or joins again
+    /// meanwhile is no longer waited for, and neither is one that a later renewal does not name.
+    /// </summary>
+    /// <param name="gone">
+    /// Every connection the renewal found out of the room. One that is not in this table, or whose join is with the
+    /// room now, is left out.
+    /// </param>
+    /// <returns>
+    /// True when a wait starts: the caller ends it with <see cref="TakeUntold"/>. False when there is nobody to wait
+    /// for, or when a wait is under way already; a connection that is new in <paramref name="gone"/> is then left to
+    /// the next renewal, so that each one gets a whole wait.
+    /// </returns>
+    public bool AwaitNotices(IReadOnlyCollection<GatewayConnection> gone)
+    {
+        lock (_gate)
+        {
+            if (_awaitingNotice is not null)
+            {
+                _awaitingNotice.IntersectWith(gone);
+                return false;
+            }
+
+            foreach (GatewayConnection connection in gone)
+            {
+                if (Connections.TryGetValue(connection.ClientId, out GatewayConnection? listed)
+                    && ReferenceEquals(listed, connection)
+                    && !connection.IsJoining(this))
+                {
+                    (_awaitingNotice ??= []).Add(connection);
+                }
+            }
+
+            return _awaitingNotice is not null;
+        }
+    }
+
+    /// <summary>Ends the wait <see cref="AwaitNotices"/> started, and takes the connections no notice has reached out of the room.</summary>
+    /// <returns>Those connections, for the caller to tell; often none.</returns>
+    public IReadOnlyCollection<GatewayConnection> TakeUntold()
+    {
+        lock (_gate)
+        {
+            HashSet<GatewayConnection>? untold = _awaitingNotice;
+            _awaitingNotice = null;
+            if (untold is null)
+            {
+                return [];
+            }
+
+            foreach (GatewayConnection connection in untold)
+            {
+                Remove(connection);
+            }
+
+            return untold;
         }
     }
 
