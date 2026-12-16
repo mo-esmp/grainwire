@@ -255,6 +255,9 @@ public sealed class BenchClient : IAsyncDisposable
         }
     }
 
+    /// <summary>The player this client connects as.</summary>
+    public string Name => _player;
+
     public Func<Task>? Disconnected { get; set; }
 
     /// <summary>

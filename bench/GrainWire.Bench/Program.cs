@@ -32,6 +32,14 @@ using GrainWire.Server;
 // The files are gateway-<connections>-state<n>.gcdump and .txt, so the dumps of several states fit in one directory.
 // --churn-wait is how many seconds after everyone has gone state 4 is sampled. See docs/specs/2026-11-19-grainwire-on-mqttwire-design.md, section 6.
 //
+//   dotnet run -c Release --project bench/GrainWire.Bench -- drops [--players 2000] [--members 2] [--rooms-per-player 1] [--drop-seconds 5]
+//       [--drop-fraction 0.1] [--seconds 60] [--period-ms 5000] [--runs 3] [--gc-adaptation-off] [--out <file>]
+//
+// "drops" measures what a dropped connection costs: players in kept rooms, of whom --drop-fraction drop their link once
+// each for --drop-seconds and rejoin, against a control run without drops, both in fresh processes; --runs pairs.
+// --gc-adaptation-off starts the servers with DOTNET_GCDynamicAdaptationMode=0, for bytes allocated. See
+// docs/specs/2026-12-16-drops-benchmark-design.md.
+//
 //   dotnet run -c Release --project bench/GrainWire.Bench -- floor-run [--connections 3000] [--factor 4] [--tls] [--out <file>]
 //
 // "floor-run" measures the same idle connections against a bare WebSocket endpoint, the "floor" mode.
@@ -40,6 +48,7 @@ string mode = args.Length > 0 ? args[0] : "run";
 int Arg(string name, int fallback) => Array.IndexOf(args, name) is int i and >= 0 && i + 1 < args.Length ? int.Parse(args[i + 1]) : fallback;
 string? Text(string name) => Array.IndexOf(args, name) is int i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
 bool Flag(string name) => Array.IndexOf(args, name) >= 0;
+double Real(string name, double fallback) => Text(name) is string value ? double.Parse(value, CultureInfo.InvariantCulture) : fallback;
 
 return mode switch
 {
@@ -51,6 +60,8 @@ return mode switch
         Text("--out")),
     "idle" => await RunIdle(Arg("--connections", 3000), Arg("--factor", 4), Arg("--rooms-per-connection", 1), Arg("--inbox-qos", 0), Arg("--churn-wait", IdleSetup.DefaultChurnWaitSeconds), Text("--out"), Text("--gcdump"), Arg("--gcdump-state", 2)),
     "floor" => await RunFloor(Arg("--http", 0), Flag("--tls")),
+    "drops" => await RunDrops(new DropsOptions(Arg("--players", 2000), Arg("--members", 2), Arg("--rooms-per-player", 1), Arg("--drop-seconds", 5),
+        Real("--drop-fraction", 0.1), Arg("--seconds", 60), Arg("--period-ms", 5000), Arg("--runs", 3), Flag("--gc-adaptation-off"), Text("--out"))),
     "floor-run" => await RunFloorBenchmark(Arg("--connections", 3000), Arg("--factor", 4), Flag("--tls"), Text("--out")),
     _ => Fail($"Unknown mode '{mode}'. Use: run | idle | floor-run | silo | gateway | floor."),
 };
@@ -596,6 +607,111 @@ static async Task<IReadOnlyList<Figure>> BigRoom(LoadOptions options, string[] u
     return figures;
 }
 
+// ---------------------------------------------------------------- drops (what a dropped connection costs)
+
+static async Task<int> RunDrops(DropsOptions options)
+{
+    if (options.Problem() is string problem)
+    {
+        return Fail(problem);
+    }
+
+    CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+    StringBuilder report = new();
+    void Line(string text = "")
+    {
+        Console.WriteLine(text);
+        report.AppendLine(text);
+    }
+
+    Line(Machine());
+    Line($"Code: {Code()}.");
+    Line("Topology: 1 Orleans silo + 2 standalone gateways + the load generator, all on this machine. Rooms keep their events (bench-kept), in Orleans in-memory storage.");
+    Line($"Setting: {options.Players:N0} players, rooms of {options.Members}, {options.RoomsPerPlayer} room(s) per player, a command per room every {options.PeriodMs} ms, "
+        + $"{options.Drops:N0} drops of {options.DropSeconds} s between {options.WindowStart.TotalSeconds:F0} s and {options.WindowEnd.TotalSeconds:F0} s of {options.Seconds} s, inbox at QoS 0.");
+    Line($"Collector: {(options.GcAdaptationOff ? "DOTNET_GCDynamicAdaptationMode=0 (for bytes allocated)" : "the default (for CPU and latencies)")}.");
+    Line();
+
+    List<IReadOnlyList<Figure>> pairs = [];
+    List<double> controlSiloCpu = [];
+    List<double> drops = [];
+    int exitCode = 0;
+    try
+    {
+        for (int run = 1; run <= options.Runs; run++)
+        {
+            Line($"# Pair {run} of {options.Runs}");
+            Line();
+            IReadOnlyList<PlannedDrop> schedule = DropSchedule.Plan(options.Players, options.Drops, options.WindowStart, options.WindowEnd, seed: run);
+            DropsRunResult withDrops = await DropsRun(options, withDrops: true, schedule, Line);
+            await Task.Delay(3000);
+            DropsRunResult control = await DropsRun(options, withDrops: false, schedule, Line);
+            List<Figure> figures = [.. DropCost.PerDrop(withDrops.Reading, control.Reading, options.RoomsPerPlayer)];
+            figures.AddRange(withDrops.Figures);
+            figures.AddRange(control.Figures.Select(figure => figure with { Name = $"Control: {figure.Name}" }));
+            pairs.Add(figures);
+            controlSiloCpu.Add(control.Reading.Silo.CpuMs);
+            drops.Add(withDrops.Reading.Drops);
+        }
+    }
+    catch (Exception e)
+    {
+        // What the earlier pairs measured is still written.
+        Line($"The benchmark stopped: {e.Message}");
+        exitCode = 1;
+    }
+
+    if (pairs.Count > 0)
+    {
+        Line($"# {pairs.Count} pairs and their medians");
+        Line();
+        foreach (string row in FigureTable.Render(pairs))
+        {
+            Line(row);
+        }
+
+        Line();
+        if (pairs.Count > 1 && FigureTable.Median(drops) > 0)
+        {
+            // A per-drop CPU smaller than how much the controls differ from each other is not a cost but noise.
+            double noise = (controlSiloCpu.Max() - controlSiloCpu.Min()) / FigureTable.Median(drops);
+            double perDrop = FigureTable.Median([.. pairs.Select(figures => figures.Single(figure => figure.Name == "Silo CPU per drop (ms)").Value)]);
+            Line($"Silo CPU per drop: median {perDrop:F2} ms; the controls' silo CPU spread, divided by the drops: {noise:F2} ms.");
+            Line();
+        }
+    }
+
+    if (options.Out is not null)
+    {
+        await File.WriteAllTextAsync(options.Out, report.ToString());
+    }
+
+    return exitCode;
+}
+
+/// <summary>One run of a pair in fresh processes: a silo that counts room calls and two gateways.</summary>
+static async Task<DropsRunResult> DropsRun(DropsOptions options, bool withDrops, IReadOnlyList<PlannedDrop> schedule, Action<string> line)
+{
+    await PortBudget.WaitForAsync(options.Connections, line);
+    int siloHttp = FreePort();
+    int orleansGateway = FreePort();
+    int[] gatewayHttp = [FreePort(), FreePort()];
+    List<Process> processes = [Spawn($"silo --http {siloHttp} --silo-port {FreePort()} --gateway-port {orleansGateway} --count-grain-calls", options.GcAdaptationOff)];
+    try
+    {
+        await WaitForHealth(siloHttp);
+        processes.Add(Spawn($"gateway --http {gatewayHttp[0]} --gateway-port {orleansGateway}", options.GcAdaptationOff));
+        processes.Add(Spawn($"gateway --http {gatewayHttp[1]} --gateway-port {orleansGateway}", options.GcAdaptationOff));
+        await Task.WhenAll(WaitForHealth(gatewayHttp[0]), WaitForHealth(gatewayHttp[1]));
+        string[] urls = [.. gatewayHttp.Select(p => $"ws://127.0.0.1:{p}/mqtt")];
+        return await DropsWorkload.RunAsync(options, urls, siloHttp, gatewayHttp, withDrops, schedule, line);
+    }
+    finally
+    {
+        Kill(processes);
+    }
+}
+
 // ---------------------------------------------------------------- idle connections (step 0)
 
 static async Task<int> RunIdle(int connections, int factor, int roomsPerConnection, int inboxQos, int churnWait, string? outFile, string? gcdump, int gcdumpState)
@@ -1029,7 +1145,7 @@ static async Task<long[]> Heaps(int[] ports)
     return result;
 }
 
-static Process Spawn(string arguments)
+static Process Spawn(string arguments, bool gcAdaptationOff = false)
 {
     string self = Environment.ProcessPath!;
     bool isHost = Path.GetFileNameWithoutExtension(self).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
@@ -1038,6 +1154,12 @@ static Process Spawn(string arguments)
         UseShellExecute = false,
         RedirectStandardOutput = false,
     };
+    if (gcAdaptationOff)
+    {
+        // AGENTS.md: bytes allocated are compared only between runs without the server collector's dynamic adaptation.
+        start.Environment["DOTNET_GCDynamicAdaptationMode"] = "0";
+    }
+
     return Process.Start(start)!;
 }
 
