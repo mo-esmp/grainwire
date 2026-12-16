@@ -191,9 +191,22 @@ Anti-goals:
 - **TypeScript client:** `sessionExpiryMs` in the client's options, `0` by default.
 
 A client that asks for a session from a gateway that grants none gets Session Expiry Interval 0
-in the CONNACK and Session Present 0 on every reconnect: today's behaviour, at the cost of
-nothing but the session object it keeps. A gateway that grants sessions to a client that asks for
-none keeps none for it.
+in the CONNACK and Session Present 0 on every reconnect: today's recovery. A gateway that grants
+sessions to a client that asks for none keeps none for it.
+
+**That mixed case is not free in .NET.** MqttWire's client calls `MqttClientSession.Keep` for
+every QoS 1 and 2 publish whenever a session object is set (`MqttWireClient.Publish.cs`), and
+`Keep` rents a buffer and copies the encoded packet. The copy is held until the publish is
+acknowledged. Nothing in it looks at the expiry granted (`MqttClientSession.cs`; preview.6,
+6f3f2069). So a .NET client with sessions on, talking to a gateway with sessions off, copies
+every command for nothing. To keep that cost to one connection:
+- the .NET client stops setting the `MqttClientSession` on later attempts once a CONNACK grants
+  0, until the `GrainWireClient` is made again;
+- MqttWire is asked to skip `Keep` while the granted expiry is 0 (question 6).
+
+The TypeScript client has no such cost: mqtt.js keeps each QoS 1 and 2 publish in its outgoing
+store until acknowledged, with or without a session. The measurement includes the
+client-on, gateway-off case (section 8).
 
 Both defaults stay off, whatever is decided, because a session is only worth having with gateway
 affinity (section 4) and changes what presence means (section 6.4): the operator who turns it on
@@ -209,8 +222,8 @@ MqttWire parks or sends them.
 
 **`OnConnectAsync`** authenticates every CONNECT, a resuming one included, and makes a
 `GatewayConnection` as today. For a resumption that object is thrown away (below); it is made
-before admission because MqttWire decides the resumption only there. The CONNACK gets one more
-user property, `gw-session` (section 6.5).
+before admission because MqttWire decides the resumption only there. When a session can exist,
+the CONNACK gets one more user property, `gw-session` (section 6.5).
 
 **`OnAdmit`** on a resumption (`connection.SessionPresent` true, `replaces` the handle):
 
@@ -282,7 +295,9 @@ session is kept (section 2), so the room keeps the member `online` while the ses
   and the 30 s grace period, a member who has gone is removed after about a minute plus
   detection, where it is 30 s plus detection today.
 - **A client that closes on purpose** sends a DISCONNECT with Session Expiry Interval 0, which
-  ends the session at once (section 6.6): no change from today. A browser tab that closes
+  ends the session at once (section 6.6, rule 5): no change from today. In .NET that needs an
+  MqttWire API that preview.6 lacks. Until it exists, the fallback leaves every room first, so
+  presence still changes at once. A browser tab that closes
   usually sends nothing; the clients send it from `pagehide` where they can, which is not
   reliable.
 
@@ -319,6 +334,10 @@ until its idle sync, 15 s later. The fix, on the gateway and in both clients:
   be the handle's state, and the gateway's id. For a CONNECT with Clean Start 0 the gateway looks
   up the client id's connection (`MqttWireServer.TryGetConnection`) in `OnConnectAsync` and names
   its state's generation when it has the same player; otherwise it names the new state's.
+- **Only where a session can exist.** The token and the look-up are skipped when the gateway's
+  `SessionExpiry` is zero or the CONNECT's Session Expiry Interval is 0. Such a connection can
+  never be resumed, so a token would buy nothing. The default connection path, and its CONNACK,
+  stay exactly as today (goal 2; a test in section 9).
 - The client remembers the token of every CONNACK with Session Present 0.
 - On **Session Present 1, the client compares** the CONNACK's token with the one it remembers.
   The same: it resumes (section 6.6). Different, or none remembered: the session is not the one
@@ -349,32 +368,65 @@ Both clients follow the same rules, which section 5 of the protocol gains:
    so a reloaded page or a restarted app starts clean and takes over any session its client id
    left. Every reconnect of that object asks to resume, with the session's interval.
 2. **On Session Present 0**, or a token check that fails and is then redone clean: today's
-   recovery, unchanged. Remember the CONNACK's `gw-session`.
-3. **On Session Present 1 with the remembered token:**
-   - Do not subscribe to the inbox again: the session kept it.
-   - Do not join the rooms again. A room that was attached before the drop stays attached: its
-     epoch, position, place and buffered events carry on, and the gap and sync rules apply to
-     what arrives as they always do. A room whose join was in flight at the drop waits for the
-     join's reply as before (it was parked); a room that was waiting to be joined again is joined.
+   recovery, unchanged. Remember the CONNACK's `gw-session`, and start a new record of the
+   session's setup (rule 3).
+3. **On Session Present 1 with the remembered token, finish what the session has and no more.**
+   The client keeps, per remembered token, a record of the session's setup: whether the inbox's
+   SUBACK came, and which rooms' joins were answered on it. A recovery that was cut short leaves
+   that record unfinished. For example, a reconnect gets Session Present 0 and a new token, and
+   the link drops again before the inbox SUBSCRIBE reaches the gateway. The next reconnect then
+   resumes that session with the right token and no subscription. The gateway's `TrySend` sends
+   nothing to a connection with no inbox and reports it delivered (`Gateway.cs`, `TryGetInbox`).
+   So replies would never come, and requests would retry until they time out. So:
+   - Subscribe to the inbox again unless this session's SUBACK came. With it, the session kept the
+     subscription, and nothing is sent.
+   - Join again every room whose join this session has not answered, and only those:
+     - a room the session answered stays attached; its epoch, position, place and buffered events
+       carry on, and the gap and sync rules apply to what arrives as they always do;
+     - a room whose join was handed to MQTT waits for the join's reply, which is parked or sent
+       again by the session;
+     - a room that was waiting to be joined, or whose join was never sent, is joined.
    - Send the requests that were never handed to MQTT (made while disconnected, or refused by
-     the old connection with nothing sent). Do not send again the ones that were: the MQTT
-     session sends again those that had no PUBACK (in TypeScript only because the client keeps
-     mqtt.js's stores across the reconnect; see below), and the gateway took those that had one and
-     parks their replies. The per-request retry timer stays as it is, as a backstop: a request
-     whose reply does not come is sent again with its `cmd`, as today.
+     the old connection with nothing sent). Do not send again the ones that were. The MQTT
+     session sends again those that had no PUBACK; in TypeScript only because the client keeps
+     mqtt.js's stores across the reconnect (see below). The gateway took those that had one, and
+     parks their replies.
+   - **Restart the retry interval** of every request the session covers, from the resumption,
+     and keep its original deadline. Both retry loops compare the time with the request's last
+     send (`LastSentAt` in .NET, `lastSentAt` in TypeScript, with `RetryInterval` 3 s by
+     default). A drop longer than that interval would otherwise make the first tick after a
+     resumption publish the request again, while its reply may still be behind the parked
+     events. `cmd` would make that harmless, but the gateway and the room would still do the
+     extra work. The retry timer stays as a backstop: a request whose reply does not come within
+     the interval after the resumption is sent again with its `cmd`, as today.
    - Drop the deliveries sent again with DUP 1 by `seq`, as any duplicate. A snapshot or a reply
      that comes twice is already harmless (protocol, section 5).
-4. **On a close the app asks for**, send DISCONNECT with Session Expiry Interval 0, so the
-   session ends at once and presence changes as today.
-5. **State.** The app sees `reconnecting` when the link drops and `connected` when it is back,
+   - Send the leaves of rule 4 before anything else.
+4. **Rooms left while the link is down.** `LeaveAsync` in .NET and `leave()` in TypeScript forget
+   the room at once. Neither sends a leave while disconnected: the .NET `RequestLocked` refuses
+   any request but a join then, and `leave()` sends only when connected. Today that is right,
+   since the old connection's detach takes the room away. With a resumed session the gateway
+   still holds that room's attachment: it renews the lease and sends events the client throws
+   away, and the room counts against the connection's rooms and fills the parked queue on later
+   drops. So:
+   - the client keeps a **leave intent** per room left while disconnected, for the current
+     session;
+   - it sends those leaves first on Session Present 1, and drops them on Session Present 0, where
+     the session's end already detached the rooms;
+   - joining a room again cancels its intent. There is at most one per room key, so there are
+     never more than the connection's rooms (`MaxRoomsPerConnection`, 20).
+5. **On a close the app asks for**, send DISCONNECT with Session Expiry Interval 0, so the
+   session ends at once and presence changes as today. The .NET client cannot do that on
+   preview.6 (below).
+6. **State.** The app sees `reconnecting` when the link drops and `connected` when it is back,
    as today; the rooms do not see `DisconnectedLocked` as "not attached". Whether the app is told
    that a reconnect resumed is question 7.
 
 **.NET client** (`GrainWireClient`):
 
 - One `MqttClientSession` for the `GrainWireClient`'s lifetime, made when `SessionExpiry` is over
-  zero, and set on the `MqttWireClientOptions` of every attempt; a new `MqttWireClient` per
-  attempt stays (`OpenConnectionAsync`). The previous client has ended before the next one
+  zero, and set on the `MqttWireClientOptions` of every attempt until a CONNACK grants 0
+  (section 6.1); a new `MqttWireClient` per attempt stays (`OpenConnectionAsync`). The previous client has ended before the next one
   connects, so it no longer holds the session; the builder checks that MqttWire has released it
   by then, since a second holder's `ConnectAsync` throws.
 - `ConnectionLost` and `SetStateLocked(Reconnecting)` call a new `Room.SuspendedLocked()` in
@@ -382,7 +434,22 @@ Both clients follow the same rules, which section 5 of the protocol gains:
   rejoin timers but keeps it attached. On Session Present 0 the rooms are then disconnected as
   today, before `ResumeLocked`.
 - `ResumeLocked` gains the resumed path of rule 3. `PendingRequest.MayHaveArrived` already says
-  which requests were handed to MQTT.
+  which requests were handed to MQTT. `LeaveAsync` records rule 4's intent while disconnected.
+- **Rule 5 needs MqttWire first.** In preview.6, `DisposeAsync` sends DISCONNECT 0x00, and the
+  encoder writes no properties (`MqttWireClient.cs`, `RentDisconnect` in
+  `MqttWireClient.Send.cs`). There is no public way to send Session Expiry Interval 0. So an
+  intentional close keeps the session: the gateway holds the player's slot, renews the rooms'
+  leases and parks their events until the session expires. Building this needs one of two
+  things:
+  - **The prerequisite:** an MqttWire client API that ends the session at DISCONNECT, a Session
+    Expiry Interval of 0 on it (question 6).
+  - **The fallback,** until it exists: `DisposeAsync` first sends a leave for every room, and
+    waits for the replies within a short bound. The rooms then detach the connection and
+    presence changes as today. The session itself, with its slot and its place in
+    `MaxConnections`, still lingers until it expires, holding nothing parked since it follows no
+    room. The per-player slot rule (section 6.2) frees it when the player connects again.
+  - A test checks that disposing a connected client with a long session interval frees its slot
+    and detaches its rooms at once (section 9).
 
 **TypeScript client** (`client.ts`, mqtt.js):
 
@@ -416,7 +483,7 @@ Both clients follow the same rules, which section 5 of the protocol gains:
   and the client sees only a gap in `seq` and syncs. Keeping the stores avoids that. At QoS 0
   and QoS 1 the incoming store holds nothing: mqtt.js emits a QoS 1 event on the PUBLISH.
 - `room._disconnected()` splits as in .NET.
-- Rule 4 is `mqtt.end(false, { properties: { sessionExpiryInterval: 0 } })`, also on `pagehide`.
+- Rule 5 is `mqtt.end(false, { properties: { sessionExpiryInterval: 0 } })`, also on `pagehide`.
 
 ### 6.7 The inbox's QoS
 
@@ -424,10 +491,34 @@ The inbox stays at QoS 0 by default, as design 7.4 decided ("QoS 1 would double 
 1,000-member rooms without adding a guarantee across reconnects"). With a session, QoS 1 **does**
 add something across a reconnect: what was in flight when the link died is sent again, so a
 resumption loses nothing and needs no sync. It costs a PUBACK from every client for every event,
-and the gateway keeps each delivery in flight (by reference, within the client's Receive
-Maximum) until its PUBACK. Whether the clients subscribe at QoS 1 when a session is on is decided
-by the measurement (section 8, question 4). Either way the protocol does not change: the client
-chooses its inbox QoS today.
+and the gateway keeps each delivery in flight until its PUBACK. Whether the clients subscribe at
+QoS 1 when a session is on is decided by the measurement (section 8, question 4). Either way the
+protocol does not change: the client chooses its inbox QoS today.
+
+**Deliveries in flight escape the byte bounds while connected.** A delivery is kept by
+reference, not copied, but the reference still pins its rendered payload until the PUBACK.
+MqttWire counts the bytes in flight against `MaxOutgoingBytes` only when a link ends
+(`FitsSessionBounds` in `MqttWireConnection.Session.cs`). While connected, the window bounds them
+instead. `MaxTotalOutgoingBytes` does not count them either, since they are written, not waiting.
+
+The window is the client's Receive Maximum, not the server's.
+`ServerLimits.ReceiveMaximum` (256) is what the gateway announces for publishes from the client.
+For deliveries to the client, the bound is what the client announces:
+- mqtt.js announces none unless told to, which in MQTT 5 means 65,535;
+- MqttWire's client announces `ClientLimits.ReceiveMaximum`.
+
+So a client that is slow to acknowledge can pin far more than `MaxOutgoingBytes` with nothing
+queued. For example, 32 distinct 64 KiB events awaiting PUBACK pin 2 MiB on one connection. An
+event sent to many members is one payload, so it is the distinct payloads that count.
+
+When that link drops, the in-flight bytes are counted. Past `MaxOutgoingBytes`, the session ends
+at the drop with `OutgoingLimitPassed`, before any traffic has been parked. Two things follow:
+- **The clients announce a Receive Maximum** when they subscribe at QoS 1 or 2 with a session,
+  sized so that the window times a typical event stays under `MaxOutgoingBytes`. In mqtt.js that
+  is `properties.receiveMaximum`; in .NET it needs an MqttWire client option, if preview.6 has
+  none (question 6).
+- **The measurement** adds a delayed-PUBACK case, measuring the peak bytes pinned per connection
+  and the resumptions that fail at the drop (section 8).
 
 ### 6.8 Limits
 
@@ -470,8 +561,10 @@ bound when the operator sets one. Four things are still missing with sessions on
 **Memory, connected.** A session adds about 90 to 125 bytes to a connection (MqttWire's
 measurement). A joined GrainWire connection is 14,053 bytes against a floor of 11,921 and a target
 of 14,993 ([step 7](../step-7-measure-again.md)), so the margin of about 940 bytes takes it. With
-the inbox at QoS 1, the deliveries in flight are referenced, not copied, and bounded by the
-client's Receive Maximum.
+the inbox at QoS 1, the deliveries in flight are referenced, not copied. They still pin their
+payloads, bounded only by the client's Receive Maximum while connected (section 6.7). A .NET
+client with sessions on copies each command it publishes until its PUBACK, even from a gateway
+that grants no session (section 6.1).
 
 **Memory, away.** Today an away client costs the gateway nothing; the room holds its member's
 runtime for the grace period either way. With a session the gateway frees the socket, Kestrel's
@@ -492,29 +585,84 @@ is cost without gain.
 **Code.** The gateway's admission and close paths, a split of the rooms' disconnect in both
 clients, the token check, the slot eviction, a test hook, and the tests of section 9. The
 TypeScript client also needs its choice of mqtt.js stores and the emptied outgoing store on a
-refused resumption (section 6.6).
+refused resumption (section 6.6). Both clients need:
+- the record of a session's setup;
+- the leave intents;
+- the retry interval restarted on a resumption;
+- an announced Receive Maximum at inbox QoS 1 or 2.
+
+The .NET client also needs the DISCONNECT API of MqttWire or the leave-all fallback, and must
+drop the session object after a grant of 0 (sections 6.1, 6.6 and 6.7).
 
 ## 8. What to measure to decide
 
-On the same machine in the same session, by the methods of AGENTS.md ("Benchmarks"):
+On the same machine in the same session, by the methods of AGENTS.md ("Benchmarks"). The owner
+has decided to measure first (question 1).
 
-1. **What a drop costs today.** A new benchmark scenario, `drops`: players in M rooms (1, 5, 20)
-   of a few sizes (2, 50, 1,000 members), a fraction of whom drop their link for d seconds (1, 5,
-   20) at a rate r, and reconnect to the same gateway. It counts per drop: grain calls, presence
-   events delivered, snapshots and their bytes, the room silo's CPU, and the time from the
-   reconnect to the first live event. Three runs each.
+**The first pass** is a small grid of the `drops` scenario (items 1 and 2):
+- rooms of 2 and 50 members, with 1 and 5 rooms per player;
+- 5-second drops;
+- each setting run twice, with drops and in a control run without them;
+- three runs of each.
+
+The rest of the grid (rooms of 1,000, 20 rooms per player, drops of 1 and 20 s) waits on its
+numbers.
+
+1. **What a drop costs today.** A new benchmark scenario, `drops`. Players in M rooms, a fraction
+   of whom drop their link for d seconds at a rate r and reconnect to the same gateway.
+   - **The room traffic is fixed** across paired runs, at an event rate and a payload size the
+     run states. The drop rate alone does not decide whether a session fits: a quiet room may
+     have no next event to time, while a busy room of the same size can fill the parked queue
+     during the same drop. So each setting runs in a quiet case and a busy case.
+   - **A marked event** is sent to each room right after a player's reconnect. It tells live
+     traffic from what is replayed: the time to the first live event is the time to the marked
+     event.
+   - **Per drop it counts:** grain calls, presence events delivered, snapshots and their bytes,
+     the room silo's CPU, and the time to the marked event.
+   - **The gateway's bytes allocated per drop** are counted in separate runs, with
+     `DOTNET_GCDynamicAdaptationMode=0` in the environment, as AGENTS.md requires for bytes
+     allocated. They show the temporary allocations of a reconnect (a new `GatewayConnection`,
+     the join, the snapshot) beside the heap that stays. Latencies and CPU come from the runs with
+     the default collector.
 2. **The same with sessions**, at inbox QoS 0 and QoS 1: the same counts, plus sessions that ended
-   by a bound, syncs and `resynced` snapshots after a resumption, and the PUBACK traffic.
-3. **The cost of the inbox at QoS 1 without drops**: `run --runs 3` at QoS 0 and QoS 1, latencies
-   and CPU, so that the steady cost of question 4 is known.
+   by a bound, syncs and `resynced` snapshots after a resumption, and the PUBACK traffic. The
+   benchmark's players are MQTTnet clients (`BenchClient`), so `drops` gives them the rules of
+   section 6.6. That keeps the gateway measured by a client that is not MqttWire's.
+3. **The cost of the inbox at QoS 1 without drops**: the existing `run --inbox-qos 0` and
+   `--inbox-qos 1`, with `--runs 3` each, for latencies and CPU, so that the steady cost of
+   question 4 is known.
 4. **An away session's memory**: `idle` with sessions on, measured as a slope between two counts
-   of clients that connect, join one room of two, and drop their links with the sessions kept, in
-   fresh processes, against `floor-run`; and the same after a burst of events parked per session.
+   of clients in fresh processes. The clients connect, join one room of two, and drop their links
+   with the sessions kept, then the same after a burst of events parked per session. Three
+   checks keep the number honest:
+   - **The session expiry is longer than the whole sampling window.** The idle workload waits
+     `--churn-wait` (25 s by default) after its clients go, then samples the gateways one after the
+     other (`IdleWorkload.cs`). With a 30 s expiry, sessions would expire during sampling and the
+     slope would look too low.
+   - **The away count is checked before and after each gateway's sample**, against the number
+     expected, and a run whose count moved is discarded.
+   - **Compare against the same workload with sessions off.** That is the same state after the
+     links drop (the workload's state 4, "everyone gone"). The baseline is not `floor-run`: its
+     connected WebSocket floor includes the sockets, Kestrel buffers and pipes that an away
+     session has already released.
+
+   The workload's clients must drop their links, not dispose: until rule 5 works in .NET
+   (section 6.6), a disposed client keeps its session too, but the measurement should not
+   depend on that.
 5. **A connected session's memory**: `idle` with sessions on and the links up, against the target
    of floor + 3 KB.
 6. **Resumptions under a gateway total**: the `drops` scenario with #28's `MaxTotalOutgoingBytes`
    set near what bursts queue. It counts how many resumed sessions are disconnected by the total
    soon after they come back (section 6.8), and so end in a snapshot after all.
+7. **Deliveries pinned in flight**: the `drops` scenario at inbox QoS 1, with clients that delay
+   their PUBACKs, alongside item 4. It measures the peak bytes pinned per connection while
+   connected, and how many sessions end at the drop with `OutgoingLimitPassed` before anything
+   was parked (section 6.7). It runs with and without an announced Receive Maximum.
+8. **A client with sessions on, against a gateway with them off**: a `GrainWireClient` sending
+   commands at a fixed rate to a gateway with sessions off, with its `SessionExpiry` set and
+   unset, three runs each. It measures the client's bytes allocated and the bytes held at the
+   peak for the copies `Keep` makes (section 6.1). The benchmark's players are MQTTnet clients
+   (`BenchClient`), so this is a small client-side harness of its own, not an option of `run`.
 
 What would make the case, proposed for the owner to fix before the runs (question 8): sessions
 remove at least half of the grain calls and snapshots of drops of up to 5 s in rooms of up to 50
@@ -545,9 +693,38 @@ on:
 - A session disconnected by `MaxTotalOutgoingBytes` ends: the rooms are detached, and the client
   comes back with Session Present 0 and a snapshot.
 - A resumption by another player with the same client id is refused with `0x85`.
-- **Both clients**: on Session Present 1 no join and no SUBSCRIBE is sent; a command sent before
-  the drop is answered once; a command made while away is sent after the resumption; a DUP event
-  is dropped; a page reload (a new client object) starts clean.
+- **The default path is unchanged** (section 6.5): with the gateway's `SessionExpiry` at zero, or a
+  CONNECT whose Session Expiry Interval is 0, the CONNACK carries no `gw-session` and is byte for
+  byte what it is today, and `OnConnectAsync` makes no look-up.
+- **Both clients**:
+  - On Session Present 1 after a finished setup, no join and no SUBSCRIBE is sent.
+  - A command sent before the drop is answered once, and a command made while away is sent after
+    the resumption.
+  - A DUP event is dropped.
+  - A page reload (a new client object) starts clean.
+- **A second drop between CONNACK and SUBSCRIBE** (section 6.6, rule 3), in both clients:
+  1. a reconnect gets Session Present 0 and a new token;
+  2. the link drops before the inbox SUBSCRIBE reaches the gateway;
+  3. the next reconnect resumes with that token.
+
+  The client subscribes, joins the rooms that session never answered, and every pending request
+  gets its reply.
+- **Leaving while the link is down** (rule 4), in both clients: a room left while disconnected is
+  left on the gateway right after the resumption. It is not joined again, and no event of it
+  reaches the client after the leave's reply. A room left and then joined again while
+  disconnected is joined.
+- **A delayed reply after a long drop** (rule 3), in both clients: a drop longer than
+  `RetryInterval`, then a resumption whose reply to a pending command comes behind parked events.
+  The command reaches the gateway once, from the session's replay, and none is published by the
+  first retry tick after the resumption. A reply that never comes is still retried and still
+  times out at the original deadline.
+- **An intentional close in .NET with a long session interval** (rule 5): disposing a connected
+  `GrainWireClient` detaches its rooms at once. With MqttWire's DISCONNECT API (the prerequisite),
+  the gateway's `OnClosed` follows at once and the slot is free. With the fallback, the session
+  lingers without rooms until the player's next connection frees it. The TypeScript client's
+  `close()` ends the session at once.
+- **A .NET client with sessions on, against a gateway with them off** (section 6.1): after the
+  first CONNACK grants 0, later attempts set no `MqttClientSession`.
 - **The TypeScript client and mqtt.js's stores** (section 6.6):
   - On Session Present 1, a command that had no PUBACK at the drop is sent once, by mqtt.js
     from the kept store, and not again by `resume()`.
@@ -568,8 +745,9 @@ on:
 | GrainWire on MqttWire 5.2 | `OnAdmit` and `OnClosed` as in section 6.2. |
 | GrainWire on MqttWire 5.3 | The handle's state outlives its links. |
 | GrainWire on MqttWire 5.6 | The clients as in section 6.6. |
-| `docs/protocol.md` 1 | Clean Start `true` by default; with a session, `false` on reconnects with a Session Expiry Interval. Stored sessions move out of "Not supported". The CONNACK's `gw-session`. "A higher QoS adds no guarantee across reconnects" holds only without a session. |
-| `docs/protocol.md` 5 | "Reconnecting" gains the rules of section 6.6. |
+| `docs/protocol.md` 1 | Clean Start `true` by default; with a session, `false` on reconnects with a Session Expiry Interval. Stored sessions move out of "Not supported". The CONNACK's `gw-session`, only where a session can exist. "A higher QoS adds no guarantee across reconnects" holds only without a session. A client that subscribes at QoS 1 or 2 with a session announces a Receive Maximum (section 6.7). |
+| `docs/protocol.md` 5 | "Reconnecting" gains the rules of section 6.6: finishing an interrupted setup, leave intents, the retry interval restarted on a resumption, and DISCONNECT with Session Expiry Interval 0 on a close. |
+| MqttWire (upstream) | A client API for Session Expiry Interval 0 at DISCONNECT, which rule 5 needs in .NET. `Keep` skipped while the granted expiry is 0. A Receive Maximum option on the client if there is none (question 6). |
 | `docs/protocol-golden` | Nothing: the golden files are payloads, and no payload changes. |
 | `docs/guarantees.md` | See below. |
 | `docs/security.md` | `SessionExpiry`; that an away session holds a place in `MaxConnections` and parks outside `MaxTotalOutgoingBytes` (#28's options); the slot rule; the client id held by an away session. |
@@ -626,6 +804,25 @@ guarantees hold as they are. What changes:
     reconnect", passes at both command QoS levels;
   - as a control, passing the old stores to `reconnect()` made the test fail with two sends.
   The pubrel handler emits a QoS 2 publish only if it finds it in `incomingStore` (section 6.6).
+- The review of PR #30, checked against MqttWire's source at 6f3f2069 (preview.6) and GrainWire's
+  `main` at 4782837:
+  - `MqttWireClient.Publish.cs` calls `MqttClientSession.Keep` for every QoS 1 and 2 publish when
+    a session is set, and `Keep` rents and copies without looking at the expiry granted
+    (section 6.1).
+  - `DisposeAsync` sends DISCONNECT 0x00, and `RentDisconnect` writes no properties (rule 5).
+  - `FitsSessionBounds` counts the bytes in flight only when a link ends (section 6.7).
+    `ServerLimits.ReceiveMaximum` (256), cited in the review as the window, is the Receive
+    Maximum the server announces for publishes from the client. The window for deliveries is the
+    client's.
+  - In GrainWire, `Gateway.TrySend` drops a message for a connection without an inbox and
+    reports it sent (rule 3).
+  - `RequestLocked` in .NET refuses every request but a join while disconnected, and `leave()` in
+    TypeScript sends only when connected (rule 4).
+  - Both retry loops compare the time with the last send against `RetryInterval`, 3 s by default
+    (rule 3).
+  - `IdleWorkload` samples the gateways one after the other after `--churn-wait`, 25 s by default
+    (section 8).
+  - The benchmark's players are MQTTnet clients.
 
 ## 12. Recommendation
 
@@ -648,8 +845,8 @@ opt-in on both sides, off by default, if the measurement makes the case.**
 
 ## 13. Open questions for the owner
 
-1. **Measure first?** Build the `drops` scenario (section 8, items 1 and 3) before anything else,
-   as the recommendation says, or decide on sessions from this design alone?
+1. **Measure first?** Answered: the owner has decided to measure first, with the first pass of
+   section 8.
 2. **Gateway affinity.** Is a deployment with sticky routing the one GrainWire wants to serve
    better, given that design 7.4 chose a clean start so that "moving between independent gateways
    works"?
@@ -667,9 +864,16 @@ opt-in on both sides, off by default, if the measurement makes the case.**
      design left for a host that needs it?
    - When a gateway is full, should it end the oldest away session for a new client, with the
      race that check has, or let new clients be refused until away sessions expire?
-6. **Upstream.** Ask MqttWire for CONNECT user properties in its client, so the gateway can refuse
-   a stale resumption in `OnAdmit` (section 6.5), and for a callback when a session's link drops,
-   so presence could follow it without polling (section 6.4)?
+6. **Upstream.** Which of these should MqttWire be asked for?
+   - **Required to build this:** a client API that sends Session Expiry Interval 0 at DISCONNECT.
+     Without it, an intentional close in .NET keeps the session (section 6.6, rule 5), unless the
+     leave-all fallback is accepted in its place.
+   - CONNECT user properties in its client, so the gateway can refuse a stale resumption in
+     `OnAdmit` (section 6.5).
+   - A callback when a session's link drops, so presence could follow it without polling (section
+     6.4).
+   - `MqttClientSession.Keep` skipped while the granted expiry is 0 (section 6.1).
+   - A Receive Maximum option on the client, if preview.6 has none (section 6.7).
 7. **The app.** Tell the app that a reconnect resumed (a flag on the `connected` state change),
    or keep it hidden?
 8. **The bar.** Are the thresholds of section 8 the right ones?
