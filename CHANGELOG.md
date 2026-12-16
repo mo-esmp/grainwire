@@ -154,3 +154,15 @@ First preview.
   Orleans' default storage format an id cost 245 bytes written and 3.4 KB allocated on every commit; it now costs
   about 55 bytes and 0.3 KB, and a handler's result about 16 bytes besides its own. **Breaking for stored
   records:** `RoomRecord<TState>.Dedup` is a `Dictionary<string, DedupLog>`, and `DedupEntry` is removed.
+- `GrainWire.Abstractions`: what a room remembers for retries is bounded, whatever the command rate and the
+  number of members ([the design](docs/specs/2026-12-16-bounded-command-dedup-amendment-design.md), #36). The
+  record holds the newest 128 command ids of the whole room; each full block of them is stored once as a state of
+  its own (`grainwire-dedup-{n}`), and the record keeps an index of the blocks. Before, every commit wrote up to
+  4,096 ids per player, and the 256 newest of every member at any age: 14 MB for a room of 1,000 members.
+  - **Breaking:** `DedupCapacity` now counts the command ids of the whole room, and defaults to 16,384; it was
+    256 per player. The 256 newest ids of a player are no longer kept past `DedupWindow`. A player who is removed
+    and joins again within the window gets the outcomes of their earlier commands.
+  - A retry whose block cannot be read is answered `unavailable` and does not run; both clients retry it.
+  - **Breaking for stored records:** `RoomRecord<TState>` has the new `DedupBlocks` (a `DedupIndex`),
+    `DedupBlock` is new, `RoomRecord<TState>.Dedup` holds only the open block, and `DedupLog.First` is removed:
+    `DedupLog.Results` is keyed by the index in `CommandIds`.

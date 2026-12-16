@@ -1,15 +1,15 @@
 # A bounded record for command de-duplication: amendment to the GrainWire design
 
 Date: 2026-12-16
-Status: proposed, for the owner's decision. Nothing is built. Section 7 is the recommendation and
-section 12 the questions for the owner.
+Status: accepted and built. The owner chose option 1 (section 7) on 2026-12-16; questions 2 to 4 of
+section 12 take the design's own answers. Section 14 records where the build differs from the text.
 Issue: [#36](https://github.com/mo-esmp/grainwire/issues/36). Options 1, 2 and 4 change
-[the guarantees](../guarantees.md) ("A retry never runs twice"), so none of them is built before the owner decides
+[the guarantees](../guarantees.md) ("A retry never runs twice"), so none of them was built before the owner decided
 there, as AGENTS.md asks.
 Builds on: [Why busy persistent rooms allocated megabytes per command](../kept-room-allocations.md) (pull request
-33, open at the time of writing; the per-id costs below are from its sections 1 and 3), and the history's sealed
+33; the per-id costs below are from its sections 1 and 3), and the history's sealed
 blocks in [message retention](2026-11-30-message-retention-design.md), section 5.5.
-Amends, if it is built: section 7.8 of [the GrainWire design](2026-11-15-grainwire-design.md) (step 2, step 5 and
+Amends: section 7.8 of [the GrainWire design](2026-11-15-grainwire-design.md) (step 2, step 5 and
 the request contract's bullet on dedup records), section 7.10 (dedup records among what is durable) and
 section 7.16 (dedup tests). It also changes "A retry never runs twice" in the guarantees, section 6 of
 [the wire protocol](../protocol.md) (the text, not the format) and the options `DedupCapacity` and
@@ -388,6 +388,9 @@ The same change goes into section 6 of the protocol and into design 7.8.
 
 ## 12. Questions for the owner
 
+Answered on 2026-12-16: option 1, with the per-player floor removed, and the design's answers to questions 2 to
+4 (a cap of 16,384, the name `DedupCapacity` kept, a failed seal commits up to 4 blocks' worth).
+
 1. **Which option?** The recommendation is option 1 with the per-player floor removed. The change to the
    guarantee is decided in [#36](https://github.com/mo-esmp/grainwire/issues/36) before anything is built.
 2. **The cap.** 16,384 ids per room, which covers 10 minutes up to 27 commands a second room-wide, at a
@@ -410,3 +413,30 @@ The same change goes into section 6 of the protocol and into design 7.8.
   section 2 other than the first, and every figure for options 1, 2 and 4, are worked out from them and not
   measured. The 1 MiB of Azure Table storage is from the review's section 5. The 2 MB item limit of Azure
   Cosmos DB and Orleans' 30 s response timeout are their documented defaults.
+
+## 14. As built
+
+The build follows sections 7 to 9, with these differences.
+
+- **The index.** `DedupIndex` holds, per block, its seal, its count and the time of its newest command, in
+  three lists, with `NextBlock` and `StoredFrom`. It does not hold the result bytes of 7.1: nothing reads them.
+  Nor does it hold block numbers, since the blocks it names are the ones just below `NextBlock`.
+- **`DedupLog.First` is gone.** The open block never forgets an id, so a log's results are keyed by the id's
+  index in `CommandIds`.
+- **When blocks leave the index.** At every commit that saves, not only at a seal (7.5). The first look of an
+  activation leaves an aged-out block in the index and skips it, rather than dropping it then (7.3): a drop must
+  be saved before its block is deleted, and that look is not part of a commit.
+- **After a failed save.** The table of ids is dropped and read again at the next look from the reloaded index,
+  rather than reconciled with it block by block (7.3). A failed save is rare, and the rebuild cannot disagree with
+  the record.
+- **When the table is built.** At the first command that has an id and is not found in the open block, not at
+  every first command (7.3). A command without an id never needs it.
+- **The cap.** `DedupCapacity` is rounded up to whole blocks of 128, and is at least one block. A block sealed after
+  failed seals holds up to 512 ids, so a room can then remember somewhat more than the cap for a while.
+- **Shared code (7.9).** `IBlockStore<TBlock>`, `MemoryBlocks<TBlock>`, `StoredBlocks<TBlock>` and
+  `SealedBlocks<TBlock>` (the write before the save, the discard after a failed one, the deletes through
+  `StoredFrom` and the delete of everything at close), in `Internal/BlockStores.cs`. `RoomHistoryLog` and
+  `CommandDedupLog` both use them; the history's tests pass unchanged.
+- **Measurement (section 10)** is not part of this change. The bound on what each commit writes is checked by
+  `The_record_each_commit_writes_stays_small_however_many_commands_the_room_remembers`, in Orleans' default storage
+  format; the benchmark runs before and after are left to a change of their own.

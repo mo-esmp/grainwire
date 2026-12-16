@@ -11,7 +11,7 @@ public class RoomHistoryLogTests
     private const string Incarnation = "c1a0";
 
     /// <summary>A block store that counts what is asked of it and can be made to fail.</summary>
-    private sealed class CountingBlocks : IHistoryBlockStore
+    private sealed class CountingBlocks : IBlockStore<HistoryBlock>
     {
         public Dictionary<long, HistoryBlock> Stored { get; } = [];
         public int Reads { get; private set; }

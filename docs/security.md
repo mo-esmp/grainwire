@@ -275,6 +275,25 @@ throws or rejects, and a reconnect tries again with its back-off.
 The options are checked when the gateway is mapped and when the host starts. A gateway with an
 invalid value does not start.
 
+### Remembered commands
+
+A room remembers the outcome of its recent commands, so that a retry does not run twice. What it
+holds is bounded whatever the command rate and the number of members. Two limits are set per room
+type, on `RoomOptions`:
+
+| Option | Default | When it is exceeded |
+|---|---|---|
+| `DedupCapacity` | 16,384 command ids | The oldest stored block of ids is deleted, and a retry of one of them runs again. It is rounded up to whole blocks of 128 ids, at least one. |
+| `DedupWindow` | 10 min | A stored block whose newest id is older than this is deleted. |
+
+A persistent room saves the newest block, up to 128 ids or 16 KiB of results, with its record on
+every commit, and each full block once, as a stored state of its own. When a block cannot be
+stored, its ids stay in the record and the next commit tries again; once the record holds four
+blocks' worth (512 ids or 64 KiB of results), commands fail with `not-committed` until storage
+takes blocks again. When an activation's first command cannot read the stored blocks, it and
+every later command get `unavailable`, and none runs, until they can be read. A block that storage
+has lost is logged as an error and its ids are forgotten.
+
 ### Kept events
 
 A room that keeps events (`keep: true`, see [Keeping events](rooms.md#keeping-events)) holds a

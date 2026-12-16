@@ -36,12 +36,20 @@ public sealed class RoomOptions
     public TimeSpan LeaseCheckInterval { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Command ids remembered per player for retry de-duplication.
+    /// How many command ids the room remembers in all for retry de-duplication, so that a retried command returns its
+    /// first outcome instead of running twice. Ids younger than <see cref="DedupWindow"/> are remembered up to this
+    /// many, the newest first; it is rounded up to whole blocks of 128 ids. Fewer are remembered when handlers return
+    /// large results: a block holds at most 16 KiB of them.
     /// </summary>
-    public int DedupCapacity { get; set; } = 256;
+    /// <remarks>
+    /// A persistent room saves only the newest block with its record; older blocks are stored once each, and read
+    /// when the room activates again. A larger capacity covers busier rooms and costs more reads then.
+    /// </remarks>
+    public int DedupCapacity { get; set; } = 16_384;
 
     /// <summary>
-    /// Command ids younger than this are always remembered, even beyond <see cref="DedupCapacity"/>.
+    /// How long a command id is remembered: every id younger than this, up to <see cref="DedupCapacity"/>. An id can
+    /// be remembered for longer, until the rest of its block ages out.
     /// </summary>
     public TimeSpan DedupWindow { get; set; } = TimeSpan.FromMinutes(10);
 

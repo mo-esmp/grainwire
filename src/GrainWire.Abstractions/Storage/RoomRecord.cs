@@ -32,7 +32,8 @@ public sealed class RoomRecord<TState> where TState : class, new()
     public Dictionary<string, MemberRecord> Members { get; set; } = [];
 
     /// <summary>
-    /// The recent commands each player is remembered for, by player id, for retry de-duplication.
+    /// The newest commands the room remembers for retry de-duplication, by player id: those not yet sealed into a
+    /// block, at most a block's worth for the whole room (see <see cref="DedupBlocks"/>).
     /// </summary>
     [Id(4)]
     public Dictionary<string, DedupLog> Dedup { get; set; } = [];
@@ -54,4 +55,11 @@ public sealed class RoomRecord<TState> where TState : class, new()
     /// </summary>
     [Id(7)]
     public RoomHistory? History { get; set; }
+
+    /// <summary>
+    /// The index of the sealed blocks of remembered commands, each stored once as a <see cref="DedupBlock"/> of its
+    /// own; null until the room has sealed one.
+    /// </summary>
+    [Id(8)]
+    public DedupIndex? DedupBlocks { get; set; }
 }
