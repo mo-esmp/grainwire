@@ -248,7 +248,7 @@ there, against 4.7 ms here, for the same workload and similar gateway CPU time (
 check on the same day found no regression. It ran `run --runs 3 --only small` seven times, alternating `962ae71`
 (the commit of 2026-11-29) and `main` at `ce81f0d`, with the same benchmark source. Both gave a p50 of 1.1 to
 1.4 ms on a quiet machine. Each run is either fast (1.1 to 1.6 ms) or slow (4.5 to 12.7 ms): the old code had
-slow runs too, while the machine was busy, with longer setups, less CPU time used and longer GC pauses. This
+slow runs too, while the machine was busy, most of them with longer setups and less CPU time used. This
 section's runs are most likely in that slow mode, though nothing recorded what else ran then. So the latencies
 of this report may be higher than the code's on a quiet machine. The counts (grain calls, presence events,
 snapshots, events caught up and lost) and the noise-checked CPU and bytes per drop do not depend on it.
