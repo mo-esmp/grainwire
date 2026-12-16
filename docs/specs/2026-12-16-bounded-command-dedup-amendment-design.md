@@ -3,8 +3,9 @@
 Date: 2026-12-16
 Status: proposed, for the owner's decision. Nothing is built. Section 7 is the recommendation and
 section 12 the questions for the owner.
-Issue: none yet. Options 1, 2 and 4 change [the guarantees](../guarantees.md) ("A retry never runs twice"), so one
-is opened before any of them is built, as AGENTS.md asks.
+Issue: [#36](https://github.com/mo-esmp/grainwire/issues/36). Options 1, 2 and 4 change
+[the guarantees](../guarantees.md) ("A retry never runs twice"), so none of them is built before the owner decides
+there, as AGENTS.md asks.
 Builds on: [Why busy persistent rooms allocated megabytes per command](../kept-room-allocations.md) (pull request
 33, open at the time of writing; the per-id costs below are from its sections 1 and 3), and the history's sealed
 blocks in [message retention](2026-11-30-message-retention-design.md), section 5.5.
@@ -387,8 +388,8 @@ The same change goes into section 6 of the protocol and into design 7.8.
 
 ## 12. Questions for the owner
 
-1. **Which option?** The recommendation is option 1 with the per-player floor removed. An issue is opened
-   for the change to the guarantee before anything is built.
+1. **Which option?** The recommendation is option 1 with the per-player floor removed. The change to the
+   guarantee is decided in [#36](https://github.com/mo-esmp/grainwire/issues/36) before anything is built.
 2. **The cap.** 16,384 ids per room, which covers 10 minutes up to 27 commands a second room-wide, at a
    cost of at most 128 block reads when a room reactivates. Larger covers busier rooms and reads more.
 3. **The option's name.** Keep `DedupCapacity` with its new meaning (per room), or rename it, since its
