@@ -228,6 +228,9 @@ that stop reading can hold about 10 GB at the default.
 * The message being written to each connection, which can be up to `MaxOutgoingBytes`.
 * The events the gateway holds for a connection while it joins a room, until its snapshot has
   gone out: up to a quarter of `MaxOutgoingBytes`.
+* The replies the gateway holds for a connection that a room has just answered as out of it, for
+  at most 1 s, so that the room's own close notice, with its reason, goes out first: up to 32
+  short error replies for each room, a few kilobytes.
 
 So leave room beyond it of up to 1¼ × `MaxOutgoingBytes` for each connection, and bound the
 connections with `MaxConnections`. At the defaults, 1,000 connections that are each joining a

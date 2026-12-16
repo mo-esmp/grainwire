@@ -47,6 +47,9 @@ They build and start the servers and the clients themselves, and use the same Ch
 cd tests/blazor-e2e && npm ci && npm run e2e
 ```
 
+CI does not run the browser tests, so run them before a pull request that changes a sample, a client or the
+gateway.
+
 ## What a change needs
 
 - **Tests.** Most behaviour is tested through the grain interface with a fake gateway

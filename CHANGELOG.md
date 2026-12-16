@@ -80,6 +80,14 @@ First preview.
     miss the message that came with it. The answer to a lease renewal could reach the gateway before the room's
     own notice. The gateway now gives that notice 1 s to arrive before it speaks for the room, so a client whose
     notice was lost, or whose in-memory room was lost with its server, is told up to 1 s later than before.
+  - Fixed: in the same way, a kicked player, or a member of a closed room, that sent a command, a sync or a
+    request for history before the notice arrived was told `removed` or `lost` without the room's reason and
+    message, and never got the notice. The room's answer, `not-member` or `room-not-found`, could reach the
+    gateway first, and the gateway then took the connection out of the room. The gateway now holds such a reply
+    until the room's notice has gone out ahead of it, for at most 1 s, and the connection's other requests go
+    on meanwhile. When no notice comes, the reply goes out as before, up to 1 s later. A reply for the room
+    that comes while the notice is being sent, `not-joined` among them, follows it too, and so do the snapshot
+    and the answer of a join the room accepts meanwhile.
   - Fixed: a close notice the room sent before a player joined again, a kick still on its way, took the player
     out of the room after the join had succeeded. The gateway now drops such a notice, using the batch the room
     names in its answer to the join (`RoomReply.BatchEpoch` and `RoomReply.BatchNumber`, below). A gateway that
