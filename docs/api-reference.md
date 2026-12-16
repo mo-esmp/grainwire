@@ -107,7 +107,7 @@ The hooks receive and return these types:
 | `CreateResult` | `Allow()`, `Deny(reason)` | Your answer from `OnCreate`. The reason is sent to the client. |
 | `JoinContext` | `Player`, `Claims`, `Data`, `IsCreator` | Who is joining, their claims, the join data they sent, and whether this join created the room. |
 | `JoinResult` | `Accept(role)`, `Reject(reason)` | Your answer from `OnJoin` and `OnRejoin`. The role is optional. |
-| `RoomPayload` | `IsEmpty`, `As<T>()`, `Raw` | Data the client sent with a create, a join, or a command to `OnCommand`. `As<T>()` reads it as your type, or returns `default` when it is empty. `Raw` is the JSON exactly as sent (UTF-8), empty when there is none. |
+| `RoomPayload` | `IsEmpty`, `As<T>()`, `Raw` | Data the client sent with a create, a join, or a command to `OnCommand`. `As<T>()` reads it as your type, or returns `default` when it is empty; a payload it cannot read throws a `RoomRejectedException` with the code `bad-payload`, whose inner exception is the serializer's. `Raw` is the JSON exactly as sent (UTF-8), empty when there is none. |
 
 ```csharp
 protected override Task<CreateResult> OnCreate(CreateContext context)
@@ -150,7 +150,7 @@ Event names may not be empty or start with `$`.
 
 | Exception | Purpose |
 |---|---|
-| `RoomRejectedException` | What `Reject` throws. You can also throw it yourself from a helper method. |
+| `RoomRejectedException` | What `Reject` throws. You can also throw it yourself from a helper method. `RoomPayload.As<T>()` throws it with the code `bad-payload` for a payload it cannot read. |
 | `RoomUnknownCommandException` | What `UnknownCommand` and the default `OnCommand` throw. The client gets `unknown-command`. |
 | `RoomNotCommittedException` | Thrown by `ExecuteAsync` when the change could not be saved and was undone. |
 
@@ -180,8 +180,8 @@ The options of a room type (`RoomOptions`):
 | `Rollback` | `Copy` | How a failed handler is undone. `None` skips the copy; use it only when state is large and every handler checks everything before it changes anything. |
 | `LeaseTimeout` | 25 s | A gateway that has not been heard from for this long is treated as gone. |
 | `LeaseCheckInterval` | 5 s | How often the room looks for gateways that are gone. |
-| `DedupCapacity` | 256 | How many command ids are remembered per player, so a retried command does not run twice. |
-| `DedupWindow` | 10 min | Command ids younger than this are always remembered, even beyond `DedupCapacity`. |
+| `DedupCapacity` | 16,384 | How many command ids the room remembers in all, so a retried command does not run twice: those younger than `DedupWindow`, the newest first, at least this many however long the player keys are. The room keeps the handlers' results apart, up to 2 MiB, and none over 16 KiB; a retry whose result is no longer kept gets `unavailable`. |
+| `DedupWindow` | 10 min | How long a command id is remembered, up to `DedupCapacity`. An id can be remembered for longer, until the rest of its block ages out. |
 | `History` | see below | How much of the events the room keeps stays readable (`RoomHistoryOptions`). |
 
 The limits of a room type's kept events (`RoomOptions.History`, a `RoomHistoryOptions`). A room
@@ -441,9 +441,14 @@ Why a room ended:
 |---|---|---|
 | `Closed` | The room was closed. | `CloseRoom` |
 | `Kicked` | You were kicked. | `Kick` |
-| `Removed` | You are no longer a member. | `RemoveMember`, or your grace period ran out |
+| `Removed` | This client closed the room because it is out of it, or could not get back in. | `RemoveMember`, your grace period ran out, or the room refused this client's rejoin (`OnRejoin` rejected it, or could not read the join data) |
 | `Lost` | The room's state was lost on the server. | A server failure, for a room without storage |
 | `Left` | You left the room yourself. | `LeaveAsync` / `leave` on this client |
+
+`Removed` does not always mean that the player is no longer a member. A refused rejoin ends the room for
+this client only and removes nobody: the player stays a member while another of their connections is in
+the room, and otherwise until the grace period runs out. They can join again in that time, with data the
+room accepts, and keep their role.
 
 ### Errors
 

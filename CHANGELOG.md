@@ -164,3 +164,45 @@ First preview.
   Orleans' default storage format an id cost 245 bytes written and 3.4 KB allocated on every commit; it now costs
   about 55 bytes and 0.3 KB, and a handler's result about 16 bytes besides its own. **Breaking for stored
   records:** `RoomRecord<TState>.Dedup` is a `Dictionary<string, DedupLog>`, and `DedupEntry` is removed.
+- `GrainWire.Abstractions`: what a room remembers for retries is bounded, whatever the command rate and the
+  number of members ([the design](docs/specs/2026-12-16-bounded-command-dedup-amendment-design.md), #36). The
+  record holds the newest block of command ids of the whole room, at most 128 ids and 16 KiB of ids and player
+  keys, each key once, and the newest chunk of handler results, at most about 21 KiB as stored: one result of
+  16 KiB, or about 3,100 of one byte, each counted in base64 with its quotes. Each full block is stored once as
+  a state of its own (`grainwire-dedup-{n}`), each full chunk too (`grainwire-dedup-results-{n}`), and the record
+  keeps an index of each. Before, every commit wrote up to 4,096 ids per player, and the 256 newest of every member
+  at any age: 14 MB for a room of 1,000 members.
+  - **Breaking:** `DedupCapacity` now counts the command ids of the whole room, and defaults to 16,384; it was
+    256 per player. The 256 newest ids of a player are no longer kept past `DedupWindow`. A player who is removed
+    and joins again within the window gets the outcomes of their earlier commands. The room keeps at least the
+    newest `DedupCapacity` ids however long the player keys are: a block leaves when the newer blocks hold that
+    many without it, and the index names at most `DedupCapacity` / 32 blocks.
+  - A room keeps the results of its commands up to 2 MiB, and none over 16 KiB. A retry of a command whose result
+    is no longer kept is answered `unavailable` and does not run; both clients retry it, then report the outcome
+    unknown.
+  - A retry while a block of ids cannot be read is answered `unavailable` and does not run, and so is every
+    command while a block that storage lost has not aged out. After a failed read, the room waits a second before
+    it reads again, up to 30 s.
+  - While blocks cannot be stored, commands commit until the record holds four blocks' worth of ids or four
+    chunks' worth of results; past that they fail with `not-committed`.
+  - A block of kept events, or of remembered commands, whose delete fails no longer holds back the deletes of the
+    blocks after it: it is tried again later, up to 16 of them. The deletes of ids and of results share each
+    commit's 16 calls, new ones first, so deletes of one kind that keep failing never hold back the other.
+  - **Breaking for stored records:** `RoomRecord<TState>.Dedup` is one `DedupLog` for the whole room, in lists
+    shared by its entries; `RoomRecord<TState>` has the new `DedupResults` and `DedupBlocks` (a `DedupIndex` of two
+    `SealedIndex`); `DedupBlock` and `DedupResultChunk` are new; `RoomHistory` has the new `RetryDeletes`.
+- `GrainWire.Abstractions`: `RoomPayload.As<T>()` rejects a payload it cannot read: it throws a
+  `RoomRejectedException` with the code `bad-payload`, and the serializer's exception is its inner one. Before, the
+  serializer's exception came out of `As<T>()` and the client got `handler-error`. Unlike a `Reject` of the room's
+  own, this rejection is not trusted to have changed nothing, because the handler may have changed the state before
+  it read the payload: with `RollbackMode.None` a room with storage reloads its saved state, and an in-memory room
+  keeps what the handler changed. The room logs the rejection once, with the serializer's exception: at
+  Information level, or at Warning in that in-memory room. **Breaking:** an app that catches the serializer's
+  exception around `As<T>()` catches `RoomRejectedException` instead.
+- `GrainWire.Abstractions`: the reason of a `bad-payload` rejection holds at most 500 characters of the serializer's
+  message, for a declared handler and for `RoomPayload.As<T>()`. A client could make the message long, for example
+  with a long dictionary key, and a reply over `MaxOutgoingBytes` closes its connection and never arrives.
+- `GrainWire.Client` and `@grainwire/client`: a room whose rejoin the server rejects with `bad-payload`, because the
+  room cannot read the join data the client sends again after a reconnect, ends for the client with the reason
+  `Removed` (`"removed"`) and the room's message, as any rejected rejoin does, and the client does not try it again.
+  Before `RoomPayload.As<T>()` rejected such a payload, the client got `handler-error` and rejoined for ever.

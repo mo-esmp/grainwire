@@ -71,6 +71,13 @@ protected override async Task<object?> OnCommand(string name, PlayerId player, R
   `UnknownCommand(name)` for the names the room does not have.
 - `data.As<T>()` reads the payload as your type; `data.Raw` is the JSON exactly as it was sent, to
   pass it on unchanged.
+- A payload `As<T>()` cannot read as `T` throws a `RoomRejectedException` with the code `bad-payload`, whose inner
+  exception is the serializer's. Unless your code catches it, the command (or the create or join) is rejected,
+  not failed with `handler-error`. Your code may have changed the state before it read the payload, so, unlike
+  your own `Reject`, this rejection is not trusted to have changed nothing: with `RollbackMode.None` a room with
+  storage reloads its saved state, as it does after any other exception, and an in-memory room keeps what your code
+  changed. The room logs it once with the serializer's exception: at Information level, or as a Warning in that
+  in-memory room, because its state may be inconsistent.
 
 ## What a handler can do
 
@@ -100,7 +107,7 @@ Override these when you need them. Each has a sensible default.
 |---|---|---|
 | `OnCreate(CreateContext)` | Someone asks to create the room. Read `context.Options`; return `Allow()` or `Deny(reason)`. | allow |
 | `OnJoin(JoinContext)` | A new player asks to join. Return `Accept(role)` or `Reject(reason)`. | accept, no role |
-| `OnRejoin(JoinContext)` | An existing member comes back. Use it for bans or revoked invites. The role is kept. | accept |
+| `OnRejoin(JoinContext)` | An existing member comes back. Use it for bans or revoked invites. The role is kept. A client sends the data it first joined with again at every rejoin, so a new version of a room must keep reading the old shape: the clients that reconnect after the deployment lose the room otherwise. | accept |
 | `OnPresenceChanged(player, status)` | A member went online or started reconnecting. | nothing |
 | `OnPlayerLeft(player, reason)` | A member's grace period ran out, just before they are removed. | nothing |
 | `OnDeadline(name)` | A scheduled deadline is due. | nothing |
@@ -271,7 +278,7 @@ silo.AddGrainWire(gw => gw
 | `StorageProvider` | none | Name of an Orleans grain storage provider. Without it the room lives in memory only. |
 | `Rollback` | `Copy` | `None` skips the copy. Only for large state whose handlers check everything before changing anything. |
 | `LeaseTimeout` | 25 s | A gateway that has not been heard from for this long is treated as gone. |
-| `DedupCapacity` / `DedupWindow` | 256 / 10 min | How many command ids are remembered per player for safe retries. |
+| `DedupCapacity` / `DedupWindow` | 16,384 / 10 min | How many command ids the room remembers in all, and for how long, for safe retries. |
 | `History.MaxEvents` | 1,000 | How many kept events can be read. See [How much is kept](#how-much-is-kept). |
 | `History.MaxBytes` | 1 MiB | How many payload bytes of kept events are held. |
 | `History.MaxAge` | none | How old a kept event may be and still be read. |
@@ -283,10 +290,14 @@ has members. If its server fails, the room is lost and clients are told (`onClos
 `lost`). When the last member is gone, the room ceases to exist, and its kept events with it.
 
 **With a storage provider**, the room is saved after every successful operation: the state, the
-members and their roles, the remembered command ids, the deadlines, and the newest kept events.
-If saving fails, the operation is undone and the caller gets the error `not-committed`. Older
-kept events are stored apart from the room record; see
-[Where the history is stored](#where-the-history-is-stored).
+members and their roles, the newest remembered command ids, the deadlines, and the newest kept
+events. If saving fails, the operation is undone and the caller gets the error `not-committed`.
+Older kept events are stored apart from the room record; see
+[Where the history is stored](#where-the-history-is-stored). So are older remembered command ids,
+up to 128 to a stored state named `grainwire-dedup-{n}`, and older results, up to about 21 KiB in
+base64 to a state named `grainwire-dedup-results-{n}`, so that what each save writes stays small
+however busy the room is. A room reads the ids back at the first command with a command id after
+it activates, and a state of results only for a retry whose result is in it.
 
 After a restart, a persistent room carries on. Clients get a fresh snapshot without doing
 anything, every member starts as "reconnecting", and the grace period starts over, so nobody is

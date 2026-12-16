@@ -8,6 +8,9 @@ namespace GrainWire.Tests.Support;
 /// <summary>One silo, shared by the room-core tests. Each test uses its own room ids.</summary>
 public sealed class ClusterFixture : IAsyncLifetime
 {
+    /// <summary>What the payload rooms log, for tests of what a room says about a request it refused.</summary>
+    public static readonly LogCapture PayloadRoomLog = new("GrainWire.Tests.Support.Payload");
+
     public TestCluster Cluster { get; private set; } = null!;
 
     public async Task InitializeAsync()
@@ -22,7 +25,11 @@ public sealed class ClusterFixture : IAsyncLifetime
 
     private sealed class SiloConfigurator : ISiloConfigurator
     {
-        public void Configure(ISiloBuilder siloBuilder) => TestSilo.Configure(siloBuilder);
+        public void Configure(ISiloBuilder siloBuilder)
+        {
+            TestSilo.Configure(siloBuilder);
+            PayloadRoomLog.AddTo(siloBuilder.Services);
+        }
     }
 }
 

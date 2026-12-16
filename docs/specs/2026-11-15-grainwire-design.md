@@ -259,7 +259,11 @@ pipeline inside the non-reentrant room grain:
    app's permission check passes. The **grain** is the authority. The gateway's own checks
    are only a prefilter, because they can be stale (e.g. right after a kick).
 2. **Deduplicate:** if this command id was already processed for this player → return the
-   recorded outcome and do nothing else.
+   recorded outcome and do nothing else. The newest ids are in the record; older ones are in
+   sealed blocks, whose ids an activation reads at its first command with an id. An unreadable or
+   unknown block, and a result that is no longer kept, answer `unavailable`, and the command does
+   not run. *(Amended 2026-12-16,
+   [bounded command dedup](2026-12-16-bounded-command-dedup-amendment-design.md).)*
 3. **Protect state:** in-memory rooms take a copy of the committed state first (Orleans deep
    copier). Rooms can opt out (`Rollback = None`) when their state is large and their
    handlers validate before mutating. Persistent rooms instead restore by reloading from storage.
@@ -268,8 +272,10 @@ pipeline inside the non-reentrant room grain:
 5. **Outcome:**
    - Handler calls `Reject(reason)` (which ends the handler) or throws → restore state, drop
      the outbox, reply `rejected` / `error` (exception details logged, not sent).
-   - Handler returns → in persistent rooms, write state + framework metadata + the dedup
-     record. If the write fails → reload, drop the outbox, reply `error: not-committed`.
+   - Handler returns → in persistent rooms, write state + framework metadata + the open block
+     of ids, the open chunk of results and their indexes, after sealing any that would pass
+     their ceiling into a stored state of its own.
+     If the write fails → reload, drop the outbox, reply `error: not-committed`.
 6. **Commit succeeded:** record the outcome for dedup, **then** release the outbox and the
    success reply (`ok`, with the handler's return value if it has one).
 
@@ -279,8 +285,12 @@ pipeline inside the non-reentrant room grain:
 - `ok` means *committed under the room's persistence mode*.
 - The TS client retries a request (reconnect, or no reply within a retry interval) with the
   **same command id**. The grain returns the recorded outcome instead of running it again.
-- Dedup records are kept per player for the last 256 command ids or 10 minutes, whichever is
-  larger. They are persisted with the room in persistent mode.
+- Dedup records are kept for every command id from the last 10 minutes, up to the newest
+  16,384 in a room, with the handlers' results up to 2 MiB in a room. A retry whose result is no
+  longer kept, or that the room cannot check, gets `unavailable` and is not run. A room that runs
+  more than 16,384 commands while a request is still retried can run a late retry again. They are
+  persisted with the room in persistent mode. *(Amended 2026-12-16; before, 256 per player at any
+  age or 10 minutes, whichever was larger.)*
 - If the overall timeout expires, `request()` fails with **`OutcomeUnknown`**, never with
   "rejected".
 - `send()` is fire-and-forget: it carries a command id (so QoS 1 redelivery is
@@ -328,8 +338,9 @@ record. In-memory rooms lose everything on a crash (7.10).
   type. **These operations commit** (pipeline 7.8, all-or-nothing with their outbox):
   create, new-member join, role/seat changes, leave-for-good, kick, close, grace-period expiry
   (`OnPlayerLeft` and anything it changes), app scheduled callbacks, and app commands.
-- **Durable:** `ri`, `TState`, member list (roles, app data), dedup records, scheduled
-  deadlines.
+- **Durable:** `ri`, `TState`, member list (roles, app data), dedup records (the open block of
+  ids, the open chunk of results and their indexes in the record; sealed blocks and chunks as
+  stored states of their own), scheduled deadlines.
 - **Not durable, by design:** `se`/`seq` (a new epoch per activation), presence, attached
   connections, gateway locations, grace timers. After reactivation, presence restarts fresh so
   nobody forfeits because of a server crash.
@@ -410,8 +421,10 @@ rollback mode, persistence (storage provider name).
 
 ### 7.16 Testing
 
-- Unit tests: dispatch, outbox/commit/rollback, dedup, `seq`/`at` stamping, presence state
-  machine, generations, leases, deadlines.
+- Unit tests: dispatch, outbox/commit/rollback, dedup (with the failure cases of its sealed
+  blocks and chunks, [bounded command dedup](2026-12-16-bounded-command-dedup-amendment-design.md)
+  7.6; failure test 2 also runs with the command's id in a sealed block),
+  `seq`/`at` stamping, presence state machine, generations, leases, deadlines.
 - Integration tests with an Orleans test cluster of **2+ silos**, both hosting modes, and real
   MQTT-over-WebSocket clients: cross-node broadcast, reconnect to a *different* node,
   grace-period expiry, authorization and MQTT-policy rejections, limits.
