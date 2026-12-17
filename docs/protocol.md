@@ -38,6 +38,15 @@ from the credentials. A refused CONNECT carries a reason code and, unless the cl
 problem information, a reason string of at most 256 bytes. When the server stops, it closes every
 connection with `0x8B` (server shutting down).
 
+**Token expiry.** The server's authenticator may say when the credentials of a connection stop
+being valid. The gateway then closes the connection with DISCONNECT `0xA0` (maximum connect time)
+and the reason string `The token has expired.`, at a moment it draws between the expiry and its
+`ExpirySpread` after it (5 s by default), never before. `0xA0` is not a refusal: it tells the
+client to reconnect at once, without the back-off of a failure, with fresh credentials, and to
+join its rooms again (section 5). The rooms keep the player's seat for their grace period, as for
+any other lost connection. A CONNECT whose credentials have already expired is refused with `0x86`
+(bad user name or password) and the same reason string.
+
 ## 2. Topics
 
 A client may **subscribe** to exactly one topic, its own inbox:
@@ -241,7 +250,9 @@ that never saw the join answers `left` as well.
 what catches a lost final event.
 
 **Reconnecting.** After the connection is re-established, publish `sys/join` again for every
-room, and re-send every request that has no reply yet, **with its original `cmd`**.
+room, and re-send every request that has no reply yet, **with its original `cmd`**. A connection
+the server closed with `0xA0` (section 1) is a planned end: reconnect after the shortest delay,
+with credentials asked for anew, whatever the back-off had reached.
 
 ### 5.1 Kept events
 

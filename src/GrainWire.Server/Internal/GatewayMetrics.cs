@@ -26,6 +26,7 @@ internal sealed class GatewayMetrics : IDisposable
     private readonly Histogram<double>? _requestWait;
     private readonly Counter<long>? _requestRefusals;
     private readonly Counter<long>? _connectionRefusals;
+    private readonly Counter<long>? _connectionsExpired;
     private readonly Counter<long>? _deliveries;
     private readonly Counter<long>? _batchesDropped;
     private readonly Meter _meter;
@@ -55,6 +56,8 @@ internal sealed class GatewayMetrics : IDisposable
             "Requests refused by a rule of the gateway's own."));
         _connectionRefusals = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.gateway.connection.refusals", "{connection}",
             "Connections that GrainWire's own rules refused."));
+        _connectionsExpired = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.gateway.connections.expired", "{connection}",
+            "Connections the gateway closed because their token expired."));
         _deliveries = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.gateway.deliveries", "{message}",
             "Copies of events and notices handed to connections."));
         _clientIdInUse = new LaterCount(_connectionRefusals, new KeyValuePair<string, object?>(ReasonTag, RefusalReasons.ClientIdInUse));
@@ -138,6 +141,9 @@ internal sealed class GatewayMetrics : IDisposable
         }
     }
 
+    /// <summary>Counts a connection the gateway closed because its token expired.</summary>
+    public void ConnectionExpired() => SafeInstruments.Add(_connectionsExpired, 1);
+
     /// <summary>Counts the copies of one event or notice that MqttWire took for connections: one measurement, whatever the number.</summary>
     /// <param name="roomType">The room's type.</param>
     /// <param name="copies">How many copies were taken. Nothing is counted for none.</param>
@@ -218,6 +224,7 @@ internal static class RefusalReasons
     public const string BadClientId = "bad_client_id";
     public const string AuthenticationFailed = "authentication_failed";
     public const string AuthenticatorError = "authenticator_error";
+    public const string TokenExpired = "token_expired";
     public const string ClientIdInUse = "client_id_in_use";
     public const string TooManyConnections = "too_many_connections";
 }

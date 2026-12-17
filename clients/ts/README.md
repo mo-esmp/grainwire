@@ -94,14 +94,14 @@ You read the kept events that were sent to you, including public ones kept befor
 | Option | Default | |
 |---|---|---|
 | `url` | | The gateway endpoint, e.g. `wss://example.com/mqtt` |
-| `token` | | Access token, or a function returning one (called again before each reconnect) |
+| `token` | | Access token, or a function returning one (called again before each reconnect). When the server closes the connection because its token expired, the client reconnects at once, after `reconnectDelayMs`, with the token the function returns then |
 | `username` | `"token"` | MQTT user name; its meaning is up to your server's authenticator |
 | `clientId` | per-tab random id | Kept in `sessionStorage`, so a reconnect is recognised as the same tab |
 | `syncIntervalMs` | 15000 | How long a room may be silent before it is checked against the server |
 | `gapWaitMs` | 250 | How long to wait for a missing event before asking for a snapshot |
 | `requestTimeoutMs` | 15000 | How long `request()` waits before `OutcomeUnknownError` |
 | `retryIntervalMs` | 3000 | How often a request without a reply is re-sent |
-| `reconnectDelayMs` / `maxReconnectDelayMs` | 500 / 15000 | Reconnect back-off: the wait doubles from the first value up to the second, and starts again once a connection has lasted as long as the second |
+| `reconnectDelayMs` / `maxReconnectDelayMs` | 500 / 15000 | Reconnect back-off: the wait doubles from the first value up to the second, and starts again once a connection has lasted as long as the second, or when the server closed it because its token expired |
 | `commandQos` | 1 | The MQTT QoS requests are published with: 1 or 2 |
 | `inboxQos` | 0 | The MQTT QoS the inbox is subscribed with: 0, 1 or 2. The server may grant less |
 

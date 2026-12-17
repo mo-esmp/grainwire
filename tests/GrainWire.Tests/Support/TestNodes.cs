@@ -153,7 +153,8 @@ public sealed class TestNode : IAsyncDisposable
 
 /// <summary>
 /// The cluster most gateway tests share: two silos that each run a gateway (mode A), plus a standalone gateway
-/// (mode B) with tight limits and MQTT QoS capped at 1. Tests use their own room ids.
+/// (mode B) with tight limits and MQTT QoS capped at 1. Tests use their own room ids. The two silos' gateways take
+/// tokens that expire (<see cref="ExpiringAuthenticator"/>) and close a connection at most 200 ms after its expiry.
 /// </summary>
 public sealed class GatewayClusterFixture : IAsyncLifetime
 {
@@ -165,8 +166,8 @@ public sealed class GatewayClusterFixture : IAsyncLifetime
     public async Task InitializeAsync()
     {
         // Many tests create a room as the same player through these two; the strict gateway is the one that limits creations.
-        NodeA = await TestNode.StartSiloWithGateway(Info, primary: true, options => options.RoomCreationsPerMinute = 1000);
-        NodeB = await TestNode.StartSiloWithGateway(Info, primary: false, options => options.RoomCreationsPerMinute = 1000);
+        NodeA = await TestNode.StartSiloWithGateway(Info, primary: true, WithExpiries, ExpiringTokens);
+        NodeB = await TestNode.StartSiloWithGateway(Info, primary: false, WithExpiries, ExpiringTokens);
         Strict = await TestNode.StartGatewayOnly(Info, options =>
         {
             options.CommandBurst = 5;
@@ -178,6 +179,14 @@ public sealed class GatewayClusterFixture : IAsyncLifetime
             options.MaxQoS = 1;
         });
     }
+
+    private static void WithExpiries(GrainWireGatewayOptions options)
+    {
+        options.RoomCreationsPerMinute = 1000;
+        options.ExpirySpread = TimeSpan.FromMilliseconds(200);
+    }
+
+    private static void ExpiringTokens(IServiceCollection services) => services.AddSingleton<IConnectionAuthenticator, ExpiringAuthenticator>();
 
     public async Task DisposeAsync()
     {

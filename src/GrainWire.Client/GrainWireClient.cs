@@ -548,7 +548,20 @@ public sealed class GrainWireClient : IAsyncDisposable
         lock (Gate)
         {
             // An attempt that never became the client's connection reports its failure to whoever made it.
-            if (_disposed || !ReferenceEquals(mqtt, _mqtt) || _state != ConnectionState.Connected)
+            if (_disposed || !ReferenceEquals(mqtt, _mqtt))
+            {
+                return;
+            }
+
+            // The server closed the connection because its token expired: a planned end, not a fault. However long the
+            // connection lasted, the next attempt comes after the first delay, with a token from the provider. Before
+            // the state is checked, since the ticker may have found the connection gone first.
+            if (closed is { Reason: MqttClientCloseReason.ServerDisconnected, ReasonCode: MqttReasonCode.MaximumConnectTime })
+            {
+                _reconnectDelay = Options.ReconnectDelay;
+            }
+
+            if (_state != ConnectionState.Connected)
             {
                 return;
             }
@@ -559,7 +572,8 @@ public sealed class GrainWireClient : IAsyncDisposable
 
     /// <summary>
     /// The client's connection has ended: reconnect, and decide how long to wait first. The back-off starts again
-    /// only when the connection lasted at least <see cref="GrainWireClientOptions.MaxReconnectDelay"/>. A connection
+    /// only when the connection lasted at least <see cref="GrainWireClientOptions.MaxReconnectDelay"/>, or when the
+    /// server closed it because its token expired (see <see cref="ConnectionLost"/>). A connection
     /// can be made and still be of no use: the server may end it as soon as a room is joined again, for example
     /// because that room's snapshot is larger than this client accepts. Were the back-off started again on every
     /// connect, such a client would reconnect at the shortest delay for ever. As it is, connections that keep ending

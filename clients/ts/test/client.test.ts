@@ -429,6 +429,35 @@ describe("the reconnect back-off", () => {
     expect(await waitAfterClose()).toBe(100);
   });
 
+  it("starts again, and asks for a new token, when the server closed the connection because its token expired", async () => {
+    let tokens = 0;
+    await connected({ reconnectDelayMs: 100, maxReconnectDelayMs: 2_000, token: () => `t${++tokens}` });
+    expect(await waitAfterClose()).toBe(100);
+    await accept();
+    expect(await waitAfterClose()).toBe(200);
+    await accept();
+    expect(tokens).toBe(3);
+
+    // The token expires long before the connection has lasted as long as the longest wait.
+    gateway.handlers.get("disconnect")?.({ cmd: "disconnect", reasonCode: 0xa0 });
+    expect(await waitAfterClose()).toBe(100);
+    expect(tokens).toBe(4);
+    expect(gateway.socket.options).toMatchObject({ password: "t4" });
+  });
+
+  it("is kept when the server closed the connection for another reason", async () => {
+    await connected({ reconnectDelayMs: 100, maxReconnectDelayMs: 2_000 });
+    gateway.handlers.get("disconnect")?.({ cmd: "disconnect", reasonCode: 0xa0 });
+    expect(await waitAfterClose()).toBe(100);
+    await accept();
+
+    // The reason of the connection before is not this one's: server shutting down.
+    expect(await waitAfterClose()).toBe(200);
+    await accept();
+    gateway.handlers.get("disconnect")?.({ cmd: "disconnect", reasonCode: 0x8b });
+    expect(await waitAfterClose()).toBe(400);
+  });
+
   it("is kept while the server cannot be reached, however long that takes", async () => {
     await connected({ reconnectDelayMs: 100, maxReconnectDelayMs: 2_000 });
     await vi.advanceTimersByTimeAsync(5_000);

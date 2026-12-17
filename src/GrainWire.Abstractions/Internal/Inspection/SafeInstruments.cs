@@ -34,6 +34,20 @@ internal static class SafeInstruments
         }
     }
 
+    /// <summary>Adds to a counter with no tag.</summary>
+    public static void Add<T>(Counter<T>? counter, T value)
+        where T : struct
+    {
+        try
+        {
+            counter?.Add(value);
+        }
+        catch (Exception)
+        {
+            // See the type's remarks.
+        }
+    }
+
     /// <summary>Adds to a counter with one tag.</summary>
     public static void Add<T>(Counter<T>? counter, T value, KeyValuePair<string, object?> tag)
         where T : struct
