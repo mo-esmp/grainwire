@@ -1,6 +1,7 @@
 namespace GrainWire.Internal;
 
 /// <summary>What went wrong in a room, as the tag <c>grainwire.problem.kind</c> reports it (in lower case).</summary>
+[GenerateSerializer]
 internal enum ProblemKind : byte
 {
     /// <summary>A command handler or <c>OnCommand</c> threw, or its result could not be serialized.</summary>

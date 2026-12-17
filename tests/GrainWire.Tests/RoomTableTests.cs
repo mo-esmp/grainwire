@@ -177,7 +177,7 @@ public class RoomTableTests(SingleSiloFixture fixture) : IClassFixture<SingleSil
         RoomTable table = new();
         for (int i = 0; i < Rooms; i++)
         {
-            table.Add(new RoomSummary(new RoomAddress("counter", $"r{i}").ToGrainId(), "counter", stored: false));
+            table.Add(new RoomSummary(new FakeGrainContext(new RoomAddress("counter", $"r{i}").ToGrainId()), "counter", stored: false, activeSince: 0));
         }
 
         Assert.Equal(Rooms, Count(table));
@@ -206,8 +206,8 @@ public class RoomTableTests(SingleSiloFixture fixture) : IClassFixture<SingleSil
     {
         RoomTable table = new();
         GrainId id = new RoomAddress("counter", "moving").ToGrainId();
-        RoomSummary older = new(id, "counter", stored: true);
-        RoomSummary newer = new(id, "counter", stored: true);
+        RoomSummary older = new(new FakeGrainContext(id), "counter", stored: true, activeSince: 0);
+        RoomSummary newer = new(new FakeGrainContext(id), "counter", stored: true, activeSince: 0);
 
         table.Add(older);
         table.Add(newer);

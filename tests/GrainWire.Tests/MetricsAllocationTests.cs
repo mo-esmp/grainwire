@@ -2,6 +2,8 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using GrainWire.Internal;
 using GrainWire.Server.Internal;
+using GrainWire.Tests.Support;
+using Xunit.Abstractions;
 
 namespace GrainWire.Tests;
 
@@ -16,19 +18,22 @@ public sealed class MetricsAllocationCollection
 }
 
 [Collection(MetricsAllocationCollection.Name)]
-public sealed class MetricsAllocationTests
+public sealed class MetricsAllocationTests(ITestOutputHelper output)
 {
     [Fact]
     public void Reporting_allocates_nothing_when_nobody_listens()
     {
-        using RoomMetrics metrics = new(new RoomTable());
+        RoomTable table = new();
+        using RoomMetrics metrics = new(table);
+        RoomSummary summary = new(new FakeGrainContext(new RoomAddress("chess", "r1").ToGrainId()), "chess", stored: false, activeSince: 1);
+        table.Add(summary);
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
 
         // Once first, so that the code is compiled and what it needs is created before the bytes are counted.
-        Report(metrics, started, 1);
+        Report(metrics, table, summary, started, 1);
 
         long before = GC.GetAllocatedBytesForCurrentThread();
-        Report(metrics, started, 10_000);
+        Report(metrics, table, summary, started, 10_000);
         long after = GC.GetAllocatedBytesForCurrentThread();
 
         Assert.Equal(0, after - before);
@@ -66,6 +71,37 @@ public sealed class MetricsAllocationTests
         long after = GC.GetAllocatedBytesForCurrentThread();
 
         Assert.Equal(0, after - before);
+    }
+
+    /// <summary>
+    /// A room's summary and its entry in the table, measured together as the design means it: 100,000 of them between
+    /// two counts of the heap. The activations are made before the first count: Orleans has them anyway.
+    /// </summary>
+    [Fact]
+    public void A_room_costs_at_most_256_bytes_in_the_table()
+    {
+        const int Rooms = 100_000;
+        FakeGrainContext[] contexts = new FakeGrainContext[Rooms];
+        for (int i = 0; i < Rooms; i++)
+        {
+            contexts[i] = new FakeGrainContext(new RoomAddress("chess", $"r{i}").ToGrainId());
+        }
+
+        RoomTable table = new();
+        long before = GC.GetTotalMemory(forceFullCollection: true);
+        for (int i = 0; i < Rooms; i++)
+        {
+            table.Add(new RoomSummary(contexts[i], "chess", stored: true, activeSince: 1));
+        }
+
+        long after = GC.GetTotalMemory(forceFullCollection: true);
+        GC.KeepAlive(table);
+        GC.KeepAlive(contexts);
+        double perRoom = (after - before) / (double)Rooms;
+        output.WriteLine($"Bytes per room in the table: {perRoom:F1}");
+
+        // 240 and not 256: the look into one room adds two references to each summary, 16 bytes.
+        Assert.InRange(perRoom, 1, 240);
     }
 
     /// <summary>What a request was before it could be measured: its topic, its payload and the link to the next one.</summary>
@@ -155,10 +191,15 @@ public sealed class MetricsAllocationTests
         }
     }
 
-    private static void Report(RoomMetrics metrics, long startedAt, int times)
+    private static void Report(RoomMetrics metrics, RoomTable table, RoomSummary summary, long startedAt, int times)
     {
         for (int i = 0; i < times; i++)
         {
+            summary.EnterTurn(TurnKind.Command, "move");
+            _ = summary.TryGetTurn(out _, out _, out _);
+            table.CountCommand(summary, rejected: i % 2 == 0, at: startedAt);
+            summary.LeaveTurn();
+            _ = summary.TryGetTurn(out _, out _, out _);
             metrics.Created("chess");
             metrics.Closed("chess");
             metrics.Joined("chess");
