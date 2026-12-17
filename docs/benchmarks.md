@@ -24,6 +24,107 @@ come back, and rejoin their rooms from their place, against a control run withou
 other member, and a snapshot. The gateways spend 13 to 33 ms of CPU time per drop in rooms of 50. In rooms of 50
 at 25 commands a second, a drop loses 27 events beyond what the catch-up holds.
 
+## Measured (2026-12-17): busy kept rooms before and after bounded de-duplication
+
+[Bounded de-duplication](specs/2026-12-16-bounded-command-dedup-amendment-design.md) (issue #36, pull request
+#37) stopped writing a room's whole log of command ids on every commit. This measures what that changed for a busy
+room that keeps its events. **The silo allocates 83% less and uses about a sixth of the CPU time per command.**
+The gateways used more CPU time after the change, and latency was higher. The machine was busy with other work
+during those runs, so this report does not count either as a result. The old commit stopped with a timeout in 3
+of its 12 runs at this setting.
+
+- **Commits:** `main` at `aab229c`, before the change, and `main` at `140427b`, the squash commit of #37, whose
+  tree is the same as `4152dfe` on its branch. `140427b` is `aab229c`'s child, and `bench/GrainWire.Bench` is the
+  same on both sides (`git diff aab229c 140427b -- bench` is empty).
+- **Machine:** the one below, on Windows 11 10.0.26300 (ARM64), 10 logical cores, 31 GB RAM as the benchmark
+  reports it, .NET 10.0.16, MqttWire 0.1.0-preview.6. It runs the silo, both gateways and the load generator.
+- **Workload:** `drops --members 50 --rooms-per-player 1 --period-ms 40 --drop-fraction 0 --seconds 600 --runs 3`.
+  This is 2,000 players in 40 rooms of 50 (room type `bench-kept`), and each room gets a command every 40 ms:
+  1,000 commands a second, 15,000 per room, 600,000 in a run. Every event is kept (`keep: true`). The storage is
+  Orleans' in-memory provider. The handler returns no result, so only the ids side of the log is exercised, not
+  the results. At 25 commands a second a room reaches about 15,000 ids by the end of a run, close to the default
+  `DedupCapacity` of 16,384. With no drops, the "with drops" run and the "control" run of each pair are the same
+  workload, so the spread across a commit's runs is that commit measured against itself.
+- **Runs:** each commit ran three pairs, every run in fresh processes. Bytes allocated come from runs with
+  `--gc-adaptation-off` (`DOTNET_GCDynamicAdaptationMode=0`). CPU time and latency come from runs with the default
+  collector. Before each set started, a script waited until no other build or test had run on the machine for two
+  one-minute checks. During a set, the same script recorded once a minute any other build or test it found running.
+
+| Per run of 600,000 commands, control runs (medians of 3) | `aab229c` | `140427b` |
+|---|---:|---:|
+| Silo, bytes allocated (`--gc-adaptation-off`) | 1,325,372.7 MB | 223,965.1 MB |
+| Silo, bytes allocated per command | 2.21 MB | 0.37 MB |
+| Silo, CPU time (`--gc-adaptation-off` runs) | 1,659.25 s | 296.00 s |
+| Silo, CPU time (default collector) | 1,744.81 s (one run) | 311.31 s |
+| Gateways, bytes allocated (`--gc-adaptation-off`) | 17,208.3 MB | 17,222.1 MB |
+| Gateways, CPU time (`--gc-adaptation-off` runs) | 856.95 s | 1,460.03 s |
+| Gateways, CPU time (default collector) | 795.31 s (one run) | 1,819.38 s |
+| Request to reply, p50 / p95 / p99 (`--gc-adaptation-off` runs) | 8.0 / 46.6 / 88.0 ms | 8.3 / 100.3 / 152.4 ms |
+| Request to reply, p50 / p95 / p99 (default collector) | 9.5 / 46.8 / 77.9 ms (one run) | 18.4 / 126.9 / 171.8 ms |
+
+Every run that finished accepted 1,000 commands a second, failed none and lost no kept event. Every run of each
+commit:
+
+| Run (with drops, control) | Silo allocated | Silo CPU | Gateways CPU | Commands in the window |
+|---|---|---|---|---|
+| `aab229c`, adaptation off, pair 1 | 1,314,240.6 / 1,325,372.7 MB | 1,669.47 / 1,657.16 s | 866.67 / 850.19 s | 596,925 / 600,000 |
+| `aab229c`, adaptation off, pair 2 | 1,037,982.3 / 1,325,237.5 MB | 1,723.78 / 1,659.25 s | 1,968.84 / 926.77 s | 520,883 / 600,000 |
+| `aab229c`, adaptation off, pair 3 | 1,314,471.4 / 1,325,863.7 MB | 1,732.52 / 1,691.48 s | 878.59 / 856.95 s | 597,086 / 600,000 |
+| `aab229c`, default, pair 1 | 1,002,818.7 / 1,325,586.2 MB | 1,509.98 / 1,744.81 s | 847.36 / 795.31 s | 510,222 / 600,000 |
+| `140427b`, adaptation off, pair 1 | 223,788.5 / 223,970.4 MB | 293.22 / 312.34 s | 1,389.09 / 1,599.53 s | 599,576 / 600,000 |
+| `140427b`, adaptation off, pair 2 | 223,848.4 / 223,961.4 MB | 284.84 / 279.19 s | 1,389.69 / 1,367.72 s | 599,923 / 600,000 |
+| `140427b`, adaptation off, pair 3 | 223,962.1 / 223,965.1 MB | 338.67 / 296.00 s | 1,688.09 / 1,460.03 s | 600,000 / 600,000 |
+| `140427b`, default, pair 1 | 209,237.1 / 215,128.6 MB | 281.53 / 311.31 s | 1,514.95 / 1,819.38 s | 600,000 / 596,153 |
+| `140427b`, default, pair 2 | 201,690.3 / 178,293.3 MB | 322.81 / 315.36 s | 1,902.06 / 1,824.30 s | 595,863 / 596,473 |
+| `140427b`, default, pair 3 | 220,856.0 / 183,327.8 MB | 295.14 / 284.42 s | 1,647.00 / 1,578.95 s | 595,016 / 591,246 |
+
+"Commands in the window" counts the commands the silo handled in the measured window, out of the 600,000 sent.
+
+- **Bytes allocated: a result.** The old commit's three control runs agree to within 0.05%, and the new
+  commit's to within 0.01%. The new commit's silo allocates 1.84 MB less per command, 83% less. The gateways allocate the
+  same, as they should: the change is inside the room. On the new commit the silo still allocates 373 KB per
+  command. This includes the rest of the record, the kept history, the events and Orleans' messaging, so it
+  bounds the de-duplication's part from above.
+- **The silo's CPU time: about a sixth.** It is 1,510 to 1,745 s per run before and 279 to 339 s after: 2.8 ms
+  per command before, 0.5 ms after. The two ranges do not overlap. Before, the silo used about three of the ten
+  cores. In two of the old commit's runs it handled only 510,222 and 520,883 commands in the window, against
+  591,246 to 600,000 in every other run of either commit. After, it uses about half a core.
+- **The gateways' CPU time and latency: not a result.** On the new commit the gateways used 1,368 to 1,902 s
+  per run, against 795 to 927 s before (leaving out the disturbed run below). The medians of the request to
+  reply p95 were 80 to 128 ms, against 47 to 89 ms before. The gateways allocated the same
+  bytes and delivered the same messages, so the extra time is not more work they were given. Other sessions' builds
+  and tests ran on the machine during most of the new commit's runs: in 33 of about 60 one-minute checks of the
+  bytes runs, and in 55 of about 62 of the default-collector runs. The old commit has only one default-collector
+  pair, which also overlapped other builds and tests (21 of about 35 checks). Its bytes runs were made before the
+  checks were recorded. Whether the old commit's overloaded silo delivered events in larger batches, which costs the
+  gateways less per message, was not looked into. This needs both commits measured again on a quiet machine.
+- **The old commit times out at this setting.** 3 of the 12 runs it started stopped with "The operation has timed out." before
+  printing any figures: the second run of its first bytes set, the first run of its first default-collector set,
+  and the third run of the default-collector set above. The new commit finished all 12 of its runs. This was
+  recorded and not worked around. On the old commit the default-collector figures above have one pair, not three.
+  A fourth set, which was stopped by hand when other builds started on the machine, is not counted.
+- **Pair 2 of the old commit's bytes set was disturbed.** Its "with drops" run handled 520,883 commands in the
+  window and its gateways used 1,968.84 s, against 597,000 and about 870 s in the other two pairs. The median is
+  not affected, since the other two runs agree with each other.
+
+Against [the design's estimates](specs/2026-12-16-bounded-command-dedup-amendment-design.md) (section 7.1):
+
+- **"About 13 to 14 KB written per save": not measured.** In-memory storage writes nothing, and the benchmark
+  does not count the bytes of a record.
+- **"About 40 KB allocated per save": not contradicted, and not confirmed.** The benchmark sees the whole silo:
+  373 KB a command on the new commit, which bounds the de-duplication's part from above. Checking the 40 KB needs
+  the record's own serialization measured, which this benchmark does not do.
+- **The old log's cost: not comparable.** The design's "side by side" table gives the old log, kept as it was
+  (option 3), for a busy room at a full 10 minutes: 1.6 MB written and 8.7 MB allocated per save. This run fills the log from empty over 600 s, so it averages
+  across the log's growth: 1.84 MB less a command.
+
+Not measured:
+
+- **The first command after a reactivation.** It reads up to 128 sealed blocks of ids before it runs. The
+  benchmark never deactivates a room, so it never pays this cost. No benchmark code was written for it.
+- Bytes written per save, a durable storage provider, and handlers that return results.
+- Rooms past 10 minutes or past the 16,384 ids of `DedupCapacity`, where sealed blocks begin to be deleted.
+
 ## Checked again (2026-12-16): latency in many small rooms
 
 A later run of "many small rooms" at inbox QoS 0 gave a "request to reply" p50 of 4.7 ms and a p95 of 11.7 ms,
