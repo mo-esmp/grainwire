@@ -151,7 +151,7 @@ public class RoomHistoryTests(ClusterFixture fixture)
 
         // The room was not told the place of a connection that a gateway's renewal attaches.
         await gateway.Detach(room, "b1", generation: 2);
-        RenewReply renewed = await gateway.Renew(room, ("b1", "bob"));
+        RenewReply renewed = await gateway.Renew(room, "bob", "b1", generation: 3);
         SnapshotData attached = Assert.Single(renewed.Snapshots).Snapshot;
         Assert.Equal(1, attached.History);
         Assert.Null(attached.After);
