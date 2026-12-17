@@ -28,6 +28,17 @@
   and so is a CONNECT that carries a Will message.
 - **The room is the authority.** It re-checks membership, role and room identity on every
   command. A kicked player's commands are refused even if a gateway has not caught up yet.
+- **The server's player id is reserved.** A command that server code sends with `IRoomCommands`
+  has the sender `PlayerId.Server` (`$server`). The gateway refuses a connection whose
+  authenticator returns that id (with `0x86`, bad user name or password, and a warning in the log),
+  and a room refuses a join from it, so no client can pass for the server. A connection's command
+  is never treated as one from the server, whatever its player id.
+- **A handler for the server is out of reach of clients.** Only a handler marked
+  `From = CommandSenders.Server` or `CommandSenders.Any` takes a command from the server, and one
+  marked `From = CommandSenders.Server` refuses every member's command with `forbidden`, so a
+  browser cannot send an admin command. The server has no role, so a handler that allows it skips
+  its `Roles` check for it: mark a handler `Any` only when what it does is safe for both. Server
+  commands never reach `OnCommand`.
 - **A kept event is read only by a member it was addressed to.** That is a member a `Broadcast`
   did not except, or the member a `SendTo` named. A member who joins later can read the public
   events kept before they joined, so do not keep (`keep: true`) a broadcast that later members
@@ -282,7 +293,9 @@ invalid value does not start.
 ### Remembered commands
 
 A room remembers the outcome of its recent commands, so that a retry does not run twice. What it
-holds is bounded whatever the command rate and the number of members. Two limits are set per room
+holds is bounded whatever the command rate and the number of members. Command ids sent by server
+code (`IRoomCommands.SendAsync`) are remembered in the same place and within the same limits, under
+the server's own player id. Two limits are set per room
 type, on `RoomOptions`:
 
 | Option | Default | When it is exceeded |

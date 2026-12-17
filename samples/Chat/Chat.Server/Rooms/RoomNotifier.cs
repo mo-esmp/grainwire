@@ -1,21 +1,23 @@
 using GrainWire;
+using GrainWire.Protocol;
 
 namespace ChatSample.Server.Rooms;
 
 /// <summary>
 /// Tells rooms about changes made elsewhere: inboxes about new messages and memberships, open chat rooms about
-/// members who came or went. A failed call is logged and never fails the caller, because the database change it
-/// reports is already saved and the rooms catch up from the database on their own.
+/// members who came or went. It sends them commands from the server, which only the rooms' handlers marked
+/// <c>From = CommandSenders.Server</c> accept. A failed call is logged and never fails the caller, because the
+/// database change it reports is already saved and the rooms catch up from the database on their own.
 /// </summary>
-public sealed class RoomNotifier(IGrainFactory grains, ILogger<RoomNotifier> log)
+public sealed class RoomNotifier(IRoomCommands rooms, ILogger<RoomNotifier> log)
 {
     /// <summary>Sends a notice to the user's inbox without waiting for it. Never throws.</summary>
     public void Inbox(string username, InboxNotice notice)
     {
         try
         {
-            // Notify is one-way: the call returns as soon as it is sent.
-            _ = grains.GetGrain<IInboxRoom>(new RoomAddress("inbox", username).ToGrainId()).Notify(notice);
+            // One-way: the call returns as soon as it is sent. An inbox nobody has open drops it.
+            rooms.Post(new RoomAddress("inbox", username), "notify", notice);
         }
         catch (Exception e)
         {
@@ -33,7 +35,14 @@ public sealed class RoomNotifier(IGrainFactory grains, ILogger<RoomNotifier> log
         {
             try
             {
-                await Chat(chatId).MembersChanged();
+                RoomCommandResult result = await rooms.SendAsync(new RoomAddress("chat", chatId), "members-changed");
+
+                // room-not-found is the usual answer: nobody has the chat open, and there is nobody to tell.
+                if (result.Status != ReplyStatus.Ok && result.Code != Wire.Codes.RoomNotFound)
+                {
+                    log.LogWarning("Chat {Chat} did not take a member change: {Code} {Reason}", chatId, result.Code, result.Reason);
+                }
+
                 return;
             }
             catch (Exception e) when (attempt < 2)
@@ -47,6 +56,4 @@ public sealed class RoomNotifier(IGrainFactory grains, ILogger<RoomNotifier> log
             }
         }
     }
-
-    private IChatRoom Chat(string chatId) => grains.GetGrain<IChatRoom>(new RoomAddress("chat", chatId).ToGrainId());
 }

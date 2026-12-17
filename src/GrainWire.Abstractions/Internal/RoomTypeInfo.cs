@@ -16,7 +16,8 @@ namespace GrainWire.Internal;
 /// </para>
 /// <para>
 /// Building an instance also validates the class: a missing <see cref="RoomTypeAttribute"/>, an invalid or
-/// duplicate command name, a malformed handler signature, or any interleaving attribute throws
+/// duplicate command name, a malformed handler signature, a handler's <see cref="OnMessageAttribute.From"/> that names
+/// no known sender, or any interleaving attribute throws
 /// <see cref="InvalidOperationException"/>. <see cref="RoomGrainValidator"/> calls <see cref="For"/> for every
 /// room grain at silo startup so these mistakes fail the silo on start rather than on the first activation.
 /// </para>
@@ -57,6 +58,13 @@ internal sealed class RoomTypeInfo
             {
                 throw new InvalidOperationException(
                     $"[OnMessage(\"{onMessage.Name}\")] on {grainClass.Name}.{method.Name} is not a valid command name.");
+            }
+
+            // A handler nobody may send to, or one that names a sender this version does not know, is a mistake.
+            if (onMessage.From == 0 || (onMessage.From & ~CommandSenders.Any) != 0)
+            {
+                throw new InvalidOperationException(
+                    $"[OnMessage(\"{onMessage.Name}\")] on {grainClass.Name}.{method.Name} has From = {(int)onMessage.From}, which names no known sender.");
             }
 
             // Command names are case-sensitive (ordinal) and must map to exactly one method; dispatch would be

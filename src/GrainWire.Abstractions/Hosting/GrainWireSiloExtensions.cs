@@ -12,7 +12,7 @@ namespace GrainWire;
 public static class GrainWireSiloExtensions
 {
     /// <summary>
-    /// Registers what room grains need in this silo.
+    /// Registers what room grains need in this silo, and <see cref="IRoomCommands"/> for server code that runs in it.
     /// </summary>
     /// <param name="builder">The silo builder to register GrainWire on.</param>
     /// <param name="configure">Optional callback to configure room types and the payload serializer.</param>
@@ -22,6 +22,7 @@ public static class GrainWireSiloExtensions
         builder.Services.AddOptions<RoomOptions>();
         builder.Services.TryAddSingleton<IRoomSerializer>(_ => new JsonRoomSerializer());
         builder.Services.TryAddSingleton(TimeProvider.System);
+        builder.Services.TryAddSingleton<IRoomCommands, RoomCommands>();
         builder.Services.AddSingleton<ILifecycleParticipant<ISiloLifecycle>, RoomGrainValidator>();
         builder.Services.TryAddSingleton<RoomTable>();
         builder.Services.TryAddSingleton(services =>

@@ -12,6 +12,10 @@ The database holds the data. GrainWire rooms carry only what happens live.
   database before anyone joins, and its `send` command saves a message and then broadcasts it.
 - [`Chat.Server/Rooms/InboxRoom.cs`](Chat.Server/Rooms/InboxRoom.cs): one room per user. It tells the user about
   things that happen in chats they do not have open.
+- [`Chat.Server/Rooms/RoomNotifier.cs`](Chat.Server/Rooms/RoomNotifier.cs): how the API and the chat rooms tell
+  rooms about changes, with `IRoomCommands`: the inbox's `notify` and the open chat's `members-changed`. Both
+  handlers are marked `From = CommandSenders.Server`, so no client can send them, and a room nobody has open is
+  not started for them.
 - [`Chat.Server/Api/ChatEndpoints.cs`](Chat.Server/Api/ChatEndpoints.cs): the Web API for everything that does
   not need a live connection: search, start a chat, add a member, leave, list chats, load history, mark read.
 - [`Chat.BlazorClient/Chat/ChatSession.cs`](Chat.BlazorClient/Chat/ChatSession.cs): the open chat in the Blazor

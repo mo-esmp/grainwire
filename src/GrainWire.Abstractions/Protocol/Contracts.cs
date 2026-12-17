@@ -5,7 +5,8 @@ namespace GrainWire.Protocol;
 // Contracts between the gateway and room grains. Application code does not use these directly.
 
 /// <summary>
-/// The grain interface every room implements. Called by gateways only.
+/// The grain interface every room implements. Called by gateways, and by <see cref="IRoomCommands"/> for commands
+/// from server code.
 /// </summary>
 public interface IRoomGrain : IGrainWithStringKey
 {
@@ -22,6 +23,22 @@ public interface IRoomGrain : IGrainWithStringKey
     /// <param name="request">The command request.</param>
     /// <returns>The outcome, with the handler's return value as data.</returns>
     Task<RoomReply> Command(CommandRequest request);
+
+    /// <summary>
+    /// Runs a command sent by server code, as <see cref="PlayerId.Server"/>. Only handlers whose
+    /// <see cref="OnMessageAttribute.From"/> allows the server run it; a room that does not exist is not created.
+    /// </summary>
+    /// <param name="request">The command request.</param>
+    /// <returns>The outcome, with the handler's return value as data.</returns>
+    Task<RoomReply> ServerCommand(ServerCommandRequest request);
+
+    /// <summary>
+    /// Runs a command sent by server code, as <see cref="ServerCommand"/> does, and answers nothing.
+    /// </summary>
+    /// <param name="request">The command request. Its <see cref="ServerCommandRequest.CommandId"/> is ignored.</param>
+    /// <returns>A task that completes when the call is handed over.</returns>
+    [OneWay]
+    Task PostServerCommand(ServerCommandRequest request);
 
     /// <summary>
     /// Brings a connection back in step with the room's event stream.
@@ -196,6 +213,30 @@ public sealed class CommandRequest
     /// Serialized command payload.
     /// </summary>
     [Id(6)] public byte[]? Data { get; set; }
+}
+
+/// <summary>
+/// A command sent by server code through <see cref="IRoomCommands"/>. It names no gateway and no connection: the
+/// sender is <see cref="PlayerId.Server"/>, which is never attached to the room.
+/// </summary>
+[GenerateSerializer]
+public sealed class ServerCommandRequest
+{
+    /// <summary>
+    /// The command name.
+    /// </summary>
+    [Id(0)] public string Name { get; set; } = "";
+
+    /// <summary>
+    /// Caller-chosen id used to recognize a retry of the same command, or null when the command is not to be
+    /// recognized again.
+    /// </summary>
+    [Id(1)] public string? CommandId { get; set; }
+
+    /// <summary>
+    /// Serialized command payload.
+    /// </summary>
+    [Id(2)] public byte[]? Data { get; set; }
 }
 
 /// <summary>

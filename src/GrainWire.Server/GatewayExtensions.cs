@@ -73,7 +73,4 @@ public static class GrainWireGatewayExtensions
         configureEndpoint(app.MapMqttWire(options.Path));
         return app;
     }
-
-    /// <summary>For a host that is only an Orleans client (a standalone gateway). Nothing extra is needed today; call it so future versions can add to it.</summary>
-    public static IClientBuilder AddGrainWireClient(this IClientBuilder builder) => builder;
 }

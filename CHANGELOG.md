@@ -227,3 +227,26 @@ First preview.
   room cannot read the join data the client sends again after a reconnect, ends for the client with the reason
   `Removed` (`"removed"`) and the room's message, as any rejected rejoin does, and the client does not try it again.
   Before `RoomPayload.As<T>()` rejected such a payload, the client got `handler-error` and rejoined for ever.
+- Commands from server code ([#47](https://github.com/mo-esmp/grainwire/issues/47)):
+  - `GrainWire.Abstractions`: new `IRoomCommands`. `SendAsync(room, name, data, commandId, cancellationToken)` sends
+    a room a command from a Web API endpoint, a background job or another grain and returns a `RoomCommandResult`
+    (`Status`, `Code`, `Reason`, `Data`); `Post(room, name, data)` sends it one way. The command runs in the room's
+    `[OnMessage]` handler, through the same pipeline as a member's: de-duplication by command id, rollback,
+    commit, then publish. A command never creates a room: one that does not exist answers `room-not-found`.
+    `AddGrainWire` registers the service in a silo's host.
+  - `GrainWire.Abstractions`: new `OnMessageAttribute.From` and `CommandSenders` (`Members`, `Server`, `Any`;
+    default `Members`). A handler takes a command from the server only when it says so, and one marked `Server`
+    refuses a member's command with `forbidden`. `Roles` applies to members only. `OnCommand` never gets a
+    command from the server. A `From` that names no known sender stops the silo at startup.
+  - `GrainWire.Abstractions`: new `PlayerId.Server` (`$server`) and `PlayerId.IsServer`, the sender of a command
+    from the server. A room refuses a join from that id.
+  - `GrainWire.Abstractions`: new `IRoomGrain.ServerCommand`, `IRoomGrain.PostServerCommand` and
+    `ServerCommandRequest`. The client command path allocates no more than before.
+  - **Breaking:** `AddGrainWireClient()` moved from `GrainWire.Server` (`GrainWireGatewayExtensions`) to
+    `GrainWire.Abstractions` (`GrainWireClientExtensions`, namespace `GrainWire`), so that an app that is only an
+    Orleans client needs no gateway package for `IRoomCommands`. It now registers `IRoomCommands` and the default
+    `IRoomSerializer`. Code that imports only `GrainWire.Server` adds `using GrainWire;`.
+  - `GrainWire.Server`: a connection whose authenticator returns `$server` is refused with `0x86` (bad user name
+    or password), and a warning is logged.
+  - Chat sample: the API and the chat rooms reach inboxes and open chats with `IRoomCommands`, through handlers
+    marked `From = CommandSenders.Server`. `IInboxRoom`, `IChatRoom` and the rooms' `Loaded` flags are removed.

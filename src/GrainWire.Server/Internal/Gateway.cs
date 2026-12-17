@@ -139,6 +139,15 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             return MqttConnectResult.Refuse(MqttReasonCode.BadUserNameOrPassword, result.FailureReason ?? "Authentication failed.");
         }
 
+        if (result.Player.IsServer)
+        {
+            // Reserved for commands from server code (IRoomCommands): a connection that carried it could pass for the
+            // server in a room. The authenticator should never return it, so this is the app's mistake.
+            _log.LogWarning("The connection authenticator returned the reserved player id {Player}; the connection is refused.", result.Player.Value);
+            _metrics.ConnectionRefused(RefusalReasons.AuthenticationFailed);
+            return MqttConnectResult.Refuse(MqttReasonCode.BadUserNameOrPassword, "This player id is reserved.");
+        }
+
         GatewayConnection connection = new(request.ClientId, result.Player, result.Claims, _requests, _options.CommandBurst);
         return MqttConnectResult.Accept(connection, [new MqttWireUserProperty("gw-player", result.Player.Value)]);
     }

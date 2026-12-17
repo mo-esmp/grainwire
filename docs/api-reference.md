@@ -47,6 +47,7 @@ A room class has four kinds of API:
 | `[RoomType("chess")]` | Names the room type. Clients use this name when they join. Required: a silo does not start if a room class has none. |
 | `[OnMessage("move")]` | Marks a method as the handler of the command `move`. |
 | `[OnMessage("move", Roles = "white,black")]` | The same, but only members with one of these roles may send it. Others get the code `forbidden`. |
+| `[OnMessage("admin-close", From = CommandSenders.Server)]` | Who may send it: `CommandSenders.Members` (the default), `Server` (server code through `IRoomCommands`) or `Any`. A sender it does not allow gets the code `forbidden`. `Roles` applies to members only. See [Commands from the server](rooms.md#commands-from-the-server). |
 
 Names of room types and commands may hold 1 to 128 characters from `A-Z`, `a-z`, `0-9`, `_`, `.`,
 `~` and `-`. They are case-sensitive. A room may have only one handler per command name.
@@ -76,7 +77,9 @@ A `RoomMember` has `Player` (a `PlayerId`), `Role` (or `null`), `Presence` (`Onl
 `Reconnecting` or `Left`) and `IsOnline`.
 
 A `PlayerId` wraps the player's id; read it with `.Value`. It always comes from the authenticated
-connection, never from a message, so a client cannot pretend to be someone else.
+connection, never from a message, so a client cannot pretend to be someone else. A command sent by
+server code has the sender `PlayerId.Server` (the value `$server`), for which `IsServer` is true; no
+connection can have that id.
 
 In the chess sample, `State` holds the position and the clocks, and `Now` stamps the start of each
 turn.
@@ -160,7 +163,8 @@ Any other exception from a handler undoes the command, and the client gets the c
 
 | API | Purpose |
 |---|---|
-| `silo.AddGrainWire()` | Registers what room grains need in the Orleans silo. |
+| `silo.AddGrainWire()` | Registers what room grains need in the Orleans silo, and `IRoomCommands`. |
+| `client.AddGrainWireClient()` | For a host that is only an Orleans client (a standalone gateway, or an app that sends rooms commands): registers `IRoomCommands` and the default `IRoomSerializer`. |
 | `gw.ConfigureRoom("chess", options => ...)` | Sets the options of one room type. |
 | `gw.ConfigureAllRooms(options => ...)` | Sets options for every room type. A room type's own settings are applied after these. |
 | `gw.UseJson(jsonOptions)` | Uses your own `JsonSerializerOptions` for payloads. |
@@ -202,6 +206,32 @@ Setting `MaxEvents` or `MaxBytes` below 1, or `MaxAge` to zero or less, throws
 
 The gateway (`AddGrainWireGateway`, `MapGrainWire`) and sign-in (`IConnectionAuthenticator`) are
 covered in [Hosting](hosting.md) and [Security](security.md).
+
+### Commands from the server
+
+`IRoomCommands` sends a room a command from server code. `silo.AddGrainWire()` registers it in a
+silo's host, and `client.AddGrainWireClient()` in a host that is only an Orleans client. Get it
+from dependency injection.
+
+| Method | Purpose |
+|---|---|
+| `SendAsync(room, name, data, commandId, cancellationToken)` | Sends the command to the room at the `RoomAddress` and waits for a `RoomCommandResult`. `data`, `commandId` and `cancellationToken` are optional. With a `commandId` (1 to 128 characters) a retry returns the first result and does not run again. The token only stops the wait. |
+| `Post(room, name, data)` | Sends the command one way: it returns once the call is handed to Orleans, and the outcome is not reported. |
+
+Both throw `ArgumentException` for a room type, room id or command name that is not a valid name,
+or a command id of the wrong length, and send nothing then.
+
+A `RoomCommandResult` has `Status` (`ReplyStatus.Ok`, `Rejected` or `Error`, in
+`GrainWire.Protocol`), `Code`, `Reason`, and `Data`, the handler's return value as a `RoomPayload`
+(`Data.As<T>()`). The codes are the ones a member gets: the handler's own code or `rejected`,
+`forbidden`, `bad-payload`, `unknown-command`, `room-not-found`, `handler-error`, `not-committed`
+and `unavailable`. An exception from Orleans, such as a timeout, means the outcome is not known.
+
+| `CommandSenders` | Who may send the command |
+|---|---|
+| `Members` | Members of the room, through their connections. The default. |
+| `Server` | Server code, through `IRoomCommands`. |
+| `Any` | Both. |
 
 ## The client API
 

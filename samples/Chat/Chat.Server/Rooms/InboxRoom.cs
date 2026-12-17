@@ -1,6 +1,5 @@
 ﻿using ChatSample.Server.Data;
 using GrainWire;
-using Orleans.Concurrency;
 
 namespace ChatSample.Server.Rooms;
 
@@ -9,36 +8,19 @@ namespace ChatSample.Server.Rooms;
 /// they do not have open.
 /// </summary>
 [RoomType("inbox")]
-public sealed class InboxRoom : RoomGrain<InboxState>, IInboxRoom
+public sealed class InboxRoom : RoomGrain<InboxState>
 {
-    /// <inheritdoc />
-    public Task Notify(InboxNotice notice)
-    {
-        if (!State.Loaded)
-        {
-            // Nobody has this inbox open, so there is no one to tell.
-            DeactivateOnIdle();
-            return Task.CompletedTask;
-        }
-
-        return ExecuteAsync(() =>
-        {
-            Broadcast(notice.Event, new { chatId = notice.ChatId, message = notice.Message });
-            return Task.CompletedTask;
-        });
-    }
+    /// <summary>
+    /// Sent by the API and the chat rooms, never by a client: passes the notice on to the user's open connections.
+    /// An inbox nobody has open has no room, and the notice is dropped without starting one.
+    /// </summary>
+    [OnMessage("notify", From = CommandSenders.Server)]
+    public void Notify(InboxNotice notice) =>
+        Broadcast(notice.Event, new { chatId = notice.ChatId, message = notice.Message });
 
     /// <summary>Only the user the inbox belongs to may create it.</summary>
-    protected override Task<CreateResult> OnCreate(CreateContext context)
-    {
-        if (context.Creator.Value != RoomId)
-        {
-            return Task.FromResult(CreateResult.Deny("This is not your inbox."));
-        }
-
-        State.Loaded = true;
-        return Task.FromResult(CreateResult.Allow());
-    }
+    protected override Task<CreateResult> OnCreate(CreateContext context) =>
+        Task.FromResult(context.Creator.Value == RoomId ? CreateResult.Allow() : CreateResult.Deny("This is not your inbox."));
 
     /// <summary>Only the user the inbox belongs to may join it.</summary>
     protected override Task<JoinResult> OnJoin(JoinContext context) => Task.FromResult(OwnerOnly(context));
@@ -56,30 +38,10 @@ public sealed class InboxRoom : RoomGrain<InboxState>, IInboxRoom
 /// <summary>
 /// Something a user should hear about in a chat they may not have open. <paramref name="Event"/> is
 /// <c>activity</c> (a new message), <c>added</c> or <c>removed</c>. <paramref name="Message"/> is set only for
-/// <c>activity</c>.
+/// <c>activity</c>. It is the payload of the inbox's <c>notify</c> command.
 /// </summary>
-[GenerateSerializer]
-public sealed record InboxNotice(
-    [property: Id(0)] string Event,
-    [property: Id(1)] string ChatId,
-    [property: Id(2)] MessageDto? Message);
+public sealed record InboxNotice(string Event, string ChatId, MessageDto? Message);
 
-/// <summary>How the API and the chat rooms reach a user's inbox.</summary>
-public interface IInboxRoom : IGrainWithStringKey
-{
-    /// <summary>Sends the notice to the user's open connections. The caller does not wait for it.</summary>
-    [OneWay]
-    Task Notify(InboxNotice notice);
-}
-
-/// <summary>The inbox room's state: only whether the room was really created.</summary>
+/// <summary>The inbox room's state: it has none.</summary>
 [GenerateSerializer]
-public sealed class InboxState
-{
-    /// <summary>
-    /// True once the room was created. A call on a room that is not running starts an empty one, which this tells
-    /// apart from a real room.
-    /// </summary>
-    [Id(0)]
-    public bool Loaded { get; set; }
-}
+public sealed class InboxState;
