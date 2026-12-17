@@ -4,6 +4,10 @@ GrainWire reports what its rooms, its gateway and the .NET client do through `Sy
 metrics API of .NET. Nothing is added to your app to get it: no package, no setting. While nobody listens, an
 instrument costs a check and allocates nothing, and no clock is read for it.
 
+A listener that throws does no harm to a room, the gateway or the client: its exception is dropped, without a log
+line. When it throws while .NET tells it of a new instrument, that instrument stays without measurements for as long
+as the host runs, for every listener; only the two observable counters are still reported.
+
 This page describes three meters: the one of the rooms, `GrainWire`, the one of the gateway, `GrainWire.Server`,
 and the one of the .NET client, `GrainWire.Client`. Open connections and bytes are in
 [what is not here yet](#what-is-not-here-yet).

@@ -148,6 +148,32 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
     }
 
     [Fact]
+    public async Task The_creator_of_a_room_that_could_not_be_stored_is_counted_once_after_creating_it_again()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("pmetrics");
+        SharedTestStorage.FailWrites[room.Id] = true;
+        try
+        {
+            Assert.Equal(Wire.Codes.NotCommitted, (await gateway.Join(room, "alice", "a1")).Code);
+        }
+        finally
+        {
+            SharedTestStorage.FailWrites.TryRemove(room.Id, out _);
+        }
+
+        // Nothing is stored, so this join creates the room.
+        Assert.Equal(Wire.Codes.Created, (await gateway.Join(room, "alice", "a1")).Code);
+
+        RoomTable table = fixture.Node.App.Services.GetRequiredService<RoomTable>();
+        await Until(() => table.TryGet(room.ToGrainId(), out RoomSummary? summary) && summary is { Members: 1, Online: 1 },
+            "one member who is online");
+
+        // The room ends inside its test, so that nothing of it is counted later in the numbers of another.
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+    }
+
+    [Fact]
     public async Task A_member_who_is_kicked_while_online_is_no_longer_counted()
     {
         FakeGateway gateway = NewGateway();

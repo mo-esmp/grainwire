@@ -18,13 +18,14 @@ internal static class ClientMetrics
         MeterName,
         typeof(ClientMetrics).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]);
 
-    private static readonly Counter<long> s_reconnects = s_meter.CreateCounter<long>(
+    // Null when a listener threw while it was told of the counter: see Create.
+    private static readonly Counter<long>? s_reconnects = Create(
         "grainwire.client.reconnects", "{reconnect}", "Connections that were made again after one was lost.");
 
-    private static readonly Counter<long> s_commandsResent = s_meter.CreateCounter<long>(
+    private static readonly Counter<long>? s_commandsResent = Create(
         "grainwire.client.commands.resent", "{command}", "Commands that were sent again because their reply had not come.");
 
-    private static readonly Counter<long> s_syncs = s_meter.CreateCounter<long>(
+    private static readonly Counter<long>? s_syncs = Create(
         "grainwire.client.syncs", "{sync}", "Syncs that were sent to the server.");
 
     /// <summary>Counts a connection that was made again after one was lost. The first connect and a failed attempt are not counted.</summary>
@@ -36,9 +37,28 @@ internal static class ClientMetrics
     /// <summary>Counts a sync that was sent, whoever asked for it.</summary>
     public static void Synced() => Add(s_syncs);
 
-    private static void Add(Counter<long> counter)
+    /// <summary>
+    /// Creates a counter. .NET tells every listener of a new instrument inside the call that creates it. An exception
+    /// of a listener would otherwise end this type's initialization, and every later use of it would throw for the
+    /// life of the process.
+    /// </summary>
+    /// <returns>The counter, or null when a listener threw: nothing is counted with it then.</returns>
+    private static Counter<long>? Create(string name, string unit, string description)
     {
-        if (!counter.Enabled)
+        try
+        {
+            return s_meter.CreateCounter<long>(name, unit, description);
+        }
+        catch (Exception)
+        {
+            // The listener is the app's own code. The client works without the counter.
+            return null;
+        }
+    }
+
+    private static void Add(Counter<long>? counter)
+    {
+        if (counter is not { Enabled: true })
         {
             return;
         }

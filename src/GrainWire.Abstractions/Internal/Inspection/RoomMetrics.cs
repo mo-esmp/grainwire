@@ -34,14 +34,15 @@ internal sealed class RoomMetrics : IDisposable
     private const string ReasonTag = "grainwire.departure.reason";
     private const string KindTag = "grainwire.problem.kind";
 
-    private readonly Counter<long> _created;
-    private readonly Counter<long> _closed;
-    private readonly Counter<long> _joins;
-    private readonly Counter<long> _departures;
-    private readonly Histogram<double> _commandDuration;
-    private readonly Histogram<double> _saveDuration;
-    private readonly Histogram<long> _snapshotSize;
-    private readonly Counter<long> _problems;
+    // Null when a listener threw while it was told of the instrument: see SafeInstruments.Create.
+    private readonly Counter<long>? _created;
+    private readonly Counter<long>? _closed;
+    private readonly Counter<long>? _joins;
+    private readonly Counter<long>? _departures;
+    private readonly Histogram<double>? _commandDuration;
+    private readonly Histogram<double>? _saveDuration;
+    private readonly Histogram<long>? _snapshotSize;
+    private readonly Counter<long>? _problems;
 
     private readonly RoomTable _table;
     private readonly Meter _meter;
@@ -68,37 +69,39 @@ internal sealed class RoomMetrics : IDisposable
         _meter = factory is null
             ? new Meter(MeterName, version)
             : factory.Create(new MeterOptions(MeterName) { Version = version });
-        _meter.CreateObservableUpDownCounter("grainwire.room.active", ObserveActive, unit: "{room}",
-            description: "Rooms active on this silo.");
-        _meter.CreateObservableUpDownCounter("grainwire.room.members.online", ObserveOnline, unit: "{member}",
-            description: "Members online in the rooms active on this silo.");
-        _created = _meter.CreateCounter<long>("grainwire.room.created", "{room}", "Rooms created and committed.");
-        _closed = _meter.CreateCounter<long>("grainwire.room.closed", "{room}",
-            "Rooms ended: by CloseRoom, or an in-memory room whose last member is gone.");
-        _joins = _meter.CreateCounter<long>("grainwire.room.joins", "{join}",
-            "Players who became members. A member who comes back is not counted.");
-        _departures = _meter.CreateCounter<long>("grainwire.room.departures", "{member}",
-            "Members who were removed. A room that closes counts once as closed, not once per member.");
-        _commandDuration = _meter.CreateHistogram("grainwire.room.command.duration", "s",
+        SafeInstruments.Create(() => _meter.CreateObservableUpDownCounter("grainwire.room.active", ObserveActive,
+            unit: "{room}", description: "Rooms active on this silo."));
+        SafeInstruments.Create(() => _meter.CreateObservableUpDownCounter("grainwire.room.members.online", ObserveOnline,
+            unit: "{member}", description: "Members online in the rooms active on this silo."));
+        _created = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.room.created", "{room}",
+            "Rooms created and committed."));
+        _closed = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.room.closed", "{room}",
+            "Rooms ended: by CloseRoom, or an in-memory room whose last member is gone."));
+        _joins = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.room.joins", "{join}",
+            "Players who became members. A member who comes back is not counted."));
+        _departures = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.room.departures", "{member}",
+            "Members who were removed. A room that closes counts once as closed, not once per member."));
+        _commandDuration = SafeInstruments.Create(() => _meter.CreateHistogram("grainwire.room.command.duration", "s",
             "From the start of a command's operation to its commit, the save included.",
-            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = DurationBuckets });
-        _saveDuration = _meter.CreateHistogram("grainwire.room.save.duration", "s", "One write of the room record.",
-            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = DurationBuckets });
-        _snapshotSize = _meter.CreateHistogram("grainwire.room.snapshot.size", "By",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = DurationBuckets }));
+        _saveDuration = SafeInstruments.Create(() => _meter.CreateHistogram("grainwire.room.save.duration", "s",
+            "One write of the room record.",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = DurationBuckets }));
+        _snapshotSize = SafeInstruments.Create(() => _meter.CreateHistogram("grainwire.room.snapshot.size", "By",
             "The serialized view of one snapshot.",
-            advice: new InstrumentAdvice<long> { HistogramBucketBoundaries = s_sizeBuckets });
-        _problems = _meter.CreateCounter<long>("grainwire.room.problems", "{problem}",
-            "Problems a room's developer or an operator should look at. A rejection is none.");
+            advice: new InstrumentAdvice<long> { HistogramBucketBoundaries = s_sizeBuckets }));
+        _problems = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.room.problems", "{problem}",
+            "Problems a room's developer or an operator should look at. A rejection is none."));
     }
 
     /// <summary>
     /// Whether anyone listens to <c>command.duration</c>. A caller reads the clock for <see cref="Command"/> only
     /// when it is true.
     /// </summary>
-    public bool TimesCommands => _commandDuration.Enabled;
+    public bool TimesCommands => _commandDuration is { Enabled: true };
 
     /// <summary>Whether anyone listens to <c>save.duration</c>. A caller reads the clock for <see cref="Saved"/> only when it is true.</summary>
-    public bool TimesSaves => _saveDuration.Enabled;
+    public bool TimesSaves => _saveDuration is { Enabled: true };
 
     /// <summary>Counts a room that was created and committed.</summary>
     /// <param name="roomType">The room type.</param>
@@ -135,7 +138,7 @@ internal sealed class RoomMetrics : IDisposable
     /// <param name="startedAt">A <see cref="Stopwatch.GetTimestamp"/> read when <see cref="TimesCommands"/> was true; 0 records nothing.</param>
     public void Command(string roomType, string command, string outcome, long startedAt)
     {
-        if (startedAt != 0 && _commandDuration.Enabled)
+        if (startedAt != 0 && TimesCommands)
         {
             SafeInstruments.Record(_commandDuration, Stopwatch.GetElapsedTime(startedAt).TotalSeconds,
                 new KeyValuePair<string, object?>(RoomTypeTag, roomType),
@@ -150,7 +153,7 @@ internal sealed class RoomMetrics : IDisposable
     /// <param name="startedAt">A <see cref="Stopwatch.GetTimestamp"/> read when <see cref="TimesSaves"/> was true; 0 records nothing.</param>
     public void Saved(string roomType, string outcome, long startedAt)
     {
-        if (startedAt != 0 && _saveDuration.Enabled)
+        if (startedAt != 0 && TimesSaves)
         {
             SafeInstruments.Record(_saveDuration, Stopwatch.GetElapsedTime(startedAt).TotalSeconds,
                 new KeyValuePair<string, object?>(RoomTypeTag, roomType),

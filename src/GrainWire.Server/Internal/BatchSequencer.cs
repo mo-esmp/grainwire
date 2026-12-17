@@ -21,10 +21,10 @@ namespace GrainWire.Server.Internal;
 /// <param name="maxBacklog">How many batches of one room may wait to be published.</param>
 /// <param name="onOverflow">Called with the room once for each stretch in which batches are dropped.</param>
 /// <param name="onDropped">
-/// Called with the room for every batch that is dropped. It is called with the room's lock held: it must be quick
-/// and must not call back into the sequencer.
+/// Called with the room and the number of batches each time batches are dropped: once for all that one step drops.
+/// It is called without the room's lock, so a slow one does not keep the room's batches from being published.
 /// </param>
-internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan gapTimeout, int maxBacklog = BatchSequencer.DefaultMaxBacklog, Action<string>? onOverflow = null, Action<string>? onDropped = null)
+internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan gapTimeout, int maxBacklog = BatchSequencer.DefaultMaxBacklog, Action<string>? onOverflow = null, Action<string, int>? onDropped = null)
 {
     /// <summary>Batches of one room that may wait to be published.</summary>
     public const int DefaultMaxBacklog = 1024;
@@ -39,6 +39,7 @@ internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan
     public void Accept(DeliveryBatch batch)
     {
         RoomState state = _rooms.GetOrAdd(batch.Room, static _ => new RoomState());
+        int dropped;
         lock (state)
         {
             state.LastActivity = Environment.TickCount64;
@@ -73,13 +74,15 @@ internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan
                 state.Next = state.Pending.Keys.First();
             }
 
-            Drain(batch.Room, state);
+            dropped = Drain(batch.Room, state);
             if (state.Pending.Count > 0 && !state.Waiting)
             {
                 state.Waiting = true;
                 _ = SkipGapLaterAsync(batch.Room, state, state.Next);
             }
         }
+
+        ReportDropped(batch.Room, dropped);
     }
 
     /// <summary>The newest epoch seen for a room, sent to the room whenever this gateway attaches connections to it.</summary>
@@ -127,8 +130,10 @@ internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan
     }
 
     /// <summary>Moves the batches that are next in line to the publish queue. Call with the room's lock held.</summary>
-    private void Drain(string room, RoomState state)
+    /// <returns>How many batches were dropped, to report once the lock is released.</returns>
+    private int Drain(string room, RoomState state)
     {
+        int dropped = 0;
         while (state.Pending.Remove(state.Next, out DeliveryBatch? batch))
         {
             state.Next++;
@@ -136,7 +141,7 @@ internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan
             {
                 // Publishing cannot keep up. Holding on to the batch would only move the problem into memory.
                 Interlocked.Increment(ref _dropped);
-                onDropped?.Invoke(room);
+                dropped++;
                 if (!state.Overflowing)
                 {
                     // Report once per episode, not once per batch.
@@ -154,6 +159,17 @@ internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan
         {
             state.Publishing = true;
             _ = Task.Run(() => PublishAsync(state));
+        }
+
+        return dropped;
+    }
+
+    /// <summary>Reports the batches a step dropped, if any. Call without the room's lock.</summary>
+    private void ReportDropped(string room, int dropped)
+    {
+        if (dropped > 0)
+        {
+            onDropped?.Invoke(room, dropped);
         }
     }
 
@@ -187,6 +203,7 @@ internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan
     private async Task SkipGapLaterAsync(string room, RoomState state, long waitingFor)
     {
         await Task.Delay(gapTimeout);
+        int dropped = 0;
         lock (state)
         {
             state.Waiting = false;
@@ -199,7 +216,7 @@ internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan
             {
                 // Still stuck on the same missing batch: give up on it.
                 state.Next = state.Pending.Keys.First();
-                Drain(room, state);
+                dropped = Drain(room, state);
             }
 
             if (state.Pending.Count > 0)
@@ -208,6 +225,8 @@ internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan
                 _ = SkipGapLaterAsync(room, state, state.Next);
             }
         }
+
+        ReportDropped(room, dropped);
     }
 
     private sealed class RoomState

@@ -200,7 +200,7 @@ public class BatchSequencerTests
         const int MaxBacklog = 10;
         TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         List<string> overflows = [];
-        List<string> dropped = [];
+        List<(string Room, int Batches)> dropped = [];
         BatchSequencer sequencer = new(
             async _ => await gate.Task.WaitAsync(TimeSpan.FromSeconds(30)),   // publishing is stuck
             TimeSpan.FromMilliseconds(150),
@@ -212,11 +212,11 @@ public class BatchSequencerTests
                     overflows.Add(room);
                 }
             },
-            room =>
+            (room, batches) =>
             {
                 lock (dropped)
                 {
-                    dropped.Add(room);
+                    dropped.Add((room, batches));
                 }
             });
 
@@ -228,9 +228,80 @@ public class BatchSequencerTests
         try
         {
             Assert.True(sequencer.Dropped > 0);
-            Assert.Equal(sequencer.Dropped, dropped.Count);
-            Assert.All(dropped, room => Assert.Equal("counter/r1", room));
+            Assert.Equal(sequencer.Dropped, dropped.Sum(d => d.Batches));
+            Assert.All(dropped, d => Assert.Equal("counter/r1", d.Room));
             Assert.Equal(["counter/r1"], overflows);
+        }
+        finally
+        {
+            gate.SetResult();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Batches_dropped_in_one_step_are_reported_together_and_without_the_rooms_lock(bool lastBatchIsLost)
+    {
+        const int MaxBacklog = 10;
+        TimeSpan limit = TimeSpan.FromSeconds(10);
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<(int Batches, bool LockIsFree)> reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource publishing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int reports = 0;
+        BatchSequencer sequencer = null!;   // Set before the first batch, and nothing is reported before that.
+        sequencer = new BatchSequencer(
+            async _ =>
+            {
+                publishing.TrySetResult();
+                await gate.Task.WaitAsync(TimeSpan.FromSeconds(30));   // publishing is stuck
+            },
+            TimeSpan.FromMilliseconds(150),
+            MaxBacklog,
+            onDropped: (room, batches) =>
+            {
+                Interlocked.Increment(ref reports);
+
+                // Another thread needs the room's lock for this, as the publisher does for the next batch.
+                using ManualResetEventSlim read = new();
+                Thread reader = new(() =>
+                {
+                    sequencer.Backlog(room);
+                    read.Set();
+                }) { IsBackground = true };
+                reader.Start();
+                bool free = read.Wait(TimeSpan.FromSeconds(2));
+                if (!free)
+                {
+                    // The reader gets the lock once this returns: wait for it outside, so that the event outlives it.
+                    reported.TrySetResult((batches, false));
+                    return;
+                }
+
+                reported.TrySetResult((batches, true));
+            });
+
+        try
+        {
+            // The first is being published. The second is missing, and the thirty behind it wait for it.
+            sequencer.Accept(Batch(1));
+            await publishing.Task.WaitAsync(limit);
+            for (long number = 3; number <= 32; number++)
+            {
+                sequencer.Accept(Batch(number));
+            }
+
+            // It comes, or it is given up: either way all that waited are let go in one step.
+            if (!lastBatchIsLost)
+            {
+                sequencer.Accept(Batch(2));
+            }
+
+            (int batches, bool lockIsFree) = await reported.Task.WaitAsync(limit);
+            Assert.Equal(lastBatchIsLost ? 20 : 21, batches);
+            Assert.Equal(sequencer.Dropped, batches);
+            Assert.Equal(1, Volatile.Read(ref reports));
+            Assert.True(lockIsFree);
         }
         finally
         {

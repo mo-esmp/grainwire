@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using GrainWire.Internal;
 using GrainWire.Server.Internal;
 
@@ -66,6 +68,66 @@ public sealed class MetricsAllocationTests
         Assert.Equal(0, after - before);
     }
 
+    /// <summary>What a request was before it could be measured: its topic, its payload and the link to the next one.</summary>
+    private sealed class PlainRequest(ClientTopic topic, byte[] payload)
+    {
+        public ClientTopic Topic { get; } = topic;
+
+        public byte[] Payload { get; } = payload;
+
+        public PlainRequest? Next { get; set; }
+    }
+
+    [Fact]
+    public void A_request_that_nobody_measures_is_no_larger_than_one_that_could_not_be_measured()
+    {
+        Assert.True(ClientTopic.TryParse("rooms/chess/r1/cmd/move"u8, out ClientTopic topic));
+        byte[] payload = [1];
+
+        long plain = BytesOf(() => new PlainRequest(topic, payload));
+        long unmeasured = BytesOf(() => new InboundRequest(topic, payload));
+
+        Assert.True(plain > 0);
+        Assert.Equal(plain, unmeasured);
+    }
+
+    private static long BytesOf(Func<object> create)
+    {
+        GC.KeepAlive(create());
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        object created = create();
+        long after = GC.GetAllocatedBytesForCurrentThread();
+        GC.KeepAlive(created);
+        return after - before;
+    }
+
+    /// <summary>
+    /// A local of an async method that is still needed after an await is a field of the object that .NET allocates
+    /// when the method waits, for every call and whether or not anybody listens. So the methods that a command and a
+    /// save wait in keep nothing of a measurement in a local: the request or the room has it. Delivery waits nowhere.
+    /// </summary>
+    [Theory]
+    [InlineData(typeof(Gateway), "HandleAsync")]
+    [InlineData(typeof(RoomGrain<>), "GrainWire.Protocol.IRoomGrain.Command")]
+    [InlineData(typeof(RoomGrain<>), "CommitAsync")]
+    public void A_method_that_waits_keeps_nothing_of_a_measurement_while_it_waits(Type type, string method)
+    {
+        MethodInfo? found = type.GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(found);
+        AsyncStateMachineAttribute? machine = found.GetCustomAttribute<AsyncStateMachineAttribute>();
+        Assert.NotNull(machine);
+
+        // The compiler names the field of a local x "<x>5__1".
+        string[] kept = [.. machine.StateMachineType.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .Where(field => field.Name.Contains(">5__", StringComparison.Ordinal))
+            .Select(field => field.Name[1..field.Name.IndexOf('>', StringComparison.Ordinal)])];
+
+        Assert.NotEmpty(kept);
+        Assert.DoesNotContain(kept, name => name.Contains("started", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("arrived", StringComparison.OrdinalIgnoreCase)
+            || name is "outcome" or "roomType" or "commandName");
+    }
+
     private static void Guard(System.Diagnostics.Metrics.Counter<long> counter, System.Diagnostics.Metrics.Histogram<double> histogram,
         KeyValuePair<string, object?> tag, int times)
     {
@@ -87,7 +149,8 @@ public sealed class MetricsAllocationTests
             metrics.RequestRefused("not_joined");
             metrics.ConnectionRefused("bad_client_id");
             metrics.Delivered("chess", 3);
-            metrics.BatchDropped("chess/room-1");
+            metrics.BatchesDropped("chess", 1);
+            _ = metrics.CountsDroppedBatches;
             _ = metrics.TimesRequests;
         }
     }

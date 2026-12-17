@@ -171,6 +171,37 @@ public class RoomTableTests(SingleSiloFixture fixture) : IClassFixture<SingleSil
     }
 
     [Fact]
+    public void Reading_the_rooms_does_not_copy_the_table()
+    {
+        const int Rooms = 10_000;
+        RoomTable table = new();
+        for (int i = 0; i < Rooms; i++)
+        {
+            table.Add(new RoomSummary(new RoomAddress("counter", $"r{i}").ToGrainId(), "counter", stored: false));
+        }
+
+        Assert.Equal(Rooms, Count(table));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        int read = Count(table);
+        long after = GC.GetAllocatedBytesForCurrentThread();
+
+        // A copy holds a reference for each room, 8 bytes of it or more.
+        Assert.Equal(Rooms, read);
+        Assert.InRange(after - before, 0, 1_000);
+    }
+
+    private static int Count(RoomTable table)
+    {
+        int count = 0;
+        foreach (RoomSummary _ in table.Rooms)
+        {
+            count++;
+        }
+
+        return count;
+    }
+
+    [Fact]
     public void A_room_that_moves_to_another_activation_keeps_the_newer_summary()
     {
         RoomTable table = new();

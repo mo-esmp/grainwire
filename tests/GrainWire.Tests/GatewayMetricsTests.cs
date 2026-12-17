@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Text.Json;
 using GrainWire.Server;
 using GrainWire.Tests.Support;
@@ -349,6 +350,73 @@ public sealed class GatewayMetricsTests(GatewayMetricsFixture fixture) : IClassF
         // Nothing else: the connection that was accepted is not a refusal.
         Assert.Equal(5, recorder.Count(ConnectionRefusals));
         Assert.All(recorder.Of(ConnectionRefusals), m => Assert.Equal([ReasonTag], m.Tags.Keys));
+    }
+
+    [Theory]
+    [InlineData("too_many_connections")]
+    [InlineData("client_id_in_use")]
+    public async Task A_listener_that_is_slow_with_one_players_refusal_does_not_hold_up_other_connections(string refusedFor)
+    {
+        TestNode node = fixture.Node;
+        IMeterFactory factory = node.App.Services.GetRequiredService<IMeterFactory>();
+        TaskCompletionSource reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ManualResetEventSlim release = new();
+        int refusals = 0;
+        using MeterListener listener = new();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Name == ConnectionRefusals && ReferenceEquals(instrument.Meter.Scope, factory))
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, _, _) =>
+        {
+            // Only the first: bob may be refused too while his old connection is being closed.
+            if (Interlocked.Increment(ref refusals) == 1)
+            {
+                reached.TrySetResult();
+                release.Wait(s_limit * 2);
+            }
+        });
+        listener.Start();
+
+        await using TestClient alice = await TestClient.ConnectAsync(node.MqttUrl, NewPlayer());
+        TestClient bob = await TestClient.ConnectAsync(node.MqttUrl, NewPlayer());
+        Task<ConnectRefusedException> refused = Assert.ThrowsAsync<ConnectRefusedException>(
+            () => TestClient.ConnectAsync(node.MqttUrl, refusedFor == "client_id_in_use" ? NewPlayer() : alice.Player,
+                clientId: refusedFor == "client_id_in_use" ? alice.ClientId : null));
+        try
+        {
+            await reached.Task.WaitAsync(s_limit);
+
+            // The listener still has that refusal. Alice's client is told all the same, and bob's only slot is given
+            // back and taken again, which needs the gateway's lock and MqttWire's.
+            await refused.WaitAsync(s_limit);
+            await bob.DisposeAsync();
+            await using TestClient again = await ConnectOnceFree(node, bob.Player).WaitAsync(s_limit);
+            Assert.True(again.IsConnected);
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
+    /// <summary>Connects a player as soon as the slot of the connection they had is free.</summary>
+    private static async Task<TestClient> ConnectOnceFree(TestNode node, string player)
+    {
+        while (true)
+        {
+            try
+            {
+                return await TestClient.ConnectAsync(node.MqttUrl, player);
+            }
+            catch (ConnectRefusedException)
+            {
+                await Task.Delay(20);
+            }
+        }
     }
 
     private static int Events(TestClient client) =>

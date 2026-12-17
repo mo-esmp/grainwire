@@ -122,8 +122,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     private readonly RoomSummary _summary;
     private readonly RoomMetrics _metrics;
 
-    // How many members are online. Changed where a member's status changes, and counted again only when the runtime
-    // is rebuilt (ReconcileRuntime and Teardown), so that no ordinary operation walks the members.
+    // When the running command and the running save began, or 0 when nobody listened to their durations then. Kept
+    // here and not in a local of the async methods, where it would cost every command and save its bytes, also while
+    // nobody listens. One operation runs at a time, so there is never more than one of each.
+    private long _commandStartedAt;
+    private long _saveStartedAt;
+
+    // How many members are online. Changed where a member's status changes, and counted again only where the
+    // runtime is rebuilt anyway (ReconcileRuntime and Teardown), so that nothing walks the members for it.
     private int _online;
 
     /// <summary>
@@ -631,10 +637,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
 
         Operation op = Begin();
-
-        // Only a command the room declares a handler for is named: the client chooses every other name.
-        string commandName = handler is not null ? request.Name : RoomMetrics.Other;
-        long startedAt = _metrics.TimesCommands ? Stopwatch.GetTimestamp() : 0;
+        _commandStartedAt = _metrics.TimesCommands ? Stopwatch.GetTimestamp() : 0;
         try
         {
             // A command can be the first thing the room hears from a connection (for example after the room was
@@ -667,7 +670,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 // Read before the commit, which can poison the operation itself.
                 bool handlerPoisoned = op.Poisoned;
                 bool committed = await CommitAsync(op);
-                _metrics.Command(RoomType, commandName, committed || handlerPoisoned ? Outcomes.Of(reply) : Outcomes.Error, startedAt);
+                ReportCommand(request.Name, committed || handlerPoisoned ? Outcomes.Of(reply) : Outcomes.Error);
             }
             else
             {
@@ -686,7 +689,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                     reply = RoomReply.Error(Wire.Codes.NotCommitted);
                 }
 
-                _metrics.Command(RoomType, commandName, Outcomes.Of(reply), startedAt);
+                ReportCommand(request.Name, Outcomes.Of(reply));
             }
 
             // A connection attached just now has no starting point for the event stream, so the reply carries a
@@ -702,6 +705,17 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         finally
         {
             End();
+        }
+    }
+
+    /// <summary>Reports how long the running command took, if somebody listened when it began.</summary>
+    /// <param name="name">The name the client sent. It is reported only when the room declares a handler for it: the client chooses every other name.</param>
+    /// <param name="outcome">One of the <see cref="Outcomes"/>.</param>
+    private void ReportCommand(string name, string outcome)
+    {
+        if (_commandStartedAt != 0)
+        {
+            _metrics.Command(RoomType, _info.Handlers.ContainsKey(name) ? name : RoomMetrics.Other, outcome, _commandStartedAt);
         }
     }
 
@@ -929,8 +943,6 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
     private void UpdateTable() => _table.Update(_summary, Record.Exists, Record.Members.Count, _online);
 
-    private void RecountOnline() => _online = _runtime.Values.Count(r => r.Status == PresenceStatus.Online);
-
     private Scope CurrentScope() => (_op ?? throw new InvalidOperationException(
         "This can only be called while the room is handling a command, a hook, or inside ExecuteAsync.")).Current;
 
@@ -999,6 +1011,24 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     }
 
     /// <summary>
+    /// Tells the room that a member's presence changed. A method of its own, so that a commit without such a change
+    /// keeps nothing for it while it waits.
+    /// </summary>
+    /// <returns>False when the hook failed: that is logged and recorded as a problem.</returns>
+    private async Task<bool> RunPresenceHookAsync(string player, PresenceStatus status)
+    {
+        Exception? failure = await Guarded(() => OnPresenceChanged(new PlayerId(player), status));
+        if (failure is null)
+        {
+            return true;
+        }
+
+        _log.LogError(failure, "OnPresenceChanged failed in room {Room}.", RoomId);
+        RecordProblem(ProblemKind.Hook, nameof(OnPresenceChanged), failure, player);
+        return false;
+    }
+
+    /// <summary>
     /// Applies what the operation decided, saves it, and only then lets events out.
     /// </summary>
     private async Task<bool> CommitAsync(Operation op)
@@ -1016,13 +1046,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             // ToArray: iterate over a copy so the loop is safe even if something adds to the list meanwhile.
             foreach ((string? player, PresenceStatus status) in op.PresenceChanges.ToArray())
             {
-                Exception? failure = await Guarded(() => OnPresenceChanged(new PlayerId(player), status));
-                if (failure is not null)
-                {
-                    _log.LogError(failure, "OnPresenceChanged failed in room {Room}.", RoomId);
-                    RecordProblem(ProblemKind.Hook, nameof(OnPresenceChanged), failure, player);
-                }
-                else
+                if (await RunPresenceHookAsync(player, status))
                 {
                     op.NeedsSave = true;
                 }
@@ -1093,7 +1117,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // operations that only touched non-durable data (presence, attaches) skip the write.
         if (_storage is not null && op.NeedsSave)
         {
-            long saveStarted = _metrics.TimesSaves ? Stopwatch.GetTimestamp() : 0;
+            _saveStartedAt = _metrics.TimesSaves ? Stopwatch.GetTimestamp() : 0;
             try
             {
                 if (scope.Close)
@@ -1109,7 +1133,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             {
                 if (!scope.Close)
                 {
-                    _metrics.Saved(RoomType, Outcomes.Error, saveStarted);
+                    _metrics.Saved(RoomType, Outcomes.Error, _saveStartedAt);
                 }
 
                 RecordProblem(ProblemKind.Save, scope.Close ? "ClearStateAsync" : "WriteStateAsync", ex);
@@ -1122,7 +1146,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
             if (!scope.Close)
             {
-                _metrics.Saved(RoomType, Outcomes.Ok, saveStarted);
+                _metrics.Saved(RoomType, Outcomes.Ok, _saveStartedAt);
             }
         }
 
@@ -1542,10 +1566,6 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             }
         }
 
-        // Counted before the early return below too: a room that no longer exists has dropped every runtime, so it has
-        // nobody online, and nothing counts again before the room is next reconciled.
-        RecountOnline();
-
         // 2. Drop every deadline timer; they are re-armed from the record below.
         foreach (string? name in _deadlineTimers.Keys.ToList())
         {
@@ -1554,11 +1574,15 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
         if (!record.Exists)
         {
+            // Every runtime was dropped above, so nobody is online.
+            _online = 0;
             return;
         }
 
         // 3. Every member needs runtime data. One with no attached connection is "reconnecting" and gets a grace
         //    period; existing grace timers are left running rather than restarted.
+        //    The members online are counted on the way: since step 1 nobody but a member has runtime data.
+        int online = 0;
         foreach (string player in record.Members.Keys)
         {
             if (!_runtime.TryGetValue(player, out MemberRuntime? runtime))
@@ -1574,9 +1598,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 runtime.Status = PresenceStatus.Reconnecting;
                 StartGrace(player, runtime);
             }
+
+            if (runtime.Status == PresenceStatus.Online)
+            {
+                online++;
+            }
         }
 
-        RecountOnline();
+        _online = online;
 
         // 4. Arm a timer per saved deadline. Ones already overdue fire after retryDelay.
         DateTimeOffset earliest = Now + retryDelay;

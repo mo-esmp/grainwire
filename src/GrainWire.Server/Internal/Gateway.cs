@@ -79,7 +79,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         _creations = new PerMinuteLimiter(options.RoomCreationsPerMinute);
         _sequencer = new BatchSequencer(PublishBatchAsync, TimeSpan.FromMilliseconds(250), BatchSequencer.DefaultMaxBacklog, room =>
             _log.LogWarning("Dropping batches from room {Room}: they arrive faster than they can be published. Its clients catch up with a sync.", room),
-            _metrics.BatchDropped);
+            CountDropped);
         _detachRetries = new DetachRetryQueue(SendDetachAsync, TimeSpan.FromSeconds(5));
         _requests = new RequestPump(HandleAsync, CleanUpAsync, options.MaxPendingRequests, log);
     }
@@ -155,7 +155,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         if (replaces is not null && (old is null || !string.Equals(old.Player.Value, admitted.Player.Value, StringComparison.Ordinal)))
         {
             // A client id names an inbox: another player must not be able to cut it off.
-            _metrics.ConnectionRefused(RefusalReasons.ClientIdInUse);
+            _metrics.ConnectionRefusedAtAdmission(RefusalReasons.ClientIdInUse);
             return MqttAdmitResult.Refuse(MqttReasonCode.ClientIdentifierNotValid, "The client id is in use.");
         }
 
@@ -174,7 +174,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 _connectionsPerPlayer.TryGetValue(player, out int open);
                 if (open >= _options.MaxConnectionsPerPlayer)
                 {
-                    _metrics.ConnectionRefused(RefusalReasons.TooManyConnections);
+                    _metrics.ConnectionRefusedAtAdmission(RefusalReasons.TooManyConnections);
                     return MqttAdmitResult.Refuse(MqttReasonCode.QuotaExceeded, TooManyConnections);
                 }
 
@@ -252,11 +252,14 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             return RefuseAsOneTooMany(state, topic, publish.Payload);
         }
 
-        // The payload is valid only during this call, and the request outlives it. The clock is read only while
-        // someone listens to the durations.
+        // The payload is valid only during this call, and the request outlives it. The clock is read, and the request
+        // has room for what is reported about it, only while someone listens to the durations.
         long arrivedAt = _metrics.TimesRequests ? Stopwatch.GetTimestamp() : 0;
         byte[] payload = publish.Payload.ToArray();
-        return _requests.Accept(state, new InboundRequest(topic, payload, arrivedAt)) switch
+        InboundRequest request = arrivedAt != 0
+            ? new TimedInboundRequest(topic, payload, arrivedAt)
+            : new InboundRequest(topic, payload);
+        return _requests.Accept(state, request) switch
         {
             RequestAdmission.Full => RefuseAsOneTooMany(state, topic, payload),
             RequestAdmission.Closed => s_notConnected,
@@ -348,8 +351,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
     private async Task HandleAsync(GatewayConnection connection, InboundRequest inbound)
     {
-        // The wait is the time from the request's arrival to here; no clock is read for a request that is not measured.
-        long startedAt = inbound.ArrivedAt != 0 ? Stopwatch.GetTimestamp() : 0;
+        // What is reported about a request is kept in the request and never in a local: a local that is still needed
+        // when the room has answered would cost every request its bytes, also while nobody listens.
+        (inbound as TimedInboundRequest)?.Start();
         ClientTopic topic = inbound.Topic;
         RoomAddress room = topic.Room;
         string roomKey = room.ToString();
@@ -364,15 +368,15 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         // events held for a join are sent behind it.
         int sentMessages = 0;
         long sentBytes = 0;
-
-        // A room type the cluster does not have is reported as _OTHER: a client chose it. Error until the reply is known.
-        string roomType = RoomMetrics.Other;
-        string outcome = Outcomes.Error;
         try
         {
             RoomReply reply;
             bool typeExists = RoomTypeExists(room.Type);
-            roomType = typeExists ? room.Type : RoomMetrics.Other;
+            if (typeExists && inbound is TimedInboundRequest named)
+            {
+                named.RoomType = room.Type;
+            }
+
             if (!typeExists)
             {
                 reply = Refused(RefusalReasons.UnknownRoomType, RoomReply.Error(Wire.Codes.UnknownRoomType, $"There is no room type '{room.Type}'."));
@@ -430,17 +434,23 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 sentBytes += (long)connection.InboxTopicLength + answer.Length;
             }
 
-            outcome = Outcomes.Of(reply);
+            if (inbound is TimedInboundRequest answered)
+            {
+                answered.Outcome = Outcomes.Of(reply);
+            }
         }
         finally
         {
             // Once, before the held events go out, whichever way the request ended: answered, held, or thrown.
-            _metrics.Request(roomType, GatewayMetrics.KindOf(topic), outcome, inbound.ArrivedAt, startedAt);
+            if (inbound is TimedInboundRequest timed)
+            {
+                _metrics.Request(timed.RoomType, GatewayMetrics.KindOf(topic), timed.Outcome, timed.ArrivedAt, timed.StartedAt);
+            }
 
             // Only a join the room accepted leaves anything to do here: what the room sent the connection while the
             // join was answered goes out now, behind the snapshot those events continue from. In a finally, because
             // a join that stayed open would hold the room's events back from this connection for good.
-            SendHeld(connection, roomKey, roomType, _options.MaxOutgoingQueue - sentMessages, _options.MaxOutgoingBytes - sentBytes);
+            SendHeld(connection, roomKey, topic.Room.Type, _options.MaxOutgoingQueue - sentMessages, _options.MaxOutgoingBytes - sentBytes);
         }
     }
 
@@ -585,6 +595,28 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             Before = message.Before,
             Limit = message.Limit,
         }));
+    }
+
+    /// <summary>Counts the batches of a room that the sequencer dropped in one step.</summary>
+    /// <param name="room">The room's address as <c>type/id</c>. Only its type is reported, never the id.</param>
+    /// <param name="batches">How many were dropped.</param>
+    private void CountDropped(string room, int batches)
+    {
+        if (!_metrics.CountsDroppedBatches)
+        {
+            return;
+        }
+
+        // The table of a room with connections here has the type at hand. Without one it is cut out of the address:
+        // the batch comes from the room, so its type exists.
+        if (_directory.TryGetValue(room, out RoomAttachments? attachments))
+        {
+            _metrics.BatchesDropped(attachments.Address.Type, batches);
+            return;
+        }
+
+        int slash = room.IndexOf('/', StringComparison.Ordinal);
+        _metrics.BatchesDropped(slash > 0 ? room[..slash] : RoomMetrics.Other, batches);
     }
 
     /// <summary>Counts a request the gateway refuses by a rule of its own, and gives the reply that says so.</summary>
@@ -936,7 +968,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// </summary>
     /// <param name="connection">The connection whose request has been answered.</param>
     /// <param name="room">The room's address as <c>type/id</c>.</param>
-    /// <param name="roomType">The room type as it is reported: <see cref="RoomMetrics.Other"/> for one the cluster does not have.</param>
+    /// <param name="roomType">The room's type. It exists when anything is held: the room has answered a join.</param>
     /// <param name="messagesLeft">The messages the connection's limit leaves after what the request sent.</param>
     /// <param name="bytesLeft">The bytes the connection's limit leaves after what the request sent.</param>
     private void SendHeld(GatewayConnection connection, string room, string roomType, int messagesLeft, long bytesLeft)

@@ -4,14 +4,24 @@ namespace GrainWire.Internal;
 
 /// <summary>
 /// The rooms active on a silo, in memory. Rooms write to it in their own turns; the metrics and the live view read it
-/// from other threads, and nothing takes a lock to read.
+/// from other threads, and nothing takes a lock or a copy of the table to read.
 /// </summary>
 internal sealed class RoomTable
 {
     private readonly ConcurrentDictionary<GrainId, RoomSummary> _rooms = new();
 
     /// <summary>All the summaries now in the table. Each one is read whole; the set may change while it is read.</summary>
-    public IEnumerable<RoomSummary> Rooms => _rooms.Values;
+    public IEnumerable<RoomSummary> Rooms
+    {
+        get
+        {
+            // Not Values: that takes every lock of the dictionary, which rooms need to enter and leave, and copies it.
+            foreach (KeyValuePair<GrainId, RoomSummary> entry in _rooms)
+            {
+                yield return entry.Value;
+            }
+        }
+    }
 
     /// <summary>
     /// Lists a room, replacing a summary with the same id: a room that moved to a new activation is listed by its new one.

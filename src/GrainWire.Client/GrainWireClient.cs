@@ -611,8 +611,6 @@ public sealed class GrainWireClient : IAsyncDisposable
                 using CancellationTokenSource attempt = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
                 attempt.CancelAfter(Options.ConnectTimeout);
                 await OpenConnectionAsync(attempt.Token).ConfigureAwait(false);
-                ClientMetrics.Reconnected();
-                return;
             }
             catch (Exception) when (shutdown.IsCancellationRequested)
             {
@@ -621,7 +619,12 @@ public sealed class GrainWireClient : IAsyncDisposable
             catch (Exception)
             {
                 // Refused, unreachable or too slow: try again after a longer delay.
+                continue;
             }
+
+            // Outside the try: only a failure to connect may make the loop connect again.
+            ClientMetrics.Reconnected();
+            return;
         }
     }
 

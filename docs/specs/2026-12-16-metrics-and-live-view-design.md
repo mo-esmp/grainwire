@@ -179,8 +179,16 @@ there and those are missing; `docs/metrics.md` says so.
 
 With no listener an instrument costs a check and allocates nothing. A clock is read for a histogram
 only when it is enabled. A delivery of one event to many members adds to the counter once, with the
-number of copies. A test asserts that the command path and the delivery path allocate the same with
-the meters present and nobody listening as they do without the calls.
+number of copies. The command path and the delivery path allocate the same with the meters present and
+nobody listening as they do without the calls. Nothing of a measurement is therefore kept in a local of
+an async method across an await, where it would cost every call its bytes: the gateway's is kept in the
+request, which has room for it only when somebody listened as it arrived, and the room's in the room.
+Tests assert that the calls allocate nothing, that a request nobody measures is no larger than one
+without the metrics, and that the methods a command waits in keep nothing of a measurement.
+
+.NET calls a listener inside the call that measures, and inside the one that creates an instrument. So
+an exception of a listener is caught in both places, and nothing is reported with a lock held that
+other players or rooms need.
 
 ## 6. The live room view
 
