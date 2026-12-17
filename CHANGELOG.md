@@ -116,6 +116,10 @@ First preview.
 - `GrainWire.Client`: the .NET client, with the same behaviour as the browser client. Built on
   [MqttWire](https://github.com/mo-esmp/mqttwire)'s client (`MqttWire 0.1.0-preview.6`), with no Orleans
   dependency.
+  - New: the meter `GrainWire.Client` reports what the client does in the player's process: connections made again
+    after one was lost, commands sent again, and syncs sent, each as a counter without tags, for all clients in the
+    process together. See [Metrics](docs/metrics.md). Nothing is reported while nobody listens, and what the client
+    does is the same. The browser client reports no metrics.
   - **Breaking:** `GrainWireClientOptions.ConfigureMqtt` is removed, with the move from MQTTnet's client to
     MqttWire's. TLS settings, a proxy and request headers go to the new `ConfigureWebSocket`
     (`Action<ClientWebSocketOptions>`).

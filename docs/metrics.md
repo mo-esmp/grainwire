@@ -4,12 +4,12 @@ A GrainWire server reports what its rooms and its gateway do through `System.Dia
 .NET. Nothing is added to your app to get it: no package, no setting. While nobody listens, an
 instrument costs a check and allocates nothing, and no clock is read for it.
 
-This page describes two meters: the one of the rooms, `GrainWire`, and the one of the gateway,
-`GrainWire.Server`. Open connections and bytes are in [what is not here yet](#what-is-not-here-yet).
+This page describes three meters: the one of the rooms, `GrainWire`, the one of the gateway,
+`GrainWire.Server`, and the one of the .NET client, `GrainWire.Client`. Open connections and bytes are in [what is not here yet](#what-is-not-here-yet).
 
 ## Subscribing
 
-The meters are called `GrainWire` and `GrainWire.Server`. With OpenTelemetry:
+The meters are called `GrainWire`, `GrainWire.Server` and `GrainWire.Client`. With OpenTelemetry:
 
 ```csharp
 builder.Services.AddOpenTelemetry()
@@ -169,6 +169,24 @@ clocks of two servers cannot be compared that closely. Read them side by side:
 | High | High | Low | Requests pile up on single connections: a client that sends too fast, or one slow room that holds up the client's other requests |
 | High | Any | High | The room's handlers, or its storage |
 | High | Low | Low | The room's queue (many senders), the network, or large snapshots |
+
+## What the .NET client reports
+
+The meter `GrainWire.Client`. It is reported by the process that uses `GrainWire.Client`, the player's, and not by
+the server: an app that wants these numbers collects the meter itself, as above. It has no tags, and its
+numbers are of all clients in the process together.
+
+| Instrument | Kind, unit | What it counts |
+|---|---|---|
+| `grainwire.client.reconnects` | Counter, `{reconnect}` | Connections made again after one was lost. The first connect and an attempt that failed are not counted. |
+| `grainwire.client.commands.resent` | Counter, `{command}` | Commands sent again under the same command id because their reply had not come: after a reconnect, after a room was joined again, or by the retry timer |
+| `grainwire.client.syncs` | Counter, `{sync}` | Syncs sent to the server, whether the app asked for them or the client's own checks did. A call that joins a sync that is running is not counted. |
+
+Many reconnects hint at an unstable network or a server that ends connections. Many commands sent again hint at
+replies that are slow or lost, or at connections that end with commands unanswered. Many syncs hint at events that
+did not arrive, so that the client has to catch up.
+
+The browser client `@grainwire/client` reports no metrics.
 
 ## What is not here yet
 

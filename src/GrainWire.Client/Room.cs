@@ -864,6 +864,10 @@ public abstract class Room
         {
             FinishSyncLocked();
         }
+        else if (pending.MayHaveArrived)
+        {
+            ClientMetrics.Synced();
+        }
     }
 
     private void FinishSyncLocked()
