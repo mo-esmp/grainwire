@@ -2,8 +2,9 @@
 
 Date: 2026-12-16
 Status: approved by the owner on 2026-12-16, after the corrections that followed
-[a review](2026-12-16-metrics-and-live-view-review.md). Nothing is built yet;
-[the plan](../plans/2026-12-16-metrics-and-live-view-plan.md) has the steps.
+[a review](2026-12-16-metrics-and-live-view-review.md). Built: the fix for unreadable payloads and the metrics
+(§5). Not built: the live view.
+[The plan](../plans/2026-12-16-metrics-and-live-view-plan.md) has the steps.
 Issue: [#14](https://github.com/mo-esmp/grainwire/issues/14) for the metrics. The live view needs an
 issue of its own, opened when this design is approved.
 Builds on: [the GrainWire design](2026-11-15-grainwire-design.md),
@@ -148,9 +149,10 @@ ones), `grainwire.client.commands.resent` (`{command}`) and `grainwire.client.sy
 
 **`grainwire.outcome` means the same in both meters.** `error` says that something is wrong on the
 server: a handler threw, a save failed, the room could not be reached (`handler-error`,
-`not-committed`, `unavailable`). `rejected` is every other refusal, an unknown command, a stale room
-and a room that was not found included, whatever status the reply has on the wire. So an operator
-can alert on `error`.
+`not-committed`, `unavailable`, as an error reply). `rejected` is every other refusal, an unknown
+command, a stale room and a room that was not found included, and every rejection of a handler whatever
+code the app gave it: the status of the reply decides, the code only tells an error from another error
+reply. So an operator can alert on `error`.
 
 Rules for tags:
 

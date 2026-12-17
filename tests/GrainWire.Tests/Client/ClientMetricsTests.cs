@@ -218,8 +218,8 @@ public sealed class ClientMetricsTests : IAsyncLifetime
         Published second = await _gateway.Next("cmd/add");
         Assert.Equal(first.CommandId, second.CommandId);
 
-        // The sending is counted before it is published, so the count already covers the second publish.
-        Assert.True(listener.Resent >= 1);
+        // The count comes after the publish, so the test waits for it.
+        await Until(() => listener.Resent >= 1, "the sending again to be counted");
         await _gateway.Reply(client.ClientId, first.CommandId, d: "1");
         Assert.Equal(1, await adding.WaitAsync(s_patience));
         Assert.Equal(0, listener.Reconnects);
@@ -233,12 +233,13 @@ public sealed class ClientMetricsTests : IAsyncLifetime
         Room<Counter> room = await Join(client);
         FieldInfo mqttField = typeof(GrainWireClient).GetField("_mqtt", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
-        // The connection is cut. While the lock is held, the client has not yet been told: it still counts as
-        // connected, but the connection takes nothing, so the command is written and not sent.
-        await _gateway.Disconnect(client.ClientId);
+        // The connection is cut with the lock held, so the client cannot be told before the command is written: it
+        // still counts as connected, but the connection takes nothing, so the command is written and not sent.
         Task<int> adding;
+        Task disconnecting;
         lock (client.Gate)
         {
+            disconnecting = _gateway.Disconnect(client.ClientId);
             DateTime deadline = DateTime.UtcNow.AddSeconds(10);
             while (((MqttWireClient)mqttField.GetValue(client)!).IsConnected)
             {
@@ -249,6 +250,8 @@ public sealed class ClientMetricsTests : IAsyncLifetime
             Assert.Equal(ConnectionState.Connected, client.State);
             adding = room.RequestAsync<int>("add", new { Amount = 1 });
         }
+
+        await disconnecting.WaitAsync(s_patience);
 
         // After the reconnect and the join it goes out for the first time: nothing was sent before, so nothing is sent again.
         await Rejoin(client);

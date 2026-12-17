@@ -121,6 +121,33 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
     }
 
     [Fact]
+    public async Task A_room_whose_creation_was_stored_and_reported_as_failed_is_counted_once_its_creator_has_joined_again()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("pshort");
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+
+        // The storage provider saves the record and then reports a failure, as after a timeout.
+        SharedTestStorage.FailAfterRecordWrites[room.Id] = true;
+        try
+        {
+            Assert.Equal(Wire.Codes.NotCommitted, (await gateway.Join(room, "alice", "a1")).Code);
+        }
+        finally
+        {
+            SharedTestStorage.FailAfterRecordWrites.TryRemove(room.Id, out _);
+        }
+
+        // The record is stored and alice is a member in it: her second join creates nothing.
+        Assert.Equal(Wire.Codes.Joined, (await gateway.Join(room, "alice", "a1")).Code);
+
+        await UntilReports(recorder, "pshort", active: 1, online: 1);
+
+        // Both joins were answered, one as not committed and one as no creation: neither counts the room as created.
+        Assert.Equal(0, recorder.Sum("grainwire.room.created", (Type, "pshort")));
+    }
+
+    [Fact]
     public async Task A_member_who_is_kicked_while_online_is_no_longer_counted()
     {
         FakeGateway gateway = NewGateway();
@@ -399,7 +426,8 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
         bool failure = code is Wire.Codes.HandlerError or Wire.Codes.NotCommitted or Wire.Codes.Unavailable;
 
         Assert.Equal("ok", Outcomes.Of(RoomReply.Ok(code)));
-        Assert.Equal(failure ? "error" : "rejected", Outcomes.Of(RoomReply.Rejected(code)));
+        // A rejection is the room's answer whatever code the app gave it; only a failed reply can be an error.
+        Assert.Equal("rejected", Outcomes.Of(RoomReply.Rejected(code)));
         Assert.Equal(failure ? "error" : "rejected", Outcomes.Of(RoomReply.Error(code)));
     }
 
@@ -416,8 +444,17 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
                 l.EnableMeasurementEvents(instrument);
             }
         };
-        listener.SetMeasurementEventCallback<long>((_, _, _, _) => throw new InvalidOperationException("listener"));
-        listener.SetMeasurementEventCallback<double>((_, _, _, _) => throw new InvalidOperationException("listener"));
+        int calls = 0;
+        listener.SetMeasurementEventCallback<long>((_, _, _, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            throw new InvalidOperationException("listener");
+        });
+        listener.SetMeasurementEventCallback<double>((_, _, _, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            throw new InvalidOperationException("listener");
+        });
         listener.Start();
         FakeGateway gateway = new(own.Grains);
         RoomAddress room = Rooms.New("pcounter");
@@ -431,14 +468,170 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
         // The stored record holds the change: the room is loaded from storage again.
         using SharedTestStorage.RecordReads reads = SharedTestStorage.CountRecordReads(room.Id);
         await gateway.Command(room, "alice", "a1", "deactivate");
-        RoomReply value = await gateway.Command(room, "alice", "a1", "add", new AddRequest(0));
+        await gateway.Command(room, "alice", "a1", "add", new AddRequest(0));
         await Until(() => reads.Count > 0, "the room to be loaded from storage again");
-        value = await gateway.Command(room, "alice", "a1", "add", new AddRequest(0));
+        RoomReply value = await gateway.Command(room, "alice", "a1", "add", new AddRequest(0));
         Assert.Equal(5, FakeGateway.Read<int>(value.Data));
 
         Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "kick", new TargetRequest("bob"))).Status);
         Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
         Assert.Equal(Wire.Codes.RoomNotFound, (await gateway.Join(room, "alice", "a1", create: false)).Code);
+
+        // The listener did hear the room, and threw each time: the test is not passing for a listener that heard nothing.
+        Assert.True(Volatile.Read(ref calls) > 0);
+    }
+
+
+    private static async Task UntilCounted(string what, Func<double> count, double expected)
+    {
+        await Until(() => count() == expected, $"{expected} {what}");
+    }
+
+    [Theory]
+    [InlineData("OnCreate")]
+    [InlineData("OnJoin")]
+    [InlineData("OnRejoin")]
+    [InlineData("OnPresenceChanged")]
+    [InlineData("OnPlayerLeft")]
+    [InlineData("OnDeadline")]
+    public async Task A_hook_that_throws_is_counted_as_a_hook_problem_once(string hook)
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("hooky");
+        (string, string) type = (Type, "hooky");
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+
+        if (hook == "OnCreate")
+        {
+            HookyRoom.Failing[room.Id] = hook;
+            await gateway.Join(room, "alice", "a1");
+        }
+        else
+        {
+            await gateway.Join(room, "alice", "a1");
+            await gateway.Join(room, "bob", "b1", create: false);
+            HookyRoom.Failing[room.Id] = hook;
+            switch (hook)
+            {
+                case "OnJoin":
+                    await gateway.Join(room, "carol", "c1", create: false);
+                    break;
+                case "OnRejoin":
+                    await gateway.Join(room, "bob", "b2", create: false);
+                    break;
+                case "OnPresenceChanged":
+                case "OnPlayerLeft":
+                    // The hook of a presence change runs for the detach; the one of a departure when the grace period ends.
+                    await gateway.Detach(room, "b1");
+                    break;
+                default:
+                    await gateway.Command(room, "alice", "a1", "schedule", new DelayRequest(20));
+                    break;
+            }
+        }
+
+        await UntilCounted($"hook problems for {hook}", () => recorder.Sum(Problems, type, Kind("hook")), 1);
+        Assert.Equal(1, recorder.Sum(Problems, type));
+    }
+
+    [Fact]
+    public async Task Work_that_fails_through_ExecuteAsync_is_counted_as_an_execute_problem()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("hooky");
+        (string, string) type = (Type, "hooky");
+        await gateway.Join(room, "alice", "a1");
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "execute-fail")).Status);
+
+        await UntilCounted("execute problems", () => recorder.Sum(Problems, type, Kind("execute")), 1);
+        Assert.Equal(1, recorder.Sum(Problems, type));
+    }
+
+    [Fact]
+    public async Task A_saved_state_that_cannot_be_read_back_after_a_failed_save_is_counted_as_a_reload_problem()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("pmetrics");
+        (string, string) type = (Type, "pmetrics");
+        await gateway.Join(room, "alice", "a1");
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+
+        SharedTestStorage.FailWrites[room.Id] = true;
+        SharedTestStorage.FailRecordReads[room.Id] = true;
+        try
+        {
+            Assert.Equal(Wire.Codes.NotCommitted, (await gateway.Command(room, "alice", "a1", "add", new AddRequest(1))).Code);
+        }
+        finally
+        {
+            SharedTestStorage.FailWrites.TryRemove(room.Id, out _);
+            SharedTestStorage.FailRecordReads.TryRemove(room.Id, out _);
+        }
+
+        Assert.Equal(1, recorder.Sum(Problems, type, Kind("reload")));
+        Assert.Equal(1, recorder.Sum(Problems, type, Kind("save")));
+        Assert.Equal(2, recorder.Sum(Problems, type));
+    }
+
+    [Fact]
+    public async Task A_block_of_kept_events_that_cannot_be_written_is_counted_as_a_save_problem()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("pmetrics");
+        (string, string) type = (Type, "pmetrics");
+        await gateway.Join(room, "alice", "a1");
+        await gateway.Join(room, "bob", "b1", create: false);
+        await gateway.Command(room, "alice", "a1", "say", new SayRequest("1", 6000));
+        await gateway.Command(room, "alice", "a1", "say", new SayRequest("2", 6000));
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+
+        SharedTestStorage.FailBlockWrites[room.Id] = true;
+        try
+        {
+            // The third event does not fit in the open block: sealing it is the write that fails.
+            Assert.Equal(Wire.Codes.NotCommitted, (await gateway.Command(room, "alice", "a1", "say", new SayRequest("3", 6000))).Code);
+        }
+        finally
+        {
+            SharedTestStorage.FailBlockWrites.TryRemove(room.Id, out _);
+        }
+
+        Assert.True(recorder.Sum(Problems, type, Kind("save")) >= 1);
+        Assert.Equal(recorder.Sum(Problems, type), recorder.Sum(Problems, type, Kind("save")));
+    }
+
+    [Fact]
+    public async Task An_in_memory_room_whose_last_member_ran_out_of_grace_counts_one_departure_and_one_close()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("hooky");
+        (string, string) type = (Type, "hooky");
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+        await gateway.Join(room, "alice", "a1");
+
+        await gateway.Detach(room, "a1");
+
+        await UntilCounted("closed rooms", () => recorder.Sum("grainwire.room.closed", type), 1);
+        Assert.Equal(1, recorder.Sum("grainwire.room.departures", type, Reason("grace_expired")));
+        Assert.Equal(1, recorder.Sum("grainwire.room.departures", type));
+    }
+
+    [Fact]
+    public async Task A_member_the_room_removes_counts_as_a_departure_with_the_reason_removed()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("hooky");
+        (string, string) type = (Type, "hooky");
+        await gateway.Join(room, "alice", "a1");
+        await gateway.Join(room, "bob", "b1", create: false);
+        using MetricRecorder recorder = new(fixture.Node.App.Services, RoomMetrics.MeterName);
+
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "remove", new TargetRequest("bob"))).Status);
+
+        Assert.Equal(1, recorder.Sum("grainwire.room.departures", type, Reason("removed")));
+        Assert.Equal(1, recorder.Sum("grainwire.room.departures", type));
     }
 
     [Fact]

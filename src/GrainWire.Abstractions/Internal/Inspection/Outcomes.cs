@@ -21,8 +21,9 @@ internal static class Outcomes
     /// <summary>The outcome that a reply stands for.</summary>
     /// <param name="reply">The room's reply.</param>
     /// <returns>
-    /// <see cref="Error"/> for the codes <c>handler-error</c>, <c>not-committed</c> and <c>unavailable</c>
-    /// (unless the status is <c>Ok</c>), <see cref="Ok"/> for status <c>Ok</c>, and <see cref="Rejected"/> for the rest.
+    /// <see cref="Ok"/> for status <c>Ok</c>; <see cref="Error"/> for status <c>Error</c> with the code
+    /// <c>handler-error</c>, <c>not-committed</c> or <c>unavailable</c>; <see cref="Rejected"/> for the rest. The status
+    /// decides first: the app chooses the code of a rejection, so a rejection is never an error, whatever its code.
     /// </returns>
     public static string Of(RoomReply reply)
     {
@@ -32,6 +33,7 @@ internal static class Outcomes
             return Ok;
         }
 
-        return reply.Code is Wire.Codes.HandlerError or Wire.Codes.NotCommitted or Wire.Codes.Unavailable ? Error : Rejected;
+        return reply.Status == ReplyStatus.Error
+            && reply.Code is Wire.Codes.HandlerError or Wire.Codes.NotCommitted or Wire.Codes.Unavailable ? Error : Rejected;
     }
 }

@@ -45,6 +45,7 @@ internal sealed class RoomSummary
     /// <summary>
     /// The room's id. It is made from <see cref="Id"/> when asked for, not kept.
     /// </summary>
+    // Safe: a room is a grain with a string key, and ToString of a key made from a string returns it, never null.
     public string RoomId => Id.Key.ToString()!;
 
     /// <summary>Whether the room keeps its record in storage, and not in memory.</summary>

@@ -370,6 +370,85 @@ public sealed class PresenceThrowingRoom : CounterRoomBase
         Throwing.ContainsKey(RoomId) ? throw new InvalidOperationException("Simulated presence failure.") : Task.CompletedTask;
 }
 
+/// <summary>Persistent, for the tests of the room's metrics that need a stored room of a type of their own.</summary>
+[RoomType("pmetrics")]
+public sealed class PersistentMetricsRoom : CounterRoomBase;
+
+/// <summary>
+/// In memory with a short grace period. Each hook fails once, when the test has named it for the room's id in
+/// <see cref="Failing"/>; "remove" removes a member, and "execute-fail" runs work that fails through ExecuteAsync.
+/// </summary>
+[RoomType("hooky")]
+public sealed class HookyRoom : CounterRoomBase
+{
+    /// <summary>Room ids whose next call of the named hook throws, once.</summary>
+    public static readonly ConcurrentDictionary<string, string> Failing = new();
+
+    private void FailOnce(string hook)
+    {
+        if (Failing.TryGetValue(RoomId, out string? named) && named == hook && Failing.TryRemove(RoomId, out _))
+        {
+            throw new InvalidOperationException($"Simulated failure of {hook}.");
+        }
+    }
+
+    protected override Task<CreateResult> OnCreate(CreateContext context)
+    {
+        FailOnce(nameof(OnCreate));
+        return base.OnCreate(context);
+    }
+
+    protected override Task<JoinResult> OnJoin(JoinContext context)
+    {
+        FailOnce(nameof(OnJoin));
+        return base.OnJoin(context);
+    }
+
+    protected override Task<JoinResult> OnRejoin(JoinContext context)
+    {
+        FailOnce(nameof(OnRejoin));
+        return base.OnRejoin(context);
+    }
+
+    protected override Task OnPresenceChanged(PlayerId player, PresenceStatus status)
+    {
+        FailOnce(nameof(OnPresenceChanged));
+        return Task.CompletedTask;
+    }
+
+    protected override Task OnPlayerLeft(PlayerId player, LeaveReason reason)
+    {
+        FailOnce(nameof(OnPlayerLeft));
+        return base.OnPlayerLeft(player, reason);
+    }
+
+    protected override Task OnDeadline(string name)
+    {
+        FailOnce(nameof(OnDeadline));
+        return base.OnDeadline(name);
+    }
+
+    [OnMessage("remove")]
+    public void Remove(PlayerId player, TargetRequest request) => RemoveMember(new PlayerId(request.Player));
+
+    /// <summary>Starts a timer whose callback runs work that throws through ExecuteAsync, outside any operation.</summary>
+    [OnMessage("execute-fail")]
+    public void ExecuteFail(PlayerId player) =>
+        this.RegisterGrainTimer(
+            async () =>
+            {
+                try
+                {
+                    await ExecuteAsync(() => Task.FromException(new InvalidOperationException("Simulated failure of ExecuteAsync.")));
+                }
+                catch (InvalidOperationException)
+                {
+                    // The caller gets the exception, as documented: this is the caller.
+                }
+            },
+            new GrainTimerCreationOptions { DueTime = TimeSpan.FromMilliseconds(10), Period = Timeout.InfiniteTimeSpan });
+}
+
 /// <summary>In memory, and cannot build a snapshot.</summary>
 [RoomType("bad-snapshot")]
 public sealed class BadSnapshotRoom : CounterRoomBase
@@ -560,6 +639,10 @@ public static class TestSilo
             })
             .ConfigureRoom("tiny", o => o.MaxMembers = 2)
             .ConfigureRoom("quick", Quick)
+            .ConfigureRoom("pmetrics", o => o.StorageProvider = Storage)
+            .ConfigureRoom("hooky", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
+            .ConfigureRoom("pmetrics", o => o.StorageProvider = Storage)
+            .ConfigureRoom("hooky", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
             .ConfigureRoom("short-grace", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
             .ConfigureRoom("pshort-grace", o =>
             {
@@ -636,6 +719,9 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     /// <summary>Room ids for which a write of the room record is saved and then reported as failed, as after a timeout.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailAfterRecordWrites = new();
 
+    /// <summary>Room ids for which the reads of the room record fail.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailRecordReads = new();
+
     /// <summary>Room ids for which a block of kept events cannot be deleted.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailBlockClears = new();
 
@@ -693,6 +779,11 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
             && s_recordReads.TryGetValue(grainId.Key.ToString()!, out RecordReads? counted))
         {
             counted.Add();
+        }
+
+        if (!IsAnyBlock(stateName) && FailRecordReads.ContainsKey(grainId.Key.ToString()!))
+        {
+            throw new IOException("Simulated storage failure.");
         }
 
         if (IsDedupBlock(stateName))

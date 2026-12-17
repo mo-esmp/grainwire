@@ -1495,6 +1495,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         try
         {
             await _storage!.ReadStateAsync();
+
+            // A provider can save the record and then report a failure, so that the creating join answered
+            // not-committed and the record is there all the same. Nothing else clears the flag then: the join that
+            // tries again finds the room existing. With no record the room is not counted, not even for a moment.
+            if (Record.Exists)
+            {
+                _summary.Creating = false;
+            }
         }
         catch (Exception ex)
         {
