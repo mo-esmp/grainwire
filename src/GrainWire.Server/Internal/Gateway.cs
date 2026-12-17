@@ -1,7 +1,9 @@
 ﻿using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
+using GrainWire.Internal;
 using GrainWire.Protocol;
 using Microsoft.Extensions.Logging;
 using MqttWire;
@@ -38,6 +40,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private readonly GrainWireGatewayOptions _options;
     private readonly MqttWireServer _server;
     private readonly ILogger<Gateway> _log;
+    private readonly GatewayMetrics _metrics;
     private readonly PerMinuteLimiter _creations;
     private readonly BatchSequencer _sequencer;
     private readonly RequestPump _requests;
@@ -60,7 +63,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
     /// <summary>Creates the gateway. MqttWire's server creates it, as its handler, when the host starts.</summary>
     /// <exception cref="ArgumentException">An option has a value the gateway cannot run with, so the host does not start.</exception>
-    public Gateway(IGrainFactory grains, IClusterManifestProvider manifest, IConnectionAuthenticator authenticator, GrainWireGatewayOptions options, MqttWireServer server, ILogger<Gateway> log)
+    public Gateway(IGrainFactory grains, IClusterManifestProvider manifest, IConnectionAuthenticator authenticator, GrainWireGatewayOptions options, MqttWireServer server, ILogger<Gateway> log, GatewayMetrics metrics)
     {
         options.Validate();
         _grains = grains;
@@ -69,12 +72,14 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         _options = options;
         _server = server;
         _log = log;
+        _metrics = metrics;
         _maxQoS = (MqttQoS)options.MaxQoS;
         _maxHeldMessages = Math.Max(1, options.MaxOutgoingQueue / 4);
         _maxHeldBytes = options.MaxOutgoingBytes / 4;
         _creations = new PerMinuteLimiter(options.RoomCreationsPerMinute);
         _sequencer = new BatchSequencer(PublishBatchAsync, TimeSpan.FromMilliseconds(250), BatchSequencer.DefaultMaxBacklog, room =>
-            _log.LogWarning("Dropping batches from room {Room}: they arrive faster than they can be published. Its clients catch up with a sync.", room));
+            _log.LogWarning("Dropping batches from room {Room}: they arrive faster than they can be published. Its clients catch up with a sync.", room),
+            _metrics.BatchDropped);
         _detachRetries = new DetachRetryQueue(SendDetachAsync, TimeSpan.FromSeconds(5));
         _requests = new RequestPump(HandleAsync, CleanUpAsync, options.MaxPendingRequests, log);
     }
@@ -88,6 +93,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     {
         if (!ClientIdRegex().IsMatch(request.ClientId))
         {
+            _metrics.ConnectionRefused(RefusalReasons.BadClientId);
             return MqttConnectResult.Refuse(MqttReasonCode.ClientIdentifierNotValid, "The client id must be 16 to 128 characters of A-Z, a-z, 0-9, '-' or '_'.");
         }
 
@@ -117,6 +123,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         catch (Exception ex)
         {
             _log.LogError(ex, "The connection authenticator failed.");
+            _metrics.ConnectionRefused(RefusalReasons.AuthenticatorError);
             return MqttConnectResult.Refuse(MqttReasonCode.ServerUnavailable);
         }
         finally
@@ -128,6 +135,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
         if (!result.Succeeded || result.Player.Value is not { Length: > 0 and <= 256 })
         {
+            _metrics.ConnectionRefused(RefusalReasons.AuthenticationFailed);
             return MqttConnectResult.Refuse(MqttReasonCode.BadUserNameOrPassword, result.FailureReason ?? "Authentication failed.");
         }
 
@@ -147,6 +155,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         if (replaces is not null && (old is null || !string.Equals(old.Player.Value, admitted.Player.Value, StringComparison.Ordinal)))
         {
             // A client id names an inbox: another player must not be able to cut it off.
+            _metrics.ConnectionRefused(RefusalReasons.ClientIdInUse);
             return MqttAdmitResult.Refuse(MqttReasonCode.ClientIdentifierNotValid, "The client id is in use.");
         }
 
@@ -165,6 +174,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 _connectionsPerPlayer.TryGetValue(player, out int open);
                 if (open >= _options.MaxConnectionsPerPlayer)
                 {
+                    _metrics.ConnectionRefused(RefusalReasons.TooManyConnections);
                     return MqttAdmitResult.Refuse(MqttReasonCode.QuotaExceeded, TooManyConnections);
                 }
 
@@ -216,17 +226,20 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
         if (publish.Retain)
         {
+            _metrics.RequestRefused(RefusalReasons.Retained);
             return s_retained;
         }
 
         if (!ClientTopic.TryParse(publish.Topic, out ClientTopic topic))
         {
+            _metrics.RequestRefused(RefusalReasons.BadTopic);
             return s_badTopic;
         }
 
         if (!state.TryTakeToken(_options.CommandsPerSecond, _options.CommandBurst))
         {
             // Read from the packet's own bytes: a client that floods costs no copy of what it sends.
+            _metrics.RequestRefused(RefusalReasons.RateLimited);
             ReplyWithoutRoom(state, topic, ClientMessage.ReplyTarget(publish.Payload), RoomReply.Rejected(Wire.Codes.RateLimited, "Too many commands; slow down."));
             return s_rateLimited;
         }
@@ -239,9 +252,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             return RefuseAsOneTooMany(state, topic, publish.Payload);
         }
 
-        // The payload is valid only during this call, and the request outlives it.
+        // The payload is valid only during this call, and the request outlives it. The clock is read only while
+        // someone listens to the durations.
+        long arrivedAt = _metrics.TimesRequests ? Stopwatch.GetTimestamp() : 0;
         byte[] payload = publish.Payload.ToArray();
-        return _requests.Accept(state, new InboundRequest(topic, payload)) switch
+        return _requests.Accept(state, new InboundRequest(topic, payload, arrivedAt)) switch
         {
             RequestAdmission.Full => RefuseAsOneTooMany(state, topic, payload),
             RequestAdmission.Closed => s_notConnected,
@@ -252,6 +267,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// <summary>Refuses a request because too many of its connection's requests wait, and says so in a reply when the request asks for one.</summary>
     private MqttPublishResult RefuseAsOneTooMany(GatewayConnection connection, ClientTopic topic, ReadOnlySpan<byte> payload)
     {
+        _metrics.RequestRefused(RefusalReasons.TooManyRequests);
         ReplyWithoutRoom(connection, topic, ClientMessage.ReplyTarget(payload), RoomReply.Rejected(Wire.Codes.TooManyRequests, "Too many requests are waiting."));
         return s_tooManyRequests;
     }
@@ -332,11 +348,14 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
     private async Task HandleAsync(GatewayConnection connection, InboundRequest inbound)
     {
+        // The wait is the time from the request's arrival to here; no clock is read for a request that is not measured.
+        long startedAt = inbound.ArrivedAt != 0 ? Stopwatch.GetTimestamp() : 0;
         ClientTopic topic = inbound.Topic;
         RoomAddress room = topic.Room;
         string roomKey = room.ToString();
         if (!ClientMessage.TryParse(inbound.Payload, out ClientMessage message))
         {
+            _metrics.RequestRefused(RefusalReasons.BadPayload);
             _log.LogDebug("Dropping a message from {ClientId}: the payload is not a JSON object.", connection.ClientId);
             return;
         }
@@ -345,16 +364,22 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         // events held for a join are sent behind it.
         int sentMessages = 0;
         long sentBytes = 0;
+
+        // A room type the cluster does not have is reported as _OTHER: a client chose it. Error until the reply is known.
+        string roomType = RoomMetrics.Other;
+        string outcome = Outcomes.Error;
         try
         {
             RoomReply reply;
-            if (!RoomTypeExists(room.Type))
+            bool typeExists = RoomTypeExists(room.Type);
+            roomType = typeExists ? room.Type : RoomMetrics.Other;
+            if (!typeExists)
             {
-                reply = RoomReply.Error(Wire.Codes.UnknownRoomType, $"There is no room type '{room.Type}'.");
+                reply = Refused(RefusalReasons.UnknownRoomType, RoomReply.Error(Wire.Codes.UnknownRoomType, $"There is no room type '{room.Type}'."));
             }
             else if (topic.Kind == TopicKind.System && message.BadHistoryNumber)
             {
-                reply = RoomReply.Rejected(Wire.Codes.BadPayload, "h, before and limit must be whole numbers in range.");
+                reply = Refused(RefusalReasons.BadPayload, RoomReply.Rejected(Wire.Codes.BadPayload, "h, before and limit must be whole numbers in range."));
             }
             else if (topic.Kind == TopicKind.System)
             {
@@ -364,12 +389,12 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                     Wire.Sys.Leave => await LeaveAsync(connection, room, roomKey),
                     Wire.Sys.Sync => await SyncAsync(connection, room, roomKey, message),
                     Wire.Sys.History => await HistoryAsync(connection, room, roomKey, message),
-                    _ => RoomReply.Error(Wire.Codes.UnknownCommand, $"There is no system command '{topic.Name}'."),
+                    _ => Refused(RefusalReasons.UnknownCommand, RoomReply.Error(Wire.Codes.UnknownCommand, $"There is no system command '{topic.Name}'.")),
                 };
             }
             else if (!connection.IsIn(roomKey))
             {
-                reply = RoomReply.Error(Wire.Codes.NotJoined, "Join the room before sending commands.");
+                reply = Refused(RefusalReasons.NotJoined, RoomReply.Error(Wire.Codes.NotJoined, "Join the room before sending commands."));
             }
             else
             {
@@ -396,25 +421,26 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 sentBytes += (long)connection.InboxTopicLength + snapshot.Length;
             }
 
+            // A reply held for a close notice is the request's answer all the same: the hold is not part of its duration.
             byte[]? answer = message.NoReply ? null : Envelopes.Reply(roomKey, message.CommandId, reply, budget);
-            if (HoldForNotice(connection, roomKey, topic, reply, answer))
-            {
-                return;
-            }
-
-            if (answer is not null)
+            if (!HoldForNotice(connection, roomKey, topic, reply, answer) && answer is not null)
             {
                 SendToClient(connection, answer, roomKey);
                 sentMessages++;
                 sentBytes += (long)connection.InboxTopicLength + answer.Length;
             }
+
+            outcome = Outcomes.Of(reply);
         }
         finally
         {
+            // Once, before the held events go out, whichever way the request ended: answered, held, or thrown.
+            _metrics.Request(roomType, GatewayMetrics.KindOf(topic), outcome, inbound.ArrivedAt, startedAt);
+
             // Only a join the room accepted leaves anything to do here: what the room sent the connection while the
             // join was answered goes out now, behind the snapshot those events continue from. In a finally, because
             // a join that stayed open would hold the room's events back from this connection for good.
-            SendHeld(connection, roomKey, _options.MaxOutgoingQueue - sentMessages, _options.MaxOutgoingBytes - sentBytes);
+            SendHeld(connection, roomKey, roomType, _options.MaxOutgoingQueue - sentMessages, _options.MaxOutgoingBytes - sentBytes);
         }
     }
 
@@ -432,7 +458,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         bool alreadyIn = connection.IsIn(roomKey);
         if (!alreadyIn && connection.RoomCount >= _options.MaxRoomsPerConnection)
         {
-            return RoomReply.Rejected(Wire.Codes.TooManyRooms, "This connection is in too many rooms.");
+            return Refused(RefusalReasons.TooManyRooms, RoomReply.Rejected(Wire.Codes.TooManyRooms, "This connection is in too many rooms."));
         }
 
         // A player who has used up their creation budget can still join rooms that exist. The slot is taken before
@@ -492,7 +518,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             }
             else if (message.Create && !mayCreate && reply.Code == Wire.Codes.RoomNotFound)
             {
-                reply = RoomReply.Rejected(Wire.Codes.RateLimited, "You are creating rooms too quickly.");
+                reply = Refused(RefusalReasons.CreationLimited, RoomReply.Rejected(Wire.Codes.RateLimited, "You are creating rooms too quickly."));
             }
 
             return reply;
@@ -528,7 +554,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     {
         if (!connection.IsIn(roomKey))
         {
-            return RoomReply.Error(Wire.Codes.NotJoined, "Join the room first.");
+            return Refused(RefusalReasons.NotJoined, RoomReply.Error(Wire.Codes.NotJoined, "Join the room first."));
         }
 
         return await CallAsync(room, grain => grain.Sync(new SyncRequest
@@ -549,7 +575,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     {
         if (!connection.IsIn(roomKey))
         {
-            return RoomReply.Error(Wire.Codes.NotJoined, "Join the room first.");
+            return Refused(RefusalReasons.NotJoined, RoomReply.Error(Wire.Codes.NotJoined, "Join the room first."));
         }
 
         return await CallAsync(room, grain => grain.History(new HistoryRequest
@@ -559,6 +585,13 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             Before = message.Before,
             Limit = message.Limit,
         }));
+    }
+
+    /// <summary>Counts a request the gateway refuses by a rule of its own, and gives the reply that says so.</summary>
+    private RoomReply Refused(string reason, RoomReply reply)
+    {
+        _metrics.RequestRefused(reason);
+        return reply;
     }
 
     private async Task<RoomReply> CallAsync(RoomAddress room, Func<IRoomGrain, Task<RoomReply>> call)
@@ -710,6 +743,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 if (!item.Sequenced)
                 {
                     byte[] notice = Envelopes.Notice(batch, item);
+                    int noticeCopies = 0;
                     foreach (DeliveryTarget target in item.Targets)
                     {
                         // A notice has no sequence number to place it behind the join's snapshot by. One that
@@ -723,7 +757,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
                         if (item.Type != Wire.Types.Closed)
                         {
-                            SendToConnection(connection, notice, batch.Room);
+                            if (SendToConnection(connection, notice, batch.Room))
+                            {
+                                noticeCopies++;
+                            }
+
                             continue;
                         }
 
@@ -736,7 +774,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
                         try
                         {
-                            SendToConnection(connection, notice, batch.Room);
+                            if (SendToConnection(connection, notice, batch.Room))
+                            {
+                                noticeCopies++;
+                            }
                         }
                         finally
                         {
@@ -759,17 +800,21 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                         }
                     }
 
+                    _metrics.Delivered(attachments.Address.Type, noticeCopies);
                     continue;
                 }
 
                 EventTemplate template = new(batch, item);
+                int eventCopies = 0;
                 foreach (DeliveryTarget target in item.Targets)
                 {
                     if (TryGetMember(members, target, out GatewayConnection? connection))
                     {
-                        SendEvent(connection, template, target.Seq, attachments);
+                        eventCopies += SendEvent(connection, template, target.Seq, attachments);
                     }
                 }
+
+                _metrics.Delivered(attachments.Address.Type, eventCopies);
             }
 
             attachments.Published(batch);
@@ -810,13 +855,13 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         // The connection that asked is nearly always still open, and reaching it takes no lock of the server.
         // A client id is kept from other players only while its connection is open. Once that has ended, another
         // player may hold the id, and the answer was made for the player who asked: nobody else gets it.
-        if (!TrySend(connection, payload, room)
+        if (!TrySend(connection, payload, room, out _)
             && _server.TryGetConnection(connection.ClientId, out MqttWireConnection? current)
             && current.State is GatewayConnection replacement
             && !ReferenceEquals(replacement, connection)
             && string.Equals(replacement.Player.Value, connection.Player.Value, StringComparison.Ordinal))
         {
-            TrySend(replacement, payload, room);
+            TrySend(replacement, payload, room, out _);
         }
     }
 
@@ -833,7 +878,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// not had its snapshot yet, stays open. For every other member the join costs one read.
     /// </para>
     /// </summary>
-    private void SendEvent(GatewayConnection connection, in EventTemplate template, long seq, RoomAttachments attachments)
+    /// <returns>1 when MqttWire took the copy; 0 when it was held for the join, dropped, or not taken. A held copy is counted when it is sent.</returns>
+    private int SendEvent(GatewayConnection connection, in EventTemplate template, long seq, RoomAttachments attachments)
     {
         string room = attachments.Key;
         int length = template.Length(seq);
@@ -842,7 +888,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             HoldDecision decision = connection.ReserveHeld(attachments, length, _maxHeldMessages, _maxHeldBytes);
             if (decision == HoldDecision.Drop)
             {
-                return;
+                return 0;
             }
 
             if (decision == HoldDecision.Hold)
@@ -852,17 +898,16 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 {
                     // The join ended in between and has sent all it held: this one follows. It is within the
                     // gateway's limit, as nothing over a quarter of that limit is held.
-                    SendToConnection(connection, held, room);
+                    return SendToConnection(connection, held, room) ? 1 : 0;
                 }
 
-                return;
+                return 0;
             }
         }
 
         if ((long)connection.InboxTopicLength + length <= _options.MaxOutgoingBytes)
         {
-            SendToConnection(connection, template.Render(seq), room);
-            return;
+            return SendToConnection(connection, template.Render(seq), room) ? 1 : 0;
         }
 
         // As when a message is sent: a connection that has not subscribed to its inbox gets nothing and stays.
@@ -871,6 +916,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             transport.Close(MqttReasonCode.PacketTooLarge);
             LogTooLarge(connection, length, room);
         }
+
+        return 0;
     }
 
     /// <summary>
@@ -889,37 +936,52 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// </summary>
     /// <param name="connection">The connection whose request has been answered.</param>
     /// <param name="room">The room's address as <c>type/id</c>.</param>
+    /// <param name="roomType">The room type as it is reported: <see cref="RoomMetrics.Other"/> for one the cluster does not have.</param>
     /// <param name="messagesLeft">The messages the connection's limit leaves after what the request sent.</param>
     /// <param name="bytesLeft">The bytes the connection's limit leaves after what the request sent.</param>
-    private void SendHeld(GatewayConnection connection, string room, int messagesLeft, long bytesLeft)
+    private void SendHeld(GatewayConnection connection, string room, string roomType, int messagesLeft, long bytesLeft)
     {
         while (connection.TakeHeld(ref messagesLeft, ref bytesLeft) is { } held)
         {
+            // One measurement for each round, with the copies MqttWire took.
+            int copies = 0;
             foreach (byte[] payload in held)
             {
-                SendToConnection(connection, payload, room);
+                if (SendToConnection(connection, payload, room))
+                {
+                    copies++;
+                }
             }
+
+            _metrics.Delivered(roomType, copies);
         }
     }
 
     /// <summary>Sends a room's event or notice to one connection the room's table names.</summary>
-    private void SendToConnection(GatewayConnection connection, byte[] payload, string room)
+    /// <returns>True when MqttWire took a copy for the connection: a delivery to count.</returns>
+    private bool SendToConnection(GatewayConnection connection, byte[] payload, string room)
     {
         if (OutboundFilter is { } filter && !filter(connection.ClientId, payload))
         {
-            return;
+            return false;
         }
 
-        TrySend(connection, payload, room);
+        TrySend(connection, payload, room, out bool taken);
+        return taken;
     }
 
     /// <summary>
     /// Hands a message to MqttWire for a connection's inbox, at the QoS the inbox was granted. It returns at once.
     /// A connection that has not subscribed to its inbox gets nothing.
     /// </summary>
+    /// <param name="connection">The connection.</param>
+    /// <param name="payload">The message.</param>
+    /// <param name="room">The room's address as <c>type/id</c>, for the log.</param>
+    /// <param name="taken">True when MqttWire took a copy of the message for the connection, which is not what the result says.</param>
     /// <returns>False when the connection is no longer open, so that a reply can go to its replacement.</returns>
-    private bool TrySend(GatewayConnection connection, byte[] payload, string room)
+    private bool TrySend(GatewayConnection connection, byte[] payload, string room, out bool taken)
     {
+        taken = false;
         if (connection.Transport is not { } transport)
         {
             return false;
@@ -942,6 +1004,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                 LogTooLarge(connection, payload.Length, room);
                 return true;
             default:
+                taken = true;
                 return true;
         }
     }
@@ -1111,11 +1174,17 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
             // The same bytes for each, made only when someone is left to tell.
             byte[]? notice = null;
+            int copies = 0;
             foreach (GatewayConnection connection in attachments.TakeUntold())
             {
                 notice ??= Envelopes.Closed(attachments.Key, null, reason, null);
-                SendToConnection(connection, notice, attachments.Key);
+                if (SendToConnection(connection, notice, attachments.Key))
+                {
+                    copies++;
+                }
             }
+
+            _metrics.Delivered(attachments.Address.Type, copies);
         }
         catch (Exception ex)
         {

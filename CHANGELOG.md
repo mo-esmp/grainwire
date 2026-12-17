@@ -15,6 +15,11 @@ First preview.
 - `GrainWire.Server`: the MQTT gateway over WebSockets. Inbox-only subscriptions,
   a publish allow-list, limits, ordered delivery, lease renewal and recovery. Runs inside a silo
   or as a standalone Orleans client.
+  - New: the meter `GrainWire.Server` reports what the gateway does: how long requests take, and how long they
+    waited behind earlier requests of their connection, by room type, kind and outcome; requests and
+    connections its own rules refused, by reason; copies of events and notices handed to connections; and
+    batches dropped because a room sent faster than they could be published. See [Metrics](docs/metrics.md).
+    Nothing is reported or timed while nobody listens, and what the gateway does is the same.
   - The gateway is built on [MqttWire](https://github.com/mo-esmp/mqttwire)'s server
     (`MqttWire.Server 0.1.0-preview.6`) instead of MQTTnet's. `AddGrainWireGateway()` and `MapGrainWire()`
     keep their signatures; `MapGrainWire()` now adds the WebSocket middleware itself.

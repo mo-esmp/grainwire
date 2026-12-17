@@ -1,4 +1,5 @@
 using GrainWire.Internal;
+using GrainWire.Server.Internal;
 
 namespace GrainWire.Tests;
 
@@ -34,6 +35,22 @@ public sealed class MetricsAllocationTests
     }
 
     [Fact]
+    public void Reporting_what_the_gateway_does_allocates_nothing_when_nobody_listens()
+    {
+        using GatewayMetrics metrics = new();
+        long arrivedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        ReportGateway(metrics, arrivedAt, 1);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        ReportGateway(metrics, arrivedAt, 10_000);
+        long after = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.Equal(0, after - before);
+        Assert.False(metrics.TimesRequests);
+    }
+
+    [Fact]
     public void The_guard_around_the_instruments_allocates_nothing_when_nobody_listens()
     {
         using System.Diagnostics.Metrics.Meter meter = new("allocation-test");
@@ -59,6 +76,19 @@ public sealed class MetricsAllocationTests
             SafeInstruments.Record(histogram, 1.5, tag);
             SafeInstruments.Record(histogram, 1.5, tag, tag);
             SafeInstruments.Record(histogram, 1.5, tag, tag, tag);
+        }
+    }
+
+    private static void ReportGateway(GatewayMetrics metrics, long arrivedAt, int times)
+    {
+        for (int i = 0; i < times; i++)
+        {
+            metrics.Request("chess", "command", Outcomes.Ok, arrivedAt, arrivedAt);
+            metrics.RequestRefused("not_joined");
+            metrics.ConnectionRefused("bad_client_id");
+            metrics.Delivered("chess", 3);
+            metrics.BatchDropped("chess/room-1");
+            _ = metrics.TimesRequests;
         }
     }
 

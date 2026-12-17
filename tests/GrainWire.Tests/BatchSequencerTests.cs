@@ -195,12 +195,57 @@ public class BatchSequencerTests
     }
 
     [Fact]
+    public void Every_dropped_batch_is_reported_and_the_overflow_only_once()
+    {
+        const int MaxBacklog = 10;
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        List<string> overflows = [];
+        List<string> dropped = [];
+        BatchSequencer sequencer = new(
+            async _ => await gate.Task.WaitAsync(TimeSpan.FromSeconds(30)),   // publishing is stuck
+            TimeSpan.FromMilliseconds(150),
+            MaxBacklog,
+            room =>
+            {
+                lock (overflows)
+                {
+                    overflows.Add(room);
+                }
+            },
+            room =>
+            {
+                lock (dropped)
+                {
+                    dropped.Add(room);
+                }
+            });
+
+        for (long number = 1; number <= 200; number++)
+        {
+            sequencer.Accept(Batch(number));
+        }
+
+        try
+        {
+            Assert.True(sequencer.Dropped > 0);
+            Assert.Equal(sequencer.Dropped, dropped.Count);
+            Assert.All(dropped, room => Assert.Equal("counter/r1", room));
+            Assert.Equal(["counter/r1"], overflows);
+        }
+        finally
+        {
+            gate.SetResult();
+        }
+    }
+
+    [Fact]
     public async Task Rooms_are_sequenced_independently()
     {
-        (BatchSequencer? sequencer, List<string>? published) = Create();
+        // A gap timeout that a loaded run cannot outlast: the first batch of room a must still be waited for when room b has published.
+        (BatchSequencer? sequencer, List<string>? published) = Create(gapTimeoutMs: 5000);
         sequencer.Accept(Batch(2, room: "counter/a"));
         sequencer.Accept(Batch(1, room: "counter/b"));
-        Assert.Equal(["e1:1"], await Settle(published, 1, timeoutMs: 60));
+        Assert.Equal(["e1:1"], await Settle(published, 1));
         sequencer.Accept(Batch(1, room: "counter/a"));
         Assert.Equal(3, (await Settle(published, 3)).Count);
     }

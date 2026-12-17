@@ -1,15 +1,15 @@
 # Metrics
 
-A GrainWire server reports what its rooms do through `System.Diagnostics.Metrics`, the metrics API of
+A GrainWire server reports what its rooms and its gateway do through `System.Diagnostics.Metrics`, the metrics API of
 .NET. Nothing is added to your app to get it: no package, no setting. While nobody listens, an
 instrument costs a check and allocates nothing, and no clock is read for it.
 
-This page describes the meter of the rooms, `GrainWire`. Connections and bytes are in
-[what is not here yet](#what-is-not-here-yet).
+This page describes two meters: the one of the rooms, `GrainWire`, and the one of the gateway,
+`GrainWire.Server`. Open connections and bytes are in [what is not here yet](#what-is-not-here-yet).
 
 ## Subscribing
 
-The meter is called `GrainWire`. With OpenTelemetry:
+The meters are called `GrainWire` and `GrainWire.Server`. With OpenTelemetry:
 
 ```csharp
 builder.Services.AddOpenTelemetry()
@@ -33,9 +33,9 @@ process apart for a listener that looks at `Meter.Scope`. OpenTelemetry does not
 name in the process, so two hosts in one process are mixed there. One host per process, the usual case, is
 not affected.
 
-## What is reported
+## What the rooms report
 
-Every instrument has the tag `grainwire.room.type`, the name of the room type. The room's id, a player's
+The meter `GrainWire`. Every instrument has the tag `grainwire.room.type`, the name of the room type. The room's id, a player's
 id and a client id are never a tag: there would be no end to them.
 
 | Instrument | Kind, unit | More tags | What it counts |
@@ -65,6 +65,8 @@ those names and could make a series of each.
 
 ### `grainwire.outcome`
 
+The tag means the same in both meters.
+
 | Value | Meaning |
 |---|---|
 | `ok` | It worked and was committed |
@@ -90,9 +92,87 @@ one: refusing an illegal move is the room doing its job.
 
 Most of them are logged as errors as well. `execute` is not, since the caller gets the exception.
 
+## What the gateway reports
+
+The meter `GrainWire.Server`. A gateway that is only an Orleans client reports it too. The tag
+`grainwire.room.type` is the name of the room type when the cluster has it, and `_OTHER` when it has not: a
+client can ask for any name. The room's id, a player's id and a client id are never a tag.
+
+| Instrument | Kind, unit | Tags | What it counts |
+|---|---|---|---|
+| `grainwire.gateway.request.duration` | Histogram, `s` | `grainwire.room.type`, `grainwire.request.kind`, `grainwire.outcome` | From the arrival of a request at the gateway to the end of its handling |
+| `grainwire.gateway.request.wait` | Histogram, `s` | `grainwire.room.type` | The part of that time in which the request waited behind earlier requests of its own connection |
+| `grainwire.gateway.request.refusals` | Counter, `{request}` | `grainwire.refusal.reason` | Requests refused by a rule of the gateway's own |
+| `grainwire.gateway.connection.refusals` | Counter, `{connection}` | `grainwire.refusal.reason` | Connections that GrainWire's own rules refused |
+| `grainwire.gateway.deliveries` | Counter, `{message}` | `grainwire.room.type` | Copies of events and notices handed to connections |
+| `grainwire.gateway.batches.dropped` | Counter, `{batch}` | `grainwire.room.type` | Batches dropped because a room sent faster than they could be published |
+
+**The time of a request** runs from its arrival at the gateway to the end of its handling: its answer has been
+handed to MqttWire, or would have been if the client had asked for none (`noreply`). Every request that was let
+in and could be parsed counts once, those the gateway then refuses itself included. `grainwire.request.kind` is
+`command`, `join`, `leave`, `sync` or `history`, and `_OTHER` for a system command that does not exist. The
+outcome is the one of the room's reply, as in the table above; a request whose handling threw is `error`. The
+buckets run from 1 ms to 10 s.
+
+When the room says that the connection is out of it, the gateway may hold the reply until the room's own close
+notice has gone out ahead of it. The request is done when the gateway is done with it, and the hold is not part of
+its time. A `not_joined` whose reply is held counts as refused all the same.
+
+**The wait** is measured on the one server, from the request's arrival to the moment the gateway starts to
+handle it. A connection's requests are handled one at a time, so a request behind a slow one waits for it.
+
+**Deliveries** count copies that MqttWire took for a connection: an event or notice for one member is one, and
+one for many members is one measurement with the number of copies, none when there are none. Events held back
+while a join is answered are counted when they are sent. Replies and snapshots are not deliveries.
+
+**Dropped batches** mean that a room sent faster than the gateway could publish. The clients of the room see a
+gap and catch up with a sync. Each dropped batch counts, and the gateway logs a warning once for each stretch
+in which it happens.
+
+### Refusals
+
+`grainwire.refusal.reason` of `request.refusals` is one of these:
+
+| Reason | When | Also in `request.duration` |
+|---|---|---|
+| `retained`, `bad_topic`, `rate_limited`, `too_many_requests` | The request is not let in | No |
+| `bad_payload` | The payload is not a JSON object | No |
+| `bad_payload` | `h`, `before` or `limit` is not a number in range | Yes |
+| `unknown_room_type`, `unknown_command` (a system command that does not exist), `not_joined`, `too_many_rooms` | Before the room is asked | Yes |
+| `creation_limited` | The room does not exist and the player has used up their room creations: the reply is `rate-limited` | Yes |
+
+A request that asks for no reply (`noreply`) is counted the same way. Not counted: a message on a connection
+that has already ended, a subscription to another topic than the client's own inbox, and a payload over
+`MaxPayloadBytes`, which MqttWire refuses. What a room refuses is in `request.duration` with the outcome
+`rejected`.
+
+`connection.refusals` counts the connections that GrainWire's own rules refused:
+
+| Reason | When |
+|---|---|
+| `bad_client_id` | The client id is not 16 to 128 characters of `A-Z`, `a-z`, `0-9`, `-` and `_` |
+| `authentication_failed` | The authenticator said no, or named no player or one over 256 characters |
+| `authenticator_error` | The authenticator threw |
+| `client_id_in_use` | The client id is open for another player |
+| `too_many_connections` | The player is at `MaxConnectionsPerPlayer` |
+
+A client that went away while it was being authenticated is not counted.
+
+### Reading the durations together
+
+The durations are separate signals. Do not subtract a percentile of one from a percentile of another: the
+difference means nothing. The time a request waited for its room is not measured by itself either, because the
+clocks of two servers cannot be compared that closely. Read them side by side:
+
+| `request.duration` | `request.wait` | `grainwire.room.command.duration` | Look at |
+|---|---|---|---|
+| High | High | Low | Requests pile up on single connections: a client that sends too fast, or one slow room that holds up the client's other requests |
+| High | Any | High | The room's handlers, or its storage |
+| High | Low | Low | The room's queue (many senders), the network, or large snapshots |
+
 ## What is not here yet
 
-Open connections, refused connections, disconnects by reason, messages and bytes sent, and the depth of
-the outgoing queue belong to MqttWire, which sees every connection and every byte. They come with the
+Open connections, refused connections by MQTT reason code, disconnects by reason, messages and bytes sent, and
+the depth of the outgoing queue belong to MqttWire, which sees every connection and every byte. They come with the
 MqttWire version that reports them, under MqttWire's meter names, and GrainWire does not repeat them.
 Until then they are missing.

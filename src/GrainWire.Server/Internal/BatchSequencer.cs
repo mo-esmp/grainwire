@@ -16,7 +16,15 @@ namespace GrainWire.Server.Internal;
 /// is repaired by the next lease renewal.
 /// </para>
 /// </summary>
-internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan gapTimeout, int maxBacklog = BatchSequencer.DefaultMaxBacklog, Action<string>? onOverflow = null)
+/// <param name="publish">Publishes one batch.</param>
+/// <param name="gapTimeout">How long a missing batch is waited for.</param>
+/// <param name="maxBacklog">How many batches of one room may wait to be published.</param>
+/// <param name="onOverflow">Called with the room once for each stretch in which batches are dropped.</param>
+/// <param name="onDropped">
+/// Called with the room for every batch that is dropped. It is called with the room's lock held: it must be quick
+/// and must not call back into the sequencer.
+/// </param>
+internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan gapTimeout, int maxBacklog = BatchSequencer.DefaultMaxBacklog, Action<string>? onOverflow = null, Action<string>? onDropped = null)
 {
     /// <summary>Batches of one room that may wait to be published.</summary>
     public const int DefaultMaxBacklog = 1024;
@@ -128,6 +136,7 @@ internal sealed class BatchSequencer(Func<DeliveryBatch, Task> publish, TimeSpan
             {
                 // Publishing cannot keep up. Holding on to the batch would only move the problem into memory.
                 Interlocked.Increment(ref _dropped);
+                onDropped?.Invoke(room);
                 if (!state.Overflowing)
                 {
                     // Report once per episode, not once per batch.
