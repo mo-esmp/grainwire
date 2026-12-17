@@ -116,7 +116,7 @@ client can ask for any name. The room's id, a player's id and a client id are ne
 | `grainwire.gateway.request.wait` | Histogram, `s` | `grainwire.room.type` | The part of that time in which the request waited behind earlier requests of its own connection |
 | `grainwire.gateway.request.refusals` | Counter, `{request}` | `grainwire.refusal.reason` | Requests refused by a rule of the gateway's own |
 | `grainwire.gateway.connection.refusals` | Counter, `{connection}` | `grainwire.refusal.reason` | Connections that GrainWire's own rules refused |
-| `grainwire.gateway.connections.expired` | Counter, `{connection}` | | Connections the gateway closed because their token expired |
+| `grainwire.gateway.connections.expired` | Counter, `{connection}` | | Connections the gateway closed because their token expired. One that ended for another reason first, its client's DISCONNECT included, is not counted. Counted a moment after the close, on another thread |
 | `grainwire.gateway.deliveries` | Counter, `{message}` | `grainwire.room.type` | Copies of events and notices handed to connections |
 | `grainwire.gateway.batches.dropped` | Counter, `{batch}` | `grainwire.room.type` | Batches dropped because a room sent faster than they could be published |
 

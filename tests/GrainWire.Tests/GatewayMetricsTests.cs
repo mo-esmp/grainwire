@@ -1,8 +1,11 @@
 using System.Diagnostics.Metrics;
 using System.Text.Json;
 using GrainWire.Server;
+using GrainWire.Server.Internal;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
+using MQTTnet;
+using MqttWire.Server;
 using static GrainWire.Tests.Support.Polling;
 
 namespace GrainWire.Tests;
@@ -34,13 +37,16 @@ public sealed class MetricsTestAuthenticator : IConnectionAuthenticator
 /// <summary>
 /// Two silos of their own, each with a gateway. <see cref="Node"/> has tight limits (one connection per player, one
 /// room per connection, one request that waits, one room creation a minute); <see cref="Burst"/> lets a connection
-/// send two requests and no more.
+/// send two requests and no more; <see cref="Expiring"/> takes tokens that expire (<see cref="ExpiringAuthenticator"/>)
+/// and closes a connection exactly at its expiry, with no spread.
 /// </summary>
 public sealed class GatewayMetricsFixture : IAsyncLifetime
 {
     public TestNode Node { get; private set; } = null!;
 
     public TestNode Burst { get; private set; } = null!;
+
+    public TestNode Expiring { get; private set; } = null!;
 
     public JoinGate Gate { get; } = new();
 
@@ -69,10 +75,16 @@ public sealed class GatewayMetricsFixture : IAsyncLifetime
                 options.CommandBurst = 2;
                 options.CommandsPerSecond = 0.001;
             });
+        Expiring = await TestNode.StartSiloWithGateway(
+            new TestClusterInfo(),
+            primary: true,
+            options => options.ExpirySpread = TimeSpan.Zero,
+            services => services.AddSingleton<IConnectionAuthenticator, ExpiringAuthenticator>());
     }
 
     public async Task DisposeAsync()
     {
+        await Expiring.DisposeAsync();
         await Burst.DisposeAsync();
         await Node.DisposeAsync();
     }
@@ -87,6 +99,7 @@ public sealed class GatewayMetricsTests(GatewayMetricsFixture fixture) : IClassF
     private const string Refusals = "grainwire.gateway.request.refusals";
     private const string ConnectionRefusals = "grainwire.gateway.connection.refusals";
     private const string Deliveries = "grainwire.gateway.deliveries";
+    private const string Expired = "grainwire.gateway.connections.expired";
     private const string TypeTag = "grainwire.room.type";
     private const string KindTag = "grainwire.request.kind";
     private const string OutcomeTag = "grainwire.outcome";
@@ -400,6 +413,105 @@ public sealed class GatewayMetricsTests(GatewayMetricsFixture fixture) : IClassF
         finally
         {
             release.Set();
+        }
+    }
+
+    private static Action<MqttClientOptionsBuilder> WithToken(string player, string token) => options => options.WithCredentials(player, token);
+
+    [Fact]
+    public async Task A_listener_that_is_slow_with_one_expired_connection_does_not_hold_up_the_close_of_the_next()
+    {
+        TestNode node = fixture.Expiring;
+        IMeterFactory factory = node.App.Services.GetRequiredService<IMeterFactory>();
+        TaskCompletionSource reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ManualResetEventSlim release = new();
+        using MeterListener listener = new();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Name == Expired && ReferenceEquals(instrument.Meter.Scope, factory))
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, _, _) =>
+        {
+            reached.TrySetResult();
+            release.Wait(s_limit * 2);
+        });
+        listener.Start();
+
+        // One deadline for both, and no spread: the gateway's one timer closes them in the same round, one after the other.
+        string token = ExpiringAuthenticator.TokenUntil(DateTimeOffset.UtcNow.AddSeconds(1));
+        string alicePlayer = NewPlayer();
+        string bobPlayer = NewPlayer();
+        await using TestClient alice = await TestClient.ConnectAsync(node.MqttUrl, alicePlayer, configure: WithToken(alicePlayer, token));
+        await using TestClient bob = await TestClient.ConnectAsync(node.MqttUrl, bobPlayer, configure: WithToken(bobPlayer, token));
+        try
+        {
+            // The listener holds the first count, and the second connection is closed all the same.
+            await reached.Task.WaitAsync(s_limit);
+            await Until(() => alice.DisconnectReason is not null && bob.DisconnectReason is not null, "both tokens expire");
+            Assert.False(release.IsSet);
+            Assert.Equal(MqttClientDisconnectReason.MaximumConnectTime, alice.DisconnectReason);
+            Assert.Equal(MqttClientDisconnectReason.MaximumConnectTime, bob.DisconnectReason);
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
+    [Fact]
+    public async Task Only_a_connection_the_expiry_timer_actually_closes_is_counted_as_expired()
+    {
+        TestNode node = fixture.Expiring;
+        Gateway gateway = node.App.Services.GetRequiredService<Gateway>();
+        MqttWireServer server = node.App.Services.GetRequiredService<MqttWireServer>();
+        using MetricRecorder recorder = new(node.App.Services, Meter);
+        string token = ExpiringAuthenticator.Token(60_000);
+        Dictionary<string, (TestClient Client, GatewayConnection Connection)> clients = [];
+        foreach (string name in new[] { "alice", "bob", "carol" })
+        {
+            string player = NewPlayer();
+            TestClient client = await TestClient.ConnectAsync(node.MqttUrl, player, configure: WithToken(player, token));
+            Assert.True(server.TryGetConnection(client.ClientId, out MqttWireConnection? transport));
+            clients[name] = (client, Assert.IsType<GatewayConnection>(transport.State));
+        }
+
+        try
+        {
+            // Bob leaves the ordinary way after the timer's round took him and before his turn.
+            GatewayConnection bob = clients["bob"].Connection;
+            await clients["bob"].Client.DisposeAsync();
+            await Until(() => bob.IsClosed, "bob's connection ends");
+            gateway.CloseExpired(bob);
+
+            // Carol's DISCONNECT is on its way when her turn comes: the timer's Close finds her connection ending
+            // already, and changes nothing.
+            GatewayConnection carol = clients["carol"].Connection;
+            carol.ClosingForExpiry = true;
+            await clients["carol"].Client.DisposeAsync();
+            await Until(() => carol.IsClosed, "carol's connection ends");
+
+            // Alice's turn closes her connection: she alone is counted.
+            gateway.CloseExpired(clients["alice"].Connection);
+            await Until(() => clients["alice"].Client.DisconnectReason is not null, "alice's connection is closed for its expiry");
+            Assert.Equal(MqttClientDisconnectReason.MaximumConnectTime, clients["alice"].Client.DisconnectReason);
+            await Until(() => clients["alice"].Connection.IsClosed, "the gateway sees alice's connection end");
+            await Until(() => recorder.Sum(Expired) >= 1, "alice's connection is counted");
+
+            // A count is reported a moment after the close, on the thread pool: give a wrong one for bob or carol the
+            // time to arrive. A right result does not depend on this wait.
+            await Task.Delay(200);
+            Assert.Equal(1, recorder.Sum(Expired));
+            Assert.NotEqual(MqttClientDisconnectReason.MaximumConnectTime, clients["bob"].Client.DisconnectReason);
+        }
+        finally
+        {
+            foreach ((TestClient client, GatewayConnection _) in clients.Values)
+            {
+                await client.DisposeAsync();
+            }
         }
     }
 

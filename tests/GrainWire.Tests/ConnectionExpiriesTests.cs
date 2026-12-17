@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using GrainWire.Server.Internal;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -140,6 +140,71 @@ public sealed class ConnectionExpiriesTests : IDisposable
         _time.Advance(TimeSpan.FromHours(1));
         Assert.Equal(open.ToHashSet(), _closed.ToHashSet());
         Assert.Equal(open.Count, _closed.Count);
+    }
+
+    [Fact]
+    public void Connections_that_all_leave_with_none_arriving_leave_no_entries_behind_and_the_timer_disarmed()
+    {
+        // Week-long tokens, all ended long before they expire, and no connection after them to rebuild the queue.
+        List<GatewayConnection> admitted = [];
+        for (int i = 0; i < 4_096; i++)
+        {
+            admitted.Add(Admit(TimeSpan.FromDays(7)));
+        }
+
+        int open = admitted.Count;
+        foreach (GatewayConnection connection in admitted)
+        {
+            End(connection);
+            open--;
+            Assert.True(_expiries.Queued <= (2 * open) + ConnectionExpiries.CompactionSlack, $"The queue held {_expiries.Queued} entries for {open} open connections.");
+        }
+
+        Assert.Equal(0, _expiries.Queued);
+        Assert.Null(_time.NextDue);
+
+        // The timer stays, disarmed, for the next connection with an expiry, which gets a new queue.
+        GatewayConnection next = Admit(TimeSpan.FromSeconds(1));
+        Assert.Equal(1, _time.Timers);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal([next], _closed);
+    }
+
+    [Fact]
+    public void The_last_connections_leaving_while_a_round_runs_let_the_queue_go_and_leave_the_timer_disarmed()
+    {
+        GatewayConnection? other = null;
+        ConnectionExpiries? self = null;
+        using ConnectionExpiries expiries = self = new(_time, due =>
+        {
+            // The first connection closed ends, and so does the only other one, while the round still runs.
+            _closed.Add(due);
+            if (_closed.Count > 1)
+            {
+                return;
+            }
+
+            foreach (GatewayConnection connection in new[] { due, other! })
+            {
+                connection.Close();
+                self!.Closed();
+            }
+        });
+        GatewayConnection first = New(TimeSpan.FromSeconds(1));
+        other = New(TimeSpan.FromHours(1));
+        expiries.Add(first);
+        expiries.Add(other);
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Equal([first], _closed);
+        Assert.Equal(0, expiries.Queued);
+        Assert.Null(_time.NextDue);
+
+        GatewayConnection next = New(TimeSpan.FromSeconds(1));
+        expiries.Add(next);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal([first, next], _closed);
     }
 
     [Fact]

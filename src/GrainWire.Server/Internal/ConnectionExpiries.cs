@@ -1,15 +1,16 @@
-namespace GrainWire.Server.Internal;
+﻿namespace GrainWire.Server.Internal;
 
 /// <summary>
 /// Closes connections when their token expires, with one timer for the whole gateway: a connection holds no timer
 /// of its own, only its close time (<see cref="GatewayConnection.ClosesAt"/>). The connections wait in a queue
 /// ordered by close time, and the timer is armed for the earliest. Both are made when the first connection with an
-/// expiry is added, so a gateway whose authenticator never gives one has neither.
+/// expiry is added, so a gateway whose authenticator never gives one has neither. When the last of them ends, the
+/// queue is let go and the timer disarmed; the next one makes a new queue.
 /// <para>
 /// A connection that ends for another reason is not looked for in the queue: its entry is skipped when it comes
 /// due. So that the queue stays bounded when many short connections have long tokens, it is rebuilt from the open
-/// entries once it holds more than twice the open connections plus <see cref="CompactionSlack"/>; it never holds
-/// much more than twice the connections with an expiry that are open.
+/// entries once it holds more than twice the open connections plus <see cref="CompactionSlack"/>, whether a
+/// connection arrives or leaves; it never holds much more than twice the connections with an expiry that are open.
 /// </para>
 /// <para>
 /// The lock is held for one change to the queue and the timer, never across <c>close</c>, which calls into MqttWire.
@@ -52,7 +53,7 @@ internal sealed class ConnectionExpiries(TimeProvider time, Action<GatewayConnec
     private bool _firing;
     private bool _disposed;
 
-    /// <summary>True once a connection has been added: the queue and the timer exist. For the tests.</summary>
+    /// <summary>True once a connection has been added: the timer exists. For the tests.</summary>
     internal bool IsStarted
     {
         get
@@ -108,7 +109,12 @@ internal sealed class ConnectionExpiries(TimeProvider time, Action<GatewayConnec
         }
     }
 
-    /// <summary>Tells the queue that a connection <see cref="Add"/> took has ended. Its entry stays until it comes due or the queue is rebuilt.</summary>
+    /// <summary>
+    /// Tells the queue that a connection <see cref="Add"/> took has ended. Call it after the connection reads as
+    /// closed (<see cref="GatewayConnection.IsClosed"/>). Its entry stays until it comes due or the queue is rebuilt;
+    /// the bound is kept here too, so that connections that leave and are not followed by new ones do not stay
+    /// referenced until their tokens would have expired.
+    /// </summary>
     public void Closed()
     {
         lock (_gate)
@@ -116,6 +122,26 @@ internal sealed class ConnectionExpiries(TimeProvider time, Action<GatewayConnec
             if (_open > 0)
             {
                 _open--;
+            }
+
+            if (_queue is null)
+            {
+                return;
+            }
+
+            if (_open == 0)
+            {
+                // Every entry is of a connection that has ended. A round that is running reads the queue anew under
+                // the lock, finds none, and arms nothing; the next Add makes a new queue.
+                _queue = null;
+                if (!_firing)
+                {
+                    ArmLocked(0);
+                }
+            }
+            else if (_queue.Count >= (2L * _open) + CompactionSlack)
+            {
+                CompactLocked();
             }
         }
     }
@@ -220,15 +246,16 @@ internal sealed class ConnectionExpiries(TimeProvider time, Action<GatewayConnec
         return full;
     }
 
-    /// <summary>Arms the timer for the earliest entry, or disarms it when the queue is empty.</summary>
+    /// <summary>Arms the timer for the earliest entry, or disarms it when there is no queue or it is empty.</summary>
+    /// <param name="now">The clock in UTC ticks; not read when there is nothing to arm for.</param>
     private void ArmLocked(long now)
     {
-        if (_timer is null || _queue is null)
+        if (_timer is null)
         {
             return;
         }
 
-        if (!_queue.TryPeek(out _, out long closesAt))
+        if (_queue is null || !_queue.TryPeek(out _, out long closesAt))
         {
             _armedFor = long.MaxValue;
             _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -243,7 +270,7 @@ internal sealed class ConnectionExpiries(TimeProvider time, Action<GatewayConnec
     /// <summary>Rebuilds the queue from the entries of connections that are still open, in one pass that orders them anew.</summary>
     private void CompactLocked()
     {
-        // Only Add calls it, after making the queue.
+        // Add calls it after making the queue, and Closed only when there is one.
         PriorityQueue<GatewayConnection, long> queue = _queue!;
         int open = 0;
         foreach ((GatewayConnection connection, long _) in queue.UnorderedItems)

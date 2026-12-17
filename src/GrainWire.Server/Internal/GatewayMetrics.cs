@@ -31,9 +31,11 @@ internal sealed class GatewayMetrics : IDisposable
     private readonly Counter<long>? _batchesDropped;
     private readonly Meter _meter;
 
-    // The refusals of the admission step, which are reported after it.
+    // The refusals of the admission step, and the connections closed by the expiry timer, which are reported after
+    // the step or the close.
     private readonly LaterCount _clientIdInUse;
     private readonly LaterCount _tooManyConnections;
+    private readonly LaterCount _expired;
 
     /// <summary>Creates the meter and its instruments.</summary>
     /// <param name="factory">The host's meter factory, or null to create the meter directly.</param>
@@ -62,6 +64,7 @@ internal sealed class GatewayMetrics : IDisposable
             "Copies of events and notices handed to connections."));
         _clientIdInUse = new LaterCount(_connectionRefusals, new KeyValuePair<string, object?>(ReasonTag, RefusalReasons.ClientIdInUse));
         _tooManyConnections = new LaterCount(_connectionRefusals, new KeyValuePair<string, object?>(ReasonTag, RefusalReasons.TooManyConnections));
+        _expired = new LaterCount(_connectionsExpired, null);
         _batchesDropped = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.gateway.batches.dropped", "{batch}",
             "Batches dropped because a room sent faster than they could be published."));
     }
@@ -141,8 +144,18 @@ internal sealed class GatewayMetrics : IDisposable
         }
     }
 
-    /// <summary>Counts a connection the gateway closed because its token expired.</summary>
-    public void ConnectionExpired() => SafeInstruments.Add(_connectionsExpired, 1);
+    /// <summary>
+    /// Counts a connection the gateway closed because its token expired. It is called as the connection ends, and a
+    /// listener runs inside the call that counts: so it is counted on another thread, a moment later, and a slow
+    /// listener holds up neither the end of the connection nor the gateway's one timer that closes the next ones.
+    /// </summary>
+    public void ConnectionExpired()
+    {
+        if (_connectionsExpired is { Enabled: true })
+        {
+            _expired.Add();
+        }
+    }
 
     /// <summary>Counts the copies of one event or notice that MqttWire took for connections: one measurement, whatever the number.</summary>
     /// <param name="roomType">The room's type.</param>
@@ -171,10 +184,12 @@ internal sealed class GatewayMetrics : IDisposable
     public void Dispose() => _meter.Dispose();
 
     /// <summary>
-    /// Adds to a counter from the thread pool, with one tag. What waits to be added is one number and at most one
-    /// work item, however slow a listener is and however often something is counted.
+    /// Adds to a counter from the thread pool, with one tag or none. What waits to be added is one number and at most
+    /// one work item, however slow a listener is and however often something is counted.
     /// </summary>
-    private sealed class LaterCount(Counter<long>? counter, KeyValuePair<string, object?> tag)
+    /// <param name="counter">The counter; null when a listener threw while it was told of it, and nothing is counted.</param>
+    /// <param name="tag">The tag of every measurement, or null for none.</param>
+    private sealed class LaterCount(Counter<long>? counter, KeyValuePair<string, object?>? tag)
     {
         private long _waiting;
         private int _reporting;
@@ -193,9 +208,13 @@ internal sealed class GatewayMetrics : IDisposable
             do
             {
                 long count = Interlocked.Exchange(ref _waiting, 0);
-                if (count > 0)
+                if (count > 0 && tag is { } one)
                 {
-                    SafeInstruments.Add(counter, count, tag);
+                    SafeInstruments.Add(counter, count, one);
+                }
+                else if (count > 0)
+                {
+                    SafeInstruments.Add(counter, count);
                 }
 
                 Interlocked.Exchange(ref _reporting, 0);

@@ -242,5 +242,7 @@ First preview.
   - `GrainWire.Client` and `@grainwire/client`: a connection the server closes with `0xA0` is a planned end. The
     reconnect back-off starts again from `ReconnectDelay` (`reconnectDelayMs`), however long the connection lasted,
     and the reconnect asks the token provider for a token, as every reconnect does. The rooms are joined again as
-    after any reconnect.
+    after any reconnect. The close is certain but its `0xA0` is not: MqttWire aborts the socket instead of sending
+    DISCONNECT while a write to the client is in progress, and the client then reconnects with its ordinary
+    back-off, asking the token provider all the same (`docs/protocol.md`, section 1).
   - The chat sample's authenticator passes the token's expiry, plus the clock skew its validation allows.

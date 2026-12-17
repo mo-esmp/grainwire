@@ -34,8 +34,23 @@ connect.
    the reconnect asks the token provider first, as every reconnect already does. Nothing else changes: the state goes
    to "reconnecting" and back to "connected", the rooms are joined again and pending commands re-sent. No new public
    client API. If the provider's token is refused, the usual back-off applies.
+   *Amended in review:* in the .NET client the ticker can find the connection gone (MqttWire reports it not connected
+   before it calls `OnClosed`) and start the reconnect loop, which takes its delay from the old back-off and waits,
+   before `ConnectionLost` reads `0xA0`. Resetting the delay then came too late for that wait. Each wait of the loop
+   now has its own `CancellationTokenSource`, linked to the shutdown and kept under the client's lock while it waits;
+   `ConnectionLost` cancels it on `0xA0`, and the loop takes its delay again from the first one. The TypeScript client
+   has no such window: its reconnect timer is scheduled only by the `"close"` handler, which reads the reason the
+   `"disconnect"` event stored first, and by a failed reconnect, which comes after a close; the ticker never schedules
+   it.
 6. **Presence.** The gateway closes the connection the ordinary way (`OnClosed` detaches it from its rooms), so
    others see the player "reconnecting" and the seat is kept within the grace period. Nothing changes in rooms.
+7. **The close is guaranteed, the `0xA0` is best effort** (added in review). MqttWire 0.1.0-preview.6's
+   `MqttWireConnection.Close` sends DISCONNECT only when no write is in progress, and aborts the socket otherwise, so a
+   busy client may see a plain transport loss. Both clients then use their ordinary back-off and still ask the token
+   provider, as on every reconnect; a connection that lasted at least the longest reconnect delay (15 s by default)
+   starts the back-off from the first delay anyway, so only a shorter one waits longer. `docs/protocol.md` and
+   `docs/security.md` say so, and tell a client writer to renew credentials on every reconnect. Making MqttWire send
+   the DISCONNECT after a write in progress is out of scope: it is a separate repository.
 
 ## Performance and memory
 
@@ -54,17 +69,27 @@ keeps every connection without an expiry at today's cost and keeps the cost of o
 - **Lazy removal.** A connection that closes for another reason is not looked for in the queue: its entry is skipped
   when it comes due (`IsClosed`). To keep the queue bounded under churn (many short connections with long tokens),
   the queue counts open entries, and when it holds more than twice the open ones plus 1,024 it is rebuilt from the
-  open entries in one `O(n)` pass (`EnqueueRange`). Amortised `O(1)`, and the queue never holds more than about twice
-  the connections that are open.
+  open entries in one `O(n)` pass (`EnqueueRange`). The bound is checked when a connection arrives and, since review,
+  when one leaves (`Closed`, called after the connection reads as closed): connections that all leave with none
+  arriving after them would otherwise keep their entries, and the connections, claims and transports they hold, until
+  their tokens expire. When the last open one leaves, the queue is let go and the timer disarmed; a round that is
+  running reads the queue anew under the lock and finds none. Amortised `O(1)`, and the queue never holds more than
+  about twice the connections that are open.
 - **Firing.** The timer callback takes every due entry under the lock into a reused buffer, releases the lock, calls
-  `Transport.Close(MqttReasonCode.MaximumConnectTime, "The token has expired.")` on each still open one, and arms the
-  timer for the next close time. The reason string is a constant, so a close allocates nothing of its own. The due
+  `Transport.Close(MqttReasonCode.MaximumConnectTime, "The token has expired.")` on each one that is still open when
+  its turn comes (checked again then, since it may have ended after the round took it), and arms the timer for the
+  next close time. The reason string is a constant, so a close allocates nothing of its own. The due
   time is capped (1 day) so that very long expiries do not overflow the timer; the callback re-arms.
 - **Clock.** `TimeProvider` from the services, `TimeProvider.System` when none is registered, for both the time and
   the timer, so the queue is tested with a hand-written fake time provider, without real waits.
 - **Stopping.** The timer is disposed when the gateway stops.
 - **Metrics.** A counter `grainwire.gateway.connections.expired` (`{connection}`), added only when a connection is
-  actually closed for its expiry.
+  actually closed for its expiry. *Amended in review:* the timer sets a flag on the connection
+  (`ClosingForExpiry`) just before it calls `Close`, and `OnClosed` counts it only when the flag is set and MqttWire
+  reports `ClosedByHost`: MqttWire's `Close` returns nothing and changes nothing on a connection already ending, which
+  then keeps its own reason. The count is deferred to the thread pool and bounded like the admission refusals
+  (`GatewayMetrics.LaterCount`, now with an optional tag), so a slow listener holds up neither `OnClosed` nor the one
+  timer that closes the other connections.
 
 ## Tasks
 

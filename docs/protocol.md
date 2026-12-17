@@ -47,6 +47,17 @@ join its rooms again (section 5). The rooms keep the player's seat for their gra
 any other lost connection. A CONNECT whose credentials have already expired is refused with `0x86`
 (bad user name or password) and the same reason string.
 
+The close is guaranteed; the `0xA0` is not. MqttWire (0.1.0-preview.6) sends DISCONNECT only when
+nothing is being written to the client at that moment; while a write is in progress it aborts the
+socket instead, so that a client that does not read is never waited for. A busy client may then see
+the connection end with no DISCONNECT at all, like a network failure. A client must therefore not
+rely on `0xA0` to renew its credentials: ask for them anew on every reconnect, whatever ended the
+connection, and treat a plain loss with the ordinary back-off. That back-off already starts again
+from the first delay after a connection that lasted at least the longest delay (15 s by default
+in both GrainWire clients), which a connection with a token nearly always has; only a connection
+shorter than that keeps the delay it had reached. A client that wants to come back sooner may also
+renew its credentials and reconnect on its own shortly before they expire.
+
 ## 2. Topics
 
 A client may **subscribe** to exactly one topic, its own inbox:
@@ -252,7 +263,8 @@ what catches a lost final event.
 **Reconnecting.** After the connection is re-established, publish `sys/join` again for every
 room, and re-send every request that has no reply yet, **with its original `cmd`**. A connection
 the server closed with `0xA0` (section 1) is a planned end: reconnect after the shortest delay,
-with credentials asked for anew, whatever the back-off had reached.
+with credentials asked for anew, whatever the back-off had reached. The `0xA0` may not arrive
+(section 1), so credentials are asked for anew on every reconnect.
 
 ### 5.1 Kept events
 

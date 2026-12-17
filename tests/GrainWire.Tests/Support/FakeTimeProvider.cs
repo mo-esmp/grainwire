@@ -1,4 +1,4 @@
-namespace GrainWire.Tests.Support;
+﻿namespace GrainWire.Tests.Support;
 
 /// <summary>
 /// A clock that moves only when the test says so, with timers that fire, on the test's thread, when it is moved past

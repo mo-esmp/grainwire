@@ -350,27 +350,40 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         _requests.Close(state);
         if (state.ClosesAt != 0)
         {
+            // After Close above: the queue may be rebuilt here, and it keeps only connections that are not closed.
             _expiries.Closed();
+
+            // The timer's Close changes nothing on a connection that was already ending, for instance one whose client
+            // sent DISCONNECT in the meantime: MqttWire then reports that other reason, and it is not an expiry.
+            if (state.ClosingForExpiry && reason == MqttCloseReason.ClosedByHost)
+            {
+                _metrics.ConnectionExpired();
+            }
         }
     }
 
     /// <summary>
     /// Closes a connection whose token has expired, with 0xA0 (maximum connect time), which tells the client to
     /// reconnect with a fresh token. <see cref="OnClosed"/> then detaches it from its rooms as for any other end, so
-    /// its seats are kept for the rooms' grace periods. The timer of <see cref="ConnectionExpiries"/> calls it.
+    /// its seats are kept for the rooms' grace periods, and counts it as expired. The timer of
+    /// <see cref="ConnectionExpiries"/> calls it for each connection of a round, one after the other; the tests call it
+    /// to play one connection's turn.
     /// </summary>
-    private void CloseExpired(GatewayConnection connection)
+    internal void CloseExpired(GatewayConnection connection)
     {
-        // Set before the connection was queued.
-        if (connection.Transport is not { } transport)
+        // The round took the connection while it was open, and it may have ended since, before its turn came. The
+        // transport is set before the connection is queued.
+        if (connection.IsClosed || connection.Transport is not { } transport)
         {
             return;
         }
 
+        // Counted in OnClosed, not here: this runs on the one timer that closes every connection, which a slow
+        // listener must not hold up, and this Close may change nothing if the connection is ending already.
+        connection.ClosingForExpiry = true;
         try
         {
             transport.Close(MqttReasonCode.MaximumConnectTime, ConnectionExpiries.Expired);
-            _metrics.ConnectionExpired();
         }
         catch (Exception ex)
         {

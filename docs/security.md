@@ -107,10 +107,17 @@ before, so that tokens issued together do not all reconnect in the same instant.
 may outlive its token by at most `ExpirySpread`.** Both GrainWire clients reconnect at once, ask
 their token provider for a token, and join their rooms again; the rooms keep the player's seat
 for their grace period, as for any lost connection. A player whose token cannot be renewed is
-refused on that connect. An expiry that has already passed when the client connects is refused
-with `0x86` (bad user name or password), not accepted and closed again at once; an authenticator
-that allows for clock skew passes the expiry plus that skew, as the example above does. The
-gateway's clock is the host's `TimeProvider`, or the system clock when none is registered.
+refused on that connect. The close is certain, but its `0xA0` is not: MqttWire sends the
+DISCONNECT only when nothing is being written to the client, and aborts the socket instead while a
+write is in progress, so a busy client may see a plain loss. Both GrainWire clients ask their token
+provider anew on every reconnect, whatever the cause, so the only difference is the wait: the
+ordinary back-off, which starts again from the first delay after a connection that lasted at least
+the longest delay (15 s by default), so only a connection shorter than that waits longer. A
+client written from [the protocol](protocol.md#1-transport-and-session) should do the same: renew
+its credentials on every reconnect, not only after `0xA0`. An expiry that has already passed when
+the client connects is refused with `0x86` (bad user name or password), not accepted and closed
+again at once; an authenticator that allows for clock skew passes the expiry plus that skew, as
+the example above does. The gateway's clock is the host's `TimeProvider`, or the system clock when none is registered.
 
 To cut someone off sooner than their token runs out, kick them from their rooms and refuse their
 next connect.

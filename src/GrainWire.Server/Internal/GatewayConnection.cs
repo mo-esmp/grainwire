@@ -39,6 +39,7 @@ internal sealed class GatewayConnection(
     private int _waiting;
     private bool _draining;
     private volatile bool _closed;
+    private volatile bool _closingForExpiry;
 
     // The join that is with its room now, if any. A connection's requests are handled one at a time, so there is
     // at most one. Written under the gate; delivery reads it without, for every event it sends.
@@ -68,6 +69,17 @@ internal sealed class GatewayConnection(
     /// the spread already added; 0 when the token does not expire.
     /// </summary>
     public long ClosesAt { get; } = closesAt;
+
+    /// <summary>
+    /// True once the gateway's expiry timer closes the connection: set just before it calls MqttWire's
+    /// <c>Close</c>, never cleared. The gateway counts the connection as expired only when this is set and MqttWire
+    /// says the host ended it, since that <c>Close</c> changes nothing on a connection that is already ending.
+    /// </summary>
+    public bool ClosingForExpiry
+    {
+        get => _closingForExpiry;
+        set => _closingForExpiry = value;
+    }
 
     /// <summary>MqttWire's side of the connection. Set when the connection is admitted, before anything can be sent to it.</summary>
     public MqttWireConnection? Transport { get; set; }

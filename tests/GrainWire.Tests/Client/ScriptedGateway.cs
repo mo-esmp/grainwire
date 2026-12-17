@@ -186,12 +186,16 @@ public sealed class ScriptedGateway : IAsyncDisposable
         ["d"] = new JsonObject { ["reason"] = reason, ["message"] = message },
     });
 
-    /// <summary>Cuts a client's connection from the server side, like a network failure.</summary>
-    public Task Disconnect(string clientId)
+    /// <summary>
+    /// Closes a client's connection from the server side: by default like a network failure, or with
+    /// <paramref name="reason"/> in the DISCONNECT, as the gateway closes a connection whose token expired with
+    /// <see cref="MqttReasonCode.MaximumConnectTime"/>.
+    /// </summary>
+    public Task Disconnect(string clientId, MqttReasonCode reason = MqttReasonCode.UnspecifiedError)
     {
         if (_server.TryGetConnection(clientId, out MqttWireConnection? connection))
         {
-            connection.Close(MqttReasonCode.UnspecifiedError);
+            connection.Close(reason);
         }
 
         return Task.CompletedTask;
