@@ -178,9 +178,9 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
         string id = NewId();
         GrainWireClient alice = await Open("alice");
         GrainWireClient bob = await Open("bob");
-        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("quick", id, new JoinOptions { Create = true });
+        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("short-grace", id, new JoinOptions { Create = true });
         Seen seen = Seen.Watch(aliceRoom);
-        await bob.JoinAsync("quick", id);
+        await bob.JoinAsync("short-grace", id);
         await Until(() => seen.Presence.Any(p => p is { Player: "bob", Status: MemberStatus.Online }), "bob online");
 
         await bob.DisposeAsync();

@@ -611,7 +611,6 @@ public sealed class GrainWireClient : IAsyncDisposable
                 using CancellationTokenSource attempt = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
                 attempt.CancelAfter(Options.ConnectTimeout);
                 await OpenConnectionAsync(attempt.Token).ConfigureAwait(false);
-                return;
             }
             catch (Exception) when (shutdown.IsCancellationRequested)
             {
@@ -620,7 +619,12 @@ public sealed class GrainWireClient : IAsyncDisposable
             catch (Exception)
             {
                 // Refused, unreachable or too slow: try again after a longer delay.
+                continue;
             }
+
+            // Outside the try: only a failure to connect may make the loop connect again.
+            ClientMetrics.Reconnected();
+            return;
         }
     }
 
@@ -718,6 +722,12 @@ public sealed class GrainWireClient : IAsyncDisposable
 
         if (PublishLocked(pending.Topic, pending.Payload) is not { } refused)
         {
+            // An earlier publish may have reached the server: this one is the command sent again.
+            if (pending.MayHaveArrived && pending.Kind == RequestKind.Command)
+            {
+                ClientMetrics.CommandResent();
+            }
+
             pending.MayHaveArrived = true;
             return;
         }

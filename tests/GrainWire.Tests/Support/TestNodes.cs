@@ -192,3 +192,13 @@ public sealed class GatewayCollection : ICollectionFixture<GatewayClusterFixture
 {
     public const string Name = "gateway";
 }
+
+/// <summary>One silo of a cluster of its own, with no gateway, for the tests of a class that need nothing else.</summary>
+public sealed class SingleSiloFixture : IAsyncLifetime
+{
+    public TestNode Node { get; private set; } = null!;
+
+    public async Task InitializeAsync() => Node = await TestNode.StartSiloOnly(new TestClusterInfo(), primary: true);
+
+    public async Task DisposeAsync() => await Node.DisposeAsync();
+}

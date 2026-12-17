@@ -76,6 +76,7 @@ Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 - [Guarantees](docs/guarantees.md): what is promised about ordering, delivery and commands
 - [Security](docs/security.md): authentication, limits, a checklist for going live
 - [Hosting](docs/hosting.md): one process, a cluster, or separate gateways
+- [Metrics](docs/metrics.md): what a server reports, and how to read it
 - [Wire protocol](docs/protocol.md): for building other clients
 - [Benchmarks](docs/benchmarks.md)
 - [Chess sample](samples/Chess/README.md): a complete small game with a browser client

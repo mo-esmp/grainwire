@@ -2,8 +2,9 @@
 
 Date: 2026-12-16
 Status: approved by the owner on 2026-12-16, after the corrections that followed
-[a review](2026-12-16-metrics-and-live-view-review.md). Nothing is built yet;
-[the plan](../plans/2026-12-16-metrics-and-live-view-plan.md) has the steps.
+[a review](2026-12-16-metrics-and-live-view-review.md). Built: the fix for unreadable payloads and the metrics
+(§5). Not built: the live view.
+[The plan](../plans/2026-12-16-metrics-and-live-view-plan.md) has the steps.
 Issue: [#14](https://github.com/mo-esmp/grainwire/issues/14) for the metrics. The live view needs an
 issue of its own, opened when this design is approved.
 Builds on: [the GrainWire design](2026-11-15-grainwire-design.md),
@@ -111,7 +112,7 @@ for bytes, `{thing}` for counts.
 
 | Instrument | Kind, unit | Tags | What it counts |
 |---|---|---|---|
-| `grainwire.gateway.request.duration` | Histogram, `s` | `grainwire.room.type`, `grainwire.request.kind`: `command`, `join`, `leave`, `sync`, `history`, `_OTHER`; `grainwire.outcome`: `ok`, `rejected`, `error` | From the arrival of a request at the gateway to the end of its handling: its answer has been handed to MqttWire, or would have been if it had not asked for none (`noreply`). Every request that was let in and could be parsed counts once, those the gateway then refuses itself included. |
+| `grainwire.gateway.request.duration` | Histogram, `s` | `grainwire.room.type`, `grainwire.request.kind`: `command`, `join`, `leave`, `sync`, `history`, `_OTHER`; `grainwire.outcome`: `ok`, `rejected`, `error` | From the arrival of a request at the gateway to the end of its handling: its answer has been handed to MqttWire, or would have been if it had not asked for none (`noreply`). Every request that was let in and could be parsed counts once, those the gateway then refuses itself included. A reply that is held until the room's close notice has gone out (a `not_joined` or a room that is gone) is not waited for: the request ends when the gateway is done with it, and the hold is not part of the time. |
 | `grainwire.gateway.request.wait` | Histogram, `s` | `grainwire.room.type` | The part of that time in which the request waited behind earlier requests of its own connection |
 | `grainwire.gateway.request.refusals` | Counter, `{request}` | `grainwire.refusal.reason` (below) | Requests refused by a rule of the gateway's own |
 | `grainwire.gateway.connection.refusals` | Counter, `{connection}` | `grainwire.refusal.reason`: `bad_client_id`, `authentication_failed`, `authenticator_error`, `client_id_in_use`, `too_many_connections` | Connections GrainWire's own rules refused |
@@ -148,9 +149,10 @@ ones), `grainwire.client.commands.resent` (`{command}`) and `grainwire.client.sy
 
 **`grainwire.outcome` means the same in both meters.** `error` says that something is wrong on the
 server: a handler threw, a save failed, the room could not be reached (`handler-error`,
-`not-committed`, `unavailable`). `rejected` is every other refusal, an unknown command, a stale room
-and a room that was not found included, whatever status the reply has on the wire. So an operator
-can alert on `error`.
+`not-committed`, `unavailable`, as an error reply). `rejected` is every other refusal, an unknown
+command, a stale room and a room that was not found included, and every rejection of a handler whatever
+code the app gave it: the status of the reply decides, the code only tells an error from another error
+reply. So an operator can alert on `error`.
 
 Rules for tags:
 
@@ -177,8 +179,16 @@ there and those are missing; `docs/metrics.md` says so.
 
 With no listener an instrument costs a check and allocates nothing. A clock is read for a histogram
 only when it is enabled. A delivery of one event to many members adds to the counter once, with the
-number of copies. A test asserts that the command path and the delivery path allocate the same with
-the meters present and nobody listening as they do without the calls.
+number of copies. The command path and the delivery path allocate the same with the meters present and
+nobody listening as they do without the calls. Nothing of a measurement is therefore kept in a local of
+an async method across an await, where it would cost every call its bytes: the gateway's is kept in the
+request, which has room for it only when somebody listened as it arrived, and the room's in the room.
+Tests assert that the calls allocate nothing, that a request nobody measures is no larger than one
+without the metrics, and that the methods a command waits in keep nothing of a measurement.
+
+.NET calls a listener inside the call that measures, and inside the one that creates an instrument. So
+an exception of a listener is caught in both places, and nothing is reported with a lock held that
+other players or rooms need.
 
 ## 6. The live room view
 
@@ -227,7 +237,7 @@ illegal move is the room doing its job, so rejections are only counted.
 | `hook` | `OnCreate`, `OnJoin`, `OnRejoin`, `OnPresenceChanged`, `OnPlayerLeft` or `OnDeadline` threw |
 | `execute` | Work that the room's own code ran through `ExecuteAsync` threw. The exception still goes to the caller. |
 | `snapshot` | `GetSnapshot` threw, or its result could not be serialized |
-| `save` | The record, or a block of kept events, could not be written |
+| `save` | The record, a block of kept events, or a block or chunk of remembered commands could not be written. Every failed write counts, also when the commit goes on and tries again later. A block that cannot be read or deleted is no problem. |
 | `reload` | The saved state could not be read back after a failure |
 
 Each has the time, the kind, the name of the command or hook, the player who sent the command if

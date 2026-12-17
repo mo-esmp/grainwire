@@ -1,4 +1,5 @@
-﻿using System.Diagnostics.CodeAnalysis;
+﻿using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using GrainWire.Internal;
 using GrainWire.Protocol;
 using GrainWire.Storage;
@@ -116,6 +117,21 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     // The operation currently running, or null between operations.
     private Operation? _op;
 
+    // The table of the rooms active on this silo and this activation's entry in it.
+    private readonly RoomTable _table;
+    private readonly RoomSummary _summary;
+    private readonly RoomMetrics _metrics;
+
+    // When the running command and the running save began, or 0 when nobody listened to their durations then. Kept
+    // here and not in a local of the async methods, where it would cost every command and save its bytes, also while
+    // nobody listens. One operation runs at a time, so there is never more than one of each.
+    private long _commandStartedAt;
+    private long _saveStartedAt;
+
+    // How many members are online. Changed where a member's status changes, and counted again only where the
+    // runtime is rebuilt anyway (ReconcileRuntime and Teardown), so that nothing walks the members for it.
+    private int _online;
+
     /// <summary>
     /// Creates the room grain: reads the room type's <see cref="RoomOptions"/>, the serializer and the clock from the
     /// activation services, and sets up storage when the room type has a storage provider.
@@ -144,9 +160,17 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 .Create<RoomRecord<TState>>(GrainContext, new PersistentStateAttribute(StateName, provider));
         }
 
-        // Runs after stored state is loaded and before OnActivateAsync.
+        // A silo without AddGrainWire shares one table and one set of metrics in the process, as options and
+        // serializer fall back.
+        _table = services.GetService<RoomTable>() ?? FallbackInspection.Table;
+        _metrics = services.GetService<RoomMetrics>() ?? FallbackInspection.Metrics;
+
+        _summary = new RoomSummary(GrainContext, _info.RoomType, stored: _storage is not null);
+
+        // Starts after stored state is loaded and before OnActivateAsync. Stops, even when the activation fails, when
+        // the room has been deactivated.
         GrainContext.ObservableLifecycle.Subscribe(GetType().FullName!, GrainLifecycleStage.SetupState + 1,
-            OnRoomActivating);
+            OnRoomActivating, OnRoomStopped);
     }
 
     // ---------------------------------------------------------------- what handlers can use
@@ -406,6 +430,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             Exception? failure = await Guarded(action);
             if (failure is not null)
             {
+                RecordProblem(ProblemKind.Execute, nameof(ExecuteAsync), failure);
                 throw failure;
             }
 
@@ -434,6 +459,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         try
         {
             bool created = false;
+            bool joined = false;
             if (!Record.Exists)
             {
                 // Calling a grain always activates it, so a missing room shows up as an empty record. Deactivate
@@ -444,6 +470,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                     return RoomReply.Error(Wire.Codes.RoomNotFound);
                 }
 
+                // Listed from here: OnCreate and the creator's OnJoin can hang, and the room is then worth a look.
+                _summary.Creating = true;
+                _table.Add(_summary);
                 CreateResult? creation = null;
                 Exception? createFailure = await Guarded(async () =>
                     creation = await OnCreate(new CreateContext(request.Player, claims, Payload(request.Options))));
@@ -451,7 +480,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 {
                     DeactivateOnIdle();
                     return createFailure is not null
-                        ? FailureReply(createFailure, Wire.Codes.CreateDenied, nameof(OnCreate))
+                        ? FailureReply(createFailure, Wire.Codes.CreateDenied, nameof(OnCreate), ProblemKind.Hook, player)
                         : RoomReply.Rejected(Wire.Codes.CreateDenied, creation?.Reason);
                 }
 
@@ -475,7 +504,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                     Exception? failure = await Guarded(async () => rejoin = await OnRejoin(context));
                     if (failure is not null)
                     {
-                        return FailureReply(failure, Wire.Codes.JoinRejected, nameof(OnRejoin));
+                        return FailureReply(failure, Wire.Codes.JoinRejected, nameof(OnRejoin), ProblemKind.Hook, player);
                     }
 
                     if (rejoin is not { Accepted: true })
@@ -500,7 +529,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                     Exception? failure = await Guarded(async () => join = await OnJoin(context));
                     if (failure is not null)
                     {
-                        refusal = FailureReply(failure, Wire.Codes.JoinRejected, nameof(OnJoin));
+                        refusal = FailureReply(failure, Wire.Codes.JoinRejected, nameof(OnJoin), ProblemKind.Hook, player);
                     }
                     else if (join is not { Accepted: true })
                     {
@@ -521,6 +550,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
                 Record.Members[player] = new MemberRecord { Player = player, Role = join!.Role, JoinedAt = Now };
                 _runtime[player] = new MemberRuntime { Status = PresenceStatus.Online, Seq = _seqFloor };
+                _online++;
+                joined = true;
 
                 // Tells the other members (not the joiner) that someone arrived.
                 op.Current.Events.Add(PresenceEvent(player, PresenceStatus.Online, join.Role));
@@ -532,6 +563,17 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             if (!await CommitAsync(op))
             {
                 return RoomReply.Error(Wire.Codes.NotCommitted);
+            }
+
+            if (created)
+            {
+                _summary.Creating = false;
+                _metrics.Created(RoomType);
+            }
+
+            if (joined)
+            {
+                _metrics.Joined(RoomType);
             }
 
             // The joiner gets a full snapshot; its stream position (At) is where the events it receives next continue.
@@ -595,6 +637,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
 
         Operation op = Begin();
+        _commandStartedAt = _metrics.TimesCommands ? Stopwatch.GetTimestamp() : 0;
         try
         {
             // A command can be the first thing the room hears from a connection (for example after the room was
@@ -620,8 +663,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 // The handler's scope is already dropped, but the operation still commits: the attach above may have
                 // changed presence, and those events must still go out. A failure is not recorded for de-duplication,
                 // so a retry runs the handler again.
-                reply = FailureReply(failure, Wire.Codes.Rejected, request.Name);
-                await CommitAsync(op);
+                reply = FailureReply(failure, Wire.Codes.Rejected, request.Name, ProblemKind.Command, player);
+
+                // A commit that fails is an error, unless the handler's own failure is what made it fail: an
+                // unreadable payload that the room could not undo is still the client's rejection.
+                // Read before the commit, which can poison the operation itself.
+                bool handlerPoisoned = op.Poisoned;
+                bool committed = await CommitAsync(op);
+                ReportCommand(request.Name, committed || handlerPoisoned ? Outcomes.Of(reply) : Outcomes.Error);
             }
             else
             {
@@ -639,6 +688,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 {
                     reply = RoomReply.Error(Wire.Codes.NotCommitted);
                 }
+
+                ReportCommand(request.Name, Outcomes.Of(reply));
             }
 
             // A connection attached just now has no starting point for the event stream, so the reply carries a
@@ -654,6 +705,17 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         finally
         {
             End();
+        }
+    }
+
+    /// <summary>Reports how long the running command took, if somebody listened when it began.</summary>
+    /// <param name="name">The name the client sent. It is reported only when the room declares a handler for it: the client chooses every other name.</param>
+    /// <param name="outcome">One of the <see cref="Outcomes"/>.</param>
+    private void ReportCommand(string name, string outcome)
+    {
+        if (_commandStartedAt != 0)
+        {
+            _metrics.Command(RoomType, _info.Handlers.ContainsKey(name) ? name : RoomMetrics.Other, outcome, _commandStartedAt);
         }
     }
 
@@ -873,7 +935,13 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         return _op = new Operation();
     }
 
-    private void End() => _op = null;
+    private void End()
+    {
+        _op = null;
+        UpdateTable();
+    }
+
+    private void UpdateTable() => _table.Update(_summary, Record.Exists, Record.Members.Count, _online);
 
     private Scope CurrentScope() => (_op ?? throw new InvalidOperationException(
         "This can only be called while the room is handling a command, a hook, or inside ExecuteAsync.")).Current;
@@ -943,6 +1011,24 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     }
 
     /// <summary>
+    /// Tells the room that a member's presence changed. A method of its own, so that a commit without such a change
+    /// keeps nothing for it while it waits.
+    /// </summary>
+    /// <returns>False when the hook failed: that is logged and recorded as a problem.</returns>
+    private async Task<bool> RunPresenceHookAsync(string player, PresenceStatus status)
+    {
+        Exception? failure = await Guarded(() => OnPresenceChanged(new PlayerId(player), status));
+        if (failure is null)
+        {
+            return true;
+        }
+
+        _log.LogError(failure, "OnPresenceChanged failed in room {Room}.", RoomId);
+        RecordProblem(ProblemKind.Hook, nameof(OnPresenceChanged), failure, player);
+        return false;
+    }
+
+    /// <summary>
     /// Applies what the operation decided, saves it, and only then lets events out.
     /// </summary>
     private async Task<bool> CommitAsync(Operation op)
@@ -960,12 +1046,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             // ToArray: iterate over a copy so the loop is safe even if something adds to the list meanwhile.
             foreach ((string? player, PresenceStatus status) in op.PresenceChanges.ToArray())
             {
-                Exception? failure = await Guarded(() => OnPresenceChanged(new PlayerId(player), status));
-                if (failure is not null)
-                {
-                    _log.LogError(failure, "OnPresenceChanged failed in room {Room}.", RoomId);
-                }
-                else
+                if (await RunPresenceHookAsync(player, status))
                 {
                     op.NeedsSave = true;
                 }
@@ -1036,6 +1117,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // operations that only touched non-durable data (presence, attaches) skip the write.
         if (_storage is not null && op.NeedsSave)
         {
+            _saveStartedAt = _metrics.TimesSaves ? Stopwatch.GetTimestamp() : 0;
             try
             {
                 if (scope.Close)
@@ -1049,11 +1131,22 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             }
             catch (Exception ex)
             {
+                if (!scope.Close)
+                {
+                    _metrics.Saved(RoomType, Outcomes.Error, _saveStartedAt);
+                }
+
+                RecordProblem(ProblemKind.Save, scope.Close ? "ClearStateAsync" : "WriteStateAsync", ex);
                 // The record in memory now holds changes that are not in storage. Reload to get back to the last
                 // saved state; nothing from this operation has been sent, so clients never saw it.
                 _log.LogError(ex, "Room {Room} could not save; the operation was rolled back.", RoomId);
                 await UndoSealsAsync();
                 return false;
+            }
+
+            if (!scope.Close)
+            {
+                _metrics.Saved(RoomType, Outcomes.Ok, _saveStartedAt);
             }
         }
 
@@ -1084,12 +1177,26 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // them. Now drop the removed members; the follow-up notices below are stamped without them.
         if (removed is not null)
         {
+            // A room that closes counts once as closed, and not once per member.
+            if (!scope.Close)
+            {
+                foreach (Removal removal in removed)
+                {
+                    _metrics.Departed(RoomType, RoomMetrics.DepartureReason(removal.ClosedReason));
+                }
+            }
+
             List<OutEvent> followUp = [];
             foreach (Removal removal in removed)
             {
                 if (!_runtime.Remove(removal.Player, out MemberRuntime? runtime))
                 {
                     continue;
+                }
+
+                if (runtime.Status == PresenceStatus.Online)
+                {
+                    _online--;
                 }
 
                 _seqFloor = Math.Max(_seqFloor, runtime.Seq + 1);
@@ -1143,6 +1250,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 }
             }
 
+            _metrics.Closed(RoomType);
             Teardown();
         }
         else
@@ -1165,6 +1273,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             if (_storage is null && record.Exists && record.Members.Count == 0)
             {
                 // An in-memory room with nobody in it ceases to exist.
+                _metrics.Closed(RoomType);
                 Teardown();
             }
         }
@@ -1215,6 +1324,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             // the caller reloads it.
             _log.LogError(ex, "Room {Room} could not store a block of kept events; the operation was rolled back.",
                 RoomId);
+            RecordProblem(ProblemKind.Save, "SealAndTrimAsync", ex);
             return false;
         }
     }
@@ -1277,7 +1387,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 GrainContext.ActivationServices.GetRequiredKeyedService<IGrainStorage>(chunkProvider), GrainContext.GrainId,
                 StoredBlocks<DedupResultChunk>.DedupResultsPrefix)
             : new MemoryBlocks<DedupResultChunk>(),
-        _options, _time, _log);
+        _options, _time, _log, writeFailed: ex => RecordProblem(ProblemKind.Save, "SealAndAddAsync", ex));
 
     /// <summary>
     /// The room's history log, created on first use: over the room type's storage provider when it has one, in
@@ -1409,11 +1519,20 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         try
         {
             await _storage!.ReadStateAsync();
+
+            // A provider can save the record and then report a failure, so that the creating join answered
+            // not-committed and the record is there all the same. Nothing else clears the flag then: the join that
+            // tries again finds the room existing. With no record the room is not counted, not even for a moment.
+            if (Record.Exists)
+            {
+                _summary.Creating = false;
+            }
         }
         catch (Exception ex)
         {
             // What is in memory was never saved and the saved state cannot be read: start over on the next call.
             _log.LogError(ex, "Room {Room} could not reload its saved state; deactivating.", RoomId);
+            RecordProblem(ProblemKind.Reload, "ReadStateAsync", ex);
             DeactivateOnIdle();
             reloaded = false;
         }
@@ -1455,11 +1574,15 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
         if (!record.Exists)
         {
+            // Every runtime was dropped above, so nobody is online.
+            _online = 0;
             return;
         }
 
         // 3. Every member needs runtime data. One with no attached connection is "reconnecting" and gets a grace
         //    period; existing grace timers are left running rather than restarted.
+        //    The members online are counted on the way: since step 1 nobody but a member has runtime data.
+        int online = 0;
         foreach (string player in record.Members.Keys)
         {
             if (!_runtime.TryGetValue(player, out MemberRuntime? runtime))
@@ -1475,7 +1598,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 runtime.Status = PresenceStatus.Reconnecting;
                 StartGrace(player, runtime);
             }
+
+            if (runtime.Status == PresenceStatus.Online)
+            {
+                online++;
+            }
         }
+
+        _online = online;
 
         // 4. Arm a timer per saved deadline. Ones already overdue fire after retryDelay.
         DateTimeOffset earliest = Now + retryDelay;
@@ -1489,6 +1619,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     {
         // After a restart every member starts as "reconnecting" with a fresh grace period, so nobody forfeits because a server failed.
         ReconcileRuntime(retryDelay: TimeSpan.Zero);
+        UpdateTable();
 
         // Periodically drops gateways that stopped renewing. KeepAlive = false: this timer alone does not keep an
         // idle room activated.
@@ -1497,6 +1628,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             {
                 DueTime = _options.LeaseCheckInterval, Period = _options.LeaseCheckInterval, KeepAlive = false
             });
+        return Task.CompletedTask;
+    }
+
+    private Task OnRoomStopped(CancellationToken cancellationToken)
+    {
+        _table.Remove(_summary);
         return Task.CompletedTask;
     }
 
@@ -1516,6 +1653,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         _history = null;
         _commands = null;
         _runtime.Clear();
+        _online = 0;
         _connectionOwner.Clear();
         _deadlineFailures.Clear();
         foreach (string? name in _deadlineTimers.Keys.ToList())
@@ -1645,6 +1783,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// </summary>
     private void SetPresence(string player, MemberRuntime runtime, PresenceStatus status)
     {
+        _online += (status == PresenceStatus.Online ? 1 : 0) - (runtime.Status == PresenceStatus.Online ? 1 : 0);
         runtime.Status = status;
         runtime.GraceTimer?.Dispose();
         runtime.GraceTimer = null;
@@ -1692,6 +1831,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 if (failure is not null)
                 {
                     _log.LogError(failure, "OnPlayerLeft failed in room {Room}.", RoomId);
+                    RecordProblem(ProblemKind.Hook, nameof(OnPlayerLeft), failure, player);
                 }
             }
 
@@ -1850,6 +1990,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             {
                 _log.LogError(failure, "OnDeadline('{Deadline}') failed in room {Room}; it will be tried again.", name,
                     RoomId);
+                RecordProblem(ProblemKind.Hook, nameof(OnDeadline), failure);
                 failed = true;
             }
             else
@@ -1948,12 +2089,26 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             }
         }
 
+        byte[]? view;
+        try
+        {
+            view = _serializer.Serialize(GetSnapshot(new PlayerId(player)));
+        }
+        catch (Exception ex)
+        {
+            // The caller gets the exception, as before: the client is told the room is unavailable.
+            _log.LogError(ex, "GetSnapshot failed in room {RoomType}/{Room}.", RoomType, RoomId);
+            RecordProblem(ProblemKind.Snapshot, nameof(GetSnapshot), ex, player);
+            throw;
+        }
+
+        _metrics.Snapshot(RoomType, view?.Length ?? 0);
         SnapshotData snapshot = new()
         {
             Incarnation = record.Incarnation ?? "",
             Epoch = _epoch,
             At = _runtime[player].Seq,
-            View = _serializer.Serialize(GetSnapshot(new PlayerId(player))),
+            View = view,
             Members = members,
             You = you!,
         };
@@ -1992,7 +2147,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// Turns app-code failure into a reply. A deliberate rejection passes its message to the client; any other
     /// exception is a bug, so it is logged and the client gets a generic error without internal details.
     /// </summary>
-    private RoomReply FailureReply(Exception failure, string rejectionCode, string what)
+    private RoomReply FailureReply(Exception failure, string rejectionCode, string what, ProblemKind kind, string? player)
     {
         if (failure is RoomRejectedException rejected)
         {
@@ -2013,7 +2168,26 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
 
         _log.LogError(failure, "{What} failed in room {RoomType}/{Room}.", what, RoomType, RoomId);
+        RecordProblem(kind, what, failure, player);
         return RoomReply.Error(Wire.Codes.HandlerError, "The room could not process this request.");
+    }
+
+    /// <summary>
+    /// Counts a problem: the only way a room does. A rejection and an unknown command are the room doing its job,
+    /// and are none.
+    /// </summary>
+    /// <param name="kind">What went wrong.</param>
+    /// <param name="name">The command or hook, or the call that failed.</param>
+    /// <param name="exception">The exception.</param>
+    /// <param name="player">The player whose request it was, if there was one.</param>
+    private void RecordProblem(ProblemKind kind, string name, Exception exception, string? player = null)
+    {
+        if (exception is RoomRejectedException or RoomUnknownCommandException)
+        {
+            return;
+        }
+
+        _metrics.Problem(RoomType, kind);
     }
 
     /// <summary>

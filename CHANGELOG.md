@@ -8,9 +8,18 @@ First preview.
   (command de-duplication), per-player ordered events, presence with grace periods, roles,
   private events, kicking, closing, durable deadlines, and optional persistence through any
   Orleans storage provider.
+  - New: the meter `GrainWire` reports what rooms do, through `System.Diagnostics.Metrics`: the active rooms
+    and members online (observable), rooms created and closed, joins, departures by reason, how long commands
+    and saves take by outcome, the size of snapshots, and problems by kind. See [Metrics](docs/metrics.md).
+    No package is added, and nothing is reported or timed while nobody listens.
 - `GrainWire.Server`: the MQTT gateway over WebSockets. Inbox-only subscriptions,
   a publish allow-list, limits, ordered delivery, lease renewal and recovery. Runs inside a silo
   or as a standalone Orleans client.
+  - New: the meter `GrainWire.Server` reports what the gateway does: how long requests take, and how long they
+    waited behind earlier requests of their connection, by room type, kind and outcome; requests and
+    connections its own rules refused, by reason; copies of events and notices handed to connections; and
+    batches dropped because a room sent faster than they could be published. See [Metrics](docs/metrics.md).
+    Nothing is reported or timed while nobody listens, and what the gateway does is the same.
   - The gateway is built on [MqttWire](https://github.com/mo-esmp/mqttwire)'s server
     (`MqttWire.Server 0.1.0-preview.6`) instead of MQTTnet's. `AddGrainWireGateway()` and `MapGrainWire()`
     keep their signatures; `MapGrainWire()` now adds the WebSocket middleware itself.
@@ -107,6 +116,10 @@ First preview.
 - `GrainWire.Client`: the .NET client, with the same behaviour as the browser client. Built on
   [MqttWire](https://github.com/mo-esmp/mqttwire)'s client (`MqttWire 0.1.0-preview.6`), with no Orleans
   dependency.
+  - New: the meter `GrainWire.Client` reports what the client does in the player's process: connections made again
+    after one was lost, commands sent again, and syncs sent, each as a counter without tags, for all clients in the
+    process together. See [Metrics](docs/metrics.md). Nothing is reported while nobody listens, and what the client
+    does is the same. The browser client reports no metrics.
   - **Breaking:** `GrainWireClientOptions.ConfigureMqtt` is removed, with the move from MQTTnet's client to
     MqttWire's. TLS settings, a proxy and request headers go to the new `ConfigureWebSocket`
     (`Action<ClientWebSocketOptions>`).

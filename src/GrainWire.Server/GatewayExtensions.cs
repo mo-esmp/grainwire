@@ -1,4 +1,5 @@
-﻿using GrainWire.Server.Internal;
+﻿using System.Diagnostics.Metrics;
+using GrainWire.Server.Internal;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -39,6 +40,9 @@ public static class GrainWireGatewayExtensions
             mqtt.MaxQoS = (MqttQoS)options.MaxQoS;
         });
         services.AddSingleton(static provider => (Gateway)provider.GetRequiredService<IMqttWireHandler>());
+
+        // The gateway asks for it when MqttWire creates it as the host starts, so it exists by then.
+        services.AddSingleton(static provider => new GatewayMetrics(provider.GetService<IMeterFactory>()));
 
         services.TryAddSingleton<IConnectionAuthenticator, DevelopmentAuthenticator>();
         services.AddHostedService<LeaseRenewalService>();
