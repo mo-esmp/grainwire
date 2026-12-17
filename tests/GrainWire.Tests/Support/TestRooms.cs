@@ -641,8 +641,6 @@ public static class TestSilo
             .ConfigureRoom("quick", Quick)
             .ConfigureRoom("pmetrics", o => o.StorageProvider = Storage)
             .ConfigureRoom("hooky", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
-            .ConfigureRoom("pmetrics", o => o.StorageProvider = Storage)
-            .ConfigureRoom("hooky", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
             .ConfigureRoom("short-grace", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
             .ConfigureRoom("pshort-grace", o =>
             {

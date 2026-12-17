@@ -481,7 +481,6 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
         Assert.True(Volatile.Read(ref calls) > 0);
     }
 
-
     private static async Task UntilCounted(string what, Func<double> count, double expected)
     {
         await Until(() => count() == expected, $"{expected} {what}");
@@ -532,6 +531,13 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
 
         await UntilCounted($"hook problems for {hook}", () => recorder.Sum(Problems, type, Kind("hook")), 1);
         Assert.Equal(1, recorder.Sum(Problems, type));
+
+        // Ends the room, and with it the grace period or the deadline that is still to come: nothing of this case
+        // can be counted after the test, in the numbers of another. A room whose creation failed does not exist.
+        if (hook != "OnCreate")
+        {
+            Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+        }
     }
 
     [Fact]
@@ -547,6 +553,9 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
 
         await UntilCounted("execute problems", () => recorder.Sum(Problems, type, Kind("execute")), 1);
         Assert.Equal(1, recorder.Sum(Problems, type));
+
+        // The room ends inside its test, so that nothing of it is counted later in the numbers of another.
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
     }
 
     [Fact]
@@ -600,6 +609,9 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
 
         Assert.True(recorder.Sum(Problems, type, Kind("save")) >= 1);
         Assert.Equal(recorder.Sum(Problems, type), recorder.Sum(Problems, type, Kind("save")));
+
+        // The room ends inside its test, so that nothing of it is counted later in the numbers of another.
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
     }
 
     [Fact]
@@ -632,6 +644,9 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
 
         Assert.Equal(1, recorder.Sum("grainwire.room.departures", type, Reason("removed")));
         Assert.Equal(1, recorder.Sum("grainwire.room.departures", type));
+
+        // The room ends inside its test, so that nothing of it is counted later in the numbers of another.
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
     }
 
     [Fact]
