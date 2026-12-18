@@ -546,6 +546,104 @@ public class RoomCoreTests(ClusterFixture fixture)
         Assert.Equal("alice", alive.For("b1").First(e => e.Type == Wire.Types.Presence).Data.GetProperty("player").GetString());
     }
 
+    private static List<string?> StatusesOf(string player, List<Delivered> events) =>
+        [.. events.Where(e => e.Type == Wire.Types.Presence && e.Data.GetProperty("player").GetString() == player).Select(e => e.Data.GetProperty("status").GetString())];
+
+    // A gateway makes the list for a renewal before it sends it, so the disconnect of a connection on the list can reach
+    // the room first. The room has handled that disconnect, and must not take the list for news of the connection.
+    [Fact]
+    public async Task A_lease_renewal_that_arrives_after_a_disconnect_does_not_bring_the_connection_back()
+    {
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers("short-grace");
+        await gateway.Detach(room, "b1");
+
+        // The renewal comes late, the gateway tells the disconnect again, and another late renewal follows.
+        RenewReply late = await gateway.Renew(room, ("a1", "alice"), ("b1", "bob"));
+        await gateway.Detach(room, "b1");
+        RenewReply later = await gateway.Renew(room, ("a1", "alice"), ("b1", "bob"));
+        Assert.Empty(late.Snapshots);
+        Assert.Empty(later.Snapshots);
+        Assert.Empty(late.NotMembers);   // bob is a member still: his grace period is running
+
+        List<Delivered> alice = await gateway.WaitFor("a1", e => StatusesOf("bob", e).Contains("left"));
+        Assert.Equal(["online", "reconnecting", "left"], StatusesOf("bob", alice));
+    }
+
+    [Fact]
+    public async Task A_lease_renewal_that_arrives_after_a_leave_does_not_bring_the_connection_back()
+    {
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers("short-grace");
+        Assert.Equal(Wire.Codes.Left, (await gateway.Leave(room, "bob", "b1")).Code);
+        Assert.Empty((await gateway.Renew(room, ("a1", "alice"), ("b1", "bob"))).Snapshots);
+
+        List<Delivered> alice = await gateway.WaitFor("a1", e => StatusesOf("bob", e).Contains("left"));
+        Assert.Equal(["online", "reconnecting", "left"], StatusesOf("bob", alice));
+    }
+
+    // The kicked tab is on the gateway's list until the room's notice reaches the gateway. When the player is back from
+    // another tab by then, they are a member again, and the renewal would attach the kicked tab, which nobody detaches.
+    [Fact]
+    public async Task A_lease_renewal_that_arrives_after_a_kick_does_not_bring_the_kicked_connection_back()
+    {
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers();
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "kick", new TargetRequest("bob"))).Status);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Join(room, "bob", "b2", create: false)).Status);
+        Assert.Empty((await gateway.Renew(room, ("a1", "alice"), ("b1", "bob"), ("b2", "bob"))).Snapshots);
+
+        // The tab he came back from was his only connection.
+        await gateway.Detach(room, "b2");
+        List<Delivered> alice = await gateway.WaitFor("a1", e => StatusesOf("bob", e).Count == 4);
+        Assert.Equal(["online", "left", "online", "reconnecting"], StatusesOf("bob", alice));
+    }
+
+    [Fact]
+    public async Task A_lease_renewal_attaches_a_newer_connection_of_a_client_that_disconnected()
+    {
+        (FakeGateway gateway, RoomAddress room, string _) = await TwoPlayers();
+        await gateway.Detach(room, "b1", generation: 2);   // of a connection the room never heard of; the attached one stays
+        await gateway.Detach(room, "b1", generation: 1);
+
+        RenewReply renewed = await gateway.Renew(room, "bob", "b1", generation: 3);
+        Assert.Equal(new ConnectionId("b1", 3), Assert.Single(renewed.Snapshots).Connection);
+        List<Delivered> alice = await gateway.WaitFor("a1", e => e.Count == 3);
+        Assert.Equal(["online", "reconnecting", "online"], StatusesOf("bob", alice));
+    }
+
+    // A gateway whose lease ran out may only have been slow: the room gave its connections up without being told that
+    // they ended. One that had left the room and joined it again is as good as any other.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_gateway_whose_lease_ran_out_gets_its_connections_back_with_its_next_renewal(bool leftAndJoinedAgain)
+    {
+        FakeGateway slow = NewGateway();
+        FakeGateway alive = NewGateway();
+        RoomAddress room = Rooms.New("short-lease");
+        await alive.Join(room, "alice", "a1");
+        await slow.Join(room, "bob", "b1", create: false);
+        if (leftAndJoinedAgain)
+        {
+            await slow.Leave(room, "bob", "b1");
+            await slow.Join(room, "bob", "b1", create: false);
+        }
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+        while (await BobsStatus() != nameof(PresenceStatus.Reconnecting))
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the slow gateway's lease never ran out");
+            await Task.Delay(50);
+        }
+
+        Assert.Equal("b1", Assert.Single((await slow.Renew(room, ("b1", "bob"))).Snapshots).Connection.ClientId);
+        Assert.Equal(nameof(PresenceStatus.Online), await BobsStatus());
+
+        async Task<string?> BobsStatus()
+        {
+            RoomReply members = await alive.Command(room, "alice", "a1", "members");
+            return FakeGateway.ReadJson(members.Data).EnumerateArray().Single(m => m.GetProperty("player").GetString() == "bob").GetProperty("presence").GetString();
+        }
+    }
+
     [Fact]
     public async Task A_lease_renewal_reports_missing_rooms_and_non_members()
     {

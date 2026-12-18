@@ -12,6 +12,12 @@ First preview.
     and members online (observable), rooms created and closed, joins, departures by reason, how long commands
     and saves take by outcome, the size of snapshots, and problems by kind. See [Metrics](docs/metrics.md).
     No package is added, and nothing is reported or timed while nobody listens.
+  - Fixed: a player who had disconnected could be shown as online again, and stay so while their gateway held
+    another connection in the room. A gateway's lease renewal lists its connections, and one made just before a
+    connection ended could reach the room after the disconnect; the room then attached the connection again. The
+    same happened after a leave, and after a kick when the player was back from another tab. A room now remembers
+    for a minute which connections have ended, at most 1,024 of them, and a renewal does not attach those. The
+    fix is in the room alone: it also works with gateways of an earlier version.
 - `GrainWire.Server`: the MQTT gateway over WebSockets. Inbox-only subscriptions,
   a publish allow-list, limits, ordered delivery, lease renewal and recovery. Runs inside a silo
   or as a standalone Orleans client.

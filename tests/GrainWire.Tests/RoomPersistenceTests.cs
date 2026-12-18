@@ -528,6 +528,21 @@ public class RoomPersistenceTests(ClusterFixture fixture)
         Assert.Equal(renewed.Snapshots[0].Snapshot.Epoch, bob.Last().Epoch);
     }
 
+    // The room knows no connection after a restart, so this disconnect is of one it has never heard of.
+    [Fact]
+    public async Task After_a_restart_a_lease_renewal_does_not_attach_a_connection_whose_disconnect_came_first()
+    {
+        FakeGateway gateway = NewGateway();
+        (RoomAddress room, string _, string _) = await AliceAndBob(gateway);
+        await Reactivate(gateway, room);
+
+        await gateway.Detach(room, "b1");
+        RenewReply renewed = await gateway.Renew(room, ("a1", "alice"), ("b1", "bob"));
+        ConnectionSnapshot alice = Assert.Single(renewed.Snapshots);
+        Assert.Equal("a1", alice.Connection.ClientId);
+        Assert.Equal(PresenceStatus.Reconnecting, alice.Snapshot.Members.Single(m => m.Player == "bob").Status);
+    }
+
     [Fact]
     public async Task After_a_restart_nobody_is_removed_before_a_fresh_grace_period_has_passed()
     {
