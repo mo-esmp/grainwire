@@ -581,3 +581,17 @@ picked up here when they ship.
 - How the silo gets its turn in a room, if something simpler than a timer meets section 6.5: it
   reaches only the activation in the table, takes a turn, and does not keep the room active.
 - The exact bucket boundaries, the page's look and the JSON field names.
+
+## 13. What the build changed
+
+Two things were settled while step 3 was built, in the review of its pull request (2026-12-18).
+Where they differ from sections 6.3, 6.5 and 6.8, this section holds.
+
+1. **A look has the room's turn (6.3, 6.5).** While the room's own code runs for a look
+   (`GetInspectedState` and the serializer), the summary notes the look as what has the turn, so
+   a look that hangs shows the room as stuck. It still starts no operation and changes no last
+   activity; the row it answers with is the room as it was before the look.
+2. **A silo whose manifest no silo had yet counts as one that did not answer (6.4, 6.8).** An
+   active silo that no answer could say has rooms or not is not asked, and is named among the
+   silos that did not answer, so that a room not found is answered `503` and not `404`. A silo
+   known to have no rooms is still left out.

@@ -338,6 +338,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
         // The row first, as the room was before the look. Then the look has the turn: GetInspectedState and the
         // serializer run in it, commands wait behind them, and one that hangs shows as a stuck room.
         RoomRow row = RoomOrder.Row(_summary, GrainContext.Address.SiloAddress ?? SiloAddress.Zero, Environment.TickCount64);
+
         // Those the record holds, past their age or not: telling them apart would take the sealed blocks from storage.
         long keptEvents = record.History is { } history ? Math.Max(0, history.Head - history.First + 1) : 0;
         _summary.EnterTurn(TurnKind.Inspect, null);
