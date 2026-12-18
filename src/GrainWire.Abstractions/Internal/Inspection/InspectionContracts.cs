@@ -66,12 +66,21 @@ internal abstract record SiloAnswer
 
 /// <summary>An active silo as another silo knows it, by the grain types of its manifest.</summary>
 /// <param name="Silo">The silo's address.</param>
-/// <param name="HasRooms">Whether the silo hosts any room type.</param>
+/// <param name="HasRooms">Whether the silo hosts any room type; false when <paramref name="Unknown"/>.</param>
 /// <param name="HasInspector">
-/// Whether the silo has the inspector grain. One with rooms and no inspector runs an older version of GrainWire.
+/// Whether the silo has the inspector grain. One with rooms and no inspector runs an older version of GrainWire. False
+/// when <paramref name="Unknown"/>.
+/// </param>
+/// <param name="Unknown">
+/// Whether the manifest of the silo had not reached the one that knows it, as for a moment after it joined: then what it
+/// has is not known, and the two above say nothing. A silo with no room is not unknown.
 /// </param>
 [GenerateSerializer, Immutable]
-internal sealed record PeerSilo([property: Id(0)] SiloAddress Silo, [property: Id(1)] bool HasRooms, [property: Id(2)] bool HasInspector);
+internal sealed record PeerSilo(
+    [property: Id(0)] SiloAddress Silo,
+    [property: Id(1)] bool HasRooms,
+    [property: Id(2)] bool HasInspector,
+    [property: Id(3)] bool Unknown = false);
 
 /// <summary>The rooms of one type on a silo.</summary>
 /// <param name="Type">The room type name.</param>

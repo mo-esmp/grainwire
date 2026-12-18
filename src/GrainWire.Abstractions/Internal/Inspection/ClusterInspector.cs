@@ -126,6 +126,7 @@ internal sealed class ClusterInspector(IClusterSilos silos)
         HashSet<SiloAddress> knownToAnswerers = [];
         List<Task<Reply<T>>> open = [];
         List<T> received = [];
+        bool settled = false;
         using CancellationTokenSource question = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
@@ -161,6 +162,7 @@ internal sealed class ClusterInspector(IClusterSilos silos)
 
                 if (done)
                 {
+                    settled = true;
                     break;
                 }
             }
@@ -172,9 +174,16 @@ internal sealed class ClusterInspector(IClusterSilos silos)
             await Task.WhenAll(open).ConfigureAwait(false);
         }
 
-        // A host's own list can be a minute old: a silo it knows that no silo that answered knows is gone, not missing.
+        // A host's own list can be a minute old: a silo it knows that no silo that answered knows is gone, not missing. One
+        // whose manifest no source had may have rooms, so it did not answer either, unless an answer that was enough
+        // settled the question before anyone could say.
         bool Counts(SiloAddress silo) => received.Count == 0 || knownToAnswerers.Contains(silo);
-        SiloAddress[] noAnswer = [.. heard.Where(silo => silo.Value.Failed && Counts(silo.Key)).Select(static silo => silo.Key).Order()];
+        SiloAddress[] noAnswer =
+        [
+            .. heard.Where(silo => (silo.Value.Failed || (!settled && !silo.Value.Described)) && Counts(silo.Key))
+                .Select(static silo => silo.Key)
+                .Order(),
+        ];
         SiloAddress[] olderVersion =
         [
             .. heard.Where(silo => !silo.Value.Asked && silo.Value.HasRooms && !silo.Value.HasInspector && Counts(silo.Key))
@@ -185,8 +194,8 @@ internal sealed class ClusterInspector(IClusterSilos silos)
         return new Answers<T>(received, new MissingSilos(noAnswer, olderVersion));
 
         // What a silo has is what any source says it has: a silo whose manifest another has not received yet is listed
-        // there with nothing. A silo is asked once, as soon as it is known to have rooms and the inspector, unless the
-        // question has its answer already.
+        // there as unknown, which another source can make known. A silo is asked once, as soon as it is known to have
+        // rooms and the inspector, unless the question has its answer already.
         void Consider(PeerSilo silo, bool mayAsk)
         {
             if (silo.Silo.IsClient)
@@ -200,6 +209,7 @@ internal sealed class ClusterInspector(IClusterSilos silos)
                 heard.Add(silo.Silo, known);
             }
 
+            known.Described |= !silo.Unknown;
             known.HasRooms |= silo.HasRooms;
             known.HasInspector |= silo.HasInspector;
             if (mayAsk && !known.Asked && known.HasRooms && known.HasInspector)
@@ -245,6 +255,9 @@ internal sealed class ClusterInspector(IClusterSilos silos)
     /// <summary>What one question has heard of a silo.</summary>
     private sealed class Heard
     {
+        /// <summary>Some source had the silo's manifest: what it has is known, rooms or none.</summary>
+        public bool Described { get; set; }
+
         public bool HasRooms { get; set; }
 
         public bool HasInspector { get; set; }
@@ -267,7 +280,9 @@ internal sealed class ClusterInspector(IClusterSilos silos)
 /// found may be on one of these. A silo that no silo that answered knows is gone, and is not named.
 /// </summary>
 /// <param name="NoAnswer">
-/// The silos asked that threw or did not answer within <see cref="ClusterInspector.Limit"/>, in the order of their addresses.
+/// The silos that did not answer, in the order of their addresses: those asked that threw or did not answer within
+/// <see cref="ClusterInspector.Limit"/>, and those known to be active whose manifest no source had yet, so that whether
+/// they have rooms was not known and they were not asked.
 /// </param>
 /// <param name="OlderVersion">
 /// The silos with rooms that run a version of GrainWire without the inspector, as during a rolling upgrade, and so

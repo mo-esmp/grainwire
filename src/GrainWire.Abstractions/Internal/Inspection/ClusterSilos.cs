@@ -54,14 +54,14 @@ internal sealed class ClusterSilos(IGrainFactory grains, IClusterManifestProvide
 
     /// <summary>A silo by the grain types of its manifest.</summary>
     /// <param name="silo">The silo.</param>
-    /// <param name="grains">Its manifest, or null when it is not known yet: then it has neither rooms nor the inspector.</param>
-    /// <returns>The silo, whether it hosts any room type, and whether it has the inspector.</returns>
+    /// <param name="grains">Its manifest, or null when it is not known yet: then what it has is not known either.</param>
+    /// <returns>The silo, whether it hosts any room type, and whether it has the inspector; or that it is unknown.</returns>
     public static PeerSilo Describe(SiloAddress silo, GrainManifest? grains)
     {
         ArgumentNullException.ThrowIfNull(silo);
         if (grains is null)
         {
-            return new PeerSilo(silo, HasRooms: false, HasInspector: false);
+            return new PeerSilo(silo, HasRooms: false, HasInspector: false, Unknown: true);
         }
 
         bool hasRooms = false;

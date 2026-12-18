@@ -234,6 +234,57 @@ public sealed class ClusterInspectorTests
         Assert.Equal((1, 0, 0, 0, 0), (current.Calls, noRooms.Calls, older.Calls, namedOlder.Calls, namedNoRooms.Calls));
     }
 
+    /// <summary>
+    /// A silo another one knows to be active, before its manifest has reached that one or the host, may have rooms: it is
+    /// missing until an answer says what it has. One that answer says has no rooms is not.
+    /// </summary>
+    [Fact]
+    public async Task A_silo_whose_manifest_nobody_has_yet_is_missing_until_an_answer_says_what_it_has()
+    {
+        FakeSilos cluster = new();
+        FakeInspector known = cluster.Add(1);
+        FakeInspector joined = cluster.Add(2, known: false);
+        known.Peers = [Peer(known.Silo), Unknown(joined.Silo)];
+        joined.Peers = [Peer(known.Silo), Peer(joined.Silo)];
+        joined.Details = new RoomDetails { Room = Row("chess", "there", joined.Silo, members: 1), Outcome = LookOutcome.Ok };
+        joined.Rows = [joined.Details.Room];
+        joined.Matched = 1;
+        Assert.True(ClusterSilos.Describe(joined.Silo, null).Unknown);
+        ClusterInspector inspector = new(cluster);
+
+        // Not found, and not "not active" either: it may be on the silo nobody could tell about.
+        ClusterRoom room = await inspector.RoomAsync("chess", "there", CancellationToken.None).WaitAsync(s_wait);
+        Assert.Null(room.Details);
+        Assert.Equal([joined.Silo], room.Missing.NoAnswer);
+        Assert.Empty(room.Missing.OlderVersion);
+        ClusterOverview overview = await inspector.OverviewAsync(CancellationToken.None).WaitAsync(s_wait);
+        Assert.Equal([known.Silo], overview.Silos.Select(silo => silo.Silo));
+        Assert.Equal([joined.Silo], overview.Missing.NoAnswer);
+        Assert.Equal(0, joined.Calls);
+
+        // A room found elsewhere settles the question: the silos not heard from are not named.
+        known.Details = new RoomDetails { Room = Row("chess", "here", known.Silo, members: 1), Outcome = LookOutcome.Ok };
+        ClusterRoom here = await inspector.RoomAsync("chess", "here", CancellationToken.None).WaitAsync(s_wait);
+        Assert.Equal(known.Silo, here.Silo);
+        Assert.False(here.Missing.Any);
+
+        // Once one answer says what it has, it is asked.
+        FakeInspector informed = cluster.Add(3);
+        informed.Peers = [Peer(known.Silo), Peer(joined.Silo), Peer(informed.Silo)];
+        ClusterRoom found = await inspector.RoomAsync("chess", "there", CancellationToken.None).WaitAsync(s_wait);
+        Assert.Equal(joined.Silo, found.Silo);
+        ClusterRooms rooms = await inspector.RoomsAsync(s_all, CancellationToken.None).WaitAsync(s_wait);
+        Assert.Equal(["there"], rooms.Rooms.Select(row => row.Id));
+        Assert.False(rooms.Missing.Any);
+
+        // A silo that an answer says has no rooms is not asked, and not missing.
+        informed.Peers = [Peer(known.Silo), Peer(joined.Silo, rooms: false, inspector: false), Peer(informed.Silo)];
+        int calls = joined.Calls;
+        ClusterOverview withoutRooms = await inspector.OverviewAsync(CancellationToken.None).WaitAsync(s_wait);
+        Assert.False(withoutRooms.Missing.Any);
+        Assert.Equal(calls, joined.Calls);
+    }
+
     [Fact]
     public async Task The_first_silo_that_has_the_room_is_the_answer_without_waiting_for_the_others()
     {
@@ -325,6 +376,8 @@ public sealed class ClusterInspectorTests
     private static SiloAddress Address(int number) => SiloAddress.New(new IPEndPoint(IPAddress.Loopback, 11_000 + number), number);
 
     private static PeerSilo Peer(SiloAddress silo, bool rooms = true, bool inspector = true) => new(silo, rooms, inspector);
+
+    private static PeerSilo Unknown(SiloAddress silo) => new(silo, HasRooms: false, HasInspector: false, Unknown: true);
 
     private static RoomRow Row(string type, string id, SiloAddress silo, int members, long commands = 0, DateTimeOffset? activeSince = null) =>
         new() { Type = type, Id = id, Silo = silo, Members = members, Commands = commands, ActiveSince = activeSince ?? s_start };

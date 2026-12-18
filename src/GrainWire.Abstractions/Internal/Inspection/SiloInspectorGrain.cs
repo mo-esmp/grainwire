@@ -149,7 +149,7 @@ internal sealed class SiloInspectorGrain(
 
     /// <summary>
     /// The silos this silo knows to be active, by the cluster's membership, with what its manifest says of each. A silo
-    /// that is not in the manifest yet is listed with neither rooms nor the inspector.
+    /// that is not in the manifest yet is listed as unknown (<see cref="PeerSilo.Unknown"/>).
     /// </summary>
     private List<PeerSilo> Peers()
     {
