@@ -1,5 +1,5 @@
-using System.Net;
 using GrainWire.Internal;
+using GrainWire.Tests.Support;
 
 namespace GrainWire.Tests;
 
@@ -373,7 +373,7 @@ public sealed class ClusterInspectorTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ClusterInspector(cluster) { Limit = TimeSpan.Zero });
     }
 
-    private static SiloAddress Address(int number) => SiloAddress.New(new IPEndPoint(IPAddress.Loopback, 11_000 + number), number);
+    private static SiloAddress Address(int number) => FakeSilos.Address(number);
 
     private static PeerSilo Peer(SiloAddress silo, bool rooms = true, bool inspector = true) => new(silo, rooms, inspector);
 
@@ -384,106 +384,6 @@ public sealed class ClusterInspectorTests
 
     private static RoomProblem Problem(string message, DateTimeOffset at) =>
         RoomProblem.Create(at, ProblemKind.Command, "chess", "room", null, "move", null, new InvalidOperationException(message));
-
-    /// <summary>The silos a host knows by its manifest, each with a fake inspector; the inspector of any other throws.</summary>
-    private sealed class FakeSilos : IClusterSilos
-    {
-        private readonly List<PeerSilo> _known = [];
-        private readonly Dictionary<SiloAddress, FakeInspector> _inspectors = [];
-
-        /// <summary>Adds a silo with an inspector that answers at once, with itself as its only peer.</summary>
-        /// <param name="number">Makes the silo's address.</param>
-        /// <param name="known">Whether the host's manifest lists it.</param>
-        /// <param name="rooms">Whether the host's manifest says it has rooms.</param>
-        /// <param name="inspector">Whether the host's manifest says it has the inspector.</param>
-        public FakeInspector Add(int number, bool known = true, bool rooms = true, bool inspector = true)
-        {
-            SiloAddress silo = Address(number);
-            FakeInspector fake = new(silo) { Peers = [new PeerSilo(silo, true, true)] };
-            _inspectors.Add(silo, fake);
-            if (known)
-            {
-                _known.Add(new PeerSilo(silo, rooms, inspector));
-            }
-
-            return fake;
-        }
-
-        public IReadOnlyList<PeerSilo> Known() => [.. _known];
-
-        public ISiloInspectorGrain InspectorOf(SiloAddress silo) =>
-            _inspectors.TryGetValue(silo, out FakeInspector? fake) ? fake : new FakeInspector(silo) { Throws = true };
-
-        /// <summary>Lets every call that waits end, so that no test leaves one behind.</summary>
-        public void ReleaseAll()
-        {
-            foreach (FakeInspector fake in _inspectors.Values)
-            {
-                fake.Gate?.TrySetResult();
-            }
-        }
-    }
-
-    /// <summary>
-    /// A silo's inspector that answers with what the test set, after <see cref="Gate"/> when there is one, or throws as a
-    /// silo that is gone does.
-    /// </summary>
-    private sealed class FakeInspector(SiloAddress silo) : ISiloInspectorGrain
-    {
-        private int _calls;
-
-        public SiloAddress Silo { get; } = silo;
-        public TaskCompletionSource Asked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource? Gate { get; set; }
-        public bool Throws { get; set; }
-        public IReadOnlyList<PeerSilo> Peers { get; set; } = [];
-        public IReadOnlyList<RoomRow> Rows { get; set; } = [];
-        public int Matched { get; set; }
-        public IReadOnlyList<RoomProblem> Problems { get; set; } = [];
-        public int ProblemsMatched { get; set; }
-        public RoomDetails? Details { get; set; }
-        public RoomQuery? LastQuery { get; private set; }
-        public (string Type, string Id)? LastRoom { get; private set; }
-        public int Calls => Volatile.Read(ref _calls);
-
-        public Task<SiloOverview> Overview() =>
-            AnswerAsync(() => new SiloOverview { Silo = Silo, At = s_start, Peers = Peers, Types = [new TypeCount("chess", Rows.Count, 0)] });
-
-        public Task<SiloRooms> Rooms(RoomQuery query)
-        {
-            LastQuery = query;
-            return AnswerAsync(() => new SiloRooms { Silo = Silo, At = s_start, Peers = Peers, Rooms = Rows, Matched = Matched });
-        }
-
-        Task<SiloProblems> ISiloInspectorGrain.Problems(string? type, int limit) =>
-            AnswerAsync(() => new SiloProblems { Silo = Silo, At = s_start, Peers = Peers, Problems = Problems, Matched = ProblemsMatched });
-
-        public Task<SiloRoom> Room(string type, string id)
-        {
-            LastRoom = (type, id);
-            return AnswerAsync(() => new SiloRoom
-            {
-                Silo = Silo, At = s_start, Peers = Peers, Details = Details?.Room.Id == id ? Details : null
-            });
-        }
-
-        private async Task<T> AnswerAsync<T>(Func<T> answer)
-        {
-            Interlocked.Increment(ref _calls);
-            Asked.TrySetResult();
-            if (Gate is { } gate)
-            {
-                await gate.Task;
-            }
-
-            if (Throws)
-            {
-                throw new OrleansException($"Silo {Silo} is not an active silo of the cluster.");
-            }
-
-            return answer();
-        }
-    }
 
     /// <summary>A clock that moves only when a test moves it, and fires the timers then due.</summary>
     private sealed class ManualClock : TimeProvider
