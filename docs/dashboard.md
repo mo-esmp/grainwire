@@ -42,9 +42,6 @@ The page is at `/grainwire/`; a request without the trailing slash is redirected
 `RequireAuthorization("staff")` names your app's own authorization policy; [Who may open it](#who-may-open-it)
 says what the dashboard needs.
 
-Every silo that hosts rooms needs `AddGrainWire()`, and nothing more. A silo without it starts and serves its rooms,
-but the dashboard shows it as a silo that did not answer.
-
 ## Who may open it
 
 The dashboard is closed by default. In the `Development` environment it skips its own check: anyone who can reach
@@ -134,6 +131,9 @@ builder.UseOrleansClient(client =>
 });
 builder.Services.AddGrainWireDashboard();
 ```
+
+Every silo that hosts rooms needs `AddGrainWire()`, and nothing more. A silo without it starts and serves its rooms,
+but the dashboard shows it as a silo that did not answer.
 
 The host asks each silo for its part and merges the answers. It finds the silos in its own copy of the cluster's
 manifest, and each silo that answers names the silos it knows to be active, so a client's copy, which can be up to a
@@ -229,6 +229,11 @@ refreshing the page adds nothing to a stuck room's queue. After a state over 256
 serialized for a look again for 1 minute; the serializer makes the whole state before its size is known, and the room
 waits while it does. A room with a large state returns something smaller from `GetInspectedState()`.
 
+The state's numbers are shown as the room wrote them, however many digits they have. A browser older than Chrome
+114, Firefox 135 or Safari 18.4 reads them as JavaScript numbers, so there a whole number beyond 2^53 or one with
+more than about 17 digits may be shown rounded, and the page says so above the state. The API's answer has them
+exactly.
+
 The rest of the answer is bounded too. It lists the first 500 members and the 100 deadlines due first, with how many
 there are; a text over 256 characters is cut, and the texts of the members and deadlines together take at most
 256 KB, the deadlines first. The page says when something was left out.
@@ -259,8 +264,9 @@ missing when:
   listed apart.
 
 A silo that the host knows of but no silo that answered knows is gone, and is not named. When no silo answered at
-all, nothing corrects the host's own list: every silo with rooms that the host knows is named, as one that did not
-answer or as one on an older version.
+all, nothing corrects the host's own list: every silo the host knows that has rooms is named, as one that did not
+answer or as one on an older version, and so is every silo of which the host cannot yet say whether it has rooms, as
+one that did not answer.
 
 **One question can take about 6 seconds**, not 3. Each silo has 3 seconds from when it is asked, and a silo first
 named in another silo's answer is asked only when that answer arrives. For one room, the first silo that has it
@@ -273,7 +279,9 @@ too. The page cannot tell them apart. The dashboard of a silo's host, or the sil
 ## The HTTP API
 
 Under the mapped path, `GET` only, JSON with names in camelCase and values of enums in kebab-case. Times are in UTC,
-in ISO 8601, and a silo is its address as Orleans writes it (`10.0.0.4:11111@500`). The version is part of the path.
+in ISO 8601, and a silo is its address as Orleans writes it (`10.0.0.4:11111@500`). Text is UTF-8, written as its own
+characters, not as `\u` escapes, and a state's numbers as the room's serializer wrote them. The version is part of
+the path.
 
 | Path | Returns |
 |---|---|
@@ -303,7 +311,7 @@ A room in a list (`room`, `rooms`) has `type`, `id`, `silo`, `incarnation`, `cre
 | `400` | The question is not valid: a `limit` that is not a whole number from 1 to the most, an unknown `sort`, an `attention` other than `true` or `false`, or a parameter given twice. |
 | `403` | The dashboard is [closed](#who-may-open-it). |
 | `404` | One room: every silo answered, and none has it. It is not active. |
-| `503` | One room: none of the silos that answered has it, and a silo did not answer or runs an older version, so it may be there. Or 100 questions are being asked at once ("Too many questions at once."). Or the question failed on this host ("The cluster could not be asked."); the first such failure is logged at warning level. |
+| `503` | One room: none of the silos that answered has it, and a silo did not answer or runs an older version, so it may be there. Or 100 questions are being asked at once ("Too many questions at once."). Or the question failed on this host ("The cluster could not be asked."); the first such failure is logged at warning level. Or the host is stopping ("The host is stopping."), which is not logged. |
 
 Every answer of the API other than `200` is `application/problem+json`, with `title`, `status` and, where there
 is one, `detail`. A `404` or `503` for one room also has `missing`. Every answer of the API is marked `no-store`,
@@ -312,7 +320,7 @@ included, has a content security policy that allows nothing from another site an
 What the app answers before a request reaches them does not: its authentication and authorization (a `401`, a
 `403` or a redirect to its sign-in page), and routing's `404` and `405`. The page's redirect has no body.
 
-**Viewers of the same thing cost what one costs.** The host keeps each answer for 1 second under its question,
-and a request for a question that is being asked waits for that answer. It keeps at most 100 questions, those being
-asked included, and drops the oldest answer first. A question that fails is not kept. A viewer who leaves stops
-waiting, and the question goes on for the others.
+**Viewers of the same thing cost what one costs.** The host keeps each answer for 1 second under its question, and
+then drops it, whether anyone asks again or not; a request for a question that is being asked waits for that answer.
+It keeps at most 100 questions, those being asked included, and drops the oldest answer first. A question that fails
+is not kept. A viewer who leaves stops waiting, and the question goes on for the others.

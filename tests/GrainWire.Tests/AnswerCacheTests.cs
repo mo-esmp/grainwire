@@ -196,6 +196,62 @@ public sealed class AnswerCacheTests
     }
 
     [Fact]
+    public async Task A_new_question_drops_every_answer_kept_too_long_but_no_running_fetch()
+    {
+        // Its timers never fire, so that only the new question can drop the answers.
+        FakeTimeProvider clock = new();
+        using AnswerCache cache = new(new ClockWithoutTimers(clock));
+        Fetches fetches = new();
+        Task<string> running = cache.GetAsync("room|chess|stuck", fetches.Held);
+        for (int i = 0; i < 10; i++)
+        {
+            await cache.GetAsync($"question {i}", fetches.At).WaitAsync(s_wait);
+        }
+
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        await cache.GetAsync("fresh", fetches.At).WaitAsync(s_wait);
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        Assert.Equal(12, cache.Count);
+
+        // Far from the bound, the ten answers a second old go; the fresh one and the running fetch stay.
+        await cache.GetAsync("new", fetches.At).WaitAsync(s_wait);
+
+        Assert.Equal(3, cache.Count);
+        Assert.Same(running, cache.GetAsync("room|chess|stuck", fetches.Held));
+        fetches.Release("late");
+        Assert.Equal("late 1", await running.WaitAsync(s_wait));
+    }
+
+    [Fact]
+    public async Task With_no_further_question_the_last_answers_go_after_a_second()
+    {
+        FakeTimeProvider clock = new();
+        AnswerCache cache = new(clock);
+        Fetches fetches = new();
+        Task<string> running = cache.GetAsync("room|chess|stuck", fetches.Held);
+        await cache.GetAsync("overview", fetches.At).WaitAsync(s_wait);
+        clock.Advance(TimeSpan.FromMilliseconds(400));
+        await cache.GetAsync("rooms", fetches.At).WaitAsync(s_wait);
+
+        clock.Advance(TimeSpan.FromMilliseconds(600));
+        Assert.Equal(2, cache.Count);
+        clock.Advance(TimeSpan.FromMilliseconds(400));
+        Assert.Equal(1, cache.Count);
+
+        // The running fetch stays; once answered, it goes a second later too.
+        Assert.Same(running, cache.GetAsync("room|chess|stuck", fetches.Held));
+        fetches.Release("late");
+        Assert.Equal("late 1", await running.WaitAsync(s_wait));
+        clock.Advance(AnswerCache.KeepFor);
+        Assert.Equal(0, cache.Count);
+
+        // Disposing the cache disposes its timer.
+        Assert.Equal("4", await cache.GetAsync("overview", fetches.At).WaitAsync(s_wait));
+        cache.Dispose();
+        Assert.Equal(0, clock.Timers);
+    }
+
+    [Fact]
     public async Task A_fetch_asked_after_the_cache_is_disposed_is_given_a_cancelled_token()
     {
         AnswerCache cache = new(new FakeTimeProvider());
@@ -204,6 +260,25 @@ public sealed class AnswerCacheTests
 
         Assert.Equal("1", await cache.GetAsync("overview", fetches.At).WaitAsync(s_wait));
         Assert.True(fetches.Token.IsCancellationRequested);
+    }
+
+    /// <summary>A clock that reads the time of another, and whose timers never fire.</summary>
+    private sealed class ClockWithoutTimers(TimeProvider clock) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => clock.GetUtcNow();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => new NeverTimer();
+
+        private sealed class NeverTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+            public void Dispose()
+            {
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 
     /// <summary>Fetches that count themselves: answered at once with their number, or held until the test releases them.</summary>

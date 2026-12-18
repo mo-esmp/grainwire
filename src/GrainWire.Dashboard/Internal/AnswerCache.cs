@@ -4,12 +4,13 @@ namespace GrainWire.Dashboard.Internal;
 /// Keeps the dashboard's answers for a moment, so that viewers of the same thing cost what one costs (design 6.4): an
 /// answer is kept for <see cref="KeepFor"/> after it arrives, under its question, and requests for the same question that
 /// arrive while it is being fetched wait for that one fetch. It keeps at most <see cref="MaxAnswers"/> questions, fetched
-/// or being fetched. At the bound, a new question first drops the answers kept too long, then pushes out the oldest answer;
-/// a fetch still running is never pushed out, so when all the questions kept are being fetched, a new one is not asked and
-/// fails with <see cref="AnswerCacheFullException"/>. A fetch that fails is not kept: those waiting for it get its failure,
-/// and the next request asks again.
+/// or being fetched. An answer kept too long is dropped when a new question is asked, and by a timer once no question
+/// comes, so that the host holds no answer much past <see cref="KeepFor"/>. At the bound, a new question pushes out the
+/// oldest answer; a fetch still running is never dropped or pushed out, so when all the questions kept are being fetched,
+/// a new one is not asked and fails with <see cref="AnswerCacheFullException"/>. A fetch that fails is not kept: those
+/// waiting for it get its failure, and the next request asks again.
 /// </summary>
-/// <param name="time">The clock of <see cref="KeepFor"/>.</param>
+/// <param name="time">The clock of <see cref="KeepFor"/>, and of the timer that drops the answers kept too long.</param>
 internal sealed class AnswerCache(TimeProvider time) : IDisposable
 {
     /// <summary>The most questions kept, those being fetched included.</summary>
@@ -24,6 +25,12 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
     // Never disposed: its token is read by fetches asked after Dispose too, which it must then cancel.
     private readonly CancellationTokenSource _stopping = new();
     private long _order;
+
+    // Made with the first answer and disposed with the cache. Armed while an answer is kept: it fires when the earliest
+    // of them has been kept too long. Read and written under the lock.
+    private ITimer? _sweep;
+    private bool _sweepArmed;
+    private bool _disposed;
 
     /// <summary>
     /// The answer to <paramref name="question"/>: the one kept, the one being fetched, or a new fetch with
@@ -58,7 +65,8 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
                 _entries.Remove(question);
             }
 
-            if (!MakeRoom(now))
+            DropExpired(now);
+            if (!MakeRoom())
             {
                 return Task.FromException<T>(new AnswerCacheFullException());
             }
@@ -71,8 +79,41 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
         return fetch.Task;
     }
 
-    /// <summary>Cancels the fetches still running; a fetch asked for later is given a cancelled token.</summary>
-    public void Dispose() => _stopping.Cancel();
+    /// <summary>The questions kept now, fetched or being fetched.</summary>
+    public int Count
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _entries.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the cache was disposed, as the host stops: the fetches it cancelled then end in
+    /// <see cref="OperationCanceledException"/>, which is not a failure of the question.
+    /// </summary>
+    public bool Stopping => _stopping.IsCancellationRequested;
+
+    /// <summary>
+    /// Cancels the fetches still running, and stops the timer; a fetch asked for later is given a cancelled token, and its
+    /// answer stays until a question drops it.
+    /// </summary>
+    public void Dispose()
+    {
+        ITimer? sweep;
+        lock (_lock)
+        {
+            _disposed = true;
+            sweep = _sweep;
+            _sweep = null;
+        }
+
+        sweep?.Dispose();
+        _stopping.Cancel();
+    }
 
     /// <summary>Asks, then keeps the answer from now, or forgets the question when the fetch fails. Never throws.</summary>
     private async Task FetchAsync<T>(string question, Entry entry, TaskCompletionSource<T> fetch, Func<CancellationToken, Task<T>> ask)
@@ -98,6 +139,12 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
         lock (_lock)
         {
             entry.AnsweredAt = time.GetUtcNow();
+            if (!_sweepArmed && !_disposed)
+            {
+                _sweep ??= CreateSweep();
+                _sweep.Change(KeepFor, Timeout.InfiniteTimeSpan);
+                _sweepArmed = true;
+            }
         }
 
         fetch.TrySetResult(answer);
@@ -115,27 +162,84 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
         }
     }
 
-    /// <summary>
-    /// Under the lock: makes room for one more question, if there is none, by dropping the answers kept too long, then
-    /// the oldest answer. A fetch still running is never dropped.
-    /// </summary>
-    /// <returns>False when every question kept is being fetched, so that there is no room.</returns>
-    private bool MakeRoom(DateTimeOffset now)
+    /// <summary>The timer, not armed yet.</summary>
+    private ITimer CreateSweep()
     {
-        if (_entries.Count < MaxAnswers)
+        // Safe: the timer's state is this cache.
+        TimerCallback sweep = static cache => ((AnswerCache)cache!).Sweep();
+        if (ExecutionContext.IsFlowSuppressed())
         {
-            return true;
+            return time.CreateTimer(sweep, this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         }
+
+        // Without the fetch's execution context, which the timer would keep for as long as the host runs, and with it the
+        // first viewer's request.
+        using AsyncFlowControl flow = ExecutionContext.SuppressFlow();
+        return time.CreateTimer(sweep, this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>
+    /// The timer's callback: drops the answers kept too long, and is armed again for the earliest of those left, or left
+    /// unarmed when none is left, until the next answer arrives.
+    /// </summary>
+    private void Sweep()
+    {
+        lock (_lock)
+        {
+            if (_disposed || _sweep is null)
+            {
+                return;
+            }
+
+            DateTimeOffset now = time.GetUtcNow();
+            DateTimeOffset? earliest = DropExpired(now);
+            _sweepArmed = earliest is not null;
+            if (earliest is { } answeredAt)
+            {
+                // At least a millisecond, so that a clock that has not moved past the due time yet does not spin the timer.
+                TimeSpan due = answeredAt + KeepFor - now;
+                _sweep.Change(due > TimeSpan.FromMilliseconds(1) ? due : TimeSpan.FromMilliseconds(1), Timeout.InfiniteTimeSpan);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Under the lock: drops every answer kept too long, looking at <see cref="MaxAnswers"/> questions at most; a fetch
+    /// still running is never dropped.
+    /// </summary>
+    /// <returns>When the earliest answer left arrived, or null when no answer is left.</returns>
+    private DateTimeOffset? DropExpired(DateTimeOffset now)
+    {
+        DateTimeOffset? earliest = null;
 
         // Removing while enumerating is allowed for Dictionary since .NET Core 3.0: it does not invalidate the enumerator.
         foreach (KeyValuePair<string, Entry> kept in _entries)
         {
-            if (kept.Value.AnsweredAt is { } answeredAt && now - answeredAt >= KeepFor)
+            if (kept.Value.AnsweredAt is not { } answeredAt)
+            {
+                continue;
+            }
+
+            if (now - answeredAt >= KeepFor)
             {
                 _entries.Remove(kept.Key);
             }
+            else if (earliest is null || answeredAt < earliest)
+            {
+                earliest = answeredAt;
+            }
         }
 
+        return earliest;
+    }
+
+    /// <summary>
+    /// Under the lock, after <see cref="DropExpired"/>: makes room for one more question, if there is none, by pushing out
+    /// the oldest answer. A fetch still running is never pushed out.
+    /// </summary>
+    /// <returns>False when every question kept is being fetched, so that there is no room.</returns>
+    private bool MakeRoom()
+    {
         if (_entries.Count < MaxAnswers)
         {
             return true;

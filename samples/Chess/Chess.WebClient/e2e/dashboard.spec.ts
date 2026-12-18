@@ -373,6 +373,38 @@ test("what came of a look is said in words", async ({ page }) => {
   }
 });
 
+/** Answers for one room with a state in JSON text of the test's own, which JSON.stringify would round. */
+async function answerRoomWithState(page: Page, id: string, state: string): Promise<void> {
+  const body = JSON.stringify(details(roomRow(id), { state: "(state)" })).replace('"(state)"', state);
+  await page.route(
+    (url) => url.pathname === `${api}rooms/chess/${id}`,
+    (route) => route.fulfill({ status: 200, contentType: "application/json; charset=utf-8", body, headers: { "cache-control": "no-store" } }),
+  );
+}
+
+// More than 2^53, and more digits than a double keeps: a browser that reads them as numbers shows 9007199254740992 and 0.1.
+const exactState = '{"id":9007199254740993,"share":0.10000000000000000555,"small":1.5,"tiny":1E-7,"name":"anna"}';
+
+test("the numbers of a room's state are shown as the room wrote them", async ({ page }) => {
+  await answerRoomWithState(page, "exact", exactState);
+  await page.goto(`${dashboard}#/rooms/chess/exact`);
+
+  await expect(page.locator("#state")).toBeVisible();
+  const shown = ["{", '  "id": 9007199254740993,', '  "share": 0.10000000000000000555,', '  "small": 1.5,', '  "tiny": 1e-7,', '  "name": "anna"', "}"];
+  await expect.poll(() => page.locator("#state").textContent()).toBe(shown.join("\n"));
+  await expect(page.locator("#state-rounding")).toBeHidden();
+});
+
+test("a browser that would round the numbers of a state says so", async ({ page }) => {
+  await page.addInitScript(() => Reflect.deleteProperty(JSON, "rawJSON"));
+  await answerRoomWithState(page, "rounded", exactState);
+  await page.goto(`${dashboard}#/rooms/chess/rounded`);
+
+  await expect(page.locator("#state")).toBeVisible();
+  await expect(page.locator("#state-rounding")).toBeVisible();
+  await expect(page.locator("#state-rounding")).toContainText("may be shown rounded");
+});
+
 test("a game that is gone and one that may be there read differently", async ({ page }) => {
   await answerRoom(page, "gone", 404, { title: "The room is not active.", status: 404, missing: none });
   await answerRoom(page, "maybe", 503, {

@@ -5,6 +5,7 @@
 // Each answer updates what is on the page in place: rows are kept by their key and only their text changes, so the
 // focus, a selection and an open stack trace stay where they are between two answers.
 
+import { exactNumbers } from "./api.js";
 import { count, counted, duration, shownOf, size } from "./format.js";
 
 const sorts = [
@@ -375,7 +376,13 @@ export class RoomView {
     this.facts = h("p", { id: "room-facts", className: "facts" }, "Asking…");
     this.look = h("p", { id: "look", className: "look notice", hidden: true });
     this.stateBox = h("div", { className: "state-box" });
-    this.statePane = h("section", { className: "pane" }, h("h2", {}, "State"), this.stateBox);
+    // Where the browser cannot keep a number as the room wrote it (see exactNumbers), it says so in words.
+    const rounding = h(
+      "p",
+      { id: "state-rounding", className: "count", hidden: exactNumbers },
+      "This browser reads numbers as JavaScript does: a whole number beyond 9,007,199,254,740,991, or one with more than about 17 digits, may be shown rounded.",
+    );
+    this.statePane = h("section", { className: "pane" }, h("h2", {}, "State"), rounding, this.stateBox);
     this.membersCount = h("p", { id: "members-count", className: "count" });
     this.members = h("tbody");
     this.deadlinesCount = h("p", { id: "deadlines-count", className: "count" });

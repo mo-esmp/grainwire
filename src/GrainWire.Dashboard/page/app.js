@@ -308,7 +308,6 @@ function showOverview(answer) {
 function showFreshness() {
   const old = signedOut || failures.size > 0;
   byId("summary").classList.toggle("old", old);
-  main.classList.toggle("old", old);
   const note = byId("old");
   note.hidden = !old;
   if (!old) {

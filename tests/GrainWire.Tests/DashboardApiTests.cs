@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using GrainWire.Dashboard;
 using GrainWire.Dashboard.Internal;
@@ -509,6 +510,58 @@ public sealed class DashboardApiTests
         // A failure is not kept: once the cluster can be asked, it is.
         silos.KnownFailure = null;
         (await GetJsonAsync(host, "/grainwire/api/v1/overview", HttpStatusCode.OK)).Dispose();
+    }
+
+    /// <summary>
+    /// The host stops while a question is being asked: the cache it shares cancels the question, which is neither the
+    /// viewer leaving nor a failure of the cluster, so it is answered 503 and uses up no warning.
+    /// </summary>
+    [Fact]
+    public async Task A_question_ended_by_the_host_stopping_is_503_and_not_logged()
+    {
+        (FakeSilos silos, FakeInspector inspector) = DashboardAccessTests.OneRoom();
+        inspector.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos, services: StoppedClock);
+            Task<HttpResponseMessage> asking = host.Client.GetAsync("/grainwire/api/v1/rooms/chess/game");
+            await inspector.Asked.Task.WaitAsync(s_wait);
+
+            host.App.Services.GetRequiredService<AnswerCache>().Dispose();
+
+            using HttpResponseMessage response = await asking.WaitAsync(s_wait);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+            using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
+            Assert.Equal(503, problem.RootElement.GetProperty("status").GetInt32());
+            Assert.Empty(host.Log.Entries());
+        }
+        finally
+        {
+            silos.ReleaseAll();
+        }
+    }
+
+    /// <summary>
+    /// A state in Persian or Chinese is written as its own characters, not as \u escapes three times as long, and its
+    /// numbers as the room wrote them, however many digits they have.
+    /// </summary>
+    [Fact]
+    public async Task Text_beyond_ASCII_and_long_numbers_in_a_state_are_written_as_they_are()
+    {
+        (FakeSilos silos, FakeInspector inspector) = DashboardAccessTests.OneRoom();
+        const string State = """{"نام":"شطرنج","棋":"象棋 <b>&'","id":9007199254740993,"share":0.10000000000000000555}""";
+        byte[] state = Encoding.UTF8.GetBytes(State);
+        // Safe: OneRoom gives the room details.
+        inspector.Details = inspector.Details! with { State = state, StateBytes = state.Length };
+        await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos);
+
+        using HttpResponseMessage response = await host.Client.GetAsync("/grainwire/api/v1/rooms/chess/game");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        string answer = Encoding.UTF8.GetString(await response.Content.ReadAsByteArrayAsync());
+        Assert.Contains("\"state\":" + State, answer, StringComparison.Ordinal);
+        Assert.DoesNotContain("\\u", answer, StringComparison.Ordinal);
     }
 
     [Fact]

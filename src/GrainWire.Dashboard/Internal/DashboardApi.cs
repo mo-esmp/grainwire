@@ -57,6 +57,11 @@ internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache
         StatusCodes.Status503ServiceUnavailable,
         "The question failed on this host. Its log has the first such failure."));
 
+    private static readonly DashboardAnswer s_stopping = Failure(new ApiFailure(
+        "The host is stopping.",
+        StatusCodes.Status503ServiceUnavailable,
+        "The dashboard's host is stopping, so the question was not answered. Ask again once it runs."));
+
     // The names of the orders, in the order of RoomSort's values.
     private static readonly string[] s_sorts = ["attention", "members", "commands", "newest"];
 
@@ -187,7 +192,8 @@ internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache
     /// Answers with the answer kept for <paramref name="question"/>, or with a new one. A viewer who leaves stops waiting,
     /// and the fetch goes on for the others. A question that could not be asked, because too many are being asked at once
     /// or because it failed on this host, is answered <c>503</c>; the first failure is logged, and later ones are not, so
-    /// that a page left open does not fill the log.
+    /// that a page left open does not fill the log. A question the cache cancelled as the host stops is answered <c>503</c>
+    /// too, and is no failure: it is not logged.
     /// </summary>
     private async Task AnswerAsync(HttpContext context, string question, Func<CancellationToken, Task<DashboardAnswer>> ask)
     {
@@ -199,6 +205,10 @@ internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
             return;
+        }
+        catch (OperationCanceledException) when (cache.Stopping)
+        {
+            answer = s_stopping;
         }
         catch (AnswerCacheFullException)
         {

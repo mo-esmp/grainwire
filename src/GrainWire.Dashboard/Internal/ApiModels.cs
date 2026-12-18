@@ -1,3 +1,4 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using GrainWire.Internal;
@@ -18,6 +19,12 @@ internal static class ApiModels
     {
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower) },
         MaxDepth = StateDepth + 16,
+
+        // Text beyond ASCII as it is: the default encoder writes each such character as \uXXXX, which makes a state of
+        // Persian or Chinese text about three times as long. Leaving HTML's characters unescaped too is safe here: every
+        // answer is application/json or application/problem+json with nosniff, so no browser reads it as HTML, and the
+        // page puts what it reads into the document only as text (textContent), never as markup.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     /// <summary>How deep a room's state may be to be shown: the default of <see cref="JsonDocumentOptions.MaxDepth"/>.</summary>
