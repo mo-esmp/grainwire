@@ -100,8 +100,7 @@ public sealed class MetricsAllocationTests(ITestOutputHelper output)
         double perRoom = (after - before) / (double)Rooms;
         output.WriteLine($"Bytes per room in the table: {perRoom:F1}");
 
-        // 240 and not 256: the look into one room adds two references to each summary, 16 bytes.
-        Assert.InRange(perRoom, 1, 240);
+        Assert.InRange(perRoom, 1, 256);
     }
 
     /// <summary>What a request was before it could be measured: its topic, its payload and the link to the next one.</summary>

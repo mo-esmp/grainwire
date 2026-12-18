@@ -113,6 +113,43 @@ internal sealed class SiloInspectorGrain(
         });
     }
 
+    /// <inheritdoc />
+    public async Task<SiloRoom> Room(string type, string id)
+    {
+        RoomDetails? details = null;
+        if (RoomAddress.IsValidSegment(type) && RoomAddress.IsValidSegment(id)
+            && table.TryGet(new RoomAddress(type, id).ToGrainId(), out RoomSummary? summary))
+        {
+            // Safe: TryGet returned true.
+            RoomSummary found = summary!;
+            try
+            {
+                details = await RoomLook.At(found, RoomLook.Wait);
+            }
+            catch (TimeoutException)
+            {
+                // Something has the room's turn; the look stays queued, for whoever asks next.
+                details = new RoomDetails
+                {
+                    Room = RoomOrder.Row(found, local.SiloAddress, Environment.TickCount64), Outcome = LookOutcome.NoAnswer
+                };
+            }
+
+            if (details is not null)
+            {
+                details = details with { Problems = problems.OfRoom(type, id) };
+            }
+        }
+
+        return new SiloRoom
+        {
+            Silo = local.SiloAddress,
+            At = time.GetUtcNow(),
+            Peers = Peers(),
+            Details = details,
+        };
+    }
+
     /// <summary>
     /// The silos this silo knows to be active, by the cluster's membership, with what its manifest says of each. A silo
     /// that is not in the manifest yet is listed with neither rooms nor the inspector.

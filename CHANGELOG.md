@@ -229,6 +229,11 @@ First preview.
 - `GrainWire.Abstractions`: the reason of a `bad-payload` rejection holds at most 500 characters of the serializer's
   message, for a declared handler and for `RoomPayload.As<T>()`. A client could make the message long, for example
   with a long dictionary key, and a reply over `MaxOutgoingBytes` closes its connection and never arrives.
+- `GrainWire.Abstractions`: `RoomGrain<TState>` has the new hook `protected virtual object? GetInspectedState()`: what an
+  operator who looks into the room in the live room view sees as its state. The default is the whole `State`,
+  private content included; return a copy without it, or `null` to show none. It runs in the room's turn and must
+  not change the state; an exception from it is shown in place of the state and does not affect the room. See
+  [Private state](docs/rooms.md#private-state).
 - `GrainWire.Client` and `@grainwire/client`: a room whose rejoin the server rejects with `bad-payload`, because the
   room cannot read the join data the client sends again after a reconnect, ends for the client with the reason
   `Removed` (`"removed"`) and the room's message, as any rejected rejoin does, and the client does not try it again.

@@ -60,7 +60,7 @@ namespace GrainWire;
 /// The type of the room's state. It must be a class with a parameterless constructor, and it must be serializable
 /// when the room type has a storage provider.
 /// </typeparam>
-public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class, new()
+public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom where TState : class, new()
 {
     private const string StateName = "grainwire-room";
     private static readonly IReadOnlyDictionary<string, string> s_noClaims = new Dictionary<string, string>();
@@ -300,6 +300,41 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// <param name="viewer">The player the snapshot is built for.</param>
     /// <returns>The object sent to the viewer as the room view, or <see langword="null"/> for none.</returns>
     protected virtual object? GetSnapshot(PlayerId viewer) => State;
+
+    /// <summary>
+    /// What an operator who looks into the room in the live room view sees as its state. Default: the whole state, private
+    /// content included, such as hidden cards or the private messages of a chat room. Return a copy without what the
+    /// operator must not see, or <see langword="null"/> to show none.
+    /// </summary>
+    /// <remarks>
+    /// It runs in the room's own turn, between its operations, and is serialized with the room's
+    /// <see cref="IRoomSerializer"/>. It must not change the state, and it cannot send anything. An exception it throws is
+    /// shown to the operator in place of the state; it does not affect the room and is not counted as a problem. A state
+    /// whose serialized form is over 256 KB is not shown, only its size, and is not serialized for a look again for a
+    /// minute.
+    /// </remarks>
+    /// <returns>The object shown as the room's state, or <see langword="null"/> for none.</returns>
+    protected virtual object? GetInspectedState() => State;
+
+    RoomDetails? IInspectedRoom.Inspect()
+    {
+        // Starts no operation and notes no turn: it reads, between the room's operations. A room that has closed is not
+        // active, as if it had not been there. One that is stopping never gets here: Orleans runs no tick once it has
+        // begun to stop the activation (RoomLook).
+        RoomRecord<TState> record = Record;
+        if (!record.Exists)
+        {
+            return null;
+        }
+
+        RoomRow row = RoomOrder.Row(_summary, GrainContext.Address.SiloAddress ?? SiloAddress.Zero, Environment.TickCount64);
+        long keptEvents = record.History is { } history ? Math.Max(0, history.Head - history.First + 1) : 0;
+        return RoomLook.Read(row, _summary, GetInspectedState, _serializer, Now.UtcTicks, record.Deadlines, record.Members.Values,
+            player => _runtime.TryGetValue(player, out MemberRuntime? runtime)
+                ? (runtime.Status, runtime.Connections.Count)
+                : (PresenceStatus.Reconnecting, 0),
+            keptEvents);
+    }
 
     /// <summary>
     /// Sends an event to every member (optionally all but one) once the current command has committed.

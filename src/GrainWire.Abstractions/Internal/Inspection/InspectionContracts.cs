@@ -30,6 +30,21 @@ internal interface ISiloInspectorGrain : IGrainWithStringKey
     /// <exception cref="OrleansException">The silo the key names is not an active silo of the cluster.</exception>
     [ResponseTimeout("00:00:05")]
     Task<SiloProblems> Problems(string? type, int limit);
+
+    /// <summary>
+    /// Looks into one room of this silo, in a turn of its own, without waking it or keeping it awake (design 6.5). A room
+    /// that does not answer within <see cref="RoomLook.Wait"/> is shown by its summary alone, as
+    /// <see cref="LookOutcome.NoAnswer"/>.
+    /// </summary>
+    /// <param name="type">The room type name.</param>
+    /// <param name="id">The room's id.</param>
+    /// <returns>
+    /// The room, or an answer without <see cref="SiloRoom.Details"/> when it is not active here, or closes or goes to
+    /// sleep while it is asked. A type or id that cannot name a room is not active anywhere.
+    /// </returns>
+    /// <exception cref="OrleansException">The silo the key names is not an active silo of the cluster.</exception>
+    [ResponseTimeout("00:00:05")]
+    Task<SiloRoom> Room(string type, string id);
 }
 
 /// <summary>What every answer of a silo's inspector says besides its content: who answered, when, and whom it knows.</summary>
@@ -215,4 +230,97 @@ internal enum RoomSort
 
     /// <summary>The latest created first; a room being created is as new as its activation.</summary>
     Newest,
+}
+
+/// <summary>A silo's look into one room.</summary>
+[GenerateSerializer, Immutable]
+internal sealed record SiloRoom : SiloAnswer
+{
+    /// <summary>The room, or null when it is not active on this silo.</summary>
+    [Id(0)] public RoomDetails? Details { get; init; }
+}
+
+/// <summary>
+/// One room as a look found it: its row, made in the same turn as the rest, the problems the silo keeps of it, and what
+/// came of the look. The answer is bounded whatever the room holds: state over <see cref="RoomLook.MaxStateBytes"/> is
+/// not sent, the lists take at most <see cref="RoomLook.MaxListBytes"/> of text, and the counts are always the full ones.
+/// </summary>
+[GenerateSerializer, Immutable]
+internal sealed record RoomDetails
+{
+    /// <summary>The room's summary. When the room did not answer, as the silo had it after the wait.</summary>
+    [Id(0)] public RoomRow Room { get; init; } = new();
+
+    /// <summary>The problems the silo keeps of the room, newest first; at most <see cref="ProblemLog.PerRoom"/>.</summary>
+    [Id(1)] public IReadOnlyList<RoomProblem> Problems { get; init; } = [];
+
+    /// <summary>What came of the look; anything but <see cref="LookOutcome.NoAnswer"/> means the lists below are the room's.</summary>
+    [Id(2)] public LookOutcome Outcome { get; init; }
+
+    /// <summary>The state the room shows, serialized by its serializer; null unless <see cref="Outcome"/> is <see cref="LookOutcome.Ok"/>.</summary>
+    [Id(3)] public byte[]? State { get; init; }
+
+    /// <summary>The size of the serialized state, also of one too large to be sent; 0 when there is none.</summary>
+    [Id(4)] public int StateBytes { get; init; }
+
+    /// <summary>Why the state could not be shown, at most <see cref="RoomLook.MaxStateError"/> characters; null otherwise.</summary>
+    [Id(5)] public string? StateError { get; init; }
+
+    /// <summary>The first members, at most <see cref="RoomLook.MaxMembers"/>, in the room's order.</summary>
+    [Id(6)] public IReadOnlyList<MemberRow> Members { get; init; } = [];
+
+    /// <summary>How many members the room has.</summary>
+    [Id(7)] public int MemberCount { get; init; }
+
+    /// <summary>The deadlines that are due first, at most <see cref="RoomLook.MaxDeadlines"/>, the soonest first.</summary>
+    [Id(8)] public IReadOnlyList<DeadlineRow> Deadlines { get; init; } = [];
+
+    /// <summary>How many deadlines the room has.</summary>
+    [Id(9)] public int DeadlineCount { get; init; }
+
+    /// <summary>Whether a member or a deadline was left out, or a text in one of them was cut.</summary>
+    [Id(10)] public bool Truncated { get; init; }
+
+    /// <summary>How many kept events the room can still give.</summary>
+    [Id(11)] public long KeptEvents { get; init; }
+}
+
+/// <summary>A member of a room, as a look shows it. Each text is at most <see cref="RoomOrder.MaxText"/> characters.</summary>
+/// <param name="Player">The player id.</param>
+/// <param name="Role">The member's role, or null.</param>
+/// <param name="Presence">Whether the member is online.</param>
+/// <param name="JoinedAt">When the member joined.</param>
+/// <param name="Connections">How many connections the member has attached in this activation.</param>
+[GenerateSerializer, Immutable]
+internal sealed record MemberRow(
+    [property: Id(0)] string Player,
+    [property: Id(1)] string? Role,
+    [property: Id(2)] PresenceStatus Presence,
+    [property: Id(3)] DateTimeOffset JoinedAt,
+    [property: Id(4)] int Connections);
+
+/// <summary>A deadline of a room, as a look shows it.</summary>
+/// <param name="Name">The deadline's name, at most <see cref="RoomOrder.MaxText"/> characters.</param>
+/// <param name="DueAt">When it is due.</param>
+[GenerateSerializer, Immutable]
+internal sealed record DeadlineRow([property: Id(0)] string Name, [property: Id(1)] DateTimeOffset DueAt);
+
+/// <summary>What came of a look into a room.</summary>
+[GenerateSerializer]
+internal enum LookOutcome
+{
+    /// <summary>The room answered, with its state.</summary>
+    Ok,
+
+    /// <summary>The room did not get to the look in time: something has its turn. Only the summary is shown.</summary>
+    NoAnswer,
+
+    /// <summary>The room answered, but its state could not be read or serialized; <see cref="RoomDetails.StateError"/> says why.</summary>
+    StateFailed,
+
+    /// <summary>The room answered, but its serialized state is too large to send; only its size is shown.</summary>
+    StateTooLarge,
+
+    /// <summary>The room answered, and shows no state.</summary>
+    StateHidden,
 }

@@ -4,7 +4,7 @@ namespace GrainWire.Internal;
 /// What a silo knows of one active room, at a glance. The room writes it during its own turn; other threads read it
 /// without a lock, each field whole, so two fields of one summary may be a moment apart. A summary costs at most 256
 /// bytes with its entry in the table: it holds nothing that can be derived, its times are <see langword="long"/> and its
-/// names are references to strings the room has anyway.
+/// names are references to strings the room has anyway. It also holds the look into the room that waits, if any.
 /// </summary>
 internal sealed class RoomSummary
 {
@@ -12,6 +12,7 @@ internal sealed class RoomSummary
     private string? _incarnation;
     private string? _latestProblemName;
     private string? _turnName;
+    private RoomLook? _look;
     private long _createdAt;
     private long _lastActivity;
     private long _commands;
@@ -19,6 +20,7 @@ internal sealed class RoomSummary
     private long _problems;
     private long _latestProblemAt;
     private long _turnStartedAt;
+    private long _stateHeld;
     private int _members;
     private int _online;
     private bool _creating;
@@ -177,6 +179,52 @@ internal sealed class RoomSummary
 
         // 0 means "no turn": a clock that reads 0, just after the machine started, is taken as 1.
         Volatile.Write(ref _turnStartedAt, Math.Max(1, Environment.TickCount64));
+    }
+
+    /// <summary>
+    /// The look that waits for its turn in the room, or null. Everyone who asks while it waits gets that one, so that a
+    /// room's queue holds at most one look however often it is asked.
+    /// </summary>
+    internal RoomLook? Look => Volatile.Read(ref _look);
+
+    /// <summary>Makes <paramref name="look"/> the one that waits, unless another one does.</summary>
+    /// <param name="look">The new look.</param>
+    /// <returns>True when <paramref name="look"/> is now the one that waits; false when another one was first.</returns>
+    internal bool TryBeginLook(RoomLook look) => Interlocked.CompareExchange(ref _look, look, null) is null;
+
+    /// <summary>Takes <paramref name="look"/> off the summary once its turn has run or will never run; a newer look stays.</summary>
+    /// <param name="look">The look that ended.</param>
+    internal void EndLook(RoomLook look) => Interlocked.CompareExchange(ref _look, null, look);
+
+    /// <summary>
+    /// Notes that the room's state was too large to send, so that until <paramref name="untilUtcTicks"/> a look answers
+    /// its size alone and does not serialize it again. Called by the room, in its turn.
+    /// </summary>
+    /// <param name="untilUtcTicks">Until when, in UTC ticks; kept to the next whole second.</param>
+    /// <param name="bytes">The size of the serialized state.</param>
+    internal void HoldState(long untilUtcTicks, int bytes)
+    {
+        // One field for both, to keep the summary within its bytes: the whole seconds since 1970 in the upper half, which
+        // they fit until the year 2106, and the size in the lower.
+        long seconds = Math.Max(0, (untilUtcTicks - DateTime.UnixEpoch.Ticks + TimeSpan.TicksPerSecond - 1) / TimeSpan.TicksPerSecond);
+        Volatile.Write(ref _stateHeld, (long)(((ulong)seconds << 32) | (uint)bytes));
+    }
+
+    /// <summary>Whether the room's state is held back from looks now, as <see cref="HoldState"/> noted. Called by the room, in its turn.</summary>
+    /// <param name="nowUtcTicks">Now, in UTC ticks, by the room's clock.</param>
+    /// <param name="bytes">The size of the state that was too large; 0 when it is not held back.</param>
+    /// <returns>True when a look is to answer the size alone.</returns>
+    internal bool IsStateHeld(long nowUtcTicks, out int bytes)
+    {
+        long held = Volatile.Read(ref _stateHeld);
+        if (held != 0 && nowUtcTicks < DateTime.UnixEpoch.Ticks + (long)((ulong)held >> 32) * TimeSpan.TicksPerSecond)
+        {
+            bytes = (int)(uint)held;
+            return true;
+        }
+
+        bytes = 0;
+        return false;
     }
 
     /// <summary>Notes that nothing has the room's turn. Called by the room, at the end of the turn it entered.</summary>
