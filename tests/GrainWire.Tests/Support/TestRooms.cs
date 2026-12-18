@@ -242,9 +242,16 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
         }
     }
 
+    /// <summary>Room ids whose "hold" handler has started.</summary>
+    public static readonly ConcurrentDictionary<string, bool> Holding = new();
+
     /// <summary>Does not return until the test completes the room's entry in <see cref="Held"/>.</summary>
     [OnMessage("hold")]
-    public Task Hold(PlayerId player) => Held.GetOrAdd(RoomId, static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+    public Task Hold(PlayerId player)
+    {
+        Holding[RoomId] = true;
+        return Held.GetOrAdd(RoomId, static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+    }
 
     /// <summary>
     /// Starts a timer whose callback runs work through ExecuteAsync, outside any operation, that does not return until
@@ -791,6 +798,12 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     /// </summary>
     public static readonly ConcurrentDictionary<string, TaskCompletionSource> HoldBlockReads = new();
 
+    /// <summary>
+    /// Room ids whose reads of blocks of remembered command ids wait until the test completes the room's entry. The
+    /// test adds the entry before the read.
+    /// </summary>
+    public static readonly ConcurrentDictionary<string, TaskCompletionSource> HoldDedupBlockReads = new();
+
     /// <summary>Room ids for which a block of kept events cannot be deleted.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailBlockClears = new();
 
@@ -848,6 +861,13 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
             && HoldBlockReads.TryGetValue(grainId.Key.ToString()!, out TaskCompletionSource? held))
         {
             return ReadWhenReleasedAsync(held.Task, stateName, grainId, grainState);
+        }
+
+        if (!HoldDedupBlockReads.IsEmpty
+            && IsDedupBlock(stateName)
+            && HoldDedupBlockReads.TryGetValue(grainId.Key.ToString()!, out TaskCompletionSource? heldDedup))
+        {
+            return ReadWhenReleasedAsync(heldDedup.Task, stateName, grainId, grainState);
         }
 
         return ReadNowAsync(stateName, grainId, grainState);

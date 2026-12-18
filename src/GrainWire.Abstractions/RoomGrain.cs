@@ -637,13 +637,35 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             return Counted(RoomReply.Rejected(Wire.Codes.Forbidden, "Your role may not send this command."));
         }
 
+        // The command has the room's turn from here, one turn from the lookup below to its end: the lookup can wait for
+        // storage while the room handles nothing else. Every way out below leaves it.
+        _summary.EnterTurn(TurnKind.Command, request.Name);
+
         // 2. De-duplicate: a retried command returns its recorded outcome and does nothing else.
-        if (request.CommandId is { } commandId && await FindRecordedAsync(player, commandId) is { } recorded)
+        if (request.CommandId is { } commandId)
         {
-            return recorded;
+            RoomReply? recorded;
+            try
+            {
+                recorded = await FindRecordedAsync(player, commandId);
+            }
+            catch
+            {
+                _summary.LeaveTurn();
+                throw;
+            }
+
+            if (recorded is not null)
+            {
+                _summary.LeaveTurn();
+
+                // A command answered from the record is not counted again; one the room cannot answer now has reached
+                // it all the same.
+                return recorded.Status == ReplyStatus.Ok ? recorded : Counted(recorded);
+            }
         }
 
-        Operation op = Begin(TurnKind.Command, request.Name);
+        Operation op = Begin(TurnKind.Command, request.Name, turnNoted: true);
         _commandStartedAt = _metrics.TimesCommands ? Stopwatch.GetTimestamp() : 0;
         try
         {
@@ -960,7 +982,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// <param name="kind">What the operation is. A join, a departure and the loss of connections are activity; a
     /// command is, when it is counted.</param>
     /// <param name="name">The command's or the deadline's name, or null.</param>
-    private Operation Begin(TurnKind kind, string? name = null)
+    /// <param name="turnNoted">
+    /// Whether the call noted its turn already, before something it awaited ahead of the operation. The turn then keeps
+    /// the start it has: it is one call, so the time it has had the turn includes that wait.
+    /// </param>
+    private Operation Begin(TurnKind kind, string? name = null, bool turnNoted = false)
     {
         if (_op is not null)
         {
@@ -973,7 +999,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             _summary.LastActivity = Now.UtcTicks;
         }
 
-        _summary.EnterTurn(kind, name);
+        if (!turnNoted)
+        {
+            _summary.EnterTurn(kind, name);
+        }
+
         return _op = new Operation();
     }
 

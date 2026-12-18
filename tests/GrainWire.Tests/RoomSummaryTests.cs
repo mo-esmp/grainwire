@@ -60,6 +60,54 @@ public class RoomSummaryTests(SingleSiloFixture fixture) : IClassFixture<SingleS
     }
 
     [Fact]
+    public async Task A_command_the_room_cannot_look_up_now_counts_and_one_answered_from_the_record_does_not()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("pcounter");
+        await gateway.Join(room, "alice", "a1");
+
+        // The 129th remembered command seals a block of ids, c0 among them. A new activation must read the block to
+        // look c0 up.
+        for (int i = 0; i <= CommandDedupLog.BlockCommands; i++)
+        {
+            Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: $"c{i}")).Status);
+        }
+
+        await gateway.Command(room, "alice", "a1", "deactivate");
+        await Until(() => !Table.TryGet(room.ToGrainId(), out _), "the room to deactivate");
+        (long commands, long rejections) = (Table.Commands, Table.Rejections);
+
+        SharedTestStorage.FailDedupBlockReads[room.Id] = true;
+        long failedBy;
+        try
+        {
+            Assert.Equal(Wire.Codes.Unavailable, (await gateway.Command(room, "alice", "a1", "touch", commandId: "c0")).Code);
+
+            // Read after the answer: the room noted its failed read before this, on the same clock.
+            failedBy = DateTimeOffset.UtcNow.UtcTicks;
+        }
+        finally
+        {
+            SharedTestStorage.FailDedupBlockReads.TryRemove(room.Id, out _);
+        }
+
+        // It reached the room, and failed on the server: a command, and no rejection.
+        RoomSummary summary = SummaryOf(room);
+        Assert.Equal((1, 0), (summary.Commands, summary.Rejections));
+        Assert.False(summary.TryGetTurn(out _, out _, out _));
+
+        // After a failed read the room reads again only once its delay has passed on its clock, which is this one; then
+        // it answers from the record, does nothing, and counts nothing.
+        await Until(() => DateTimeOffset.UtcNow.UtcTicks >= failedBy + CommandDedupLog.FirstReadDelay.Ticks, "the room's delay before it reads again to pass");
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: "c0")).Status);
+        Assert.Equal((1, 0), (summary.Commands, summary.Rejections));
+        Assert.Equal((commands + 1, rejections), (Table.Commands, Table.Rejections));
+        Assert.False(summary.TryGetTurn(out _, out _, out _));
+
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+    }
+
+    [Fact]
     public async Task A_lease_renewal_is_not_activity()
     {
         FakeGateway gateway = NewGateway();
@@ -285,14 +333,16 @@ public class RoomSummaryTests(SingleSiloFixture fixture) : IClassFixture<SingleS
     [InlineData("OnDeadline")]
     [InlineData("ExecuteAsync")]
     [InlineData("history")]
+    [InlineData("dedup")]
     public async Task What_has_the_turn_is_named_while_it_has_it(string what)
     {
         FakeGateway gateway = NewGateway();
-        RoomAddress room = Rooms.New(what == "history" ? "pcounter" : "counter");
+        RoomAddress room = Rooms.New(what is "history" or "dedup" ? "pcounter" : "counter");
         TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource handler = new(TaskCreationOptions.RunContinuationsAsynchronously);
         (TurnKind Kind, string? Name) expected = what switch
         {
-            "hold" => (TurnKind.Command, "hold"),
+            "hold" or "dedup" => (TurnKind.Command, "hold"),
             "OnCreate" => (TurnKind.Create, null),
             "OnDeadline" => (TurnKind.Deadline, "bump"),
             "ExecuteAsync" => (TurnKind.Execute, null),
@@ -316,6 +366,20 @@ public class RoomSummaryTests(SingleSiloFixture fixture) : IClassFixture<SingleS
                     case "hold":
                         CounterRoomBase.Held[room.Id] = release;
                         running = gateway.Command(room, "alice", "a1", "hold");
+                        break;
+                    case "dedup":
+                        // The 129th remembered command seals a block of ids. A new activation has none of them in
+                        // memory, and reads the block from storage to look up the next command that has an id.
+                        for (int i = 0; i <= CommandDedupLog.BlockCommands; i++)
+                        {
+                            Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "touch", commandId: $"c{i}")).Status);
+                        }
+
+                        await gateway.Command(room, "alice", "a1", "deactivate");
+                        await Until(() => !Table.TryGet(room.ToGrainId(), out _), "the room to deactivate");
+                        SharedTestStorage.HoldDedupBlockReads[room.Id] = release;
+                        CounterRoomBase.Held[room.Id] = handler;
+                        running = gateway.Command(room, "alice", "a1", "hold", commandId: "new");
                         break;
                     case "OnDeadline":
                         CounterRoomBase.HeldDeadlines[room.Id] = release;
@@ -351,8 +415,19 @@ public class RoomSummaryTests(SingleSiloFixture fixture) : IClassFixture<SingleS
 
             Assert.Equal(expected, (kind, name));
             Assert.InRange(startedAt, 1, Environment.TickCount64);
+            await Until(() => Environment.TickCount64 > startedAt, "the clock to move on");
 
             release.SetResult();
+            if (what == "dedup")
+            {
+                // The lookup and the handler are one call, so its turn keeps the start the lookup gave it. The clock
+                // moved on before the lookup ended, so a start given again would be a later one.
+                await Until(() => CounterRoomBase.Holding.ContainsKey(room.Id), "the handler to run after the lookup");
+                Assert.True(SummaryOf(room).TryGetTurn(out TurnKind handlerKind, out string? handlerName, out long handlerStartedAt));
+                Assert.Equal((TurnKind.Command, "hold", startedAt), (handlerKind, handlerName, handlerStartedAt));
+                handler.SetResult();
+            }
+
             await running.WaitAsync(s_wait);
             await Until(() => !SummaryOf(room).TryGetTurn(out _, out _, out _), "the turn to be over");
             Assert.False(SummaryOf(room).TryGetTurn(out _, out _, out _));
@@ -360,7 +435,10 @@ public class RoomSummaryTests(SingleSiloFixture fixture) : IClassFixture<SingleS
         finally
         {
             release.TrySetResult();
+            handler.TrySetResult();
             CounterRoomBase.HeldCreations.TryRemove(room.Id, out _);
+            CounterRoomBase.Holding.TryRemove(room.Id, out _);
+            SharedTestStorage.HoldDedupBlockReads.TryRemove(room.Id, out _);
             CounterRoomBase.Held.TryRemove(room.Id, out _);
             CounterRoomBase.HeldDeadlines.TryRemove(room.Id, out _);
             SharedTestStorage.HoldBlockReads.TryRemove(room.Id, out _);
