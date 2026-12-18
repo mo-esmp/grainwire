@@ -6,6 +6,8 @@ using GrainWire.Dashboard.Internal;
 using GrainWire.Internal;
 using GrainWire.Tests.Support;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -125,6 +127,28 @@ public sealed class DashboardAccessTests
         Assert.Single(host.Log.Entries());
     }
 
+    /// <summary>
+    /// ASP.NET Core refuses an endpoint with <c>[Authorize]</c> data when the app has no authorization middleware, but not
+    /// one with a raw policy or the data of a requirement: in such an app those would let anyone in, so they open nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_policy_or_the_data_of_a_requirement_alone_leaves_it_closed()
+    {
+        (FakeSilos silos, FakeInspector inspector) = OneRoom();
+        await using DashboardHost host = await DashboardHost.StartAsync(Environments.Production, silos, map: static app =>
+        {
+            app.MapGroup("/policy").MapGrainWireDashboard().WithMetadata(new AuthorizationPolicyBuilder().RequireRole("staff").Build());
+            app.MapGroup("/data").MapGrainWireDashboard().WithMetadata(new StaffRequirement());
+        });
+
+        foreach ((string path, _) in Paths("/policy").Concat(Paths("/data")))
+        {
+            Assert.Equal((path, HttpStatusCode.Forbidden), (path, await StatusAsync(host.Client, path, role: null)));
+        }
+
+        Assert.Equal(0, inspector.Calls);
+    }
+
     private static async Task AssertOpenAsync(HttpClient client, IReadOnlyList<(string Path, HttpStatusCode Open)> paths)
     {
         foreach ((string path, HttpStatusCode open) in paths)
@@ -150,6 +174,12 @@ public sealed class DashboardAccessTests
     {
         services.AddAuthentication(HeaderScheme.Name).AddScheme<AuthenticationSchemeOptions, HeaderScheme>(HeaderScheme.Name, null);
         services.AddAuthorizationBuilder().AddPolicy("staff", policy => policy.RequireRole("staff"));
+    }
+
+    /// <summary>The data of a requirement, as an attribute that implements it would give.</summary>
+    private sealed class StaffRequirement : IAuthorizationRequirementData
+    {
+        public IEnumerable<IAuthorizationRequirement> GetRequirements() => [new RolesAuthorizationRequirement(["staff"])];
     }
 
     /// <summary>Signs in whoever sends the header, in the role it names; nobody without it.</summary>

@@ -36,7 +36,10 @@ internal sealed class FakeSilos : IClusterSilos
         return fake;
     }
 
-    public IReadOnlyList<PeerSilo> Known() => [.. _known];
+    /// <summary>What reading the host's own list of silos throws, as a fault of the host would; nothing when null.</summary>
+    public Exception? KnownFailure { get; set; }
+
+    public IReadOnlyList<PeerSilo> Known() => KnownFailure is { } failure ? throw failure : [.. _known];
 
     public ISiloInspectorGrain InspectorOf(SiloAddress silo) =>
         _inspectors.TryGetValue(silo, out FakeInspector? fake) ? fake : new FakeInspector(silo) { Throws = true };

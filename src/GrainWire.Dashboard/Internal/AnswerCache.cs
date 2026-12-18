@@ -3,14 +3,16 @@ namespace GrainWire.Dashboard.Internal;
 /// <summary>
 /// Keeps the dashboard's answers for a moment, so that viewers of the same thing cost what one costs (design 6.4): an
 /// answer is kept for <see cref="KeepFor"/> after it arrives, under its question, and requests for the same question that
-/// arrive while it is being fetched wait for that one fetch. It keeps at most <see cref="MaxAnswers"/>, fetched or being
-/// fetched; a new question past that pushes out the oldest. A fetch that fails is not kept: those waiting for it get its
-/// failure, and the next request asks again.
+/// arrive while it is being fetched wait for that one fetch. It keeps at most <see cref="MaxAnswers"/> questions, fetched
+/// or being fetched. At the bound, a new question first drops the answers kept too long, then pushes out the oldest answer;
+/// a fetch still running is never pushed out, so when all the questions kept are being fetched, a new one is not asked and
+/// fails with <see cref="AnswerCacheFullException"/>. A fetch that fails is not kept: those waiting for it get its failure,
+/// and the next request asks again.
 /// </summary>
 /// <param name="time">The clock of <see cref="KeepFor"/>.</param>
 internal sealed class AnswerCache(TimeProvider time) : IDisposable
 {
-    /// <summary>The most answers kept, those being fetched included.</summary>
+    /// <summary>The most questions kept, those being fetched included.</summary>
     public const int MaxAnswers = 100;
 
     /// <summary>How long an answer is kept after it arrives.</summary>
@@ -18,6 +20,8 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
 
     private readonly Lock _lock = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+
+    // Never disposed: its token is read by fetches asked after Dispose too, which it must then cancel.
     private readonly CancellationTokenSource _stopping = new();
     private long _order;
 
@@ -30,7 +34,10 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
     /// <typeparam name="T">The answer's type; a question is always asked for answers of the same type.</typeparam>
     /// <param name="question">The question, with everything that makes its answer differ.</param>
     /// <param name="ask">Fetches the answer.</param>
-    /// <returns>The answer, or the failure of the fetch.</returns>
+    /// <returns>
+    /// The answer, or the failure of the fetch; or, for a question not kept while <see cref="MaxAnswers"/> are all being
+    /// fetched, <see cref="AnswerCacheFullException"/> at once, without asking.
+    /// </returns>
     /// <exception cref="InvalidCastException">The question was asked before for answers of another type.</exception>
     public Task<T> GetAsync<T>(string question, Func<CancellationToken, Task<T>> ask)
     {
@@ -51,7 +58,11 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
                 _entries.Remove(question);
             }
 
-            MakeRoom(now);
+            if (!MakeRoom(now))
+            {
+                return Task.FromException<T>(new AnswerCacheFullException());
+            }
+
             entry = new Entry(fetch.Task, ++_order);
             _entries.Add(question, entry);
         }
@@ -60,12 +71,8 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
         return fetch.Task;
     }
 
-    /// <summary>Cancels the fetches still running; a fetch asked for later is cancelled at once.</summary>
-    public void Dispose()
-    {
-        _stopping.Cancel();
-        _stopping.Dispose();
-    }
+    /// <summary>Cancels the fetches still running; a fetch asked for later is given a cancelled token.</summary>
+    public void Dispose() => _stopping.Cancel();
 
     /// <summary>Asks, then keeps the answer from now, or forgets the question when the fetch fails. Never throws.</summary>
     private async Task FetchAsync<T>(string question, Entry entry, TaskCompletionSource<T> fetch, Func<CancellationToken, Task<T>> ask)
@@ -108,14 +115,19 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
         }
     }
 
-    /// <summary>Under the lock: drops the answers kept too long, then the oldest while there is no room for one more.</summary>
-    private void MakeRoom(DateTimeOffset now)
+    /// <summary>
+    /// Under the lock: makes room for one more question, if there is none, by dropping the answers kept too long, then
+    /// the oldest answer. A fetch still running is never dropped.
+    /// </summary>
+    /// <returns>False when every question kept is being fetched, so that there is no room.</returns>
+    private bool MakeRoom(DateTimeOffset now)
     {
         if (_entries.Count < MaxAnswers)
         {
-            return;
+            return true;
         }
 
+        // Removing while enumerating is allowed for Dictionary since .NET Core 3.0: it does not invalidate the enumerator.
         foreach (KeyValuePair<string, Entry> kept in _entries)
         {
             if (kept.Value.AnsweredAt is { } answeredAt && now - answeredAt >= KeepFor)
@@ -124,11 +136,22 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
             }
         }
 
-        while (_entries.Count >= MaxAnswers)
+        if (_entries.Count < MaxAnswers)
         {
-            KeyValuePair<string, Entry> oldest = _entries.MinBy(static kept => kept.Value.Order);
-            _entries.Remove(oldest.Key);
+            return true;
         }
+
+        string? oldest = null;
+        long oldestOrder = long.MaxValue;
+        foreach (KeyValuePair<string, Entry> kept in _entries)
+        {
+            if (kept.Value.AnsweredAt is not null && kept.Value.Order < oldestOrder)
+            {
+                (oldest, oldestOrder) = (kept.Key, kept.Value.Order);
+            }
+        }
+
+        return oldest is not null && _entries.Remove(oldest);
     }
 
     /// <summary>A question's answer, fetched or being fetched.</summary>
@@ -144,3 +167,10 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
         public DateTimeOffset? AnsweredAt { get; set; }
     }
 }
+
+/// <summary>
+/// The answer of <see cref="AnswerCache.GetAsync"/> to a new question while the cache holds <see cref="AnswerCache.MaxAnswers"/>
+/// questions whose fetches are all still running: the question is not asked.
+/// </summary>
+internal sealed class AnswerCacheFullException()
+    : Exception($"{AnswerCache.MaxAnswers} questions are being asked of the cluster at once; this one was not asked.");

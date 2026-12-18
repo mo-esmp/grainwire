@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
 using Orleans.Configuration;
@@ -23,7 +24,9 @@ namespace GrainWire.Dashboard.Internal;
 /// <param name="cache">Keeps the answers.</param>
 /// <param name="access">Decides who may use the dashboard.</param>
 /// <param name="cluster">The cluster's id, from Orleans' options.</param>
-internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache, DashboardAccess access, IOptions<ClusterOptions> cluster)
+/// <param name="loggers">Makes the logger of the category <c>GrainWire.Dashboard</c>.</param>
+internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache, DashboardAccess access, IOptions<ClusterOptions> cluster,
+    ILoggerFactory loggers)
 {
     /// <summary>The page's content security policy: nothing from another site, and no inline script or style.</summary>
     public const string ContentSecurityPolicy =
@@ -44,10 +47,22 @@ internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache
         "Outside the Development environment the dashboard needs an authorization requirement: " +
         "MapGrainWireDashboard(...).RequireAuthorization(...), or AllowAnonymousAccess when it is protected in another way."));
 
+    private static readonly DashboardAnswer s_tooMany = Failure(new ApiFailure(
+        "Too many questions at once.",
+        StatusCodes.Status503ServiceUnavailable,
+        $"{AnswerCache.MaxAnswers} questions are being asked of the cluster at once; this one was not asked. Ask again in a moment."));
+
+    private static readonly DashboardAnswer s_failed = Failure(new ApiFailure(
+        "The cluster could not be asked.",
+        StatusCodes.Status503ServiceUnavailable,
+        "The question failed on this host. Its log has the first such failure."));
+
     // The names of the orders, in the order of RoomSort's values.
     private static readonly string[] s_sorts = ["attention", "members", "commands", "newest"];
 
     private readonly string _clusterId = cluster.Value.ClusterId ?? "";
+    private readonly ILogger _log = loggers.CreateLogger("GrainWire.Dashboard");
+    private int _failureLogged;
 
     /// <summary>Maps every endpoint into <paramref name="group"/>, each behind <see cref="DashboardAccess"/>.</summary>
     /// <param name="group">The dashboard's route group, whose conventions apply to all its endpoints.</param>
@@ -93,13 +108,20 @@ internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache
         return FileAsync(context, index);
     }
 
-    private static Task FileAsync(HttpContext context, PageFile file)
+    private static async Task FileAsync(HttpContext context, PageFile file)
     {
         // Asked again on each load, so that a page is never older than the API it reads.
         context.Response.Headers.CacheControl = "no-cache";
         context.Response.ContentType = file.ContentType;
         context.Response.ContentLength = file.Content.Length;
-        return context.Response.Body.WriteAsync(file.Content, context.RequestAborted).AsTask();
+        try
+        {
+            await context.Response.Body.WriteAsync(file.Content, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            // The viewer left.
+        }
     }
 
     private Task OverviewAsync(HttpContext context) =>
@@ -163,7 +185,9 @@ internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache
 
     /// <summary>
     /// Answers with the answer kept for <paramref name="question"/>, or with a new one. A viewer who leaves stops waiting,
-    /// and the fetch goes on for the others.
+    /// and the fetch goes on for the others. A question that could not be asked, because too many are being asked at once
+    /// or because it failed on this host, is answered <c>503</c>; the first failure is logged, and later ones are not, so
+    /// that a page left open does not fill the log.
     /// </summary>
     private async Task AnswerAsync(HttpContext context, string question, Func<CancellationToken, Task<DashboardAnswer>> ask)
     {
@@ -175,6 +199,19 @@ internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
             return;
+        }
+        catch (AnswerCacheFullException)
+        {
+            answer = s_tooMany;
+        }
+        catch (Exception failure)
+        {
+            if (Interlocked.Exchange(ref _failureLogged, 1) == 0)
+            {
+                _log.LogWarning(failure, "A question of the GrainWire dashboard to the cluster failed, and was answered 503. Later failures are not logged.");
+            }
+
+            answer = s_failed;
         }
 
         await WriteAsync(context, answer).ConfigureAwait(false);

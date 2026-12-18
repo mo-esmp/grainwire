@@ -9,9 +9,9 @@ namespace GrainWire.Dashboard.Internal;
 /// <summary>
 /// Who may use the dashboard (design 6.7): closed by default. A request passes when the host is in the Development
 /// environment, when <see cref="GrainWireDashboardOptions.AllowAnonymousAccess"/> is set, or when its endpoint carries an
-/// authorization requirement and nothing that lets anyone in. The app's authorization middleware has enforced that
-/// requirement before the endpoint runs. It is decided for each request, from the endpoint's metadata as it is then,
-/// since conventions can be added after the endpoints are mapped.
+/// authorization requirement (<see cref="IAuthorizeData"/>) and nothing that lets anyone in. The app's authorization
+/// middleware has enforced that requirement before the endpoint runs. It is decided for each request, from the endpoint's
+/// metadata as it is then, since conventions can be added after the endpoints are mapped.
 /// </summary>
 /// <param name="environment">The host's environment.</param>
 /// <param name="options">The dashboard's options.</param>
@@ -48,14 +48,14 @@ internal sealed class DashboardAccess(IHostEnvironment environment, IOptions<Gra
     }
 
     /// <summary>
-    /// Whether the endpoint carries an authorization requirement that the app's authorization middleware enforces: an
-    /// <c>[Authorize]</c> or <c>RequireAuthorization</c>, a policy, or the data of a requirement, and no
-    /// <see cref="IAllowAnonymous"/>, which makes the middleware let anyone in.
+    /// Whether the endpoint carries an authorization requirement: <see cref="IAuthorizeData"/>, as <c>[Authorize]</c> and
+    /// every <c>RequireAuthorization</c> add, and no <see cref="IAllowAnonymous"/>, which makes the middleware let anyone
+    /// in. Only <see cref="IAuthorizeData"/> counts: ASP.NET Core refuses to run an endpoint that has it when no
+    /// authorization middleware ran, but not one with only a policy or the data of a requirement, which an app without
+    /// that middleware would let anyone through.
     /// </summary>
     private static bool HasRequirement(EndpointMetadataCollection? metadata) =>
         metadata is not null
         && metadata.GetMetadata<IAllowAnonymous>() is null
-        && (metadata.GetMetadata<IAuthorizeData>() is not null
-            || metadata.GetMetadata<AuthorizationPolicy>() is not null
-            || metadata.GetMetadata<IAuthorizationRequirementData>() is not null);
+        && metadata.GetMetadata<IAuthorizeData>() is not null;
 }

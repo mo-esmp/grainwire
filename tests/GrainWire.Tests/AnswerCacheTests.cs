@@ -121,6 +121,91 @@ public sealed class AnswerCacheTests
         Assert.Equal("rooms", await cache.GetAsync("rooms", _ => Task.FromResult("rooms")).WaitAsync(s_wait));
     }
 
+    [Fact]
+    public async Task The_101st_question_asked_while_100_are_running_is_refused_without_a_fetch()
+    {
+        FakeTimeProvider clock = new();
+        using AnswerCache cache = new(clock);
+        Fetches fetches = new();
+        Task<string>[] running = [.. Enumerable.Range(0, AnswerCache.MaxAnswers).Select(i => cache.GetAsync($"question {i}", fetches.Held))];
+
+        Task<string> refused = cache.GetAsync("question 100", fetches.Held);
+
+        await Assert.ThrowsAsync<AnswerCacheFullException>(() => refused.WaitAsync(s_wait));
+        Assert.Equal(AnswerCache.MaxAnswers, fetches.Count);
+
+        // A question already being asked still waits for its fetch.
+        Assert.Same(running[7], cache.GetAsync("question 7", fetches.Held));
+
+        // Once one has its answer, there is room again: the oldest answer goes, and the new question is asked.
+        fetches.Release(50, "answer");
+        Assert.Equal("answer 50", await running[49].WaitAsync(s_wait));
+        Task<string> asked = cache.GetAsync("question 100", fetches.Held);
+        Assert.Equal(AnswerCache.MaxAnswers + 1, fetches.Count);
+        fetches.Release("late");
+        Assert.Equal("late 101", await asked.WaitAsync(s_wait));
+        Assert.Equal("late 1", await running[0].WaitAsync(s_wait));
+    }
+
+    [Fact]
+    public async Task A_running_fetch_is_never_pushed_out()
+    {
+        FakeTimeProvider clock = new();
+        using AnswerCache cache = new(clock);
+        Fetches fetches = new();
+
+        // The oldest question is still being asked; the 99 after it have their answers.
+        Task<string> oldest = cache.GetAsync("question 0", fetches.Held);
+        for (int i = 1; i < AnswerCache.MaxAnswers; i++)
+        {
+            Assert.Equal($"{i + 1}", await cache.GetAsync($"question {i}", fetches.At).WaitAsync(s_wait));
+        }
+
+        Assert.Equal("101", await cache.GetAsync("question 100", fetches.At).WaitAsync(s_wait));
+
+        // The oldest answer went in its place; the running fetch is the same one.
+        Assert.Same(oldest, cache.GetAsync("question 0", fetches.Held));
+        Assert.Equal(101, fetches.Count);
+        Assert.Equal("102", await cache.GetAsync("question 1", fetches.At).WaitAsync(s_wait));
+        fetches.Release("first");
+        Assert.Equal("first 1", await oldest.WaitAsync(s_wait));
+    }
+
+    [Fact]
+    public async Task Answers_kept_too_long_are_dropped_before_any_fresh_one()
+    {
+        FakeTimeProvider clock = new();
+        using AnswerCache cache = new(clock);
+        Fetches fetches = new();
+
+        // The oldest question gets its answer last, after those of the 99 others are a second old.
+        Task<string> oldest = cache.GetAsync("question 0", fetches.Held);
+        for (int i = 1; i < AnswerCache.MaxAnswers; i++)
+        {
+            await cache.GetAsync($"question {i}", fetches.At).WaitAsync(s_wait);
+        }
+
+        clock.Advance(AnswerCache.KeepFor);
+        fetches.Release("fresh");
+        Assert.Equal("fresh 1", await oldest.WaitAsync(s_wait));
+
+        // A new question drops the 99 kept too long, and keeps the oldest question's fresh answer.
+        Assert.Equal("101", await cache.GetAsync("question 100", fetches.At).WaitAsync(s_wait));
+        Assert.Equal("fresh 1", await cache.GetAsync("question 0", fetches.At).WaitAsync(s_wait));
+        Assert.Equal(101, fetches.Count);
+    }
+
+    [Fact]
+    public async Task A_fetch_asked_after_the_cache_is_disposed_is_given_a_cancelled_token()
+    {
+        AnswerCache cache = new(new FakeTimeProvider());
+        cache.Dispose();
+        Fetches fetches = new();
+
+        Assert.Equal("1", await cache.GetAsync("overview", fetches.At).WaitAsync(s_wait));
+        Assert.True(fetches.Token.IsCancellationRequested);
+    }
+
     /// <summary>Fetches that count themselves: answered at once with their number, or held until the test releases them.</summary>
     private sealed class Fetches
     {
@@ -147,12 +232,16 @@ public sealed class AnswerCacheTests
             return answer.Task;
         }
 
+        /// <summary>Answers every fetch held and not answered yet with the text and its number.</summary>
         public void Release(string text)
         {
             foreach ((TaskCompletionSource<string> answer, int number) in _held)
             {
-                answer.SetResult($"{text} {number}");
+                answer.TrySetResult($"{text} {number}");
             }
         }
+
+        /// <summary>Answers the held fetch of this number with the text and its number.</summary>
+        public void Release(int number, string text) => _held.Single(held => held.Number == number).Answer.SetResult($"{text} {number}");
     }
 }

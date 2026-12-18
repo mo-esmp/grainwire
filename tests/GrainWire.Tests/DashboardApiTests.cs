@@ -6,6 +6,8 @@ using GrainWire.Internal;
 using GrainWire.Protocol;
 using GrainWire.Tests.Support;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Orleans.Runtime;
@@ -393,6 +395,165 @@ public sealed class DashboardApiTests
         using HttpResponseMessage page = await host.Client.GetAsync("/grainwire/");
         Assert.Equal("text/html", page.Content.Headers.ContentType?.MediaType);
         Assert.Equal(PageFiles.Embedded.Index.Content, await page.Content.ReadAsByteArrayAsync());
+    }
+
+    /// <summary>
+    /// Viewers of the same thing share one question of the cluster, and one who leaves does not end it for the others: a
+    /// question that took the first viewer's request as its token would be cancelled, or asked twice.
+    /// </summary>
+    [Fact]
+    public async Task A_viewer_who_leaves_does_not_end_the_question_for_the_others()
+    {
+        (FakeSilos silos, FakeInspector inspector) = DashboardAccessTests.OneRoom();
+        inspector.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstLeft = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int arrivals = 0;
+        try
+        {
+            await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos, services: StoppedClock, map: app =>
+            {
+                app.Use(async (context, next) =>
+                {
+                    if (Interlocked.Increment(ref arrivals) == 1)
+                    {
+                        context.RequestAborted.Register(() => firstLeft.TrySetResult());
+                    }
+
+                    await next(context);
+                });
+                app.MapGrainWireDashboard();
+            });
+            using HttpClient leaving = new() { BaseAddress = host.Client.BaseAddress, Timeout = s_wait };
+            using CancellationTokenSource leave = new();
+
+            Task<HttpResponseMessage> first = leaving.GetAsync("/grainwire/api/v1/rooms/chess/game", leave.Token);
+            await inspector.Asked.Task.WaitAsync(s_wait);
+            Task<HttpResponseMessage> second = host.Client.GetAsync("/grainwire/api/v1/rooms/chess/game");
+            await Polling.Until(() => Volatile.Read(ref arrivals) == 2, "the second viewer's request");
+            await leave.CancelAsync();
+            await firstLeft.Task.WaitAsync(s_wait);
+            inspector.Gate.SetResult();
+
+            using HttpResponseMessage answer = await second.WaitAsync(s_wait);
+            Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
+            using JsonDocument details = JsonDocument.Parse(await answer.Content.ReadAsByteArrayAsync());
+            Assert.Equal("ok", details.RootElement.GetProperty("look").GetString());
+            Assert.Equal(1, inspector.Calls);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(s_wait));
+        }
+        finally
+        {
+            silos.ReleaseAll();
+        }
+    }
+
+    [Fact]
+    public async Task When_100_questions_are_being_asked_another_is_503_without_being_asked()
+    {
+        FakeSilos silos = new();
+        FakeInspector inspector = silos.Add(1);
+        inspector.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos, services: StoppedClock);
+            Task<HttpResponseMessage>[] running =
+                [.. Enumerable.Range(0, AnswerCache.MaxAnswers).Select(i => host.Client.GetAsync($"/grainwire/api/v1/rooms/chess/r{i}"))];
+            await Polling.Until(() => inspector.Calls == AnswerCache.MaxAnswers, "100 questions being asked");
+
+            using (JsonDocument refused = await GetJsonAsync(host, "/grainwire/api/v1/rooms/chess/r100", HttpStatusCode.ServiceUnavailable))
+            {
+                Assert.Equal(503, refused.RootElement.GetProperty("status").GetInt32());
+            }
+
+            Assert.Equal(AnswerCache.MaxAnswers, inspector.Calls);
+
+            // Once they have their answers, a new question is asked again.
+            inspector.Gate.SetResult();
+            foreach (Task<HttpResponseMessage> request in running)
+            {
+                using HttpResponseMessage response = await request.WaitAsync(s_wait);
+                Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            }
+
+            (await GetJsonAsync(host, "/grainwire/api/v1/rooms/chess/r100", HttpStatusCode.NotFound)).Dispose();
+            Assert.Equal(AnswerCache.MaxAnswers + 1, inspector.Calls);
+        }
+        finally
+        {
+            silos.ReleaseAll();
+        }
+    }
+
+    [Fact]
+    public async Task A_question_the_cluster_could_not_answer_is_503_and_logged_once()
+    {
+        FakeSilos silos = new();
+        silos.Add(1);
+        silos.KnownFailure = new InvalidOperationException("The manifest is gone.");
+        await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos);
+
+        for (int i = 0; i < 2; i++)
+        {
+            using HttpResponseMessage response = await host.Client.GetAsync("/grainwire/api/v1/overview");
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
+            Assert.Equal(503, problem.RootElement.GetProperty("status").GetInt32());
+        }
+
+        LogEntry warning = Assert.Single(host.Log.Entries());
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, warning.Level);
+        Assert.IsType<InvalidOperationException>(warning.Exception);
+
+        // A failure is not kept: once the cluster can be asked, it is.
+        silos.KnownFailure = null;
+        (await GetJsonAsync(host, "/grainwire/api/v1/overview", HttpStatusCode.OK)).Dispose();
+    }
+
+    [Fact]
+    public async Task An_aborted_write_of_a_page_file_ends_quietly()
+    {
+        (FakeSilos silos, _) = DashboardAccessTests.OneRoom();
+        await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos);
+        RouteEndpoint[] endpoints = [.. ((IEndpointRouteBuilder)host.App).DataSources.SelectMany(static source => source.Endpoints).OfType<RouteEndpoint>()];
+        using CancellationTokenSource aborted = new();
+        await aborted.CancelAsync();
+
+        foreach (string name in new[] { "GrainWire dashboard: page", "GrainWire dashboard: " + PageFiles.IndexName })
+        {
+            RouteEndpoint endpoint = endpoints.Single(endpoint => endpoint.DisplayName == name);
+            DefaultHttpContext context = new() { RequestAborted = aborted.Token };
+            context.Request.Path = "/grainwire/";
+            context.Response.Body = new AbortedStream();
+            context.SetEndpoint(endpoint);
+
+            // Safe: an endpoint that routing maps has a request delegate.
+            await endpoint.RequestDelegate!(context).WaitAsync(s_wait);
+        }
+    }
+
+    /// <summary>A clock that never moves, so that no silo's limit runs out while a test holds its answer.</summary>
+    private static void StoppedClock(IServiceCollection services) => services.AddSingleton<TimeProvider>(new FakeTimeProvider());
+
+    /// <summary>A response body whose viewer has left: every write is cancelled.</summary>
+    private sealed class AbortedStream : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromCanceled(cancellationToken);
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => Task.FromCanceled(cancellationToken);
+        public override void Flush() => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static async Task<JsonDocument> GetJsonAsync(DashboardHost host, string path, HttpStatusCode status)
