@@ -794,18 +794,32 @@ static async Task<int> RunIdle(int connections, int factor, int roomsPerConnecti
 
     if (gcdump is not null)
     {
-        string smallText = Path.Combine(gcdump, DumpName(small.Connections, gcdumpState, "txt"));
-        string largeText = Path.Combine(gcdump, DumpName(large.Connections, gcdumpState, "txt"));
+        string smallDump = Path.Combine(gcdump, DumpName(small.Connections, gcdumpState, "gcdump"));
+        string largeDump = Path.Combine(gcdump, DumpName(large.Connections, gcdumpState, "gcdump"));
         Line();
-        if (dumpFailures.Count > 0 || !File.Exists(smallText) || !File.Exists(largeText))
+        HeapDump? smallHeap = null, largeHeap = null;
+        if (dumpFailures.Count == 0 && File.Exists(smallDump) && File.Exists(largeDump))
         {
-            Line($"- No attribution: {(dumpFailures.Count > 0 ? string.Join("; ", dumpFailures.Distinct()) : "a heap dump report is missing")}.");
+            try
+            {
+                smallHeap = HeapDump.Read(smallDump);
+                largeHeap = HeapDump.Read(largeDump);
+            }
+            catch (Exception e) when (e is InvalidDataException or IOException)
+            {
+                dumpFailures.Add($"a heap dump could not be read ({e.Message})");
+            }
+        }
+
+        if (smallHeap is null || largeHeap is null)
+        {
+            Line($"- No attribution: {(dumpFailures.Count > 0 ? string.Join("; ", dumpFailures.Distinct()) : "a heap dump is missing")}.");
         }
         else
         {
             // The first gateway carries half of the connections.
-            IReadOnlyDictionary<string, long> smallBuckets = HeapAttribution.Parse(await File.ReadAllTextAsync(smallText));
-            IReadOnlyDictionary<string, long> largeBuckets = HeapAttribution.Parse(await File.ReadAllTextAsync(largeText));
+            IReadOnlyDictionary<string, long> smallBuckets = HeapAttribution.Attribute(smallHeap.Types);
+            IReadOnlyDictionary<string, long> largeBuckets = HeapAttribution.Attribute(largeHeap.Types);
             Line(gcdumpState == 4
                 ? "Who owns the bytes in state 4, per connection that was on one gateway and has gone (slope between the two heap dumps):"
                 : $"Who owns the bytes in state {gcdumpState}, per connection on one gateway (slope between the two heap dumps):");
@@ -813,26 +827,15 @@ static async Task<int> RunIdle(int connections, int factor, int roomsPerConnecti
             Line("| Owner | Bytes per connection |");
             Line("|---|---|");
             double PerConnection(long smallBytes, long largeBytes) => Slope.Between(small.Connections / 2, smallBytes, large.Connections / 2, largeBytes).PerConnection;
-            double attributed = 0;
             foreach (string bucket in HeapAttribution.Buckets)
             {
-                double perConnection = PerConnection(smallBuckets[bucket], largeBuckets[bucket]);
-                attributed += perConnection;
-                Line($"| {bucket} | {perConnection:N0} |");
+                Line($"| {bucket} | {PerConnection(smallBuckets[bucket], largeBuckets[bucket]):N0} |");
             }
 
-            string smallReport = await File.ReadAllTextAsync(smallText);
-            string largeReport = await File.ReadAllTextAsync(largeText);
-            if (HeapAttribution.TotalOf(smallReport) is long smallTotal && HeapAttribution.TotalOf(largeReport) is long largeTotal)
-            {
-                double total = PerConnection(smallTotal, largeTotal);
-                Line($"| Difference from the dumps' own total (strings and arrays are approximate) | {total - attributed:N0} |");
-                Line($"| **The dumps' own total** | **{total:N0}** |");
-            }
-
+            Line($"| **The dumps' own total** | **{PerConnection(smallHeap.TotalBytes, largeHeap.TotalBytes):N0}** |");
             Line();
+            Line("Every object is counted at its own size, read from the dump files, so the rows add up to the total (each row is rounded).");
             Line("A type is counted under its own namespace, so the strings, arrays and tasks that belong to a library's objects are under \"Other\". Compare with the floor to see how much of \"Other\" comes with any WebSocket.");
-            Line("For strings and arrays the dump's report gives the size of one object, not the average, so their rows are approximate; the difference row shows by how much the rows miss the dumps' own total.");
         }
     }
 
@@ -892,8 +895,9 @@ static async Task<IdleStates> IdleRun(int connections, int roomsPerConnection, i
 static string DumpName(int connections, int state, string extension) => $"gateway-{connections}-state{state}.{extension}";
 
 /// <summary>
-/// Takes a heap dump of a gateway with dotnet-gcdump and saves its report beside it. Returns what failed, or null.
-/// A failure never stops the idle run: the report then says there is no attribution.
+/// Takes a heap dump of a gateway with dotnet-gcdump and saves its report beside it, for reading by eye: the attribution
+/// reads the dump itself, since the report's sizes of strings and arrays are those of one object each. Returns what
+/// failed, or null. A failure never stops the idle run: the report then says there is no attribution.
 /// </summary>
 static async Task<string?> DumpHeap(int pid, string directory, int connections, int state, Action<string> log)
 {

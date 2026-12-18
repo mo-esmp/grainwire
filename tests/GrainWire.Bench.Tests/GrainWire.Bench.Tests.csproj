@@ -9,6 +9,7 @@
     <PackageReference Include="xunit.runner.visualstudio" />
     <ProjectReference Include="../../bench/GrainWire.Bench/GrainWire.Bench.csproj" />
     <Using Include="Xunit" />
-    <None Update="gcdump-report-sample.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="heap-sample.gcdump" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="heap-sample-report.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

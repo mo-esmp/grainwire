@@ -1,10 +1,7 @@
-using System.Globalization;
-using System.Text.RegularExpressions;
-
 namespace GrainWire.Bench;
 
 /// <summary>Which library owns the bytes of a heap dump, by the namespace each type is declared in.</summary>
-public static partial class HeapAttribution
+public static class HeapAttribution
 {
     public const string MqttNet = "MQTTnet";
     public const string MqttWire = "MqttWire";
@@ -49,44 +46,17 @@ public static partial class HeapAttribution
         return Other;
     }
 
-    /// <summary>Bytes per bucket, from the text that "dotnet-gcdump report" prints.</summary>
-    /// <remarks>
-    /// A type line is "bytes of one object, count, type name, [module]"; the line is counted as bytes × count, which is
-    /// exact for fixed-size classes and approximate for strings and arrays (see <see cref="TotalOf"/>). Every bucket is
-    /// present, with 0 if nothing fell into it.
-    /// </remarks>
-    public static IReadOnlyDictionary<string, long> Parse(string report)
+    /// <summary>Bytes per bucket: each type's bytes in full under the bucket of its name.</summary>
+    /// <remarks>Every bucket is present, with 0 if nothing fell into it, and the buckets add up to the types' bytes.</remarks>
+    public static IReadOnlyDictionary<string, long> Attribute(IEnumerable<HeapType> types)
     {
+        ArgumentNullException.ThrowIfNull(types);
         Dictionary<string, long> buckets = Buckets.ToDictionary(bucket => bucket, _ => 0L);
-        foreach (string line in report.Split('\n'))
+        foreach (HeapType type in types)
         {
-            Match match = TypeLine().Match(line);
-            if (match.Success)
-            {
-                long bytes = long.Parse(match.Groups["bytes"].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture);
-                long count = long.Parse(match.Groups["count"].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture);
-                buckets[BucketOf(match.Groups["type"].Value)] += bytes * count;
-            }
+            buckets[BucketOf(type.Name)] += type.Bytes;
         }
 
         return buckets;
     }
-
-    /// <summary>The heap's own total, from the report's "GC Heap bytes" line; null if there is none.</summary>
-    /// <remarks>
-    /// For fixed-size classes the first column of a type line is the size of every object of the type, but for strings and
-    /// arrays it is the size of one of them (an empty string shows as 22 bytes), so bytes × count does not add up to the
-    /// heap. The header does, and the difference between the two is printed beside the buckets.
-    /// </remarks>
-    public static long? TotalOf(string report)
-    {
-        Match match = HeapTotalLine().Match(report);
-        return match.Success ? long.Parse(match.Groups["bytes"].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture) : null;
-    }
-
-    [GeneratedRegex(@"^\s*(?<bytes>\d[\d,]*)\s+(?<count>\d[\d,]*)\s+(?<type>\S.*?)(?:\s+\[[^\]]*\])?\s*$")]
-    private static partial Regex TypeLine();
-
-    [GeneratedRegex(@"^\s*(?<bytes>\d[\d,]*)\s+GC Heap bytes\s*$", RegexOptions.Multiline)]
-    private static partial Regex HeapTotalLine();
 }
