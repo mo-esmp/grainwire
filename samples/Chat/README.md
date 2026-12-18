@@ -12,6 +12,10 @@ The database holds the data. GrainWire rooms carry only what happens live.
   database before anyone joins, and its `send` command saves a message and then broadcasts it.
 - [`Chat.Server/Rooms/InboxRoom.cs`](Chat.Server/Rooms/InboxRoom.cs): one room per user. It tells the user about
   things that happen in chats they do not have open.
+- [`Chat.Server/Rooms/RoomNotifier.cs`](Chat.Server/Rooms/RoomNotifier.cs): how the API and the chat rooms tell
+  rooms about changes, with `IRoomCommands`: the inbox's `notify` and the open chat's `members-changed`. Both
+  handlers are marked `From = CommandSenders.Server`, so no client can send them, and a room nobody has open is
+  not started for them.
 - [`Chat.Server/Api/ChatEndpoints.cs`](Chat.Server/Api/ChatEndpoints.cs): the Web API for everything that does
   not need a live connection: search, start a chat, add a member, leave, list chats, load history, mark read.
 - [`Chat.BlazorClient/Chat/ChatSession.cs`](Chat.BlazorClient/Chat/ChatSession.cs): the open chat in the Blazor
@@ -75,9 +79,10 @@ The server address is set in [`Chat.BlazorClient/wwwroot/appsettings.json`](Chat
 - **Migrations.** The schema is created at startup with `EnsureCreated`. A real app uses EF Core migrations.
 - **A real key store.** The JWT signing key sits in `appsettings.Development.json`. A real app keeps it in a
   secret store, and the server refuses to start without a key outside development.
-- **Token expiry and refresh.** The sign-in token lasts 7 days and is not renewed. When the server refuses it at
-  connect time the client signs the user out. A connection that is already open and later loses the token keeps
-  trying to reconnect with it, and nothing signs the user out until the next call to the API.
+- **Token refresh.** The sign-in token lasts 7 days and is not renewed. When the server refuses it at connect time
+  the client signs the user out. The gateway closes a connection when its token runs out; the client reconnects at
+  once with the token it has, which the server then refuses, and keeps trying with it: nothing signs the user out
+  until the next call to the API. A real app would renew the token before then.
 - **Private inboxes.** Whether a room exists, such as whether a user's inbox room is running (so whether they
   were online recently), can be seen by anyone who can name the room, and inbox ids are usernames. A real app
   would use unguessable inbox ids.

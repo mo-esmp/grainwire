@@ -8,6 +8,7 @@ public sealed class GrainWireGatewayOptions
 {
     private const int MaxPayloadBytesLimit = 16 * 1024 * 1024;
     private const int MinOutgoingBytes = 64 * 1024;
+    private static readonly TimeSpan s_maxExpirySpread = TimeSpan.FromMinutes(5);
 
     /// <summary>Path of the MQTT-over-WebSockets endpoint. It starts with '/'.</summary>
     public string Path { get; set; } = "/mqtt";
@@ -93,6 +94,16 @@ public sealed class GrainWireGatewayOptions
     /// <summary>How often the gateway renews its lease with every room it holds connections in. Greater than zero.</summary>
     public TimeSpan LeaseRenewInterval { get; set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// How long after its <see cref="AuthenticationResult.ExpiresAt"/> a connection may stay open, from zero to 5
+    /// minutes; the default is 5 seconds. The gateway closes a connection whose token expires at a moment it draws
+    /// at random between the expiry and this much after it, never before, so that clients whose tokens were issued
+    /// together do not all reconnect in the same instant, and so that a token provider that keeps a token until its
+    /// expiry is not asked for a new one while the old one is still valid. <see cref="TimeSpan.Zero"/> closes every
+    /// connection at its expiry.
+    /// </summary>
+    public TimeSpan ExpirySpread { get; set; } = TimeSpan.FromSeconds(5);
+
     /// <summary>The built-in development authenticator refuses to run in the Production environment unless this is set.</summary>
     public bool AllowDevelopmentAuthenticatorInProduction { get; set; }
 
@@ -137,5 +148,7 @@ public sealed class GrainWireGatewayOptions
 
         ArgumentOutOfRangeException.ThrowIfNegative(RoomCreationsPerMinute, nameof(RoomCreationsPerMinute));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(LeaseRenewInterval, TimeSpan.Zero, nameof(LeaseRenewInterval));
+        ArgumentOutOfRangeException.ThrowIfLessThan(ExpirySpread, TimeSpan.Zero, nameof(ExpirySpread));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(ExpirySpread, s_maxExpirySpread, nameof(ExpirySpread));
     }
 }

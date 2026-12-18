@@ -3,22 +3,12 @@ using GrainWire;
 
 namespace ChatSample.Server.Rooms;
 
-/// <summary>How the API tells an open chat room that its members changed.</summary>
-public interface IChatRoom : IGrainWithStringKey
-{
-    /// <summary>
-    /// Someone was added or left. The room reads the member list again from the database, tells who has the chat
-    /// open, and closes it for anyone who is no longer a member.
-    /// </summary>
-    Task MembersChanged();
-}
-
 /// <summary>
 /// One per chat (the room id is the chat id), running while someone has the chat open. Messages are sent here,
 /// saved in the database and passed on to the open room and to every member's inbox.
 /// </summary>
 [RoomType("chat")]
-public sealed class ChatRoom(ChatStore store, RoomNotifier notifier) : RoomGrain<ChatRoomState>, IChatRoom
+public sealed class ChatRoom(ChatStore store, RoomNotifier notifier) : RoomGrain<ChatRoomState>
 {
     /// <summary>Saves a message from a member, sends it to the room and tells every member's inbox.</summary>
     [OnMessage("send")]
@@ -65,20 +55,16 @@ public sealed class ChatRoom(ChatStore store, RoomNotifier notifier) : RoomGrain
         return sent.Message;
     }
 
-    /// <inheritdoc />
-    public Task MembersChanged()
+    /// <summary>
+    /// Sent by the API, never by a client: someone was added or left. The room reads the member list again from the
+    /// database, tells who has the chat open, and closes it for anyone who is no longer a member. A chat nobody has
+    /// open has no room, and the command is refused with <c>room-not-found</c> without starting one.
+    /// </summary>
+    [OnMessage("members-changed", From = CommandSenders.Server)]
+    public async Task MembersChanged()
     {
-        if (!State.Loaded)
-        {
-            DeactivateOnIdle();
-            return Task.CompletedTask;
-        }
-
-        return ExecuteAsync(async () =>
-        {
-            ChatInfo? chat = await store.GetChatInfoAsync(RoomId);
-            ApplyMembers(chat?.Members ?? []);
-        });
+        ChatInfo? chat = await store.GetChatInfoAsync(RoomId);
+        ApplyMembers(chat?.Members ?? []);
     }
 
     /// <summary>Loads the chat from the database. Only a member may open it.</summary>
@@ -91,7 +77,7 @@ public sealed class ChatRoom(ChatStore store, RoomNotifier notifier) : RoomGrain
         }
 
         // Replaced as a whole, so nothing from an earlier run of this room is left over.
-        State = new ChatRoomState { Loaded = true, Kind = chat.Kind, Title = chat.Title, Members = [.. chat.Members] };
+        State = new ChatRoomState { Kind = chat.Kind, Title = chat.Title, Members = [.. chat.Members] };
         return CreateResult.Allow();
     }
 
@@ -153,23 +139,16 @@ public sealed class ChatRoom(ChatStore store, RoomNotifier notifier) : RoomGrain
 [GenerateSerializer]
 public sealed class ChatRoomState
 {
-    /// <summary>
-    /// True once the room was created. A call on a room that is not running starts an empty one, which this tells
-    /// apart from a real room.
-    /// </summary>
-    [Id(0)]
-    public bool Loaded { get; set; }
-
     /// <summary>"direct" or "group".</summary>
-    [Id(1)]
+    [Id(0)]
     public string Kind { get; set; } = "";
 
     /// <summary>The group's title, or null for a private chat.</summary>
-    [Id(2)]
+    [Id(1)]
     public string? Title { get; set; }
 
     /// <summary>The usernames of the chat's members, in order.</summary>
-    [Id(3)]
+    [Id(2)]
     public List<string> Members { get; set; } = [];
 }
 

@@ -70,6 +70,9 @@ app.Run();
 ```
 
 The gateway processes do not need your room classes. They only pass messages along.
+`AddGrainWireClient` is in the `GrainWire` namespace (package `GrainWire.Abstractions`). It also
+registers `IRoomCommands`, so any app that is an Orleans client, with or without a gateway, can send
+rooms commands ([Commands from the server](rooms.md#commands-from-the-server)).
 
 ## What happens when a process stops
 

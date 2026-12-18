@@ -37,6 +37,9 @@ public sealed class GrainWireClient : IAsyncDisposable
     private TimeSpan _reconnectDelay;
     private long _connectedAt;
     private bool _reconnecting;
+
+    // Ends the wait of the reconnect loop early, while it waits; null otherwise. See ConnectionLost.
+    private CancellationTokenSource? _reconnectWait;
     private bool _disposed;
 
     private GrainWireClient(GrainWireClientOptions options)
@@ -109,7 +112,7 @@ public sealed class GrainWireClient : IAsyncDisposable
 
     internal bool IsConnectedLocked => _state == ConnectionState.Connected;
 
-    /// <summary>The wait before the next reconnect attempt, before its random spread. Read by tests.</summary>
+    /// <summary>The wait before the next reconnect attempt, before its random spread. Read, and set, by tests.</summary>
     internal TimeSpan NextReconnectDelay
     {
         get
@@ -119,7 +122,21 @@ public sealed class GrainWireClient : IAsyncDisposable
                 return _reconnectDelay;
             }
         }
+
+        set
+        {
+            lock (Gate)
+            {
+                _reconnectDelay = value;
+            }
+        }
     }
+
+    /// <summary>
+    /// Called when a connection that had connected has ended, before the client handles it. For the tests, which
+    /// hold it to let the ticker find the connection gone first; null otherwise.
+    /// </summary>
+    internal Action? BeforeConnectionLost { get; set; }
 
     /// <summary>Connects to a GrainWire gateway. Completes once the connection is up and the inbox is subscribed.</summary>
     /// <exception cref="ConnectException">The server refused the connection, could not be reached, or did not answer in time.</exception>
@@ -451,7 +468,11 @@ public sealed class GrainWireClient : IAsyncDisposable
             MaxIncomingPacketBytes = Options.MaxIncomingMessageBytes,
             ConfigureWebSocket = Options.ConfigureWebSocket,
             OnMessage = _onMessage,
-            OnClosed = closed => ConnectionLost(opened, closed),
+            OnClosed = closed =>
+            {
+                BeforeConnectionLost?.Invoke();
+                ConnectionLost(opened, closed);
+            },
         });
         MqttWireClient? previous;
         try
@@ -548,7 +569,23 @@ public sealed class GrainWireClient : IAsyncDisposable
         lock (Gate)
         {
             // An attempt that never became the client's connection reports its failure to whoever made it.
-            if (_disposed || !ReferenceEquals(mqtt, _mqtt) || _state != ConnectionState.Connected)
+            if (_disposed || !ReferenceEquals(mqtt, _mqtt))
+            {
+                return;
+            }
+
+            // The server closed the connection because its token expired: a planned end, not a fault. However long the
+            // connection lasted, the next attempt comes after the first delay, with a token from the provider. Before
+            // the state is checked, since the ticker may have found the connection gone first: MqttWire says it is not
+            // connected before it calls this. The reconnect loop may then be waiting already, for a delay taken from
+            // the old back-off; that wait ends here, and the loop takes its delay again from the first one.
+            if (closed is { Reason: MqttClientCloseReason.ServerDisconnected, ReasonCode: MqttReasonCode.MaximumConnectTime })
+            {
+                _reconnectDelay = Options.ReconnectDelay;
+                _reconnectWait?.Cancel();
+            }
+
+            if (_state != ConnectionState.Connected)
             {
                 return;
             }
@@ -559,7 +596,8 @@ public sealed class GrainWireClient : IAsyncDisposable
 
     /// <summary>
     /// The client's connection has ended: reconnect, and decide how long to wait first. The back-off starts again
-    /// only when the connection lasted at least <see cref="GrainWireClientOptions.MaxReconnectDelay"/>. A connection
+    /// only when the connection lasted at least <see cref="GrainWireClientOptions.MaxReconnectDelay"/>, or when the
+    /// server closed it because its token expired (see <see cref="ConnectionLost"/>). A connection
     /// can be made and still be of no use: the server may end it as soon as a room is joined again, for example
     /// because that room's snapshot is larger than this client accepts. Were the back-off started again on every
     /// connect, such a client would reconnect at the shortest delay for ever. As it is, connections that keep ending
@@ -593,6 +631,7 @@ public sealed class GrainWireClient : IAsyncDisposable
         while (true)
         {
             TimeSpan delay;
+            CancellationTokenSource wait;
             lock (Gate)
             {
                 if (_disposed)
@@ -600,14 +639,40 @@ public sealed class GrainWireClient : IAsyncDisposable
                     return;
                 }
 
+                // One for each wait, so that ending one early never reaches the next.
+                wait = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+
                 // Back off, with some spread so that many clients do not return in the same instant.
                 delay = _reconnectDelay * (0.75 + (Random.Shared.NextDouble() * 0.5));
                 _reconnectDelay = _reconnectDelay * 2 < Options.MaxReconnectDelay ? _reconnectDelay * 2 : Options.MaxReconnectDelay;
+                _reconnectWait = wait;
+            }
+
+            // ForceYielding: the wait can be ended inside ConnectionLost, under the lock, and what follows it must
+            // not run there. SuppressThrowing: an early end is told apart from the shutdown below.
+            await Task.Delay(delay, wait.Token).ConfigureAwait(ConfigureAwaitOptions.ForceYielding | ConfigureAwaitOptions.SuppressThrowing);
+            bool woken;
+            lock (Gate)
+            {
+                _reconnectWait = null;
+                woken = wait.IsCancellationRequested;
+            }
+
+            wait.Dispose();
+            if (shutdown.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (woken)
+            {
+                // The server closed the connection for its token's expiry while this waited: wait again, from the
+                // first delay.
+                continue;
             }
 
             try
             {
-                await Task.Delay(delay, shutdown).ConfigureAwait(false);
                 using CancellationTokenSource attempt = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
                 attempt.CancelAfter(Options.ConnectTimeout);
                 await OpenConnectionAsync(attempt.Token).ConfigureAwait(false);

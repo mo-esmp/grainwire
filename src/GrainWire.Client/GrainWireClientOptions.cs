@@ -21,7 +21,11 @@ public sealed class GrainWireClientOptions
     /// <summary>Access token, sent as the MQTT password. Ignored when <see cref="AccessTokenProvider"/> is set.</summary>
     public string? AccessToken { get; set; }
 
-    /// <summary>Returns the access token. Called before the first connection and again before every reconnect, so an expired token can be replaced.</summary>
+    /// <summary>
+    /// Returns the access token. Called before the first connection and again before every reconnect, so an expired
+    /// token can be replaced. A server that closes the connection because its token has expired (MQTT reason code
+    /// 0xA0) is reconnected to after <see cref="ReconnectDelay"/>, with the token this returns then.
+    /// </summary>
     public Func<CancellationToken, ValueTask<string?>>? AccessTokenProvider { get; set; }
 
     /// <summary>MQTT user name. What it means is up to the server's authenticator. Default <c>token</c>.</summary>
@@ -48,8 +52,9 @@ public sealed class GrainWireClientOptions
     /// <summary>
     /// First reconnect delay; it doubles with every attempt, up to <see cref="MaxReconnectDelay"/>. It starts from
     /// here again once a connection has lasted as long as <see cref="MaxReconnectDelay"/>: a connection that ends
-    /// sooner, such as one the server ends as soon as a room is joined again, keeps the delay it had reached.
-    /// Default 500 ms.
+    /// sooner, such as one the server ends as soon as a room is joined again, keeps the delay it had reached. It
+    /// also starts from here again, however long the connection lasted, when the server closes it because its token
+    /// has expired. Default 500 ms.
     /// </summary>
     public TimeSpan ReconnectDelay { get; set; } = TimeSpan.FromMilliseconds(500);
 

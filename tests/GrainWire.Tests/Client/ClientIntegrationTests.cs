@@ -365,6 +365,39 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
     }
 
     [Fact]
+    public async Task Reconnects_with_a_new_token_when_the_server_closes_for_an_expired_one_and_keeps_its_seat()
+    {
+        string id = NewId();
+        int tokens = 0;
+        GrainWireClient bob = await Open("bob");
+        GrainWireClient alice = await Open("alice", options =>
+        {
+            // Shorter than this, a connection does not start the back-off again by lasting.
+            options.MaxReconnectDelay = TimeSpan.FromSeconds(10);
+            options.AccessTokenProvider = _ => ValueTask.FromResult<string?>(ExpiringAuthenticator.Token(Interlocked.Increment(ref tokens) <= 2 ? 1_500 : 60_000));
+        });
+        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("counter", id, new JoinOptions { Create = true });
+        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("counter", id);
+        Seen aliceSees = Seen.Watch(aliceRoom);
+        Seen bobSees = Seen.Watch(bobRoom);
+        ConcurrentQueue<ConnectionState> states = new();
+        alice.StateChanged += states.Enqueue;
+
+        await Until(() => Volatile.Read(ref tokens) == 3 && alice.State == ConnectionState.Connected, "alice's token expires twice, and she comes back with a new one each time");
+
+        // Each expiry started the back-off again: the second reconnect waited the first delay, as the first did.
+        Assert.Equal(TimeSpan.FromMilliseconds(200), alice.NextReconnectDelay);
+        Assert.Equal([ConnectionState.Reconnecting, ConnectionState.Connected, ConnectionState.Reconnecting, ConnectionState.Connected], states);
+
+        await Until(() => aliceSees.Snapshots.Count >= 2, "alice joins her room again after each reconnect");
+        Assert.Equal(1, await aliceRoom.RequestAsync<int>("add", new { Amount = 1 }));
+        await Until(() => bobSees.Values.LastOrDefault() == 1, "bob receives alice's change");
+        Assert.Equal("owner", aliceRoom.You?.Role);
+        Assert.DoesNotContain(bobSees.Presence, p => p is { Player: "alice", Status: MemberStatus.Left });
+        Assert.Equal(MemberStatus.Online, bobRoom.Members.Single(member => member.Player == "alice").Status);
+    }
+
+    [Fact]
     public async Task A_rejoin_the_room_cannot_read_closes_the_room_and_is_not_tried_again()
     {
         string id = NewId();

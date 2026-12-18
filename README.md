@@ -44,12 +44,17 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
   together, with no duplicates.
 - **Presence and reconnection.** Others see a dropped player as "reconnecting". When they come
   back, even on another server, they get the current state. A quiet room is checked against the
-  server, so a lost last message cannot leave a client stuck.
+  server, so a lost last message cannot leave a client stuck. A connection whose token expires is
+  closed, and comes back at once with a fresh token, keeping its seat.
 - **Kept events.** A handler keeps an event with `Broadcast("message", message, keep: true)`. A
   client that comes back gets the kept events it missed, in order and each once, before the
   current state, and can page back through older ones. The history is bounded by count, bytes
   and age.
 - **Safe retries.** A request without a reply is re-sent with the same id and never runs twice.
+- **Commands from your server code.** A Web API endpoint, a background job or another grain sends a
+  room a command with `IRoomCommands`: `await rooms.SendAsync(new RoomAddress("chess", gameId), "admin-close")`.
+  It runs through the same pipeline as a player's, but only in handlers marked
+  `[OnMessage("admin-close", From = CommandSenders.Server)]`, which no client can reach.
 - **Recovery from server failures.** A saved room carries on from another server without
   anyone reconnecting, and nobody loses their seat because a server failed.
 - **Two ways to host.** The MQTT endpoint runs inside your Orleans silo, or in separate gateway
@@ -71,7 +76,7 @@ Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 ## Documentation
 
 - [Getting started](docs/getting-started.md): a chat room in fifteen minutes
-- [Rooms](docs/rooms.md): commands, hooks, roles, private state, kept events, deadlines, saving
+- [Rooms](docs/rooms.md): commands, commands from the server, hooks, roles, private state, kept events, deadlines, saving
 - [API reference](docs/api-reference.md): every room and client API, with its purpose
 - [Guarantees](docs/guarantees.md): what is promised about ordering, delivery and commands
 - [Security](docs/security.md): authentication, limits, a checklist for going live

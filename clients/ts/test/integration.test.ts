@@ -344,6 +344,34 @@ describe("GrainWire client against a real server", () => {
     expect(watcherRoom.members.find((m) => m.player === "alice")?.status).toBe("online");
   });
 
+  it("reconnects with a new token when the server closes for an expired one, and keeps its seat", async () => {
+    const id = newId();
+    let tokens = 0;
+    const bob = await open("bob");
+    const alice = await open("alice", {
+      // Shorter than this, a connection does not start the back-off again by lasting.
+      maxReconnectDelayMs: 10_000,
+      // The test server's tokens: "expires-in-ms:N" expires N ms after the client connects with it.
+      token: () => `expires-in-ms:${++tokens <= 2 ? 1_500 : 60_000}`,
+    });
+    const aliceRoom = await alice.join<CounterView>("counter", id, { create: true });
+    const bobRoom = await bob.join<CounterView>("counter", id);
+    const aliceSees = watch(aliceRoom);
+    const bobSees = watch(bobRoom);
+    const states: string[] = [];
+    alice.onStateChange((s) => states.push(s));
+
+    await until(() => tokens === 3 && alice.state === "connected", "alice's token expires twice, and she comes back with a new one each time");
+    expect(states).toEqual(["reconnecting", "connected", "reconnecting", "connected"]);
+
+    await until(() => aliceSees.snapshots.length >= 2, "alice joins her room again after each reconnect");
+    expect(await aliceRoom.request<number>("add", { amount: 1 })).toBe(1);
+    await until(() => bobSees.values.at(-1) === 1, "bob receives alice's change");
+    expect(aliceRoom.you?.role).toBe("owner");
+    expect(bobSees.presence.some((p) => p.player === "alice" && p.status === "left")).toBe(false);
+    expect(bobRoom.members.find((m) => m.player === "alice")?.status).toBe("online");
+  });
+
   it("closes a room whose rejoin cannot be read, and does not try again", async () => {
     const alice = await open("alice");
     const room = await alice.join<CounterView>("strict-return", newId(), { create: true, data: "nonsense" });

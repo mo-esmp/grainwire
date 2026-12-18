@@ -143,7 +143,7 @@ public sealed class MetricsAllocationTests(ITestOutputHelper output)
     /// </summary>
     [Theory]
     [InlineData(typeof(Gateway), "HandleAsync")]
-    [InlineData(typeof(RoomGrain<>), "GrainWire.Protocol.IRoomGrain.Command")]
+    [InlineData(typeof(RoomGrain<>), "RunCommandAsync")]
     [InlineData(typeof(RoomGrain<>), "CommitAsync")]
     public void A_method_that_waits_keeps_nothing_of_a_measurement_while_it_waits(Type type, string method)
     {

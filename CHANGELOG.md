@@ -238,3 +238,49 @@ First preview.
   room cannot read the join data the client sends again after a reconnect, ends for the client with the reason
   `Removed` (`"removed"`) and the room's message, as any rejected rejoin does, and the client does not try it again.
   Before `RoomPayload.As<T>()` rejected such a payload, the client got `handler-error` and rejoined for ever.
+- **Closing a connection when its token expires** ([#46](https://github.com/mo-esmp/grainwire/issues/46)).
+  - `GrainWire.Server`: `AuthenticationResult.Success` takes an optional `expiresAt`, read back as the new
+    `AuthenticationResult.ExpiresAt`. The gateway closes such a connection with `0xA0` (maximum connect time) and
+    the reason string "The token has expired.", at a moment it draws between the expiry and the new option
+    `ExpirySpread` after it (default 5 s, at most 5 minutes, `TimeSpan.Zero` for none), never before. The rooms
+    see an ordinary lost connection and keep the player's seat for their grace period. An expiry that has already
+    passed refuses the client with `0x86` and the same reason, counted as the refusal reason `token_expired`. The
+    new counter `grainwire.gateway.connections.expired` counts the connections closed for their expiry. One queue
+    and one timer serve every connection of a gateway, made only once a connection with an expiry arrives: a
+    connection without one costs nothing more, and one with an expiry holds no timer of its own. The clock is the
+    host's `TimeProvider`, or the system's. Without `expiresAt` nothing changes: a connection stays open until it
+    ends for another reason. **Breaking:** the new parameter changes the signature of `AuthenticationResult.Success`.
+  - `GrainWire.Client` and `@grainwire/client`: a connection the server closes with `0xA0` is a planned end. The
+    reconnect back-off starts again from `ReconnectDelay` (`reconnectDelayMs`), however long the connection lasted,
+    and the reconnect asks the token provider for a token, as every reconnect does. The rooms are joined again as
+    after any reconnect. The close is certain but its `0xA0` is not: MqttWire aborts the socket instead of sending
+    DISCONNECT while a write to the client is in progress, and the client then reconnects with its ordinary
+    back-off, asking the token provider all the same (`docs/protocol.md`, section 1).
+  - The chat sample's authenticator passes the token's expiry, plus the clock skew its validation allows.
+- Commands from server code ([#47](https://github.com/mo-esmp/grainwire/issues/47)):
+  - `GrainWire.Abstractions`: new `IRoomCommands`. `SendAsync(room, name, data, commandId, incarnation,
+    cancellationToken)` sends a room a command from a Web API endpoint, a background job or another grain and
+    returns a `RoomCommandResult` (`Status`, `Code`, `Reason`, `Data`, `Incarnation`); `Post(room, name, data)`
+    sends it one way, and its handler's return value is not written. The command runs in the room's
+    `[OnMessage]` handler, through the same pipeline as a member's: de-duplication by command id, rollback,
+    commit, then publish. A command never creates a room: one that does not exist answers `room-not-found`.
+    With an `incarnation`, a room closed and created again since answers `stale-room`, so a retry never reaches
+    the later room. `AddGrainWire` registers the service in a silo's host.
+  - `GrainWire.Abstractions`: new `RoomGrain.Incarnation`, the id of the room's current creation.
+  - `GrainWire.Abstractions`: new `OnMessageAttribute.From` and `CommandSenders` (`Members`, `Server`, `Any`;
+    default `Members`). A handler takes a command from the server only when it says so, and one marked `Server`
+    refuses a member's command with `forbidden`. `Roles` applies to members only. `OnCommand` never gets a
+    command from the server. A `From` that names no known sender stops the silo at startup.
+  - `GrainWire.Abstractions`: new `PlayerId.Server` (`$server`) and `PlayerId.IsServer`, the sender of a command
+    from the server. A room refuses a join from that id.
+  - `GrainWire.Abstractions`: new `IRoomGrain.ServerCommand`, `IRoomGrain.PostServerCommand` and
+    `ServerCommandRequest`. The client command path allocates no more than before.
+  - **Breaking:** `AddGrainWireClient()` moved from `GrainWire.Server` (`GrainWireGatewayExtensions`) to
+    `GrainWire.Abstractions` (`GrainWireClientExtensions`, namespace `GrainWire`), so that an app that is only an
+    Orleans client needs no gateway package for `IRoomCommands`. It now registers `IRoomCommands` and the default
+    `IRoomSerializer`. Code that imports only `GrainWire.Server` adds `using GrainWire;`.
+  - `GrainWire.Server`: a connection whose authenticator returns `$server` is refused with `0x86` (bad user name
+    or password), and a warning is logged.
+  - Chat sample: the API and the chat rooms reach inboxes and open chats with `IRoomCommands`, through handlers
+    marked `From = CommandSenders.Server`. `IInboxRoom`, `IChatRoom` and the rooms' `Loaded` flags are removed. A member change that an open chat
+    answers with an error is sent once more.

@@ -2,6 +2,7 @@
 using System.Text.Json;
 using GrainWire.Server;
 using GrainWire.Tests.Support;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using MQTTnet;
@@ -154,6 +155,35 @@ public class GatewayTests(GatewayClusterFixture cluster)
         await Assert.ThrowsAnyAsync<Exception>(() => TestClient.ConnectAsync(url, "alice", configure: o => o.WithProtocolVersion(MqttProtocolVersion.V311)));
         ConnectRefusedException noUser = await Assert.ThrowsAsync<ConnectRefusedException>(() => TestClient.ConnectAsync(url, "", configure: o => o.WithCredentials("", "x")));
         Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, noUser.Code);
+    }
+
+    [Fact]
+    public async Task A_connection_authenticated_as_the_server_is_refused()
+    {
+        ConnectRefusedException refused = await Assert.ThrowsAsync<ConnectRefusedException>(() => TestClient.ConnectAsync(cluster.NodeA.MqttUrl, PlayerId.Server.Value));
+        Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, refused.Code);
+        Assert.Contains("reserved", refused.Reason);
+    }
+
+    [Fact]
+    public async Task Server_code_sends_rooms_commands_from_a_silo_and_from_a_host_that_is_only_an_Orleans_client()
+    {
+        string room = NewRoom();
+        RoomAddress address = new("counter", room["counter/".Length..]);
+        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
+        await alice.Join(room);
+
+        IRoomCommands inSilo = cluster.NodeB.App.Services.GetRequiredService<IRoomCommands>();
+        RoomCommandResult fromSilo = await inSilo.SendAsync(address, "server-add", new { amount = 2 }).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(2, fromSilo.Data.As<int>());
+
+        IRoomCommands inClient = cluster.Strict.App.Services.GetRequiredService<IRoomCommands>();
+        RoomCommandResult fromClient = await inClient.SendAsync(address, "server-add", new { amount = 3 }).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(5, fromClient.Data.As<int>());
+
+        List<JsonElement> changed = await alice.WaitForType(room, "changed", count: 2);
+        Assert.Equal([2, 5], changed.Select(m => m.GetProperty("d").GetProperty("value").GetInt32()));
+        Assert.All(changed, m => Assert.Equal("$server", m.GetProperty("d").Str("by")));
     }
 
     [Theory]

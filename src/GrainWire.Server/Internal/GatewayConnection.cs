@@ -8,19 +8,22 @@ namespace GrainWire.Server.Internal;
 /// <summary>
 /// One live MQTT connection (one browser tab) held by this gateway: the object MqttWire carries in the connection's
 /// state slot. A connection that is idle holds no queue, no worker and no timer. Its rooms are a list made on the first
-/// join, its rate limit is two numbers, and the requests that wait for it are linked to each other.
+/// join, its rate limit is two numbers, the requests that wait for it are linked to each other, and the time its token
+/// expires is one number, which the gateway's one timer for all connections reads (<see cref="ConnectionExpiries"/>).
 /// </summary>
 /// <param name="clientId">The MQTT client id.</param>
 /// <param name="player">Who the authenticator says the client is.</param>
 /// <param name="claims">The claims the authenticator returned.</param>
 /// <param name="requests">The pump that handles this connection's requests when the thread pool runs it.</param>
 /// <param name="commandBurst">The commands the connection may send before the rate limit applies.</param>
+/// <param name="closesAt">See <see cref="ClosesAt"/>.</param>
 internal sealed class GatewayConnection(
     string clientId,
     PlayerId player,
     IReadOnlyDictionary<string, string> claims,
     RequestPump requests,
-    int commandBurst) : IThreadPoolWorkItem
+    int commandBurst,
+    long closesAt = 0) : IThreadPoolWorkItem
 {
     private const int NotSubscribed = -1;
     private const string InboxPrefix = "clients/";
@@ -36,6 +39,7 @@ internal sealed class GatewayConnection(
     private int _waiting;
     private bool _draining;
     private volatile bool _closed;
+    private volatile bool _closingForExpiry;
 
     // The join that is with its room now, if any. A connection's requests are handled one at a time, so there is
     // at most one. Written under the gate; delivery reads it without, for every event it sends.
@@ -59,6 +63,23 @@ internal sealed class GatewayConnection(
     public IReadOnlyDictionary<string, string> Claims { get; } = claims;
 
     public ConnectionId Id => new(ClientId, Generation);
+
+    /// <summary>
+    /// When the gateway closes the connection because its token has expired, in UTC ticks of the gateway's clock,
+    /// the spread already added; 0 when the token does not expire.
+    /// </summary>
+    public long ClosesAt { get; } = closesAt;
+
+    /// <summary>
+    /// True once the gateway's expiry timer closes the connection: set just before it calls MqttWire's
+    /// <c>Close</c>, never cleared. The gateway counts the connection as expired only when this is set and MqttWire
+    /// says the host ended it, since that <c>Close</c> changes nothing on a connection that is already ending.
+    /// </summary>
+    public bool ClosingForExpiry
+    {
+        get => _closingForExpiry;
+        set => _closingForExpiry = value;
+    }
 
     /// <summary>MqttWire's side of the connection. Set when the connection is admitted, before anything can be sent to it.</summary>
     public MqttWireConnection? Transport { get; set; }

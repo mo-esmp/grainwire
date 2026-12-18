@@ -23,11 +23,14 @@ public void Move(PlayerId player, MoveRequest request) { ... }
   caller as the result of `room.request(...)`.
 - `Roles` limits the command to members with one of those roles. Leave it out to allow every
   member.
+- `From` says who may send it: `CommandSenders.Members` (the default), `CommandSenders.Server`
+  or `CommandSenders.Any`. See [Commands from the server](#commands-from-the-server).
 
 Every command runs like this:
 
 1. The room checks that the sender is a member, has an allowed role, and is talking to this
-   room and not an earlier one with the same id.
+   room and not an earlier one with the same id. A command from the server is checked against the
+   handler's `From` instead.
 2. If the same command id was already processed, the recorded outcome is returned and nothing
    else happens.
 3. The state is copied.
@@ -78,6 +81,72 @@ protected override async Task<object?> OnCommand(string name, PlayerId player, R
   storage reloads its saved state, as it does after any other exception, and an in-memory room keeps what your code
   changed. The room logs it once with the serializer's exception: at Information level, or as a Warning in that
   in-memory room, because its state may be inconsistent.
+
+### Commands from the server
+
+Server code (a Web API endpoint, a background job, another grain) sends a room a command with
+`IRoomCommands`, which `AddGrainWire` registers on a silo and `AddGrainWireClient` on an Orleans
+client. The command runs in the room's own handler, through the same steps as a member's command,
+and the room decides what it does:
+
+```csharp
+[OnMessage("admin-close", From = CommandSenders.Server)]
+public void AdminClose(CloseRequest request) => CloseRoom(request.Reason);
+```
+
+```csharp
+app.MapPost("/games/{id}/close", async (string id, IRoomCommands rooms, CancellationToken ct) =>
+{
+    RoomCommandResult result = await rooms.SendAsync(new RoomAddress("chess", id), "admin-close", new CloseRequest("Closed by an admin."), cancellationToken: ct);
+    return result.Status == ReplyStatus.Ok ? Results.NoContent() : Results.Problem(result.Reason);
+});
+
+rooms.Post(new RoomAddress("inbox", username), "activity", notice); // one-way: nothing comes back
+```
+
+- Only a handler with `From = CommandSenders.Server` or `CommandSenders.Any` accepts a command
+  from the server. Any other handler refuses it with `forbidden`, so no existing handler can be
+  reached by accident. A handler with `From = CommandSenders.Server` refuses a member's command
+  with `forbidden`, so a browser can never send it.
+- The sender is `PlayerId.Server` (the value `$server`, and `IsServer` is true). It is no member
+  and has no role: `Roles` applies to members only, and the server reaches a handler with `Roles`
+  whenever `From` allows it. No connection can carry that id (see [Security](security.md)).
+- `OnCommand` never gets a command from the server: a name without a declared handler that allows
+  the server is refused with `unknown-command`.
+- A command never creates a room. A room that does not exist answers `room-not-found`; the call
+  costs one activation and one read of storage, and the room's `OnCreate` still runs when a member
+  creates it later.
+- `SendAsync` returns a `RoomCommandResult`: `Status`, `Code`, `Reason`, and the handler's return
+  value in `Data` (read it with `Data.As<T>()`). A rejection or a failure in the room is a result
+  with the same codes a member gets, not an exception. An exception from Orleans (a timeout, a lost
+  silo) means you cannot know whether the command ran.
+- Pass a `commandId` to make a retry safe: the room remembers the id of a command that succeeded,
+  like a member's, and answers a retry with the first result. All server code that sends to a
+  room shares its ids, so use unique ones, such as a GUID or the id of the payment. The room
+  remembers ids only within limits, shared with its members' commands:
+  - The room is sure to remember an id for `DedupWindow`, as long as fewer than `DedupCapacity`
+    newer ids came after it. Past that a retry *may* run again: ids are dropped in whole blocks,
+    so some last longer, but none is promised. Use a fresh id for every new operation, even after
+    the window has passed, and never reuse one to mean something else.
+  - A result over 16 KiB, or one pushed out of the 2 MiB the room keeps for results, is not kept.
+    A retry of that command answers `unavailable` and does not run.
+  - Closing the room forgets every id. Without an incarnation (below), a retry after the room was
+    closed and created again at the same address runs in the new room.
+- Pass an `incarnation` to bind a command, and its retries, to one creation of the room. A room
+  closed and created again at the same address since then answers `stale-room` and runs nothing.
+  The incarnation comes from `RoomCommandResult.Incarnation` of an earlier command that succeeded,
+  or from the room itself: `RoomGrain.Incarnation` is the id of the room's current creation, which
+  a handler can return or the app can store, for example with the game in its database. Use it
+  for a command that must never reach a later room, such as `admin-close` or a payment.
+- The cancellation token only stops the wait. A token canceled before the call writes no payload
+  and sends nothing. The room is never interrupted in the middle of a command, so once sent it may
+  still run; retry with the same command id and incarnation.
+- `Post` is one-way: it returns once the call is handed to Orleans, the room sends no reply, and
+  nothing tells you the outcome. The handler's return value is not written. Use it for notices
+  where a lost or a repeated one does no harm.
+- The payload is written with the `IRoomSerializer` of the caller's host. If you replace the
+  serializer on the silos, register the same one as a singleton `IRoomSerializer` on your Orleans
+  clients too.
 
 ## What a handler can do
 
@@ -261,8 +330,11 @@ longer and longer waits up to a minute. Make `OnDeadline` safe to run again.
 
 ## Calling the room from elsewhere
 
-To change the room from your own grain methods (another grain calls in, say), wrap the work in
-`ExecuteAsync`. It gets the same copy, save, then send treatment as a command:
+To send the room a command from server code, use `IRoomCommands` (see
+[Commands from the server](#commands-from-the-server)): it needs no grain interface of your own.
+To change the room from your own grain methods instead (another grain calls in, say), wrap the
+work in `ExecuteAsync`. Calling such a method activates the room even when it does not exist,
+with an empty state. It gets the same copy, save, then send treatment as a command:
 
 ```csharp
 public Task StartTournamentRound() => ExecuteAsync(() =>
