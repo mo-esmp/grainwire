@@ -79,6 +79,7 @@ internal sealed class RoomLook
     /// <summary>
     /// Whether the registration returned the tick's timer, so that the tick was queued on the activation. False while it
     /// has not returned, and when it threw, for example because the activation had ended and disposed its services.
+    /// Only tests read it.
     /// </summary>
     public bool Queued => Volatile.Read(ref _queued);
 

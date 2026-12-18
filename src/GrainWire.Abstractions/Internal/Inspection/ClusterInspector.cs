@@ -16,6 +16,8 @@ internal sealed class ClusterInspector(IClusterSilos silos)
     /// <summary>
     /// How long each silo is waited for, counted from when it was asked: 3 seconds by default, under the 5 seconds a
     /// silo's inspector has for its answer. A silo that has not answered by then is named in <see cref="MissingSilos.NoAnswer"/>.
+    /// A silo first named by an answer is asked only when that answer arrives, and waited for the limit from then, so
+    /// one question can take the limit once for each such step: in practice two, about 6 seconds with the default.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">Set to zero or less.</exception>
     public TimeSpan Limit
@@ -159,7 +161,7 @@ internal sealed class ClusterInspector(IClusterSilos silos)
         {
             foreach (PeerSilo silo in silos.Known())
             {
-                Consider(silo);
+                Consider(silo, mayAsk: true);
             }
 
             while (open.Count > 0)
@@ -176,15 +178,18 @@ internal sealed class ClusterInspector(IClusterSilos silos)
                     continue;
                 }
 
+                // An answer that is enough still notes what its silo knows of the others, which is what the missing
+                // silos are made of; it asks none of them, since none would be waited for.
                 received.Add(answer);
                 knownToAnswerers.Add(silo);
+                bool done = enough(answer);
                 foreach (PeerSilo peer in answer.Peers)
                 {
                     knownToAnswerers.Add(peer.Silo);
-                    Consider(peer);
+                    Consider(peer, mayAsk: !done);
                 }
 
-                if (enough(answer))
+                if (done)
                 {
                     break;
                 }
@@ -210,8 +215,9 @@ internal sealed class ClusterInspector(IClusterSilos silos)
         return new Answers<T>(received, new MissingSilos(noAnswer, olderVersion));
 
         // What a silo has is what any source says it has: a silo whose manifest another has not received yet is listed
-        // there with nothing. A silo is asked once, as soon as it is known to have rooms and the inspector.
-        void Consider(PeerSilo silo)
+        // there with nothing. A silo is asked once, as soon as it is known to have rooms and the inspector, unless the
+        // question has its answer already.
+        void Consider(PeerSilo silo, bool mayAsk)
         {
             if (silo.Silo.IsClient)
             {
@@ -226,7 +232,7 @@ internal sealed class ClusterInspector(IClusterSilos silos)
 
             known.HasRooms |= silo.HasRooms;
             known.HasInspector |= silo.HasInspector;
-            if (!known.Asked && known.HasRooms && known.HasInspector)
+            if (mayAsk && !known.Asked && known.HasRooms && known.HasInspector)
             {
                 known.Asked = true;
                 open.Add(AskOneAsync(silo.Silo, ask, question.Token));
@@ -310,7 +316,11 @@ internal sealed record ClusterOverview(IReadOnlyList<SiloOverview> Silos, Missin
 
 /// <summary>The list of the cluster's rooms.</summary>
 /// <param name="Rooms">The best rooms, best first, at most as many as were asked for.</param>
-/// <param name="Matched">How many rooms matched on the silos that answered, of which <paramref name="Rooms"/> are the best.</param>
+/// <param name="Matched">
+/// How many rooms matched on the silos that answered, of which <paramref name="Rooms"/> are the best. A room two silos
+/// list is counted once only when both list it in their best; otherwise, for a moment after a failover, it is counted
+/// twice, and the earlier activation is shown when the later one is not in its silo's best.
+/// </param>
 /// <param name="Missing">The silos missing from it.</param>
 internal sealed record ClusterRooms(IReadOnlyList<RoomRow> Rooms, int Matched, MissingSilos Missing);
 

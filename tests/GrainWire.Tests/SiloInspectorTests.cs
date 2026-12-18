@@ -1,4 +1,5 @@
 using GrainWire.Internal;
+using GrainWire.Protocol;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -241,6 +242,56 @@ public sealed class SiloInspectorTests(InspectorClusterFixture fixture) : IClass
     }
 
     [Fact]
+    public async Task A_silo_that_hosts_a_room_without_AddGrainWire_starts_serves_the_room_and_is_reported_as_not_answering()
+    {
+        TestClusterInfo cluster = new();
+        HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders();
+        builder.UseOrleans(silo => silo.UseLocalhostClustering(cluster.PrimarySiloPort, Ports.Next(), null, cluster.ClusterId, cluster.ClusterId));
+        using IHost host = builder.Build();
+        await host.StartAsync().WaitAsync(s_wait);
+        try
+        {
+            IGrainFactory grains = host.Services.GetRequiredService<IGrainFactory>();
+            SiloAddress silo = host.Services.GetRequiredService<ILocalSiloDetails>().SiloAddress;
+
+            FakeGateway gateway = new(grains);
+            RoomAddress room = Rooms.New("counter");
+            Assert.Equal(ReplyStatus.Ok, (await gateway.Join(room, "alice", "a1").WaitAsync(s_wait)).Status);
+            RoomReply added = await gateway.Command(room, "alice", "a1", "add", new AddRequest(3)).WaitAsync(s_wait);
+            Assert.Equal(ReplyStatus.Ok, added.Status);
+            Assert.Equal(3, FakeGateway.Read<int>(added.Data));
+
+            // Its manifest names the inspector, whose directory and placement only AddGrainWire registers: a question
+            // fails at once, and is not left waiting.
+            KeyNotFoundException refused = await Assert.ThrowsAsync<KeyNotFoundException>(
+                () => grains.GetGrain<ISiloInspectorGrain>(silo.ToParsableString()).Overview().WaitAsync(s_wait));
+            Assert.Contains(SiloInspectorGrain.GrainType.ToString(), refused.Message, StringComparison.Ordinal);
+
+            // So it is asked, and named as not answering. Its clock never moves: it is named for failing, never for the limit.
+            ClusterSilos silos = new(grains, host.Services.GetRequiredService<IClusterManifestProvider>());
+            Assert.Equal(new PeerSilo(silo, HasRooms: true, HasInspector: true), Assert.Single(silos.Known()));
+            ClusterInspector inspector = new(silos) { Time = new StoppedClock() };
+            ClusterOverview overview = await inspector.OverviewAsync(CancellationToken.None).WaitAsync(s_wait);
+            Assert.Empty(overview.Silos);
+            Assert.Equal([silo], overview.Missing.NoAnswer);
+            Assert.Empty(overview.Missing.OlderVersion);
+
+            ClusterRoom look = await inspector.RoomAsync(room.Type, room.Id, CancellationToken.None).WaitAsync(s_wait);
+            Assert.Null(look.Details);
+            Assert.Equal([silo], look.Missing.NoAnswer);
+
+            // The room still works after the questions.
+            RoomReply again = await gateway.Command(room, "alice", "a1", "add", new AddRequest(2)).WaitAsync(s_wait);
+            Assert.Equal(5, FakeGateway.Read<int>(again.Data));
+        }
+        finally
+        {
+            await host.StopAsync().WaitAsync(s_wait);
+        }
+    }
+
+    [Fact]
     public async Task A_silo_that_is_gone_has_no_inspector()
     {
         TestNode gone = await TestNode.StartSiloOnly(fixture.Info, primary: false);
@@ -299,6 +350,27 @@ public sealed class SiloInspectorTests(InspectorClusterFixture fixture) : IClass
             GrainProperties properties = manifest.Silos[silo].Grains[SiloInspectorGrain.GrainType];
             Assert.Equal(InspectorDirectory.Name, properties.Properties[WellKnownGrainTypeProperties.GrainDirectory]);
             Assert.Equal(nameof(SiloKeyedPlacement), properties.Properties[WellKnownGrainTypeProperties.PlacementStrategy]);
+        }
+    }
+
+    /// <summary>A clock that never moves: a timer made from it never fires.</summary>
+    private sealed class StoppedClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch;
+
+        public override long GetTimestamp() => 0;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => new NeverTimer();
+
+        private sealed class NeverTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+            public void Dispose()
+            {
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }
 }

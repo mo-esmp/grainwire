@@ -60,7 +60,8 @@ internal static class RoomOrder
 
     /// <summary>
     /// A row's place in an order: the same as that of the summary it was made of, for the merge of the answers of
-    /// several silos.
+    /// several silos. A row's <see cref="RoomRow.RunningMs"/> is taken when its silo answered, so two stuck rooms on
+    /// different silos are compared by ages taken up to the inspector's limit apart.
     /// </summary>
     /// <param name="row">The row.</param>
     /// <param name="sort">The order.</param>

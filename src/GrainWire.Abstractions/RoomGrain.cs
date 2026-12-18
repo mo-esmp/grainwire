@@ -1014,8 +1014,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
     /// one turn at a time (timer callbacks included), so a second operation can only appear if the class was made
     /// reentrant despite <see cref="RoomTypeInfo"/>'s check.
     /// </summary>
-    /// <param name="kind">What the operation is. A join, a departure and the loss of connections are activity; a
-    /// command is, when it is counted.</param>
+    /// <param name="kind">What the operation is. A create, a join, a departure and the loss of connections are activity
+    /// as soon as they begin, so a create or a join that is then refused counts too; a command is, when it is counted.</param>
     /// <param name="name">The command's or the deadline's name, or null.</param>
     /// <param name="turnNoted">
     /// Whether the call noted its turn already, before something it awaited ahead of the operation. The turn then keeps

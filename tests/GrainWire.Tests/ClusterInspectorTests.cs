@@ -270,6 +270,27 @@ public sealed class ClusterInspectorTests
     }
 
     [Fact]
+    public async Task A_silo_first_named_by_the_answer_that_has_the_room_is_not_asked()
+    {
+        FakeSilos cluster = new();
+        FakeInspector hasIt = cluster.Add(1);
+        FakeInspector named = cluster.Add(2, known: false);
+        SiloAddress older = Address(3);
+        RoomRow row = Row("chess", "game", hasIt.Silo, members: 2);
+        hasIt.Details = new RoomDetails { Room = row, Outcome = LookOutcome.Ok };
+        hasIt.Peers = [Peer(hasIt.Silo), Peer(named.Silo), Peer(older, inspector: false)];
+
+        ClusterRoom room = await new ClusterInspector(cluster).RoomAsync("chess", "game", CancellationToken.None).WaitAsync(s_wait);
+
+        Assert.Same(row, room.Details?.Room);
+        Assert.Equal((1, 0), (hasIt.Calls, named.Calls));
+
+        // What is missing is as before: a silo with rooms and no inspector, named by an answer, is an older version.
+        Assert.Empty(room.Missing.NoAnswer);
+        Assert.Equal([older], room.Missing.OlderVersion);
+    }
+
+    [Fact]
     public async Task A_cancelled_question_ends_at_once_and_the_silo_that_hangs_is_asked_once()
     {
         ManualClock clock = new();

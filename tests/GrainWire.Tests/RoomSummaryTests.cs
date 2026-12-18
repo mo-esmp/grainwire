@@ -11,7 +11,7 @@ namespace GrainWire.Tests;
 /// silo keeps in its log. The tests of the class share a silo and run one at a time, and each ends the rooms it made,
 /// so that the silo's totals move only for what a test does.
 /// </summary>
-public class RoomSummaryTests(SingleSiloFixture fixture) : IClassFixture<SingleSiloFixture>
+public sealed class RoomSummaryTests(SingleSiloFixture fixture) : IClassFixture<SingleSiloFixture>
 {
     private static readonly TimeSpan s_wait = TimeSpan.FromSeconds(15);
 

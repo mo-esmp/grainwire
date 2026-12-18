@@ -233,7 +233,9 @@ internal sealed class RoomSummary
     /// <summary>
     /// Reads what has the room's turn. Any thread may call it. The start is read before and after the kind and the
     /// name: when it changed between the two, the turn ended or another began meanwhile, and that room is not stuck,
-    /// so the answer is that nothing has it.
+    /// so the answer is that nothing has it. Two turns that begin in the same tick of <see cref="Environment.TickCount64"/>
+    /// (10 to 16 ms on Windows) note the same start, so a reader can get the kind of one and the name of the other: only
+    /// for a turn younger than a tick, never for a stuck one.
     /// </summary>
     /// <param name="kind">What has the turn.</param>
     /// <param name="name">The command's or the deadline's name, or null.</param>

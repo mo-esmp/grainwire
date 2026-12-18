@@ -858,14 +858,14 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     {
         if (!HoldBlockReads.IsEmpty
             && stateName.StartsWith(BlockPrefix, StringComparison.Ordinal)
-            && HoldBlockReads.TryGetValue(grainId.Key.ToString()!, out TaskCompletionSource? held))
+            && HoldBlockReads.TryGetValue(grainId.Key.ToString(), out TaskCompletionSource? held))
         {
             return ReadWhenReleasedAsync(held.Task, stateName, grainId, grainState);
         }
 
         if (!HoldDedupBlockReads.IsEmpty
             && IsDedupBlock(stateName)
-            && HoldDedupBlockReads.TryGetValue(grainId.Key.ToString()!, out TaskCompletionSource? heldDedup))
+            && HoldDedupBlockReads.TryGetValue(grainId.Key.ToString(), out TaskCompletionSource? heldDedup))
         {
             return ReadWhenReleasedAsync(heldDedup.Task, stateName, grainId, grainState);
         }
@@ -883,19 +883,19 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     {
         if (!s_recordReads.IsEmpty
             && !IsAnyBlock(stateName)
-            && s_recordReads.TryGetValue(grainId.Key.ToString()!, out RecordReads? counted))
+            && s_recordReads.TryGetValue(grainId.Key.ToString(), out RecordReads? counted))
         {
             counted.Add();
         }
 
-        if (!IsAnyBlock(stateName) && FailRecordReads.ContainsKey(grainId.Key.ToString()!))
+        if (!IsAnyBlock(stateName) && FailRecordReads.ContainsKey(grainId.Key.ToString()))
         {
             throw new IOException("Simulated storage failure.");
         }
 
         if (IsDedupBlock(stateName))
         {
-            string room = grainId.Key.ToString()!;
+            string room = grainId.Key.ToString();
             DedupBlockReads.AddOrUpdate(room, 1, (_, reads) => reads + 1);
             DedupBlockReadsByBlock.AddOrUpdate((room, stateName), 1, (_, reads) => reads + 1);
             if (FailDedupBlockReads.ContainsKey(room))
@@ -926,7 +926,7 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
         bool isDedupChunk = stateName.StartsWith(DedupChunkPrefix, StringComparison.Ordinal);
         bool isDedupBlock = IsDedupBlock(stateName);
         bool isBlock = isHistoryBlock || isDedupBlock || isDedupChunk;
-        string room = grainId.Key.ToString()!;
+        string room = grainId.Key.ToString();
         if (FailWrites.ContainsKey(room) || (isHistoryBlock && FailBlockWrites.ContainsKey(room))
             || (isDedupBlock && FailDedupBlockWrites.ContainsKey(room)) || (isDedupChunk && FailDedupChunkWrites.ContainsKey(room))
             || (!isBlock && FailRecordWrites.ContainsKey(room)))
@@ -978,11 +978,11 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
         bool isDedup = stateName.StartsWith(DedupBlockPrefix, StringComparison.Ordinal);
         if (isDedup)
         {
-            DedupDeletes.AddOrUpdate(grainId.Key.ToString()!, 1, (_, deletes) => deletes + 1);
+            DedupDeletes.AddOrUpdate(grainId.Key.ToString(), 1, (_, deletes) => deletes + 1);
         }
 
-        if (FailWrites.ContainsKey(grainId.Key.ToString()!) || (stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) && FailBlockClears.ContainsKey(grainId.Key.ToString()!))
-            || (isDedup && FailDedupDeletes.ContainsKey(grainId.Key.ToString()!)))
+        if (FailWrites.ContainsKey(grainId.Key.ToString()) || (stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) && FailBlockClears.ContainsKey(grainId.Key.ToString()))
+            || (isDedup && FailDedupDeletes.ContainsKey(grainId.Key.ToString())))
         {
             throw new IOException("Simulated storage failure.");
         }
