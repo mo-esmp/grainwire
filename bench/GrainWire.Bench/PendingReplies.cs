@@ -7,6 +7,9 @@ public sealed class PendingReplies
 {
     private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _waiting = new();
 
+    /// <summary>The requests waiting for their reply now.</summary>
+    public int Count => _waiting.Count;
+
     /// <summary>Starts waiting for the reply to <paramref name="command"/>: true when it is <c>ok</c>, false otherwise.</summary>
     public Task<bool> Add(string command)
     {

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>GrainWire</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <p class="brand">GrainWire <span class="dot" aria-hidden="true">·</span> <span id="cluster">cluster</span></p>
+    <p id="silos" class="silos">Asking the cluster…</p>
+    <nav class="places" aria-label="Places">
+      <a id="nav-rooms" href="#/rooms">Rooms</a>
+      <a id="nav-problems" href="#/problems">Problems</a>
+    </nav>
+  </header>
+
+  <p id="missing" class="notice warn" hidden></p>
+  <div id="signed-out" class="notice bad" role="alert" hidden>
+    <p>You are signed out, so the page has stopped asking. Sign in again, then reload this page.</p>
+    <p><button id="reload" type="button">Reload</button></p>
+  </div>
+  <p id="old" class="notice warn" role="status" hidden></p>
+
+  <section id="summary" class="summary" aria-label="The cluster">
+    <p><span id="rooms-total" class="figure">–</span> rooms</p>
+    <p><span id="online-total" class="figure">–</span> online</p>
+    <p id="rate"><span class="figure">–</span> commands/s<span class="mark"></span></p>
+    <p><span id="attention-total" class="figure">–</span> need attention</p>
+    <p id="partial" class="mark" hidden></p>
+  </section>
+
+  <main id="main"></main>
+  <noscript><p class="notice bad">The dashboard needs JavaScript.</p></noscript>
+</body>
+</html>

@@ -35,6 +35,11 @@ dotnet run --project samples/Chess/Chess.Server
 Open <http://localhost:5200>, create a game, and open the invite link in a second browser (or a
 private window) under a different name. A third visitor watches.
 
+Open <http://localhost:5200/grainwire/> to watch the games on the [dashboard](../../docs/dashboard.md): the
+active games, what each one is doing, and one game's state (the position, the moves and the clocks), players and
+deadlines. [`Program.cs`](Chess.Server/Program.cs) maps it only in Development, where it needs no sign-in. It shows
+the whole state of every game; an app that keeps it in Production maps it with `RequireAuthorization(...)`.
+
 ## The Blazor client
 
 `Chess.BlazorClient` is a second client for the same server. It runs in the browser as WebAssembly and uses
@@ -89,6 +94,8 @@ It starts the rules service with `python` (set `PYTHON` to use another one, such
 - **Stay away for a minute.** After the 60-second grace period the absent player forfeits.
 - **Play an illegal move.** The server refuses it and the board does not change.
 - **Let the clock run out.** The flag falls on the server, even if nobody is connected.
+- **Watch a game on the dashboard.** Open it at `/grainwire/`, find the game by a part of its id
+  and open it. Each move shows in its state within a few seconds.
 
 ## What the sample leaves out
 
@@ -103,7 +110,9 @@ It starts the rules service with `python` (set `PYTHON` to use another one, such
 
 `npm run dev` in `Chess.WebClient/` serves the site with hot reload and forwards `/mqtt` to the server on
 port 5200. `npm run e2e` builds the site and plays a game in two real browsers with Playwright
-(run `npx playwright install chromium` once first).
+(run `npx playwright install chromium` once first). It also runs the dashboard's tests,
+[`dashboard.spec.ts`](Chess.WebClient/e2e/dashboard.spec.ts); `npm run e2e:bridge` leaves them out, since the
+Python-rules server has no dashboard.
 
 The Blazor client has the same test, [`chess.spec.ts`](../../tests/blazor-e2e/e2e/chess.spec.ts): `npm run e2e`
 in `tests/blazor-e2e/` builds and starts the server and the Blazor client on ports of its own and plays the

@@ -584,8 +584,9 @@ picked up here when they ship.
 
 ## 13. What the build changed
 
-Two things were settled while step 3 was built, in the review of its pull request (2026-12-18).
-Where they differ from sections 6.3, 6.5 and 6.8, this section holds.
+Two things were settled while step 3 was built, in the review of its pull request (2026-12-18), and
+the rest while step 4 was built (2026-12-18). Where they differ from sections 6.3 to 6.9, this
+section holds.
 
 1. **A look has the room's turn (6.3, 6.5).** While the room's own code runs for a look
    (`GetInspectedState` and the serializer), the summary notes the look as what has the turn, so
@@ -595,3 +596,31 @@ Where they differ from sections 6.3, 6.5 and 6.8, this section holds.
    active silo that no answer could say has rooms or not is not asked, and is named among the
    silos that did not answer, so that a room not found is answered `503` and not `404`. A silo
    known to have no rooms is still left out.
+
+Settled while step 4 was built (2026-12-18):
+
+3. **A question still being asked is never pushed out of the host's answers (6.4).** The host keeps
+   at most 100 questions, those being asked included, and drops the oldest answer first. When all
+   100 are being asked, a new question is not asked and is answered `503`.
+4. **One question can take about 6 seconds (6.4).** Each silo has 3 seconds from when it is asked.
+   A silo first named in another silo's answer is asked only when that answer arrives, so a
+   question can take the limit twice.
+5. **Only `IAuthorizeData` opens the dashboard (6.7).** An endpoint passes when it carries
+   `IAuthorizeData` (`RequireAuthorization`, `[Authorize]`) and no `IAllowAnonymous`. A fallback
+   policy of the app is no requirement on the endpoint. An `AuthorizationPolicy` or an
+   `IAuthorizationRequirementData` added as raw metadata does not count either: ASP.NET Core
+   refuses to run an endpoint without authorization middleware only for `IAuthorizeData`, so an
+   app without that middleware would let anyone in. The warning is logged once per host.
+6. **The statuses of the API (6.8).** A parameter that is not valid, or given twice, is `400`. A
+   question is `503` also when 100 are being asked at once, and when it failed on the host (the
+   first such failure is logged at warning level). One room is `503`, not `404`, also when a silo
+   runs an older version. Every answer other than `200` is `application/problem+json`, and a
+   room's `404` and `503` name the missing silos. The overview gives each silo the number of its
+   rooms that need attention.
+7. **What the page does with an answer it cannot show (6.9).** A redirect, a `401`, a `403` or a
+   body that is not JSON with a status below `500` means signed out: the page says so and stops
+   asking. A body that is not JSON with a status of `500` or more, as a proxy's error page, marks
+   the numbers as old, and the page asks again. After a `400` for the list it stops asking until
+   the filters or the place change. A room whose type or id is `.` or `..` cannot be opened from
+   the page, since a browser takes such a part out of a path. The page's address without its
+   trailing slash is redirected to it, and the page's files are marked `no-cache`.
