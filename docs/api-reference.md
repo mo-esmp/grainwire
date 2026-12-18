@@ -69,6 +69,7 @@ A command handler:
 | `State` | `TState` | The room's state. Changes are kept only if the command commits. |
 | `RoomId` | `string` | The id of this room, for example the game id. |
 | `RoomType` | `string` | The name given to `[RoomType]`. |
+| `Incarnation` | `string?` | The id of this creation of the room, new each time it is created at the same address; `null` in `OnCreate` and after the room is closed. Server code can pass it to `IRoomCommands.SendAsync` so that a command never reaches a later room. |
 | `Now` | `DateTimeOffset` | The current UTC time. Use it in place of `DateTimeOffset.UtcNow`, so tests can control the clock. |
 | `Members` | `IReadOnlyList<RoomMember>` | Everyone in the room, with role and presence. |
 | `FindMember(player)` | `RoomMember?` | One member, or `null` if the player is not a member. |
@@ -221,17 +222,25 @@ from dependency injection.
 
 | Method | Purpose |
 |---|---|
-| `SendAsync(room, name, data, commandId, cancellationToken)` | Sends the command to the room at the `RoomAddress` and waits for a `RoomCommandResult`. `data`, `commandId` and `cancellationToken` are optional. With a `commandId` (1 to 128 characters) a retry returns the first result and does not run again. The token only stops the wait. |
-| `Post(room, name, data)` | Sends the command one way: it returns once the call is handed to Orleans, and the outcome is not reported. |
+| `SendAsync(room, name, data, commandId, incarnation, cancellationToken)` | Sends the command to the room at the `RoomAddress` and waits for a `RoomCommandResult`. `data`, `commandId`, `incarnation` and `cancellationToken` are optional. With a `commandId` (1 to 128 characters), a retry the room still remembers returns the first result and does not run again; see the limits below. With an `incarnation`, a room closed and created again since answers `stale-room` and runs nothing. The token only stops the wait; a token already canceled writes no payload and sends nothing. |
+| `Post(room, name, data)` | Sends the command one way: it returns once the call is handed to Orleans, and the outcome is not reported. The handler's return value is not written. |
 
 Both throw `ArgumentException` for a room type, room id or command name that is not a valid name,
-or a command id of the wrong length, and send nothing then.
+a command id of the wrong length, or an empty incarnation, and send nothing then.
+
+A command id is remembered within the room's limits, shared with its members' commands. An id
+older than `DedupWindow` or pushed out by more than `DedupCapacity` newer ids is forgotten, and a
+retry with it runs again. A result over 16 KiB, or pushed out of the 2 MiB kept for results, is not
+kept, and a retry of that command answers `unavailable` without running. Closing the room forgets
+every id, so a retry without an `incarnation` after the room was created again runs in the new
+room.
 
 A `RoomCommandResult` has `Status` (`ReplyStatus.Ok`, `Rejected` or `Error`, in
 `GrainWire.Protocol`), `Code`, `Reason`, and `Data`, the handler's return value as a `RoomPayload`
-(`Data.As<T>()`). The codes are the ones a member gets: the handler's own code or `rejected`,
-`forbidden`, `bad-payload`, `unknown-command`, `room-not-found`, `handler-error`, `not-committed`
-and `unavailable`. An exception from Orleans, such as a timeout, means the outcome is not known.
+(`Data.As<T>()`), and `Incarnation`, the room's incarnation when the command succeeded. The codes
+are the ones a member gets: the handler's own code or `rejected`, `forbidden`, `bad-payload`,
+`unknown-command`, `room-not-found`, `stale-room`, `handler-error`, `not-committed` and
+`unavailable`. An exception from Orleans, such as a timeout, means the outcome is not known.
 
 | `CommandSenders` | Who may send the command |
 |---|---|

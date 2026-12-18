@@ -199,6 +199,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     protected string RoomId => this.GetPrimaryKeyString();
 
     /// <summary>
+    /// The id of this creation of the room, new each time the room is created at the same address; null before the
+    /// room is created (in <see cref="OnCreate"/>) and after it is closed. Server code that keeps it (for example
+    /// with the game in its database) can pass it to <see cref="IRoomCommands.SendAsync"/>, so that a command, and
+    /// any retry of it, never reaches a later room created at the same address.
+    /// </summary>
+    protected string? Incarnation => Record.Incarnation;
+
+    /// <summary>
     /// The current UTC time from the registered <see cref="TimeProvider"/>. Use it instead of the system clock so tests can control time.
     /// </summary>
     protected DateTimeOffset Now => _time.GetUtcNow();
@@ -616,26 +624,48 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     Task<RoomReply> IRoomGrain.Command(CommandRequest request)
     {
         TouchGateway(request.Gateway);
-        return RunCommandAsync(request, fromServer: false);
+        return RunCommandAsync(request, CommandOrigin.Member);
     }
 
     /// <inheritdoc />
     Task<RoomReply> IRoomGrain.ServerCommand(ServerCommandRequest request) =>
-        RunCommandAsync(ToCommand(request, request.CommandId), fromServer: true);
+        RunCommandAsync(ToCommand(request, request.CommandId, request.Incarnation), CommandOrigin.Server);
 
     /// <inheritdoc />
     Task IRoomGrain.PostServerCommand(ServerCommandRequest request) =>
         // Nobody waits for the reply, so nobody can retry with a command id: none is remembered.
-        RunCommandAsync(ToCommand(request, commandId: null), fromServer: true);
+        RunCommandAsync(ToCommand(request, commandId: null, incarnation: null), CommandOrigin.ServerPost);
 
     /// <summary>
     /// A command from server code, in the form the pipeline takes. It names no gateway and no connection: the server
-    /// is never attached, and the pipeline reads neither when <c>fromServer</c> is true.
+    /// is never attached, and the pipeline reads neither for a command that is not a member's. An incarnation, when
+    /// the caller gave one, binds the command (and its retries) to that creation of the room: the room answers
+    /// <c>stale-room</c> once it was closed and created again.
     /// </summary>
-    private static CommandRequest ToCommand(ServerCommandRequest request, string? commandId) => new()
+    private static CommandRequest ToCommand(ServerCommandRequest request, string? commandId, string? incarnation) => new()
     {
-        Player = PlayerId.Server, Name = request.Name, CommandId = commandId, Data = request.Data
+        Player = PlayerId.Server, Name = request.Name, CommandId = commandId, Incarnation = incarnation, Data = request.Data
     };
+
+    /// <summary>Who sent a command into <see cref="RunCommandAsync"/>, and whether anybody reads its outcome.</summary>
+    private enum CommandOrigin : byte
+    {
+        /// <summary>A member, through a gateway.</summary>
+        Member,
+
+        /// <summary>Server code that waits for the outcome (<see cref="IRoomCommands.SendAsync"/>).</summary>
+        Server,
+
+        /// <summary>
+        /// Server code that sent it one way (<see cref="IRoomCommands.Post"/>): the handler's return value is not
+        /// serialized and no reply is built, since nobody receives one.
+        /// </summary>
+        ServerPost,
+    }
+
+    // The reply of a posted command that succeeded. Orleans sends no response to a one-way call, so it never leaves
+    // the room; it is never changed.
+    private static readonly RoomReply s_posted = RoomReply.Ok();
 
     /// <summary>
     /// The command pipeline, for a member's command and for one from server code: validate, de-duplicate, protect the
@@ -646,12 +676,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// send one: the state machine and the handler's closure hold the one reference.
     /// </remarks>
     /// <param name="request">The command. For one from server code, its player is <see cref="PlayerId.Server"/> and it has no gateway.</param>
-    /// <param name="fromServer">
-    /// True when server code sent the command: the sender is no member, is not attached, has no role, and reaches only
-    /// declared handlers that allow <see cref="CommandSenders.Server"/>.
+    /// <param name="origin">
+    /// Who sent the command. From server code, the sender is no member, is not attached, has no role, and reaches
+    /// only declared handlers that allow <see cref="CommandSenders.Server"/>.
     /// </param>
-    /// <returns>The outcome, with the handler's return value as data.</returns>
-    private async Task<RoomReply> RunCommandAsync(CommandRequest request, bool fromServer)
+    /// <returns>The outcome, with the handler's return value as data; for a posted command, nothing anybody reads.</returns>
+    private async Task<RoomReply> RunCommandAsync(CommandRequest request, CommandOrigin origin)
     {
         string player = request.Player.Value;
         if (!Record.Exists)
@@ -668,7 +698,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
 
         MemberRecord? member = null;
-        if (!fromServer && !Record.Members.TryGetValue(player, out member))
+        if (origin == CommandOrigin.Member && !Record.Members.TryGetValue(player, out member))
         {
             return RoomReply.Error(Wire.Codes.NotMember);
         }
@@ -676,20 +706,20 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // A declared handler wins. Without one, a room that overrides OnCommand gets a member's command; any other
         // room, and any command from server code, is refused here, before anything runs. Server code reaches only
         // handlers that said it may.
-        if (!_info.Handlers.TryGetValue(request.Name, out CommandHandler? handler) && (fromServer || !_info.OverridesOnCommand))
+        if (!_info.Handlers.TryGetValue(request.Name, out CommandHandler? handler) && (origin != CommandOrigin.Member || !_info.OverridesOnCommand))
         {
             return UnknownCommandReply(request.Name);
         }
 
-        if (handler is not null && (handler.Senders & (fromServer ? CommandSenders.Server : CommandSenders.Members)) == 0)
+        if (handler is not null && (handler.Senders & (origin == CommandOrigin.Member ? CommandSenders.Members : CommandSenders.Server)) == 0)
         {
-            return RoomReply.Rejected(Wire.Codes.Forbidden, fromServer
+            return RoomReply.Rejected(Wire.Codes.Forbidden, origin != CommandOrigin.Member
                 ? "This command does not accept commands from the server."
                 : "Only the server may send this command.");
         }
 
         // Roles are the members': the server has none, and reaches the handler because From allows it.
-        if (!fromServer && handler?.Roles is not null && (member?.Role is not { } role || !handler.Roles.Contains(role)))
+        if (origin == CommandOrigin.Member && handler?.Roles is not null && (member?.Role is not { } role || !handler.Roles.Contains(role)))
         {
             return RoomReply.Rejected(Wire.Codes.Forbidden, "Your role may not send this command.");
         }
@@ -702,13 +732,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
 
         Operation op = Begin();
+        op.DiscardsResult = origin == CommandOrigin.ServerPost;
         _commandStartedAt = _metrics.TimesCommands ? Stopwatch.GetTimestamp() : 0;
         try
         {
             // A command can be the first thing the room hears from a connection (for example after the room was
             // reactivated), so attach it here too. Attaching happens outside the handler's scope: a rejected
             // command does not undo it. The server has no connection to attach.
-            bool attached = !fromServer && Attach(request.Connection, player, request.Gateway.Id.Value);
+            bool attached = origin == CommandOrigin.Member && Attach(request.Connection, player, request.Gateway.Id.Value);
 
             // 3 + 4. Protect state, run the handler with its outbox. Turning the result into bytes is part of this
             // step: if that fails, the handler's changes are undone like for any other failure.
@@ -718,7 +749,13 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 object? result = handler is not null
                     ? await handler.Invoke(this, request.Player, request.Data, _serializer)
                     : await OnCommand(request.Name, request.Player, new RoomPayload(request.Data, _serializer));
-                data = _serializer.Serialize(result);
+
+                // Read through the operation rather than captured, so that the closure every member's command
+                // allocates is no larger for it.
+                if (_op is not { DiscardsResult: true })
+                {
+                    data = _serializer.Serialize(result);
+                }
             });
 
             // 5 + 6. Outcome, commit, then release.
@@ -739,8 +776,16 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             }
             else
             {
-                reply = RoomReply.Ok(data: data);
-                reply.Incarnation = Record.Incarnation;
+                if (op.DiscardsResult)
+                {
+                    reply = s_posted;
+                }
+                else
+                {
+                    reply = RoomReply.Ok(data: data);
+                    reply.Incarnation = Record.Incarnation;
+                }
+
                 op.NeedsSave = true;
 
                 // Remembered by the commit, so the de-duplication entry is saved in the same write as the change.
@@ -2379,6 +2424,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
         // The command that succeeded, for the commit to remember; null when there is none.
         public DedupEntry? Remembered;
+
+        // A posted command: nobody reads its outcome, so its handler's return value is not serialized.
+        public bool DiscardsResult;
     }
 
     /// <summary>

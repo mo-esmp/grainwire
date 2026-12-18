@@ -237,6 +237,12 @@ public sealed class ServerCommandRequest
     /// Serialized command payload.
     /// </summary>
     [Id(2)] public byte[]? Data { get; set; }
+
+    /// <summary>
+    /// The room incarnation the caller means, or null for whichever room is at the address. A room created again
+    /// since answers <c>stale-room</c> and runs nothing.
+    /// </summary>
+    [Id(3)] public string? Incarnation { get; set; }
 }
 
 /// <summary>

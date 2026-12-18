@@ -236,12 +236,111 @@ public class RoomServerCommandTests(ClusterFixture fixture)
     }
 
     [Fact]
+    public async Task A_retry_bound_to_an_incarnation_never_reaches_a_room_created_again_at_the_address()
+    {
+        IRoomCommands commands = Commands();
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("pcounter");
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Join(room, "alice", "a1")).Status);
+
+        RoomCommandResult first = await commands.SendAsync(room, "server-add", new AddRequest(3), commandId: "payment");
+        Assert.Equal(ReplyStatus.Ok, first.Status);
+        string incarnation = Assert.IsType<string>(first.Incarnation);
+
+        // The same retry within the room's incarnation answers the first result and does not run again.
+        RoomCommandResult same = await commands.SendAsync(room, "server-add", new AddRequest(3), commandId: "payment", incarnation: incarnation);
+        Assert.Equal(3, same.Data.As<int>());
+
+        // Closed: a retry finds no room.
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+        RoomCommandResult closed = await commands.SendAsync(room, "server-add", new AddRequest(3), commandId: "payment", incarnation: incarnation);
+        Assert.Equal(Wire.Codes.RoomNotFound, closed.Code);
+
+        // Created again at the same address, with 100: the retry is refused and the new room is unchanged.
+        FakeGateway again = NewGateway();
+        Assert.Equal(ReplyStatus.Ok, (await again.Join(room, "alice", "a2")).Status);
+        Assert.Equal(ReplyStatus.Ok, (await again.Command(room, "alice", "a2", "add", new AddRequest(100))).Status);
+        RoomCommandResult retry = await commands.SendAsync(room, "server-add", new AddRequest(3), commandId: "payment", incarnation: incarnation);
+        Assert.Equal(ReplyStatus.Error, retry.Status);
+        Assert.Equal(Wire.Codes.StaleRoom, retry.Code);
+        Assert.Null(retry.Incarnation);
+
+        RoomReply carol = await again.Join(room, "carol", "c1", create: false);
+        CounterView view = FakeGateway.Read<CounterView>(carol.Snapshot!.View);
+        Assert.Equal(100, view.Value);
+        Assert.DoesNotContain(view.Log, entry => entry.StartsWith("server-add", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_posted_command_runs_and_commits_without_its_result_being_written()
+    {
+        (FakeGateway gateway, RoomAddress room) = await TwoPlayers();
+        IRoomCommands commands = Commands();
+
+        commands.Post(room, "server-add-counted", new AddRequest(4));
+        List<Delivered> seen = await gateway.WaitFor("a1", e => e.Any(x => x.Type == "changed"));
+        Assert.Equal(4, seen.Single(x => x.Type == "changed").Data.GetProperty("value").GetInt32());
+        Assert.False(CountedResult.Reads.ContainsKey(room.Id));
+
+        // Sent with SendAsync, the same handler's result is written and comes back.
+        RoomCommandResult sent = await commands.SendAsync(room, "server-add-counted", new AddRequest(1));
+        Assert.Equal(5, Assert.IsType<CountedView>(sent.Data.As<CountedView>()).Value);
+        Assert.Equal(1, CountedResult.Reads[room.Id]);
+    }
+
+    [Fact]
+    public async Task A_canceled_send_writes_no_payload_and_reports_the_cancellation()
+    {
+        CountingSerializer serializer = new();
+        IRoomCommands commands = new RoomCommands(fixture.Cluster.Client, serializer);
+        RoomAddress room = Rooms.New("counter");
+        CancellationToken canceled = new(canceled: true);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            commands.SendAsync(room, "server-add", new UnwritablePayload(), cancellationToken: canceled));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            commands.SendAsync(room, "server-add", new AddRequest(1), cancellationToken: canceled));
+        Assert.Equal(0, serializer.Writes);
+
+        // An argument that is wrong is still reported first.
+        await Assert.ThrowsAsync<ArgumentException>(() => commands.SendAsync(room, "", cancellationToken: canceled));
+        await Assert.ThrowsAsync<ArgumentException>(() => commands.SendAsync(room, "server-add", incarnation: "", cancellationToken: canceled));
+        Assert.Equal(0, serializer.Writes);
+    }
+
+    [Fact]
     public void A_handler_that_names_no_known_sender_is_refused()
     {
         Assert.Throws<InvalidOperationException>(() => RoomTypeInfo.For(typeof(NobodyRoom)));
         Assert.Throws<InvalidOperationException>(() => RoomTypeInfo.For(typeof(UnknownSenderRoom)));
         Assert.Equal(CommandSenders.Members, RoomTypeInfo.For(typeof(CounterRoom)).Handlers["add"].Senders);
         Assert.Equal(CommandSenders.Server, RoomTypeInfo.For(typeof(CounterRoom)).Handlers["server-add"].Senders);
+    }
+
+    /// <summary>What a <see cref="CountedResult"/> is written as.</summary>
+    private sealed record CountedView(int Value);
+
+    /// <summary>A payload the JSON serializer cannot write.</summary>
+    private sealed class UnwritablePayload
+    {
+        public int Value => throw new NotSupportedException("This payload cannot be written.");
+    }
+
+    /// <summary>Counts the payloads it writes.</summary>
+    private sealed class CountingSerializer : IRoomSerializer
+    {
+        private readonly JsonRoomSerializer _inner = new();
+        private int _writes;
+
+        public int Writes => Volatile.Read(ref _writes);
+
+        public byte[]? Serialize(object? value)
+        {
+            Interlocked.Increment(ref _writes);
+            return _inner.Serialize(value);
+        }
+
+        public object? Deserialize(byte[] data, Type type) => _inner.Deserialize(data, type);
     }
 
     // Not grains: only their reflection data is read.

@@ -77,14 +77,20 @@ this issue changes the room pipeline and adds a server-side API, so it is indepe
    `ok` result and never runs twice. Same window and capacity as clients' ids (`DedupWindow`, `DedupCapacity`). Ids
    are shared by all server code sending to that room, so callers use unique ids (for example a GUID or the id of the
    payment). `Post` takes no command id: it is for notices where a lost or repeated one does no harm. The room
-   ignores a command id on `PostServerCommand`, since nobody could retry with it.
+   ignores a command id on `PostServerCommand`, since nobody could retry with it. *Amended in review:* the limits are
+   documented (an id past `DedupWindow` / `DedupCapacity` runs again; a result over 16 KiB or out of the 2 MiB budget
+   answers `unavailable`; closing the room forgets every id), and `SendAsync` takes an optional `incarnation`, carried
+   in `ServerCommandRequest.Incarnation` into the existing `stale-room` check, so that a retry after the room was
+   closed and created again never runs in the new room. The caller gets it from `RoomCommandResult.Incarnation` or
+   from the room (`RoomGrain.Incarnation`, now protected API).
 7. **Cancellation.** The token only stops the caller waiting (`WaitAsync`); it never interrupts the room mid-command,
    because a half-run command would break commit-then-publish. The command may still run; a retry with the same id is
-   safe.
+   safe. *Amended in review:* the token is checked before the payload is written (and again after), so a canceled
+   call costs no serialization.
 8. **Grain contract.** Two methods on `IRoomGrain`: `Task<RoomReply> ServerCommand(ServerCommandRequest request)` and
    `[OneWay] Task PostServerCommand(ServerCommandRequest request)`. `ServerCommandRequest` (`[GenerateSerializer]`,
-   sealed): `Name`, `CommandId`, `Data`. No gateway, no connection, no incarnation: nothing is attached, no lease is
-   renewed and no snapshot goes back.
+   sealed): `Name`, `CommandId`, `Data`, `Incarnation`. No gateway and no connection: nothing is attached, no lease
+   is renewed and no snapshot goes back.
 9. **The chat sample.** Rewritten to use it, which is the issue's own motivation: `IInboxRoom.Notify`,
    `IChatRoom.MembersChanged` and both `Loaded` flags go away; `RoomNotifier` calls `Post` / `SendAsync` with handlers
    marked `From = CommandSenders.Server`. `room-not-found` is the normal answer for a chat nobody has open.
@@ -110,7 +116,11 @@ change must not add to it:
   handler, the result bytes).
 * **`PlayerId.Server` and its string are static**, compared by `IsServer` (ordinal string compare on a short
   string); nothing is allocated per server command for the sender.
-* **No reply for `Post`.** `[OneWay]` means no response message and no `RoomReply` object.
+* **No reply for `Post`.** `[OneWay]` means no response message. In the room, the pipeline knows a posted command
+  (`CommandOrigin.ServerPost`, a byte where the state machine had a bool) and marks its `Operation`
+  (`DiscardsResult`, a bool in existing padding): the handler's return value is not serialized and no `RoomReply` is
+  built on success (a static one stands in). The handler's closure reads the flag through the operation rather than
+  capturing it, so a member's command allocates no more.
 * **Results reuse the reply bytes.** `RoomCommandResult` wraps `RoomReply.Data` in a `RoomPayload` without copying.
 * **Bounded memory.** Server command ids live in the existing bounded de-duplication log, not a new store. Nothing new
   is held per room or per caller. The service is a singleton with no state beyond its `IGrainFactory` and serializer.

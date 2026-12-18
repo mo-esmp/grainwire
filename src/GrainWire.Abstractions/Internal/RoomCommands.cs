@@ -13,14 +13,29 @@ internal sealed class RoomCommands(IGrainFactory grains, IRoomSerializer seriali
     private const int MaxCommandIdLength = 128;
 
     /// <inheritdoc />
-    public async Task<RoomCommandResult> SendAsync(RoomAddress room, string name, object? data = null, string? commandId = null, CancellationToken cancellationToken = default)
+    public async Task<RoomCommandResult> SendAsync(
+        RoomAddress room, string name, object? data = null, string? commandId = null, string? incarnation = null,
+        CancellationToken cancellationToken = default)
     {
         if (commandId is { Length: 0 or > MaxCommandIdLength })
         {
             throw new ArgumentException($"A command id is 1 to {MaxCommandIdLength} characters.", nameof(commandId));
         }
 
-        ServerCommandRequest request = Request(room, name, data, commandId);
+        if (incarnation is { Length: 0 })
+        {
+            throw new ArgumentException("An incarnation is null or the id a room gave.", nameof(incarnation));
+        }
+
+        Check(room, name);
+
+        // Before the payload is written: a canceled call costs no serialization, and reports the cancellation even
+        // for a payload that could not be written.
+        cancellationToken.ThrowIfCancellationRequested();
+        ServerCommandRequest request = Request(name, data, commandId);
+        request.Incarnation = incarnation;
+
+        // Writing a large payload takes time; a cancellation meanwhile still sends nothing.
         cancellationToken.ThrowIfCancellationRequested();
 
         // Not grain code: nothing here touches a grain's state, so the continuation may run anywhere.
@@ -31,15 +46,16 @@ internal sealed class RoomCommands(IGrainFactory grains, IRoomSerializer seriali
     /// <inheritdoc />
     public void Post(RoomAddress room, string name, object? data = null)
     {
-        ServerCommandRequest request = Request(room, name, data, commandId: null);
+        Check(room, name);
+        ServerCommandRequest request = Request(name, data, commandId: null);
 
         // One-way: the task completes once the call is sent, and the room's outcome never comes back.
         _ = Room(room).PostServerCommand(request);
     }
 
-    /// <summary>Checks the address and the name, and writes the payload.</summary>
+    /// <summary>Checks the address and the name.</summary>
     /// <exception cref="ArgumentException">The address or the name is not valid.</exception>
-    private ServerCommandRequest Request(RoomAddress room, string name, object? data, string? commandId)
+    private static void Check(RoomAddress room, string name)
     {
         if (!RoomAddress.IsValidSegment(room.Type) || !RoomAddress.IsValidSegment(room.Id))
         {
@@ -50,9 +66,11 @@ internal sealed class RoomCommands(IGrainFactory grains, IRoomSerializer seriali
         {
             throw new ArgumentException("A command name is 1 to 128 characters of [A-Za-z0-9_.~-].", nameof(name));
         }
-
-        return new ServerCommandRequest { Name = name, CommandId = commandId, Data = serializer.Serialize(data) };
     }
+
+    /// <summary>Writes the payload into a request.</summary>
+    private ServerCommandRequest Request(string name, object? data, string? commandId) =>
+        new() { Name = name, CommandId = commandId, Data = serializer.Serialize(data) };
 
     private IRoomGrain Room(RoomAddress room) => grains.GetGrain<IRoomGrain>(room.ToGrainId());
 }

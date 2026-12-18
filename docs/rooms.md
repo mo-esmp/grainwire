@@ -121,12 +121,27 @@ rooms.Post(new RoomAddress("inbox", username), "activity", notice); // one-way: 
   with the same codes a member gets, not an exception. An exception from Orleans (a timeout, a lost
   silo) means you cannot know whether the command ran.
 - Pass a `commandId` to make a retry safe: the room remembers the id of a command that succeeded,
-  like a member's, for `DedupWindow`, and answers a retry with the first result. All server code
-  that sends to a room shares its ids, so use unique ones, such as a GUID or the id of the payment.
-- The cancellation token only stops the wait. The room is never interrupted in the middle of a
-  command, so it may still run; retry with the same command id.
+  like a member's, and answers a retry with the first result. All server code that sends to a
+  room shares its ids, so use unique ones, such as a GUID or the id of the payment. The room
+  remembers ids only within limits, shared with its members' commands:
+  - An id older than `DedupWindow`, or pushed out by more than `DedupCapacity` newer ids, is
+    forgotten, and a retry with it runs again.
+  - A result over 16 KiB, or one pushed out of the 2 MiB the room keeps for results, is not kept.
+    A retry of that command answers `unavailable` and does not run.
+  - Closing the room forgets every id. Without an incarnation (below), a retry after the room was
+    closed and created again at the same address runs in the new room.
+- Pass an `incarnation` to bind a command, and its retries, to one creation of the room. A room
+  closed and created again at the same address since then answers `stale-room` and runs nothing.
+  The incarnation comes from `RoomCommandResult.Incarnation` of an earlier command that succeeded,
+  or from the room itself: `RoomGrain.Incarnation` is the id of the room's current creation, which
+  a handler can return or the app can store, for example with the game in its database. Use it
+  for a command that must never reach a later room, such as `admin-close` or a payment.
+- The cancellation token only stops the wait. A token canceled before the call writes no payload
+  and sends nothing. The room is never interrupted in the middle of a command, so once sent it may
+  still run; retry with the same command id and incarnation.
 - `Post` is one-way: it returns once the call is handed to Orleans, the room sends no reply, and
-  nothing tells you the outcome. Use it for notices where a lost or a repeated one does no harm.
+  nothing tells you the outcome. The handler's return value is not written. Use it for notices
+  where a lost or a repeated one does no harm.
 - The payload is written with the `IRoomSerializer` of the caller's host. If you replace the
   serializer on the silos, register the same one as a singleton `IRoomSerializer` on your Orleans
   clients too.

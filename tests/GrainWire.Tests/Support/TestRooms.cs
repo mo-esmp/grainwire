@@ -312,6 +312,10 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
     [OnMessage("server-add-then-throw", From = CommandSenders.Server)]
     public void ServerAddThenThrow(PlayerId sender, AddRequest request) => AddThenThrow(sender, request);
 
+    /// <summary>Adds, for server code, and returns a result that counts how often it is read, by room id.</summary>
+    [OnMessage("server-add-counted", From = CommandSenders.Server)]
+    public CountedResult ServerAddCounted(PlayerId sender, AddRequest request) => new(RoomId, Add(sender, request));
+
     /// <summary>Kicks, for owners and for server code: the role is checked for members only.</summary>
     [OnMessage("server-kick", From = CommandSenders.Any, Roles = "owner")]
     public void ServerKick(PlayerId sender, TargetRequest request) => KickPlayer(sender, request);
@@ -322,6 +326,28 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
 
 [RoomType("counter")]
 public sealed class CounterRoom : CounterRoomBase;
+
+/// <summary>
+/// A handler's result that counts, by room id, how often its value is read: writing it reads it, so a count of 0 says
+/// the result was never serialized.
+/// </summary>
+/// <param name="room">The room id to count under.</param>
+/// <param name="value">The value.</param>
+public sealed class CountedResult(string room, int value)
+{
+    /// <summary>How often the value of a result of each room was read.</summary>
+    public static readonly ConcurrentDictionary<string, int> Reads = new();
+
+    /// <summary>The value. Reading it counts.</summary>
+    public int Value
+    {
+        get
+        {
+            Reads.AddOrUpdate(room, 1, static (_, count) => count + 1);
+            return value;
+        }
+    }
+}
 
 /// <summary>
 /// Accepts a join without reading its data, and cannot read the data at a rejoin: a client that joined with data this

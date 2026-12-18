@@ -13,6 +13,7 @@ public sealed class RoomCommandResult
         Status = reply.Status;
         Code = reply.Code;
         Reason = reply.Reason;
+        Incarnation = reply.Incarnation;
         Data = new RoomPayload(reply.Data, serializer);
     }
 
@@ -39,4 +40,10 @@ public sealed class RoomCommandResult
     /// <see cref="RoomPayload.As{T}"/>.
     /// </summary>
     public RoomPayload Data { get; }
+
+    /// <summary>
+    /// The incarnation of the room that ran the command, when it succeeded; null otherwise. Pass it to later calls of
+    /// <see cref="IRoomCommands.SendAsync"/> so that they reach this creation of the room only.
+    /// </summary>
+    public string? Incarnation { get; }
 }
