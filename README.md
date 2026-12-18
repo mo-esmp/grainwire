@@ -57,6 +57,9 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
   `[OnMessage("admin-close", From = CommandSenders.Server)]`, which no client can reach.
 - **Recovery from server failures.** A saved room carries on from another server without
   anyone reconnecting, and nobody loses their seat because a server failed.
+- **A live view of the rooms.** The dashboard lists the rooms active in a cluster, with the ones
+  that are stuck or failing first, and opens one to show its state, members and latest problems.
+  It is closed outside Development until you require authorization for it.
 - **Two ways to host.** The MQTT endpoint runs inside your Orleans silo, or in separate gateway
   processes. Your room code is the same.
 
@@ -68,6 +71,7 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
 | `GrainWire.Abstractions` (NuGet) | Projects that only contain room grains: `RoomGrain<TState>` and silo registration. |
 | `@grainwire/client` (npm) | Browsers. TypeScript, built on MQTT.js. |
 | `GrainWire.Client` (NuGet) | .NET apps: desktop, mobile, services, bots, tests. Built on [MqttWire](https://github.com/mo-esmp/mqttwire); no Orleans dependency. |
+| `GrainWire.Dashboard` (NuGet) | A live page of the active rooms of a cluster, and its HTTP API, for operators. In any host that is a silo or an Orleans client of the cluster. |
 
 Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server over WebSockets; the
@@ -82,6 +86,7 @@ Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 - [Security](docs/security.md): authentication, limits, a checklist for going live
 - [Hosting](docs/hosting.md): one process, a cluster, or separate gateways
 - [Metrics](docs/metrics.md): what a server reports, and how to read it
+- [Dashboard](docs/dashboard.md): the live page of the active rooms, who may open it, and its API
 - [Wire protocol](docs/protocol.md): for building other clients
 - [Benchmarks](docs/benchmarks.md)
 - [Chess sample](samples/Chess/README.md): a complete small game with a browser client

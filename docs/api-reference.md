@@ -6,6 +6,8 @@ Every API you use to build on GrainWire, with what each one is for.
   call. This is `RoomGrain<TState>`.
 - [The client API](#the-client-api): what the .NET client (`GrainWire.Client`) and the TypeScript
   client (`@grainwire/client`) offer. The two have the same shape, so they are listed side by side.
+- [The dashboard](#the-dashboard): how a host adds the live page of the active rooms
+  (`GrainWire.Dashboard`).
 
 The examples come from the [chess sample](../samples/Chess/README.md):
 [`ChessGameGrain.cs`](../samples/Chess/Chess.Server/Game/ChessGameGrain.cs) on the server,
@@ -531,3 +533,28 @@ catch (OutcomeUnknownException)
     await room.SyncAsync();         // look at the state to see what happened
 }
 ```
+
+## The dashboard
+
+The package `GrainWire.Dashboard`, namespace `GrainWire.Dashboard`, adds the live page of a cluster's
+active rooms and its HTTP API to an ASP.NET Core host that is a silo or an Orleans client of the
+cluster. [Dashboard](dashboard.md) describes the page and the API.
+
+| API | Purpose |
+|---|---|
+| `services.AddGrainWireDashboard(configure)` | Registers what the dashboard needs. `configure` sets its options, and is optional. |
+| `app.MapGrainWireDashboard(path)` | Maps the page at `{path}/` and the API under `{path}/api/v1/`, `GET` only. `path` is `/grainwire` by default. Returns a builder of conventions for all of its endpoints: add `RequireAuthorization(...)` to it. Throws `ArgumentException` for a path that does not begin with a slash, and `InvalidOperationException` when `AddGrainWireDashboard` was not called. |
+
+The options (`GrainWireDashboardOptions`):
+
+| Option | Default | Purpose |
+|---|---|---|
+| `AllowAnonymousAccess` | `false` | Whether the dashboard answers outside the Development environment when its endpoints carry no authorization requirement. While it is `false`, such a request is answered `403`. Set it only when the page is protected in another way, such as a private network or a proxy that authenticates. |
+
+```csharp
+builder.Services.AddGrainWireDashboard();
+...
+app.MapGrainWireDashboard("/grainwire").RequireAuthorization("staff");
+```
+
+What a room shows as its state is the hook `GetInspectedState()` (see [Hooks](#hooks)).

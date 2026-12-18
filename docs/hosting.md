@@ -74,6 +74,38 @@ The gateway processes do not need your room classes. They only pass messages alo
 registers `IRoomCommands`, so any app that is an Orleans client, with or without a gateway, can send
 rooms commands ([Commands from the server](rooms.md#commands-from-the-server)).
 
+## The dashboard
+
+The [dashboard](dashboard.md) (package `GrainWire.Dashboard`) is a live page of the active rooms. It runs in a host
+that is a silo or an Orleans client of the cluster, and asks every silo that hosts rooms. Each of those silos needs
+`AddGrainWire()`, and nothing more: a silo without it serves its rooms, but the dashboard shows it as one that did not
+answer.
+
+```csharp
+builder.Services.AddGrainWireDashboard();
+
+var app = builder.Build();
+app.MapGrainWireDashboard("/grainwire").RequireAuthorization("staff");
+```
+
+Outside Development it answers `403` until its endpoints require authorization, or the page is protected in another
+way: see [Who may open it](dashboard.md#who-may-open-it).
+
+- **One process.** Add it to the app above. It asks its own silo and any others.
+- **Several of those.** Any of the servers can map it, and each one asks every silo. Each keeps its own answers for
+  a second, so viewers of one server share them and viewers of different servers do not.
+- **Separate gateways.** Map it in a gateway host, or in a host of its own that is an Orleans client
+  (`UseOrleansClient` with `AddGrainWireClient()`) and that only operators can reach. Such a host reaches the
+  silos through the ones it is connected to, so a silo that hangs can make others look silent too; the dashboard of a
+  silo's host is not affected ([Silos that did not answer](dashboard.md#silos-that-did-not-answer)).
+- **A rolling upgrade.** A silo that runs an older version of GrainWire is listed as on an older version, and is not
+  asked: the lists and totals are partial, and a room not found is answered `503`, since it may be there. A host that
+  is only a client and asks through an older silo may show a healthy silo as one that did not answer. Once every silo
+  runs the new version, the page is complete again.
+
+A silo keeps its rooms' problems in memory: when it stops, they are gone, and its rooms leave the list until they
+are active again on another silo.
+
 ## What happens when a process stops
 
 | What stops | Effect |
