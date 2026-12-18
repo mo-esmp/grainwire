@@ -24,6 +24,136 @@ come back, and rejoin their rooms from their place, against a control run withou
 other member, and a snapshot. The gateways spend 13 to 33 ms of CPU time per drop in rooms of 50. In rooms of 50
 at 25 commands a second, a drop loses 27 events beyond what the catch-up holds.
 
+## Measured (2026-12-18): room summaries and metrics, while nobody looks
+
+[Metrics and the live view](specs/2026-12-16-metrics-and-live-view-design.md) report metrics, keep a summary of
+what every active room is doing and a log of each silo's problems, and let a silo and a host answer questions about
+them. This measures what that costs every room and every command while nobody reads any of it: no dashboard, no
+question to an inspector and no metrics listener. **The p50 and p95 latencies, and the CPU time of the commands
+and events, stayed within the older commit's spread against itself or below it. The big room's "command to event"
+p99 did not: it was 0.4 to 1.1 ms higher in all three sets of the newer commit. An active room also holds about
+460 bytes more in the silo.** The design's target (section 9) is no difference in latency or CPU time beyond that
+spread, so the big room's p99 misses it.
+
+- **Commits:** `a8dfc16`, `main` before the metrics, and `2a4b474` on the branch `feat/room-inspection`, which
+  adds the metrics (#43), the summaries and the inspection. The baseline is `a8dfc16` because the only commit between
+  it and the metrics, `9eab55d`, changes documents only. `bench/GrainWire.Bench` is the same on both sides
+  (`git diff a8dfc16 2a4b474 -- bench` is empty), so each side was built from its own checkout.
+- **Machine:** the one below, on Windows 11 10.0.26300 (ARM64), 10 logical cores, 31 GB RAM as the benchmark
+  reports it, .NET 10.0.16, MqttWire 0.1.0-preview.6. It runs the silo, both gateways and the load generator.
+- **Workload:** `run --runs 3`, which runs both workloads of this page, "many small rooms" and "one big room", each
+  in fresh processes. Both were kept because the summaries cost something on every command and every join, and the
+  two workloads stress commands and joins in different ways.
+- **Runs:** eight sets of three runs on 18 December 2026, one at a time, from 02:56 to 03:41 local time: `a8dfc16` A
+  and B and `2a4b474` A with the default collector, then one set of each commit with `DOTNET_GCDynamicAdaptationMode=0`
+  in the environment of all four processes, then `2a4b474` B, `a8dfc16` C and `2a4b474` C with the default
+  collector. The three default-collector sets of `a8dfc16` measure it against itself; a difference smaller than
+  their spread is not a result. The method asks for two sets of the older commit and one of the newer; the other
+  three were added before any run of the newer commit, so that each commit has three. Latency and CPU time come
+  from the default-collector sets, bytes allocated only from the other two.
+- **A quiet machine:** each set started only after two one-minute checks in a row in which no build, test or .NET
+  process other than the benchmark used 1 s of CPU time. The same check ran once a minute from 02:53 to 03:41,
+  during the sets and between them, 50 checks in all; the last 12 s of the last set came after the last check. In
+  none of them did such a process use 1 s or start. Everything else on the machine (mostly an open Task Manager)
+  used 8.3 to 12.3 s of CPU time a minute, 1.4 to 2.1% of the ten cores. No set was discarded.
+
+| Median of three runs | `a8dfc16` A | `a8dfc16` B | `a8dfc16` C | `a8dfc16`, spread | `2a4b474` A | `2a4b474` B | `2a4b474` C |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Many small rooms: request to reply, p50 (ms) | 5.3 | 5.0 | 5.2 | 5.0 to 5.3 | 5.2 | 4.9 | 4.9 |
+| Many small rooms: request to reply, p95 (ms) | 12.8 | 13.7 | 13.7 | 12.8 to 13.7 | 12.6 | 12.0 | 12.9 |
+| Many small rooms: request to reply, p99 (ms) | 23.5 | 22.4 | 23.4 | 22.4 to 23.5 | 21.7 | **24.9** | 19.5 |
+| Many small rooms: command to event, p50 (ms) | 5.6 | 5.2 | 5.5 | 5.2 to 5.6 | 5.5 | 5.2 | 5.3 |
+| Many small rooms: command to event, p95 (ms) | 13.3 | 14.0 | 13.9 | 13.3 to 14.0 | 13.5 | 12.4 | 13.5 |
+| Many small rooms: command to event, p99 (ms) | 24.0 | 21.9 | 23.3 | 21.9 to 24.0 | 20.8 | **24.6** | 19.4 |
+| Many small rooms: gateways, CPU time (s) | 11.4 | 11.6 | 11.5 | 11.4 to 11.6 | 11.0 | 10.8 | 11.5 |
+| Many small rooms: silo, CPU time (s) | 6.7 | 6.5 | 7.5 | 6.5 to 7.5 | 7.0 | 6.3 | 6.7 |
+| Big room: request to reply, p50 (ms) | 8.9 | 9.1 | 8.5 | 8.5 to 9.1 | 8.0 | 8.0 | 7.9 |
+| Big room: request to reply, p95 (ms) | 14.7 | 16.0 | 14.6 | 14.6 to 16.0 | 14.9 | 15.3 | 14.6 |
+| Big room: request to reply, p99 (ms) | 20.3 | 20.1 | 21.6 | 20.1 to 21.6 | 20.7 | 18.1 | **21.8** |
+| Big room: command to event, p50 (ms) | 13.2 | 13.0 | 12.9 | 12.9 to 13.2 | 12.1 | 12.1 | 12.3 |
+| Big room: command to event, p95 (ms) | 18.5 | 18.2 | 17.2 | 17.2 to 18.5 | 17.6 | 17.7 | 17.8 |
+| Big room: command to event, p99 (ms) | 22.9 | 22.9 | 23.5 | 22.9 to 23.5 | **23.9** | **23.9** | **24.6** |
+| Big room, joining: gateways, CPU time (s) | 6.0 | 6.0 | 5.6 | 5.6 to 6.0 | 5.9 | **6.2** | 6.0 |
+| Big room, joining: silo, CPU time (s) | 2.5 | 2.6 | 2.5 | 2.5 to 2.6 | 2.4 | 2.5 | 2.3 |
+| Big room, events: gateways, CPU time (s) | 6.7 | 7.2 | 6.4 | 6.4 to 7.2 | 6.8 | 6.9 | 7.1 |
+| Big room, events: silo, CPU time (s) | 3.3 | 3.1 | 3.2 | 3.1 to 3.3 | 2.4 | 2.8 | 3.3 |
+
+A figure in bold is above the older commit's spread. In all 24 runs, the eight sets with both collector settings, no
+command failed, no delivery or presence message was missing or duplicated, no connection ended, and after a gateway
+was killed all 500 of its members came back. Every run:
+
+| Every run, in the order run | `a8dfc16` A | `a8dfc16` B | `a8dfc16` C | `2a4b474` A | `2a4b474` B | `2a4b474` C |
+|---|---|---|---|---|---|---|
+| Many small rooms: request to reply, p50 (ms) | 5.4 · 3.8 · 5.3 | 5.0 · 4.6 · 5.1 | 5.2 · 5.0 · 5.2 | 5.2 · 4.5 · 5.2 | 5.1 · 4.9 · 4.8 | 4.8 · 5.1 · 4.9 |
+| Many small rooms: request to reply, p95 (ms) | 13.5 · 12.8 · 12.4 | 13.7 · 13.6 · 15.1 | 12.4 · 13.7 · 14.0 | 13.1 · 11.8 · 12.6 | 12.0 · 13.6 · 11.9 | 12.7 · 12.9 · 12.9 |
+| Many small rooms: request to reply, p99 (ms) | 27.6 · 23.5 · 17.5 | 28.8 · 19.8 · 22.4 | 21.9 · 23.5 · 23.4 | 21.7 · 22.2 · 16.6 | 29.8 · 19.0 · 24.9 | 15.8 · 19.5 · 19.5 |
+| Many small rooms: command to event, p50 (ms) | 5.6 · 4.0 · 5.6 | 5.2 · 4.9 · 5.5 | 5.5 · 5.3 · 5.5 | 5.5 · 4.8 · 5.5 | 5.4 · 5.2 · 5.1 | 5.1 · 5.3 · 5.3 |
+| Many small rooms: command to event, p95 (ms) | 13.7 · 13.3 · 13.1 | 14.0 · 13.6 · 15.1 | 12.5 · 14.0 · 13.9 | 13.5 · 12.3 · 13.6 | 12.4 · 14.0 · 12.4 | 12.9 · 13.5 · 13.5 |
+| Many small rooms: command to event, p99 (ms) | 27.8 · 24.0 · 18.4 | 28.0 · 20.0 · 21.9 | 28.4 · 23.3 · 22.1 | 20.8 · 25.3 · 17.8 | 29.8 · 19.5 · 24.6 | 15.9 · 20.4 · 19.4 |
+| Many small rooms: gateways, CPU time (s) | 11.6 · 9.0 · 11.4 | 12.3 · 11.6 · 10.0 | 11.1 · 12.5 · 11.5 | 11.3 · 11.0 · 10.9 | 10.8 · 11.9 · 10.7 | 11.5 · 10.4 · 12.1 |
+| Many small rooms: silo, CPU time (s) | 8.4 · 6.2 · 6.7 | 6.4 · 6.5 · 6.6 | 7.4 · 7.5 · 7.9 | 7.2 · 6.3 · 7.0 | 6.3 · 6.3 · 5.9 | 6.4 · 6.8 · 6.7 |
+| Many small rooms: commands completed | 29,771 · 29,864 · 29,654 | 29,573 · 29,545 · 29,654 | 29,801 · 29,728 · 29,712 | 29,644 · 29,807 · 29,868 | 29,567 · 29,769 · 29,543 | 29,828 · 29,751 · 29,743 |
+| Big room: request to reply, p50 (ms) | 8.7 · 8.9 · 9.4 | 9.1 · 8.6 · 9.4 | 6.7 · 9.0 · 8.5 | 8.2 · 8.0 · 7.6 | 7.8 · 9.4 · 8.0 | 7.9 · 7.9 · 8.6 |
+| Big room: request to reply, p95 (ms) | 14.7 · 14.7 · 14.6 | 16.0 · 16.5 · 15.6 | 13.7 · 16.4 · 14.6 | 16.3 · 14.9 · 14.1 | 15.3 · 14.1 · 15.6 | 14.8 · 13.8 · 14.6 |
+| Big room: request to reply, p99 (ms) | 18.2 · 20.4 · 20.3 | 22.2 · 20.1 · 18.9 | 21.6 · 27.8 · 17.2 | 22.5 · 17.7 · 20.7 | 17.7 · 18.1 · 31.7 | 21.8 · 17.9 · 29.5 |
+| Big room: command to event, p50 (ms) | 13.2 · 13.2 · 13.2 | 13.0 · 12.3 · 13.8 | 10.4 · 12.9 · 13.1 | 12.9 · 12.1 · 11.8 | 12.1 · 13.2 · 12.0 | 12.2 · 12.3 · 13.1 |
+| Big room: command to event, p95 (ms) | 18.5 · 18.5 · 17.8 | 18.2 · 18.0 · 19.2 | 16.7 · 19.8 · 17.2 | 18.3 · 17.6 · 17.1 | 17.7 · 17.4 · 18.0 | 17.8 · 16.7 · 17.9 |
+| Big room: command to event, p99 (ms) | 21.2 · 25.0 · 22.9 | 24.6 · 22.5 · 22.9 | 23.5 · 32.4 · 22.9 | 24.0 · 22.0 · 23.9 | 21.8 · 23.9 · 34.7 | 23.9 · 24.6 · 33.7 |
+| Big room, joining: gateways, CPU time (s) | 6.0 · 5.8 · 6.2 | 6.2 · 5.9 · 6.0 | 5.6 · 5.2 · 5.7 | 5.9 · 5.9 · 5.1 | 6.1 · 6.2 · 6.2 | 6.0 · 6.4 · 5.6 |
+| Big room, joining: silo, CPU time (s) | 2.3 · 2.5 · 2.7 | 2.6 · 2.5 · 2.6 | 2.2 · 2.5 · 2.7 | 2.4 · 2.4 · 2.8 | 2.9 · 2.0 · 2.5 | 2.7 · 2.3 · 2.2 |
+| Big room, events: gateways, CPU time (s) | 6.7 · 6.9 · 6.6 | 6.7 · 7.2 · 7.5 | 5.5 · 6.4 · 6.8 | 8.1 · 6.8 · 6.4 | 6.9 · 7.7 · 6.2 | 7.2 · 7.1 · 6.8 |
+| Big room, events: silo, CPU time (s) | 3.3 · 3.5 · 2.8 | 3.1 · 3.3 · 2.3 | 3.2 · 2.6 · 3.4 | 2.4 · 2.8 · 2.0 | 2.5 · 2.8 · 3.0 | 3.3 · 2.6 · 3.4 |
+| Big room: commands sent | 121 · 124 · 125 | 124 · 132 · 125 | 130 · 122 · 121 | 126 · 127 · 129 | 127 · 124 · 124 | 125 · 125 · 125 |
+
+- **The big room's "command to event" p99: higher, a result by the method.** Its medians were 23.9, 23.9 and
+  24.6 ms, against 22.9 to 23.5 ms for the older commit: 0.4, 0.4 and 1.1 ms above its spread (1.7 to 4.7%). The runs
+  themselves vary more than that, from 21.2 to 32.4 ms on the older commit and from 21.8 to 34.7 ms on the newer.
+  Why it is higher was not looked into.
+- **Four figures were above the spread in one set of three**, with the other two sets within or below it: the small
+  rooms' "request to reply" p99 (24.9 ms in set B, against 22.4 to 23.5 ms; 21.7 and 19.5 ms in A and C), their
+  "command to event" p99 (24.6 ms, against 21.9 to 24.0 ms; 20.8 and 19.4 ms), the big room's "request to reply"
+  p99 (21.8 ms in set C, against 20.1 to 21.6 ms; 20.7 and 18.1 ms), and the gateways' CPU time while the big room
+  fills (6.2 s in set B, against 5.6 to 6.0 s; 5.9 and 6.0 s).
+- **Every p50 and p95, and the CPU time of the commands and events, were within the spread or below it**, in all
+  three sets. In the big room the p50s were lower in all three: 7.9 to 8.0 ms "request to reply" against 8.5 to
+  9.1 ms, and 12.1 to 12.3 ms "command to event" against 12.9 to 13.2 ms. Why was not looked into.
+
+Bytes allocated, from the two sets run with the collector's dynamic adaptation off:
+
+| Three runs → median | `a8dfc16` | `2a4b474` |
+|---|---|---|
+| Many small rooms: commands completed | 29,580 · 29,641 · 29,657 → **29,641** | 29,760 · 29,623 · 29,756 → **29,756** |
+| Many small rooms: silo, allocated (MB) | 1,330.8 · 1,333.8 · 1,334.0 → **1,333.8** | 1,339.6 · 1,333.3 · 1,338.8 → **1,338.8** |
+| Many small rooms: silo, allocated per command (bytes) | 47,175 · 47,184 · 47,166 → **47,175** | 47,200 · 47,195 · 47,178 → **47,195** |
+| Many small rooms: gateways, allocated (MB) | 416.0 · 418.0 · 417.9 → **417.9** | 418.8 · 417.4 · 418.9 → **418.8** |
+| Big room, joining: silo, allocated (MB) | 1,667.0 · 1,667.7 · 1,667.1 → **1,667.1** | 1,667.1 · 1,668.1 · 1,669.1 → **1,668.1** |
+| Big room, joining: gateways, allocated (MB) | 596.7 · 596.2 · 594.7 → **596.2** | 595.9 · 594.8 · 595.0 → **595.0** |
+| Big room, events: silo, allocated (MB) | 652.0 · 652.2 · 649.9 → **652.0** | 652.5 · 649.8 · 652.1 → **652.1** |
+| Big room, events: gateways, allocated (MB) | 100.1 · 100.2 · 99.3 → **100.1** | 100.1 · 99.3 · 100.0 → **100.0** |
+
+- **Bytes allocated: about the same.** In the small rooms the silo allocated 47,195 bytes a command against
+  47,175, 20 bytes or 0.04% more, and the runs of the two commits overlap (47,166 to 47,184 and 47,178 to 47,200).
+  Every other figure differs by 1.2 MB or less, 0.22% or less, also with overlapping runs. Each commit has one set
+  of these runs, so there is no spread of the older commit against itself for bytes.
+
+The silo's memory per room is measured once a run, after the 5,000 small rooms are created and joined, as the
+growth of the managed heap after a full collection (1 KB = 1,024 bytes):
+
+| Silo memory per room, many small rooms (KB) | `a8dfc16` | `2a4b474` |
+|---|---|---|
+| Set A | 10.2 · 10.2 · 10.2 | 10.7 · 10.6 · 10.7 |
+| Set B | 10.2 · 10.2 · 10.2 | 10.6 · 10.6 · 10.6 |
+| Set C | 10.2 · 10.2 · 10.2 | 10.6 · 10.6 · 10.8 |
+| Adaptation off | 10.3 · 10.2 · 10.2 | 10.7 · 10.7 · 10.7 |
+
+- **An active room holds about 460 bytes more in the silo.** The newer commit's 12 runs give 10.6 to 10.8 KB, the
+  older commit's 10.2 to 10.3 KB, with no overlap. The means differ by 0.45 KB, 461 bytes. The benchmark rounds each
+  run to 0.1 KB, about 100 bytes.
+- **The summary itself is 237.0 bytes.** A test (`MetricsAllocationTests`) creates 100,000 summaries in the
+  silo's table and divides the growth of the heap by their number. It measures the summary and its entry in the
+  table, against the design's bound of 256 bytes a room. The benchmark sees about 220 bytes a room more than that.
+  Where those bytes are held was not looked into.
+
 ## Measured (2026-12-17): busy kept rooms before and after bounded de-duplication
 
 [Bounded de-duplication](specs/2026-12-16-bounded-command-dedup-amendment-design.md) (issue #36, pull request
@@ -340,3 +470,6 @@ Memory figures are the growth of the managed heap after a full garbage collectio
 - Slow clients. A client that cannot keep up is disconnected once 1,000 messages or 1 MiB are
   waiting for it, then reconnects and gets a snapshot.
 - Long runs. Thirty seconds does not show slow leaks.
+- What metrics and the live view cost while someone looks: the dashboard, questions to the inspectors, a metrics
+  listener, and rooms that fail. The design (section 9) asks for these states too; the 2026-12-18 runs measured
+  only the state where nobody looks.
