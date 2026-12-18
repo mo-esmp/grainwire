@@ -95,7 +95,7 @@ It starts the rules service with `python` (set `PYTHON` to use another one, such
 - **Play an illegal move.** The server refuses it and the board does not change.
 - **Let the clock run out.** The flag falls on the server, even if nobody is connected.
 - **Watch a game on the dashboard.** Open it at `/grainwire/`, find the game by a part of its id
-  and open it. Each move shows in its state within two seconds.
+  and open it. Each move shows in its state within a few seconds.
 
 ## What the sample leaves out
 

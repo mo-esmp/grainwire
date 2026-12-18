@@ -246,9 +246,11 @@ and so more than any player may see.
 - **Set `AllowAnonymousAccess` only when nobody but the operators can reach the page,** such as a
   host of its own on a private network, or a proxy that authenticates every request and that
   nobody can get around. `RequireHost(...)` matches the `Host` header, which the client chooses.
-- **It writes what comes from a room as text, never as HTML.** Every response has a content
-  security policy that allows nothing from another site and no inline script, and `nosniff`. The
-  API answers only `GET`, and every answer is marked `no-store`.
+- **It writes what comes from a room as text, never as HTML.** Every response of its own
+  endpoints has a content security policy that allows nothing from another site and no inline
+  script, and `nosniff`; what your app's authentication, authorization and routing answer before
+  a request reaches them does not. The API answers only `GET`, and every answer of it is marked
+  `no-store`.
 - **The silos answer any Orleans client of the cluster.** Each silo has an internal grain that
   answers the dashboard's questions, and any client of the cluster can call it, as it can call a
   room. That is the trust Orleans already asks for: only your own hosts may reach the silos' ports.

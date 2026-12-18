@@ -557,4 +557,6 @@ builder.Services.AddGrainWireDashboard();
 app.MapGrainWireDashboard("/grainwire").RequireAuthorization("staff");
 ```
 
-What a room shows as its state is the hook `GetInspectedState()` (see [Hooks](#hooks)).
+The dashboard shows all of a room's state, private messages included, unless the room overrides the hook
+`GetInspectedState()` (see [Hooks](#hooks) and
+[It shows all of a room's state](dashboard.md#it-shows-all-of-a-rooms-state)).

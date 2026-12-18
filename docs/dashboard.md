@@ -3,7 +3,7 @@
 `GrainWire.Dashboard` is a live page of the rooms that are active in a cluster, and the HTTP API behind it. It
 lists the rooms of every silo and what each one is doing, puts the rooms that need attention first, shows the latest
 problems, and opens one room to show its state, members and deadlines. It asks the silos while someone looks, and
-keeps nothing. It changes no room, and it wakes no room that has gone to sleep.
+keeps nothing but its answers, for a second. It changes no room, and it wakes no room that has gone to sleep.
 
 The rooms keep what it shows in every silo that calls `AddGrainWire()`. That costs at most 256 bytes for each active
 room, and the problems of a silo take at most about 8 MB, whether a dashboard is mapped or not.
@@ -22,11 +22,7 @@ WebApplication app = builder.Build();
 app.MapGrainWireDashboard("/grainwire").RequireAuthorization("staff");
 ```
 
-The page is at `/grainwire/`; a request without the trailing slash is redirected there. The API is under
-`/grainwire/api/v1/`. The path is `/grainwire` when you give none, and it must begin with a slash.
-`MapGrainWireDashboard` throws `InvalidOperationException` when `AddGrainWireDashboard` was not called.
-`RequireAuthorization("staff")` names your app's own authorization policy; [Who may open it](#who-may-open-it)
-says what the dashboard needs.
+### It shows all of a room's state
 
 **The dashboard shows all of a room's state.** By default that is the whole `State`: every player's hand in a card
 game, and the private messages of a chat room that keeps them in its state. A room that holds what an operator must
@@ -38,13 +34,22 @@ protected override object? GetInspectedState() =>
     new { State.Table, Hands = State.Hands.ToDictionary(h => h.Key, h => h.Value.Count) };
 ```
 
+### The page's address
+
+The page is at `/grainwire/`; a request without the trailing slash is redirected there. The API is under
+`/grainwire/api/v1/`. The path is `/grainwire` when you give none, and it must begin with a slash.
+`MapGrainWireDashboard` throws `InvalidOperationException` when `AddGrainWireDashboard` was not called.
+`RequireAuthorization("staff")` names your app's own authorization policy; [Who may open it](#who-may-open-it)
+says what the dashboard needs.
+
 Every silo that hosts rooms needs `AddGrainWire()`, and nothing more. A silo without it starts and serves its rooms,
 but the dashboard shows it as a silo that did not answer.
 
 ## Who may open it
 
-The dashboard is closed by default. In the `Development` environment anyone who can reach it may open it.
-Anywhere else every request to it, the page and the API, is answered `403`, unless:
+The dashboard is closed by default. In the `Development` environment it skips its own check: anyone who can reach
+it may open it, unless the app adds a requirement of its own, which still applies there. Anywhere else every request
+to it, the page and the API, is answered `403`, unless:
 
 - **its endpoints carry an authorization requirement**: `RequireAuthorization(...)` on the builder that
   `MapGrainWireDashboard` returns or on a route group around it, or any other `IAuthorizeData`, such as an
@@ -67,6 +72,9 @@ logged once for each host, so a page left open does not fill the log.
 ### An authorization policy
 
 ```csharp
+using GrainWire.Dashboard;
+using Microsoft.AspNetCore.Authentication.Cookies;
+
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options => options.LoginPath = "/sign-in");
 builder.Services.AddAuthorization(options => options.AddPolicy("staff", policy => policy.RequireRole("staff")));
@@ -116,6 +124,9 @@ In any ASP.NET Core host that is part of the cluster:
   or a host for the dashboard alone:
 
 ```csharp
+using GrainWire;
+using GrainWire.Dashboard;
+
 builder.UseOrleansClient(client =>
 {
     client.UseLocalhostClustering();   // or the cluster's clustering provider
@@ -131,8 +142,9 @@ covers each setup and a rolling upgrade.
 
 ## What it shows
 
-The page asks again every 2 seconds, and never while its tab is hidden; shown again, it asks at once. It has three
-places, each with its own address, so that a link to a room can be sent to a colleague:
+The page asks each question again 2 seconds after its last answer, and never while its tab is hidden; shown again,
+it asks at once. It has three places, each with its own address, so that a link to a room can be sent to a
+colleague:
 
 | Address | Shows |
 |---|---|
@@ -152,7 +164,8 @@ ids, state and exception messages can hold what a player typed.
 
 The list can be filtered by room type, by a part of the room's id (in any case), and to the rooms that need
 attention, and sorted by attention, members, commands or the newest first. It shows at most 100 rooms, and how many
-matched: "2 of 10,000 rooms". There are no further pages; with more rooms than that, filter.
+matched: "2 of 10,000 rooms". There are no further pages; with more rooms than that, filter. The problems place
+likewise shows the latest 50 problems of all silos, newest first, and how many the silos keep.
 
 A room is listed while it is active: from its activation, or from when a join starts to create it, until it closes,
 goes to sleep or its silo stops. A room that is asleep is not listed. A room listed by two silos for a moment, after
@@ -229,7 +242,7 @@ browser takes such a part out of the address it asks for.
   the page says "You are signed out" and stops asking until it is reloaded.
 - **A failure on the way.** When the host cannot be reached, or answers `500` or more with a body that is not JSON,
   as a proxy does while the host restarts, the numbers are marked as old, with the time of the last answer, and the
-  page asks again every 2 seconds. So does any other answer the page cannot show, such as a `503` for too many
+  page asks again 2 seconds later. So does any other answer the page cannot show, such as a `503` for too many
   questions. A room that is not active, or may be on a silo that did not answer, is said in words.
 - **A question that is not valid.** After a `400` for the list, the page stops asking it until the filters or the
   place change.
@@ -245,7 +258,9 @@ missing when:
 - **it runs an older version** of GrainWire, as during a rolling upgrade; it has rooms but cannot be asked, and is
   listed apart.
 
-A silo that the host knows of but no silo that answered knows is gone, and is not named.
+A silo that the host knows of but no silo that answered knows is gone, and is not named. When no silo answered at
+all, nothing corrects the host's own list: every silo with rooms that the host knows is named, as one that did not
+answer or as one on an older version.
 
 **One question can take about 6 seconds**, not 3. Each silo has 3 seconds from when it is asked, and a silo first
 named in another silo's answer is asked only when that answer arrives. For one room, the first silo that has it
@@ -271,28 +286,31 @@ in ISO 8601, and a silo is its address as Orleans writes it (`10.0.0.4:11111@500
 |---|---|
 | `type` | A room type: only its rooms or problems |
 | `search` | A part of the room's id, in any case |
-| `attention` | `true` or `false` (the default): only the rooms that need attention |
+| `attention` | `true` or `false` (the default), in any case and with spaces around it allowed: only the rooms that need attention |
 | `sort` | `attention` (the default), `members`, `commands` or `newest` |
-| `limit` | Rooms: 1 to 500, 100 by default. Problems: 1 to 200, 50 by default |
+| `limit` | A whole number. Rooms: 1 to 500, 100 by default. Problems: 1 to 200, 50 by default |
 
 A room in a list (`room`, `rooms`) has `type`, `id`, `silo`, `incarnation`, `createdAt`, `activeSince`, `stored`,
 `creating`, `members`, `online`, `commands`, `rejections`, `problems`, `lastActivity`, `running` (`kind`, `name`,
 `seconds`, or null), `stuck`, and `latestProblem` (`kind`, `name`, `at`, or null). A problem has `at`, `kind`, `type`,
-`id`, `incarnation`, `name`, `player`, `exception` (its type), `message` and `stackTrace`. `missing` has `noAnswer`
-and `olderVersion`, each a list of silos.
+`id`, `incarnation`, `name`, `player`, `exception` (its type), `message` and `stackTrace`. A member has `player`,
+`role`, `presence` (`online` or `reconnecting`), `joinedAt` and `connections`; a deadline has `name` and `dueAt`.
+`missing` has `noAnswer` and `olderVersion`, each a list of silos.
 
 | Status | When |
 |---|---|
 | `200` | The answer. One room is `200` when a silo has it, even if another silo did not answer. |
-| `400` | The question is not valid: a `limit` out of range, an unknown `sort`, an `attention` other than `true` or `false`, or a parameter given twice. |
+| `400` | The question is not valid: a `limit` that is not a whole number from 1 to the most, an unknown `sort`, an `attention` other than `true` or `false`, or a parameter given twice. |
 | `403` | The dashboard is [closed](#who-may-open-it). |
 | `404` | One room: every silo answered, and none has it. It is not active. |
 | `503` | One room: none of the silos that answered has it, and a silo did not answer or runs an older version, so it may be there. Or 100 questions are being asked at once ("Too many questions at once."). Or the question failed on this host ("The cluster could not be asked."); the first such failure is logged at warning level. |
 
-Every answer other than `200` is `application/problem+json`, with `title`, `status` and, where there is one, `detail`.
-A `404` or `503` for one room also has `missing`. Every answer is marked `no-store`. Every response, the page's
-files included, has a content security policy that allows nothing from another site and no inline script, and
-`nosniff`.
+Every answer of the API other than `200` is `application/problem+json`, with `title`, `status` and, where there
+is one, `detail`. A `404` or `503` for one room also has `missing`. Every answer of the API is marked `no-store`,
+and the page's files `no-cache`. Every response of the dashboard's own endpoints, the page's files and its redirect
+included, has a content security policy that allows nothing from another site and no inline script, and `nosniff`.
+What the app answers before a request reaches them does not: its authentication and authorization (a `401`, a
+`403` or a redirect to its sign-in page), and routing's `404` and `405`. The page's redirect has no body.
 
 **Viewers of the same thing cost what one costs.** The host keeps each answer for 1 second under its question,
 and a request for a question that is being asked waits for that answer. It keeps at most 100 questions, those being

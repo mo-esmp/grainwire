@@ -89,7 +89,9 @@ app.MapGrainWireDashboard("/grainwire").RequireAuthorization("staff");
 ```
 
 Outside Development it answers `403` until its endpoints require authorization, or the page is protected in another
-way: see [Who may open it](dashboard.md#who-may-open-it).
+way: see [Who may open it](dashboard.md#who-may-open-it). It shows all of a room's state, private messages included,
+unless the room overrides `GetInspectedState()`
+([It shows all of a room's state](dashboard.md#it-shows-all-of-a-rooms-state)).
 
 - **One process.** Add it to the app above. It asks its own silo and any others.
 - **Several of those.** Any of the servers can map it, and each one asks every silo. Each keeps its own answers for
