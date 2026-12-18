@@ -120,6 +120,10 @@ was killed all 500 of its members came back. Every run:
   24.6 ms, against 22.9 to 23.5 ms for the older commit: 0.4, 0.4 and 1.1 ms above its spread (1.7 to 4.7%). The runs
   themselves vary more than that, from 21.2 to 32.4 ms on the older commit and from 21.8 to 34.7 ms on the newer.
   Why it is higher was not looked into.
+- **What the big room's p99s rest on.** The benchmark sorts every sample of a run and takes the one at the
+  percentile's rank. A big-room run sent 121 to 132 commands, each delivered to 1,000 members. Its "command to
+  event" p99 is therefore about the 1,210th to 1,320th slowest of 121,000 to 132,000 deliveries, about one to one and
+  a half events' worth. Its "request to reply" p99 is the second-slowest of the 121 to 132 replies, a single sample.
 - **Four figures were above the spread in one set of three**, with the other two sets within or below it: the small
   rooms' "request to reply" p99 (24.9 ms in set B, against 22.4 to 23.5 ms; 21.7 and 19.5 ms in A and C), their
   "command to event" p99 (24.6 ms, against 21.9 to 24.0 ms; 20.8 and 19.4 ms), the big room's "request to reply"
