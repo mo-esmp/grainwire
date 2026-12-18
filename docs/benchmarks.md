@@ -171,8 +171,15 @@ was missing, no connection ended, and after a gateway was killed all 500 of its 
   raise the slow end and not the middle, which is what the figures show: both p95s rose by 0.5 to 0.6 ms, while both
   p50s were within the spread or below it (8.0 and 10.6 ms). It also fits the bytes below: about 260 KB a question at
   the gateways for the big room, against about 140 KB in the small rooms, and 3.8 MB more at the silo against 0.3 MB.
-  How long a look's turn takes was not measured. *The small rooms.* The room looked at is one of 5,000, with about 12 of
-  a run's about 29,700 replies, so its turns cannot move a p95 or a p99. If those misses are real, they come from what
+  How long a look's turn takes was not measured. *Against it, also reasoning, not measured:* a reviewer's estimate puts
+  one look's turn (serializing about 50 KB of state and listing 500 members) at about 0.1 to 0.2 ms. That could delay
+  roughly one command in ten (15 looks against about 128 commands a run) by that much, and so fits a rise of 0.6 ms
+  in a p95 poorly. And the spread the rule uses is the range of two sets' medians, which single runs of nobody looking
+  exceed widely: the small rooms' "request to reply" p95 ranged from 10.6 to 14.1 ms over those six runs, against a
+  spread of 12.0 to 12.1 ms, and the big room's from 14.5 to 16.0 ms, against 15.6 to 15.8 ms. Both readings are
+  given for the owner; the verdict, by the rule, stays missed. *The small rooms.* The room looked at is one of 5,000,
+  with about 6 of a run's about 29,700 replies (one command every 5 s for 30 s; its 12 deliveries are the events at
+  its two players), so its turns cannot move a p95 or a p99. If those misses are real, they come from what
   looking costs outside the rooms: the first gateway's HTTP requests, JSON and calls to the silo, in the process that
   also serves half the connections (the gateways' CPU time is one of the misses), or the silo ranking the summaries of
   all its rooms (5,000 in the small rooms) for each list (`RoomOrder.Select`); the silo's CPU time stayed within its

@@ -144,8 +144,9 @@ public sealed class FailingCommands
                     {
                         reply = await send();
                     }
-                    catch (Exception e) when (e is not OperationCanceledException)
+                    catch (Exception e) when (e is not OperationCanceledException || !stop.IsCancellationRequested)
                     {
+                        // A cancellation that stop did not ask for, as of the sender's own time limit, is no reply too.
                         reply = null;
                     }
 
