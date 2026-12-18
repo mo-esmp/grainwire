@@ -281,7 +281,11 @@ internal sealed record RoomDetails
     /// <summary>Whether a member or a deadline was left out, or a text in one of them was cut.</summary>
     [Id(10)] public bool Truncated { get; init; }
 
-    /// <summary>How many kept events the room can still give.</summary>
+    /// <summary>
+    /// How many kept events the room's record holds. A look reads no storage, and the times of the events of a sealed
+    /// block are in the block alone, so this also counts events past <see cref="RoomHistoryOptions.MaxAge"/> that the
+    /// room has not let go of yet, which a read of its history leaves out. It is never fewer than those it can give.
+    /// </summary>
     [Id(11)] public long KeptEvents { get; init; }
 }
 

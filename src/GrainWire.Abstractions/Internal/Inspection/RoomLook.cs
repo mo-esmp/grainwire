@@ -126,13 +126,13 @@ internal sealed class RoomLook
     /// <param name="summary">The room's summary, which keeps when a state that was too large may be serialized again.</param>
     /// <param name="getState">What the room shows as its state (<c>GetInspectedState</c>); null shows none.</param>
     /// <param name="serializer">The room's serializer.</param>
-    /// <param name="nowUtcTicks">Now, by the room's clock, in UTC ticks.</param>
+    /// <param name="time">The room's clock.</param>
     /// <param name="deadlines">The room's deadlines.</param>
     /// <param name="members">The room's members, in their order.</param>
     /// <param name="runtime">A member's presence and number of attached connections in this activation, by player id.</param>
-    /// <param name="keptEvents">How many kept events the room can give.</param>
+    /// <param name="keptEvents">How many kept events the room's record holds (<see cref="RoomDetails.KeptEvents"/>).</param>
     /// <returns>The room's details; the caller adds its problems.</returns>
-    public static RoomDetails Read(RoomRow row, RoomSummary summary, Func<object?> getState, IRoomSerializer serializer, long nowUtcTicks,
+    public static RoomDetails Read(RoomRow row, RoomSummary summary, Func<object?> getState, IRoomSerializer serializer, TimeProvider time,
         IReadOnlyDictionary<string, DateTimeOffset> deadlines, IReadOnlyCollection<MemberRecord> members,
         Func<string, (PresenceStatus Presence, int Connections)> runtime, long keptEvents)
     {
@@ -140,10 +140,11 @@ internal sealed class RoomLook
         ArgumentNullException.ThrowIfNull(summary);
         ArgumentNullException.ThrowIfNull(getState);
         ArgumentNullException.ThrowIfNull(serializer);
+        ArgumentNullException.ThrowIfNull(time);
         ArgumentNullException.ThrowIfNull(deadlines);
         ArgumentNullException.ThrowIfNull(members);
         ArgumentNullException.ThrowIfNull(runtime);
-        (LookOutcome outcome, byte[]? state, int stateBytes, string? error) = ReadState(summary, getState, serializer, nowUtcTicks);
+        (LookOutcome outcome, byte[]? state, int stateBytes, string? error) = ReadState(summary, getState, serializer, time);
 
         // The deadlines first, then the members, from one budget of bytes, each row counted before it is made.
         int left = MaxListBytes;
@@ -287,9 +288,9 @@ internal sealed class RoomLook
     /// gives, serialized, unless it fails or is too large.
     /// </summary>
     private static (LookOutcome Outcome, byte[]? State, int Bytes, string? Error) ReadState(RoomSummary summary, Func<object?> getState,
-        IRoomSerializer serializer, long nowUtcTicks)
+        IRoomSerializer serializer, TimeProvider time)
     {
-        if (summary.IsStateHeld(nowUtcTicks, out int held))
+        if (summary.IsStateHeld(time.GetUtcNow().UtcTicks, out int held))
         {
             return (LookOutcome.StateTooLarge, null, held, null);
         }
@@ -313,7 +314,8 @@ internal sealed class RoomLook
         if (bytes.Length > MaxStateBytes)
         {
             // The serializer made the whole array before its length was known; the room waited for that, so not again soon.
-            summary.HoldState(nowUtcTicks + StateHold.Ticks, bytes.Length);
+            // The minute counts from now: the room's code and the serializer may have taken a long time.
+            summary.HoldState(time.GetUtcNow().UtcTicks + StateHold.Ticks, bytes.Length);
             return (LookOutcome.StateTooLarge, null, bytes.Length, null);
         }
 
@@ -348,7 +350,7 @@ internal sealed class RoomLook
 
     /// <summary>
     /// The type and message of an exception, cut to <see cref="MaxStateError"/> characters. Never throws: a message that
-    /// cannot be read is left out.
+    /// cannot be read is left out. Only what is kept is copied: a message can be of any length.
     /// </summary>
     private static string ErrorOf(Exception exception)
     {
@@ -363,7 +365,16 @@ internal sealed class RoomLook
         }
 
         Type type = exception.GetType();
-        return RoomOrder.Cut($"{type.FullName ?? type.Name}: {message}", MaxStateError);
+        string typeName = type.FullName ?? type.Name;
+        const string Separator = ": ";
+        int fromType = Math.Min(typeName.Length, MaxStateError);
+        int fromSeparator = Math.Min(Separator.Length, MaxStateError - fromType);
+        int fromMessage = Math.Min(message.Length, MaxStateError - fromType - fromSeparator);
+        string error = string.Concat(typeName.AsSpan(0, fromType), Separator.AsSpan(0, fromSeparator), message.AsSpan(0, fromMessage));
+
+        // As a cut of the whole text would be: when something was left out, never between the two halves of a pair.
+        bool cut = typeName.Length + Separator.Length + message.Length > MaxStateError;
+        return cut && char.IsHighSurrogate(error[^1]) ? error[..^1] : error;
     }
 
     /// <summary>Cuts a text of a list to <see cref="RoomOrder.MaxText"/> characters, and notes when it did.</summary>

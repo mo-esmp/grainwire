@@ -95,6 +95,10 @@ public sealed class LookRoom : LookRoomBase;
 [RoomType("plook")]
 public sealed class StoredLookRoom : LookRoomBase;
 
+/// <summary>Saved to the shared test storage; its kept events cannot be read after a minute.</summary>
+[RoomType("plook-aged")]
+public sealed class AgedLookRoom : LookRoomBase;
+
 /// <summary>
 /// Reads itself as a look would while it is being created, before its record exists. A look's tick never gets there:
 /// the room is busy creating itself, and a creation that is refused deactivates the room before the next message.
@@ -207,6 +211,11 @@ public sealed class LookClusterFixture : IAsyncLifetime
             TestSilo.Configure(silo);
             silo.AddGrainWire(gw => gw
                 .ConfigureRoom("plook", o => o.StorageProvider = TestSilo.Storage)
+                .ConfigureRoom("plook-aged", o =>
+                {
+                    o.StorageProvider = TestSilo.Storage;
+                    o.History.MaxAge = TimeSpan.FromMinutes(1);
+                })
                 .ConfigureRoom("plook-stopping", o => o.StorageProvider = TestSilo.Storage));
         }
     }
@@ -338,6 +347,38 @@ public sealed class RoomLookTests(LookClusterFixture fixture, ITestOutputHelper 
         finally
         {
             SharedTestStorage.ProviderFormatWrites.TryRemove(room.Id, out _);
+            await gateway.Command(room, "alice", "a1", "close");
+        }
+    }
+
+    /// <summary>
+    /// The count is of the kept events the room's record holds, which a look reads without storage: the times of the
+    /// events of a sealed block are in the block alone. One past its age stays in the count until the room lets go of
+    /// it, while a read of the history leaves it out.
+    /// </summary>
+    [Fact]
+    public async Task Kept_events_count_those_past_their_age_that_the_room_still_holds()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("plook-aged");
+        await gateway.Join(room, "alice", "a1");
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "say", new SayRequest("one"))).Status);
+        Assert.Equal(1, (await Look(room)).KeptEvents);
+
+        // The clock goes back afterwards, for the other tests of the silo.
+        TimeSpan moved = TimeSpan.Zero;
+        try
+        {
+            LookClock.Instance.Advance(TimeSpan.FromMinutes(2));
+            moved += TimeSpan.FromMinutes(2);
+            RoomReply page = await gateway.History(room, "alice");
+            Assert.Equal(ReplyStatus.Ok, page.Status);
+            Assert.Empty(page.Page?.Events ?? []);
+            Assert.Equal(1, (await Look(room)).KeptEvents);
+        }
+        finally
+        {
+            LookClock.Instance.Advance(-moved);
             await gateway.Command(room, "alice", "a1", "close");
         }
     }
