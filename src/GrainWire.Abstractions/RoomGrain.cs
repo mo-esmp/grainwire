@@ -632,9 +632,20 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         RunCommandAsync(ToCommand(request, request.CommandId, request.Incarnation), CommandOrigin.Server);
 
     /// <inheritdoc />
-    Task IRoomGrain.PostServerCommand(ServerCommandRequest request) =>
-        // Nobody waits for the reply, so nobody can retry with a command id: none is remembered.
-        RunCommandAsync(ToCommand(request, commandId: null, incarnation: null), CommandOrigin.ServerPost);
+    Task IRoomGrain.PostServerCommand(ServerCommandRequest request)
+    {
+        // The usual answer for a notice to a room nobody has open (an inbox of a user who is away): nothing to wrap,
+        // run or answer, and Orleans would discard the reply anyway.
+        if (!Record.Exists)
+        {
+            DeactivateOnIdle();
+            return Task.CompletedTask;
+        }
+
+        // Nobody waits for the reply, so nobody can retry with a command id: none is remembered. An incarnation is
+        // still honored, so that a delayed notice never changes a later room at the same address.
+        return RunCommandAsync(ToCommand(request, commandId: null, request.Incarnation), CommandOrigin.ServerPost);
+    }
 
     /// <summary>
     /// A command from server code, in the form the pipeline takes. It names no gateway and no connection: the server

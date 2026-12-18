@@ -228,9 +228,10 @@ from dependency injection.
 Both throw `ArgumentException` for a room type, room id or command name that is not a valid name,
 a command id of the wrong length, or an empty incarnation, and send nothing then.
 
-A command id is remembered within the room's limits, shared with its members' commands. An id
-older than `DedupWindow` or pushed out by more than `DedupCapacity` newer ids is forgotten, and a
-retry with it runs again. A result over 16 KiB, or pushed out of the 2 MiB kept for results, is not
+A command id is remembered within the room's limits, shared with its members' commands. The room is
+sure to remember an id for `DedupWindow`, as long as fewer than `DedupCapacity` newer ids came after
+it; past that a retry *may* run again (ids are dropped in whole blocks, so some last longer). Use a
+fresh id for every new operation, even after the window has passed. A result over 16 KiB, or pushed out of the 2 MiB kept for results, is not
 kept, and a retry of that command answers `unavailable` without running. Closing the room forgets
 every id, so a retry without an `incarnation` after the room was created again runs in the new
 room.

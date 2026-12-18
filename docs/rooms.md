@@ -124,8 +124,10 @@ rooms.Post(new RoomAddress("inbox", username), "activity", notice); // one-way: 
   like a member's, and answers a retry with the first result. All server code that sends to a
   room shares its ids, so use unique ones, such as a GUID or the id of the payment. The room
   remembers ids only within limits, shared with its members' commands:
-  - An id older than `DedupWindow`, or pushed out by more than `DedupCapacity` newer ids, is
-    forgotten, and a retry with it runs again.
+  - The room is sure to remember an id for `DedupWindow`, as long as fewer than `DedupCapacity`
+    newer ids came after it. Past that a retry *may* run again: ids are dropped in whole blocks,
+    so some last longer, but none is promised. Use a fresh id for every new operation, even after
+    the window has passed, and never reuse one to mean something else.
   - A result over 16 KiB, or one pushed out of the 2 MiB the room keeps for results, is not kept.
     A retry of that command answers `unavailable` and does not run.
   - Closing the room forgets every id. Without an incarnation (below), a retry after the room was

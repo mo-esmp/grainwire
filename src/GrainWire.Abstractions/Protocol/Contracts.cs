@@ -35,7 +35,10 @@ public interface IRoomGrain : IGrainWithStringKey
     /// <summary>
     /// Runs a command sent by server code, as <see cref="ServerCommand"/> does, and answers nothing.
     /// </summary>
-    /// <param name="request">The command request. Its <see cref="ServerCommandRequest.CommandId"/> is ignored.</param>
+    /// <param name="request">
+    /// The command request. Its <see cref="ServerCommandRequest.CommandId"/> is ignored. Its
+    /// <see cref="ServerCommandRequest.Incarnation"/> is honored: a room created again since runs nothing.
+    /// </param>
     /// <returns>A task that completes when the call is handed over.</returns>
     [OneWay]
     Task PostServerCommand(ServerCommandRequest request);

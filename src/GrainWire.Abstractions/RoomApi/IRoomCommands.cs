@@ -60,9 +60,11 @@ public interface IRoomCommands
     /// the command ran: retry with the same <paramref name="commandId"/> and <paramref name="incarnation"/>.
     /// </para>
     /// <para>
-    /// A retry is recognized only within these limits. The room remembers ids younger than
-    /// <see cref="RoomOptions.DedupWindow"/>, up to <see cref="RoomOptions.DedupCapacity"/> ids shared with its members'
-    /// commands: an id it has forgotten runs again. It keeps results only up to 16 KiB each and within a budget for
+    /// A retry is recognized only within these limits. The room is sure to remember an id for
+    /// <see cref="RoomOptions.DedupWindow"/>, as long as fewer than <see cref="RoomOptions.DedupCapacity"/> newer ids,
+    /// shared with its members' commands, came after it. Past that a retry may run again: ids are dropped in whole
+    /// blocks, so some are remembered longer, but none is promised. Use a fresh id for every new operation, even
+    /// after the window has passed. It keeps results only up to 16 KiB each and within a budget for
     /// all of them: a retry of a command it remembers whose result it no longer keeps answers <c>unavailable</c> and
     /// does not run. Closing the room forgets every id: without <paramref name="incarnation"/>, a retry after the room
     /// was closed and created again at the same address runs in the new room.

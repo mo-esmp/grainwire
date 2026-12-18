@@ -272,6 +272,45 @@ public class RoomServerCommandTests(ClusterFixture fixture)
     }
 
     [Fact]
+    public async Task A_one_way_call_with_an_old_incarnation_never_changes_a_room_created_again_at_the_address()
+    {
+        IRoomCommands commands = Commands();
+        JsonRoomSerializer serializer = new();
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("pcounter");
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Join(room, "alice", "a1")).Status);
+        string old = Assert.IsType<string>((await commands.SendAsync(room, "server-add", new AddRequest(0))).Incarnation);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+
+        FakeGateway again = NewGateway();
+        Assert.Equal(ReplyStatus.Ok, (await again.Join(room, "alice", "a2")).Status);
+        Assert.Equal(ReplyStatus.Ok, (await again.Command(room, "alice", "a2", "add", new AddRequest(100))).Status);
+        RoomCommandResult current = await commands.SendAsync(room, "server-add", new AddRequest(0));
+
+        // The grain's one-way entry point, called directly with the old incarnation, then with the current one.
+        IRoomGrain grain = fixture.Cluster.Client.GetGrain<IRoomGrain>(room.ToGrainId());
+        await grain.PostServerCommand(new ServerCommandRequest { Name = "server-add", Data = serializer.Serialize(new AddRequest(3)), Incarnation = old });
+        await grain.PostServerCommand(new ServerCommandRequest { Name = "server-add", Data = serializer.Serialize(new AddRequest(1)), Incarnation = current.Incarnation });
+        await again.WaitFor("a2", e => e.Any(x => x.Type == "changed" && x.Data.GetProperty("value").GetInt32() == 101));
+
+        RoomReply carol = await again.Join(room, "carol", "c1", create: false);
+        CounterView view = FakeGateway.Read<CounterView>(carol.Snapshot!.View);
+        Assert.Equal(101, view.Value);
+    }
+
+    [Fact]
+    public async Task A_one_way_call_to_a_room_that_does_not_exist_does_not_create_it()
+    {
+        RoomAddress room = Rooms.New("counter");
+        Commands().Post(room, "server-add", new AddRequest(1));
+        await fixture.Cluster.Client.GetGrain<IRoomGrain>(room.ToGrainId())
+            .PostServerCommand(new ServerCommandRequest { Name = "server-add" });
+
+        FakeGateway gateway = NewGateway();
+        Assert.Equal(Wire.Codes.RoomNotFound, (await gateway.Join(room, "alice", "a1", create: false)).Code);
+    }
+
+    [Fact]
     public async Task A_posted_command_runs_and_commits_without_its_result_being_written()
     {
         (FakeGateway gateway, RoomAddress room) = await TwoPlayers();
