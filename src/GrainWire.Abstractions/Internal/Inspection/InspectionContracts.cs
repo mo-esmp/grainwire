@@ -165,7 +165,12 @@ internal sealed record RoomRow
     /// <summary>How long what has the room's turn has had it, in milliseconds; 0 when nothing has.</summary>
     [Id(16)] public long RunningMs { get; init; }
 
-    /// <summary>Whether one call has had the room's turn for more than <see cref="RoomOrder.StuckAfterMs"/>.</summary>
+    /// <summary>
+    /// Whether one call has had the room's turn for more than <see cref="RoomOrder.StuckAfterMs"/>. The row is made
+    /// after the room was filtered and ranked, each reading the turn again, so a row ranked as stuck can say false
+    /// here when the turn ended in between. A silo's answer is in the order of the ranks it took, which the ranks of
+    /// its rows (<see cref="RoomOrder.Rank(RoomRow, RoomSort)"/>) may then not quite follow.
+    /// </summary>
     [Id(17)] public bool Stuck { get; init; }
 
     /// <summary>The kind of the latest problem, or null when there was none.</summary>

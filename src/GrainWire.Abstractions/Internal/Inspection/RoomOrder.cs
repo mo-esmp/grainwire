@@ -122,7 +122,8 @@ internal static class RoomOrder
     /// <summary>
     /// Answers a question from the summaries of a silo, in one walk: each room is filtered and counted, and ranked once;
     /// the best <see cref="RoomQuery.Limit"/> are kept by their summaries, and only those become rows. The walk makes no
-    /// string, so what it allocates does not grow with the rooms there are.
+    /// string, so what it allocates does not grow with the rooms there are. The filter, the rank and the row each read
+    /// the room's turn, so a row can be a moment newer than its rank: one ranked as stuck may say it is not.
     /// </summary>
     /// <param name="summaries">The silo's summaries.</param>
     /// <param name="query">The question; its limit is taken as 1 to <see cref="MaxLimit"/>.</param>

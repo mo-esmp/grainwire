@@ -1,13 +1,19 @@
 using GrainWire.Internal;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Orleans.GrainDirectory;
 using Orleans.Metadata;
 using static GrainWire.Tests.Support.Polling;
 
 namespace GrainWire.Tests;
 
-/// <summary>Two silos and an Orleans client of their own, for the grain each silo answers with.</summary>
+/// <summary>
+/// Two silos and an Orleans client of their own, for the grain each silo answers with. It is ready once each silo sees
+/// the other as active, with the inspector in its manifest: a silo places an inspector only on a silo it knows so, and
+/// the client asks through either silo.
+/// </summary>
 public sealed class InspectorClusterFixture : IAsyncLifetime
 {
     public TestClusterInfo Info { get; } = new();
@@ -20,7 +26,27 @@ public sealed class InspectorClusterFixture : IAsyncLifetime
         SiloA = await TestNode.StartSiloOnly(Info, primary: true);
         SiloB = await TestNode.StartSiloOnly(Info, primary: false);
         Client = await TestNode.StartGatewayOnly(Info);
+        await UntilAllSee(SiloAddress(SiloA), SiloAddress(SiloB));
     }
+
+    public static SiloAddress SiloAddress(TestNode node) => node.App.Services.GetRequiredService<ILocalSiloDetails>().SiloAddress;
+
+    /// <summary>Waits until both silos see each of <paramref name="silos"/> as active, with the inspector in their manifests.</summary>
+    public Task UntilAllSee(params SiloAddress[] silos) =>
+        Until(() => silos.All(silo => Sees(SiloA, silo) && Sees(SiloB, silo)), "every silo to see the others active with their inspectors");
+
+    /// <summary>Waits until both silos know <paramref name="silo"/> is dead: no asker's silo then places on it.</summary>
+    public Task UntilAllSeeDead(SiloAddress silo) =>
+        Until(() => IsDead(SiloA, silo) && IsDead(SiloB, silo), "every silo to see the stopped silo dead");
+
+    /// <summary>Whether <paramref name="node"/>'s silo knows <paramref name="silo"/> as active, and has its manifest with the inspector.</summary>
+    public static bool Sees(TestNode node, SiloAddress silo) =>
+        node.App.Services.GetRequiredService<IClusterMembershipService>().CurrentSnapshot.GetSiloStatus(silo) == SiloStatus.Active
+        && node.App.Services.GetRequiredService<IClusterManifestProvider>().Current.Silos.TryGetValue(silo, out GrainManifest? manifest)
+        && manifest.Grains.ContainsKey(SiloInspectorGrain.GrainType);
+
+    private static bool IsDead(TestNode node, SiloAddress silo) =>
+        node.App.Services.GetRequiredService<IClusterMembershipService>().CurrentSnapshot.GetSiloStatus(silo) == SiloStatus.Dead;
 
     public async Task DisposeAsync()
     {
@@ -38,7 +64,7 @@ public sealed class SiloInspectorTests(InspectorClusterFixture fixture) : IClass
 {
     private static readonly TimeSpan s_wait = TimeSpan.FromSeconds(15);
 
-    private static SiloAddress AddressOf(TestNode node) => node.App.Services.GetRequiredService<ILocalSiloDetails>().SiloAddress;
+    private static SiloAddress AddressOf(TestNode node) => InspectorClusterFixture.SiloAddress(node);
 
     private static RoomTable TableOf(TestNode node) => node.App.Services.GetRequiredService<RoomTable>();
 
@@ -127,6 +153,7 @@ public sealed class SiloInspectorTests(InspectorClusterFixture fixture) : IClass
     {
         SiloAddress a = AddressOf(fixture.SiloA);
         SiloAddress b = AddressOf(fixture.SiloB);
+        await fixture.UntilAllSee(a, b);
         foreach (SiloAddress silo in new[] { a, b })
         {
             SiloOverview overview = await Inspector(fixture.Client, silo).Overview().WaitAsync(s_wait);
@@ -137,12 +164,90 @@ public sealed class SiloInspectorTests(InspectorClusterFixture fixture) : IClass
     }
 
     [Fact]
+    public async Task Problems_are_the_latest_of_a_type_cut_to_1_to_200_and_say_how_many_matched()
+    {
+        string many = "many-" + Guid.NewGuid().ToString("N")[..8];
+        string few = "few-" + Guid.NewGuid().ToString("N")[..8];
+        ProblemLog log = fixture.SiloB.App.Services.GetRequiredService<ProblemLog>();
+        DateTimeOffset start = DateTimeOffset.UtcNow;
+
+        // 225 of one type, over 25 rooms because a silo keeps at most 10 of one room; then 3 of another, the newest.
+        for (int i = 0; i < 225; i++)
+        {
+            log.Add(RoomProblem.Create(start.AddMilliseconds(i), ProblemKind.Command, many, $"r{i % 25}", "inc", "move", "alice",
+                new InvalidOperationException($"failure {i}")));
+        }
+
+        for (int i = 0; i < 3; i++)
+        {
+            log.Add(RoomProblem.Create(start.AddSeconds(1 + i), ProblemKind.Save, few, "room", null, "save", null,
+                new IOException($"disk {i}")));
+        }
+
+        ISiloInspectorGrain inspector = Inspector(fixture.Client, AddressOf(fixture.SiloB));
+
+        SiloProblems capped = await inspector.Problems(many, 1_000).WaitAsync(s_wait);
+        Assert.Equal((RoomOrder.MaxProblems, 225), (capped.Problems.Count, capped.Matched));
+        Assert.All(capped.Problems, problem => Assert.Equal(many, problem.RoomType));
+        Assert.Equal("failure 224", capped.Problems[0].Message);
+
+        SiloProblems one = await inspector.Problems(many, 0).WaitAsync(s_wait);
+        RoomProblem latest = Assert.Single(one.Problems);
+        Assert.Equal(225, one.Matched);
+        Assert.Equal((ProblemKind.Command, "r24", "inc", "move", "alice", typeof(InvalidOperationException).FullName),
+            (latest.Kind, latest.RoomId, latest.Incarnation, latest.Name, latest.Player, latest.ExceptionType));
+        Assert.Equal(start.AddMilliseconds(224), latest.At);
+
+        SiloProblems other = await inspector.Problems(few, 5).WaitAsync(s_wait);
+        Assert.Equal(["disk 2", "disk 1", "disk 0"], other.Problems.Select(problem => problem.Message));
+        Assert.Equal(3, other.Matched);
+        Assert.Equal(AddressOf(fixture.SiloB), other.Silo);
+
+        SiloProblems all = await inspector.Problems(null, 4).WaitAsync(s_wait);
+        Assert.Equal(["disk 2", "disk 1", "disk 0", "failure 224"], all.Problems.Select(problem => problem.Message));
+        Assert.True(all.Matched >= 228);
+
+        // Silo A keeps none of them.
+        SiloProblems elsewhere = await Inspector(fixture.Client, AddressOf(fixture.SiloA)).Problems(many, 10).WaitAsync(s_wait);
+        Assert.Equal((0, 0), (elsewhere.Problems.Count, elsewhere.Matched));
+    }
+
+    [Fact]
+    public async Task A_silo_that_adds_GrainWire_twice_starts_and_its_inspector_answers()
+    {
+        TestClusterInfo cluster = new();
+        HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders();
+        builder.UseOrleans(silo =>
+        {
+            silo.UseLocalhostClustering(cluster.PrimarySiloPort, Ports.Next(), null, cluster.ClusterId, cluster.ClusterId);
+            silo.AddGrainWire();
+            silo.AddGrainWire();
+        });
+        using IHost host = builder.Build();
+        await host.StartAsync().WaitAsync(s_wait);
+        try
+        {
+            SiloAddress silo = host.Services.GetRequiredService<ILocalSiloDetails>().SiloAddress;
+            SiloOverview overview = await host.Services.GetRequiredService<IGrainFactory>()
+                .GetGrain<ISiloInspectorGrain>(silo.ToParsableString()).Overview().WaitAsync(s_wait);
+            Assert.Equal(silo, overview.Silo);
+            Assert.Equal(new PeerSilo(silo, HasRooms: true, HasInspector: true), Assert.Single(overview.Peers));
+        }
+        finally
+        {
+            await host.StopAsync().WaitAsync(s_wait);
+        }
+    }
+
+    [Fact]
     public async Task A_silo_that_is_gone_has_no_inspector()
     {
         TestNode gone = await TestNode.StartSiloOnly(fixture.Info, primary: false);
         SiloAddress address = AddressOf(gone);
         try
         {
+            await fixture.UntilAllSee(address);
             SiloOverview overview = await Inspector(fixture.SiloA, address).Overview().WaitAsync(s_wait);
             Assert.Equal(address, overview.Silo);
         }
@@ -151,8 +256,8 @@ public sealed class SiloInspectorTests(InspectorClusterFixture fixture) : IClass
             await gone.DisposeAsync();
         }
 
-        IClusterMembershipService membership = fixture.SiloA.App.Services.GetRequiredService<IClusterMembershipService>();
-        await Until(() => membership.CurrentSnapshot.GetSiloStatus(address) == SiloStatus.Dead, "the stopped silo to be declared dead");
+        // The client asks through silo A or silo B: both must know.
+        await fixture.UntilAllSeeDead(address);
 
         foreach (TestNode from in new[] { fixture.SiloA, fixture.SiloB, fixture.Client })
         {
