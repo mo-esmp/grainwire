@@ -22,6 +22,7 @@ public enum LookMode
     Hidden,
     Throwing,
     Unserializable,
+    Blocking,
 }
 
 /// <summary>
@@ -36,6 +37,12 @@ public abstract class LookRoomBase : CounterRoomBase
     /// <summary>How often each room id's GetInspectedState has run.</summary>
     public static readonly ConcurrentDictionary<string, int> Inspections = new();
 
+    /// <summary>
+    /// The gates of the rooms in <see cref="LookMode.Blocking"/>: GetInspectedState completes Entered, then waits for
+    /// Release, at most 30 seconds.
+    /// </summary>
+    internal static readonly ConcurrentDictionary<string, (TaskCompletionSource Entered, ManualResetEventSlim Release)> Blocking = new();
+
     protected override object? GetInspectedState()
     {
         Inspections.AddOrUpdate(RoomId, 1, static (_, count) => count + 1);
@@ -49,6 +56,15 @@ public abstract class LookRoomBase : CounterRoomBase
                 Loop loop = new();
                 loop.Next = loop;
                 return loop;
+            case LookMode.Blocking:
+                // GetInspectedState is synchronous, so it holds the room's turn by blocking.
+                if (Blocking.TryGetValue(RoomId, out (TaskCompletionSource Entered, ManualResetEventSlim Release) gate))
+                {
+                    gate.Entered.TrySetResult();
+                    gate.Release.Wait(TimeSpan.FromSeconds(30));
+                }
+
+                return base.GetInspectedState();
             default:
                 return base.GetInspectedState();
         }
@@ -354,6 +370,48 @@ public sealed class RoomLookTests(LookClusterFixture fixture, ITestOutputHelper 
             await held.WaitAsync(s_wait);
         }
 
+        await gateway.Command(room, "alice", "a1", "close");
+    }
+
+    [Fact]
+    public async Task A_look_that_blocks_in_the_room_shows_as_the_inspection_that_has_its_turn()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("look");
+        await gateway.Join(room, "alice", "a1");
+        RoomSummary summary = SummaryOf(room);
+        (long commands, long lastActivity) = (summary.Commands, summary.LastActivity);
+        (TaskCompletionSource Entered, ManualResetEventSlim Release) gate = (new(TaskCreationOptions.RunContinuationsAsynchronously), new());
+        LookRoomBase.Blocking[room.Id] = gate;
+        LookRoomBase.Modes[room.Id] = LookMode.Blocking;
+        try
+        {
+            Task<RoomDetails> looking = Look(room);
+            await gate.Entered.Task.WaitAsync(s_wait);
+
+            // Commands wait behind the look, so it has the turn as anything else would: a look that hangs is a stuck room.
+            Assert.True(summary.TryGetTurn(out TurnKind kind, out string? name, out _));
+            Assert.Equal((TurnKind.Inspect, null), (kind, name));
+            Assert.True(RoomOrder.NeedsAttention(summary, Environment.TickCount64 + RoomOrder.StuckAfterMs + 1));
+
+            // The silo stops waiting after 2 seconds and answers with the row, which names the look.
+            RoomDetails details = await looking.WaitAsync(s_wait);
+            Assert.Equal(LookOutcome.NoAnswer, details.Outcome);
+            Assert.Equal(TurnKind.Inspect, details.Room.Running);
+        }
+        finally
+        {
+            gate.Release.Set();
+            LookRoomBase.Modes.TryRemove(room.Id, out _);
+            LookRoomBase.Blocking.TryRemove(room.Id, out _);
+        }
+
+        // The look ends its turn, and started no operation and no activity.
+        await Until(() => !summary.TryGetTurn(out _, out _, out _), "the look to end its turn");
+        Assert.Equal((commands, lastActivity), (summary.Commands, summary.LastActivity));
+        RoomDetails next = await Look(room);
+        Assert.Equal(LookOutcome.Ok, next.Outcome);
+        Assert.Null(next.Room.Running);
         await gateway.Command(room, "alice", "a1", "close");
     }
 

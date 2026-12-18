@@ -10,7 +10,8 @@ internal interface IInspectedRoom
 {
     /// <summary>
     /// Reads the room for a look. Called only by the tick of a <see cref="RoomLook"/>, in the room's own turn between its
-    /// operations. It starts no operation and changes nothing: no lease, no connection, no event, no save.
+    /// operations. It starts no operation and changes nothing: no lease, no connection, no event, no save, no activity.
+    /// Its summary notes it as what has the turn (<see cref="TurnKind.Inspect"/>) while the room's code runs for it.
     /// </summary>
     /// <returns>The room, or null when it does not exist any more or has stopped.</returns>
     RoomDetails? Inspect();

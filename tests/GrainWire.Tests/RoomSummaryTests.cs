@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using GrainWire.Internal;
 using GrainWire.Protocol;
 using GrainWire.Tests.Support;
@@ -5,6 +7,34 @@ using Microsoft.Extensions.DependencyInjection;
 using static GrainWire.Tests.Support.Polling;
 
 namespace GrainWire.Tests;
+
+/// <summary>A counter room whose snapshot waits while a test holds a gate for its id, once.</summary>
+[RoomType("snapshot-hold")]
+public sealed class SnapshotHoldRoom : CounterRoomBase
+{
+    /// <summary>Room ids whose next snapshot waits: it completes Entered and waits for Release.</summary>
+    internal static readonly ConcurrentDictionary<string, Gate> Gates = new();
+
+    protected override object? GetSnapshot(PlayerId viewer)
+    {
+        if (Gates.TryRemove(RoomId, out Gate? gate))
+        {
+            // GetSnapshot is synchronous, so it holds the room's turn by blocking; bounded, so a broken test ends.
+            gate.Entered.TrySetResult();
+            gate.Release.Wait(TimeSpan.FromSeconds(30));
+        }
+
+        return base.GetSnapshot(viewer);
+    }
+
+    /// <summary>What a test holds a snapshot with.</summary>
+    internal sealed class Gate
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ManualResetEventSlim Release { get; } = new();
+    }
+}
 
 /// <summary>
 /// What a room's summary says of it: its counts, its last activity, what has its turn, and its problems, which the
@@ -105,6 +135,84 @@ public sealed class RoomSummaryTests(SingleSiloFixture fixture) : IClassFixture<
         Assert.False(summary.TryGetTurn(out _, out _, out _));
 
         Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+    }
+
+    [Fact]
+    public async Task A_command_refused_for_who_sent_it_counts_as_a_rejection()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("counter");
+        await gateway.Join(room, "alice", "a1");
+        RoomSummary summary = SummaryOf(room);
+        (long commands, long rejections) = (Table.Commands, Table.Rejections);
+
+        // A member's command to a handler for the server, and the server's to a handler for members.
+        Assert.Equal(Wire.Codes.Forbidden, (await gateway.Command(room, "alice", "a1", "server-add", new AddRequest(1))).Code);
+        RoomCommandResult fromServer = await new RoomCommands(fixture.Node.Grains, new JsonRoomSerializer()).SendAsync(room, "add", new AddRequest(1));
+        Assert.Equal(Wire.Codes.Forbidden, fromServer.Code);
+
+        Assert.Equal((2, 2), (summary.Commands, summary.Rejections));
+        Assert.Equal((commands + 2, rejections + 2), (Table.Commands, Table.Rejections));
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+    }
+
+    [Fact]
+    public async Task A_created_room_shows_as_committed_while_its_creators_snapshot_is_built()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("snapshot-hold");
+        SnapshotHoldRoom.Gate gate = new();
+        SnapshotHoldRoom.Gates[room.Id] = gate;
+        Task<RoomReply> joining = gateway.Join(room, "alice", "a1");
+        try
+        {
+            await gate.Entered.Task.WaitAsync(s_wait);
+
+            // The creation has committed: the row says so while the snapshot is built, in the same turn.
+            RoomSummary summary = SummaryOf(room);
+            Assert.False(summary.Creating);
+            Assert.NotNull(summary.Incarnation);
+            Assert.NotEqual(0, summary.CreatedAt);
+            Assert.Equal((1, 1), (summary.Members, summary.Online));
+            Assert.True(summary.TryGetTurn(out TurnKind kind, out _, out _));
+            Assert.Equal(TurnKind.Create, kind);
+        }
+        finally
+        {
+            gate.Release.Set();
+            SnapshotHoldRoom.Gates.TryRemove(room.Id, out _);
+        }
+
+        RoomReply created = await joining.WaitAsync(s_wait);
+        Assert.Equal(Wire.Codes.Created, created.Code);
+        Assert.Equal(created.Incarnation, SummaryOf(room).Incarnation);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+    }
+
+    [Fact]
+    public void The_turn_lets_go_of_its_name_when_it_ends()
+    {
+        RoomSummary summary = new(new FakeGrainContext(new RoomAddress("counter", "r1").ToGrainId()), "counter", stored: false, activeSince: 1);
+        WeakReference name = EnterTurnWithNewName(summary);
+
+        summary.LeaveTurn();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.False(name.IsAlive);
+        Assert.False(summary.TryGetTurn(out _, out _, out _));
+    }
+
+    // Not inlined, so that no local of the test keeps the name, not even the one a discarded out value is read into.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference EnterTurnWithNewName(RoomSummary summary)
+    {
+        string name = string.Concat("deadline-", new string('d', 100_000));
+        summary.EnterTurn(TurnKind.Deadline, name);
+        Assert.True(summary.TryGetTurn(out _, out string? noted, out _));
+        Assert.Same(name, noted);
+        return new WeakReference(name);
     }
 
     [Fact]

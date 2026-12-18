@@ -1,7 +1,9 @@
 ﻿using GrainWire.Internal;
 using GrainWire.Protocol;
 using GrainWire.Tests.Support;
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Concurrency;
+using static GrainWire.Tests.Support.Polling;
 
 namespace GrainWire.Tests;
 
@@ -21,6 +23,15 @@ public class RoomCoreTests(ClusterFixture fixture)
         RoomReply joined = await gateway.Join(room, "bob", "b1", create: false);
         Assert.Equal(ReplyStatus.Ok, joined.Status);
         return (gateway, room, created.Incarnation!);
+    }
+
+    private RoomSummary SummaryOf(RoomAddress room)
+    {
+        RoomTable table = fixture.Cluster.GetSiloServiceProvider().GetRequiredService<RoomTable>();
+        Assert.True(table.TryGet(room.ToGrainId(), out RoomSummary? summary), $"Room {room.Id} is not in the table.");
+
+        // Safe: TryGet returned true.
+        return summary!;
     }
 
     [Fact]
@@ -362,11 +373,23 @@ public class RoomCoreTests(ClusterFixture fixture)
     {
         (FakeGateway? gateway, RoomAddress room, string _) = await TwoPlayers();
         await gateway.Join(room, "bob", "b1", create: false, generation: 2);   // the tab reconnected
+        RoomSummary summary = SummaryOf(room);
+        long joined = summary.LastActivity;
+        await Until(() => DateTimeOffset.UtcNow.UtcTicks > joined, "the clock to move on");
         await gateway.Detach(room, "b1", generation: 1);                        // the old connection's disconnect arrives late
+
+        // Nobody left, so the room was not active: the late disconnect does not move it up the list.
+        Assert.Equal(joined, summary.LastActivity);
 
         await gateway.Command(room, "alice", "a1", "add", new AddRequest(1));
         await gateway.WaitFor("b1", e => e.Count == 1);
         Assert.DoesNotContain(gateway.For("a1"), e => e.Type == Wire.Types.Presence && e.Data.GetProperty("status").GetString() == "reconnecting");
+
+        // A disconnect of the connection that is attached is a departure.
+        long commanded = summary.LastActivity;
+        await Until(() => DateTimeOffset.UtcNow.UtcTicks > commanded, "the clock to move on");
+        await gateway.Detach(room, "b1", generation: 2);
+        Assert.True(summary.LastActivity > commanded);
     }
 
     [Fact]

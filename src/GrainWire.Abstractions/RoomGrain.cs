@@ -326,8 +326,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
 
     RoomDetails? IInspectedRoom.Inspect()
     {
-        // Starts no operation and notes no turn: it reads, between the room's operations. A room that has closed is not
-        // active, as if it had not been there. One that is stopping never gets here: Orleans runs no tick once it has
+        // Starts no operation and changes no activity: it reads, between the room's operations. A room that has closed is
+        // not active, as if it had not been there. One that is stopping never gets here: Orleans runs no tick once it has
         // begun to stop the activation (RoomLook).
         RoomRecord<TState> record = Record;
         if (!record.Exists)
@@ -335,13 +335,23 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
             return null;
         }
 
+        // The row first, as the room was before the look. Then the look has the turn: GetInspectedState and the
+        // serializer run in it, commands wait behind them, and one that hangs shows as a stuck room.
         RoomRow row = RoomOrder.Row(_summary, GrainContext.Address.SiloAddress ?? SiloAddress.Zero, Environment.TickCount64);
         long keptEvents = record.History is { } history ? Math.Max(0, history.Head - history.First + 1) : 0;
-        return RoomLook.Read(row, _summary, GetInspectedState, _serializer, Now.UtcTicks, record.Deadlines, record.Members.Values,
-            player => _runtime.TryGetValue(player, out MemberRuntime? runtime)
-                ? (runtime.Status, runtime.Connections.Count)
-                : (PresenceStatus.Reconnecting, 0),
-            keptEvents);
+        _summary.EnterTurn(TurnKind.Inspect, null);
+        try
+        {
+            return RoomLook.Read(row, _summary, GetInspectedState, _serializer, Now.UtcTicks, record.Deadlines, record.Members.Values,
+                player => _runtime.TryGetValue(player, out MemberRuntime? runtime)
+                    ? (runtime.Status, runtime.Connections.Count)
+                    : (PresenceStatus.Reconnecting, 0),
+                keptEvents);
+        }
+        finally
+        {
+            _summary.LeaveTurn();
+        }
     }
 
     /// <summary>
@@ -636,6 +646,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
             {
                 _metrics.Joined(RoomType);
             }
+
+            // The summary shows the committed room now, not at the end of the turn: GetSnapshot and the serializer below
+            // can hang, and the room is then worth a look as what it is.
+            UpdateTable();
 
             // The joiner gets a full snapshot; its stream position (At) is where the events it receives next continue.
             // A client that followed this incarnation before says how far it got in the room's history, and the
@@ -969,7 +983,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
         {
             // Only this connection is detached; membership is not removed here. If it was the member's last
             // connection, they turn "reconnecting" and are removed when the grace period runs out.
-            DetachConnection(request.Connection);
+            if (DetachConnection(request.Connection))
+            {
+                NoteDeparture();
+            }
+
             RememberEnded(request.Connection);
             await CommitAsync(op);
             return RoomReply.Ok(Wire.Codes.Left);
@@ -994,7 +1012,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
         {
             foreach (ConnectionId connection in request.Connections)
             {
-                DetachConnection(connection);
+                if (DetachConnection(connection))
+                {
+                    NoteDeparture();
+                }
+
                 RememberEnded(connection);
             }
 
@@ -1131,8 +1153,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
     /// one turn at a time (timer callbacks included), so a second operation can only appear if the class was made
     /// reentrant despite <see cref="RoomTypeInfo"/>'s check.
     /// </summary>
-    /// <param name="kind">What the operation is. A create, a join, a departure and the loss of connections are activity
-    /// as soon as they begin, so a create or a join that is then refused counts too; a command is, when it is counted.</param>
+    /// <param name="kind">What the operation is. A create, a join and a member whose grace period ran out are activity as
+    /// soon as they begin, so a create or a join that is then refused counts too; a command is, when it is counted; a
+    /// connection that leaves or is lost is, when it was attached (<see cref="NoteDeparture"/>).</param>
     /// <param name="name">The command's or the deadline's name, or null.</param>
     /// <param name="turnNoted">
     /// Whether the call noted its turn already, before something it awaited ahead of the operation. The turn then keeps
@@ -1146,7 +1169,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
                 "A room operation is already running. Room grains must not be reentrant.");
         }
 
-        if (kind is TurnKind.Create or TurnKind.Join or TurnKind.Leave or TurnKind.Detach or TurnKind.Grace or TurnKind.Leases)
+        if (kind is TurnKind.Create or TurnKind.Join or TurnKind.Grace)
         {
             _summary.LastActivity = Now.UtcTicks;
         }
@@ -1158,6 +1181,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
 
         return _op = new Operation();
     }
+
+    /// <summary>
+    /// Notes a connection that left the room as its activity. Only one that was attached: a late disconnect of an older
+    /// connection, or a gateway gone that had none here, changes nothing and is none.
+    /// </summary>
+    private void NoteDeparture() => _summary.LastActivity = Now.UtcTicks;
 
     private void End()
     {
@@ -1985,18 +2014,19 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
     /// <summary>
     /// Detaches a connection, but only the exact generation named: a late disconnect never removes a newer connection.
     /// </summary>
-    private void DetachConnection(ConnectionId connection)
+    /// <returns>True when the connection was attached and is not any more; false when it changed nothing.</returns>
+    private bool DetachConnection(ConnectionId connection)
     {
         if (!_connectionOwner.TryGetValue(connection.ClientId, out string? player) ||
             !_runtime.TryGetValue(player, out MemberRuntime? runtime))
         {
-            return;
+            return false;
         }
 
         if (!runtime.Connections.TryGetValue(connection.ClientId, out AttachedConnection attached) ||
             attached.Generation != connection.Generation)
         {
-            return;
+            return false;
         }
 
         runtime.Connections.Remove(connection.ClientId);
@@ -2007,6 +2037,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
         {
             SetPresence(player, runtime, PresenceStatus.Reconnecting);
         }
+
+        return true;
     }
 
     /// <summary>
@@ -2135,7 +2167,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
 
             foreach (ConnectionId connection in lost)
             {
-                DetachConnection(connection);
+                if (DetachConnection(connection))
+                {
+                    NoteDeparture();
+                }
             }
 
             await CommitAsync(op);

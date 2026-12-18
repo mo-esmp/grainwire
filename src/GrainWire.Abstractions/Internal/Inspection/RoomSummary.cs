@@ -227,8 +227,17 @@ internal sealed class RoomSummary
         return false;
     }
 
-    /// <summary>Notes that nothing has the room's turn. Called by the room, at the end of the turn it entered.</summary>
-    public void LeaveTurn() => Volatile.Write(ref _turnStartedAt, 0);
+    /// <summary>
+    /// Notes that nothing has the room's turn. Called by the room, at the end of the turn it entered. The start is
+    /// cleared first, so a reader that still finds the name finds the start changed and takes the turn as over.
+    /// </summary>
+    public void LeaveTurn()
+    {
+        Volatile.Write(ref _turnStartedAt, 0);
+
+        // A deadline's name can be long, and an idle room would otherwise keep it alive through its summary alone.
+        Volatile.Write(ref _turnName, null);
+    }
 
     /// <summary>
     /// Reads what has the room's turn. Any thread may call it. The start is read before and after the kind and the
@@ -295,4 +304,7 @@ internal enum TurnKind : byte
 
     /// <summary>Work that the room's own code runs through <c>ExecuteAsync</c>.</summary>
     Execute,
+
+    /// <summary>A look into the room from the live room view, which starts no operation.</summary>
+    Inspect,
 }
