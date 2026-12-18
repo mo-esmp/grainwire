@@ -25,7 +25,10 @@ public readonly partial record struct RoomAddress([property: Id(0)] string Type,
     /// </summary>
     /// <param name="roomType">The room type name.</param>
     /// <returns>The grain type.</returns>
-    public static GrainType GrainTypeFor(string roomType) => GrainType.Create("gw-room-" + roomType);
+    public static GrainType GrainTypeFor(string roomType) => GrainType.Create(GrainTypePrefix + roomType);
+
+    /// <summary>What the Orleans grain type of every room type begins with.</summary>
+    internal const string GrainTypePrefix = "gw-room-";
 
     /// <summary>
     /// The grain id of this room.

@@ -207,6 +207,7 @@ internal sealed class RoomSummary
 }
 
 /// <summary>What has a room's turn, as its summary notes it.</summary>
+[GenerateSerializer]
 internal enum TurnKind : byte
 {
     /// <summary>A join that creates the room: <c>OnCreate</c> and the creator's <c>OnJoin</c> run in it.</summary>

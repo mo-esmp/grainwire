@@ -3,6 +3,7 @@ using System.Text.Json;
 using GrainWire.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Orleans.Runtime.Hosting;
 
 namespace GrainWire;
 
@@ -29,6 +30,10 @@ public static class GrainWireSiloExtensions
             new RoomMetrics(services.GetRequiredService<RoomTable>(), services.GetService<IMeterFactory>()));
         builder.Services.TryAddEnumerable(
             ServiceDescriptor.Singleton<ILifecycleParticipant<ISiloLifecycle>, RoomMetricsStarter>());
+
+        // The inspector of each silo: placed on the silo its key names, and found without asking another silo.
+        builder.Services.AddPlacementDirector<SiloKeyedPlacement, SiloKeyedPlacementDirector>();
+        builder.Services.AddGrainDirectory(InspectorDirectory.Name, static (_, _) => new InspectorDirectory());
         configure?.Invoke(new GrainWireSiloBuilder(builder.Services));
         return builder;
     }
