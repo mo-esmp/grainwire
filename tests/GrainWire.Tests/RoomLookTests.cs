@@ -96,6 +96,26 @@ public sealed class EarlyLookRoom : LookRoomBase
     }
 }
 
+/// <summary>
+/// Saved to the shared test storage. While a test holds a gate for its id, its deactivation waits in
+/// <c>OnDeactivateAsync</c>: the activation is then stopping, and still in the silo's table.
+/// </summary>
+[RoomType("plook-stopping")]
+public sealed class StoppingLookRoom : LookRoomBase
+{
+    /// <summary>Room ids whose deactivation waits: it completes Entered and waits for Release.</summary>
+    internal static readonly ConcurrentDictionary<string, (TaskCompletionSource Entered, TaskCompletionSource Release)> Gates = new();
+
+    public override async Task OnDeactivateAsync(DeactivationReason reason, CancellationToken cancellationToken)
+    {
+        if (Gates.TryGetValue(RoomId, out (TaskCompletionSource Entered, TaskCompletionSource Release) gate))
+        {
+            gate.Entered.TrySetResult();
+            await gate.Release.Task.WaitAsync(cancellationToken);
+        }
+    }
+}
+
 /// <summary>Goes to sleep after a few seconds without a call.</summary>
 [RoomType("look-sleepy")]
 public sealed class SleepyLookRoom : LookRoomBase;
@@ -141,6 +161,7 @@ public sealed class CountingSerializer : IRoomSerializer
 /// </summary>
 public sealed class LookClusterFixture : IAsyncLifetime
 {
+    // Safe: xUnit calls InitializeAsync, which sets it, before any test reads it.
     public TestCluster Cluster { get; private set; } = null!;
 
     public IServiceProvider Silo => Cluster.GetSiloServiceProvider();
@@ -168,7 +189,9 @@ public sealed class LookClusterFixture : IAsyncLifetime
                 options.ClassSpecificCollectionAge[typeof(SleepyLookRoom).FullName!] = TimeSpan.FromSeconds(3);
             });
             TestSilo.Configure(silo);
-            silo.AddGrainWire(gw => gw.ConfigureRoom("plook", o => o.StorageProvider = TestSilo.Storage));
+            silo.AddGrainWire(gw => gw
+                .ConfigureRoom("plook", o => o.StorageProvider = TestSilo.Storage)
+                .ConfigureRoom("plook-stopping", o => o.StorageProvider = TestSilo.Storage));
         }
     }
 }
@@ -373,11 +396,15 @@ public sealed class RoomLookTests(LookClusterFixture fixture, ITestOutputHelper 
     [Fact]
     public async Task A_look_never_wakes_a_room()
     {
+        // Each round holds a stored room in its deactivation, after it has stopped taking messages and while it is still
+        // in the table, and looks at it then: the tick is queued on an activation that is stopping (RoomLook.Queued). It
+        // must be dropped with the activation, not run on it and not passed to a new one.
         FakeGateway gateway = NewGateway();
         List<RoomAddress> rooms = [];
+        List<WeakReference> looks = [];
         for (int i = 0; i < 50; i++)
         {
-            RoomAddress room = Rooms.New("pcounter");
+            RoomAddress room = Rooms.New("plook-stopping");
             rooms.Add(room);
             await gateway.Join(room, "alice", "a1");
 
@@ -385,13 +412,27 @@ public sealed class RoomLookTests(LookClusterFixture fixture, ITestOutputHelper 
             Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "schedule", new DelayRequest(1_000))).Status);
             CounterRoomBase.DeadlineFailures[room.Id] = 1;
             RoomSummary summary = SummaryOf(room);
+            (TaskCompletionSource Entered, TaskCompletionSource Release) gate =
+                (new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously));
+            StoppingLookRoom.Gates[room.Id] = gate;
+            try
+            {
+                await gateway.Command(room, "alice", "a1", "deactivate");
+                await gate.Entered.Task.WaitAsync(s_wait);
+                Assert.True(Table.TryGet(room.ToGrainId(), out RoomSummary? listed) && ReferenceEquals(summary, listed), "The stopping room left the table early.");
+                SharedTestStorage.ProviderFormatWrites[room.Id] = null;
 
-            await gateway.Command(room, "alice", "a1", "deactivate");
-            await Until(() => !Table.TryGet(room.ToGrainId(), out _), "the room to go to sleep");
-            SharedTestStorage.ProviderFormatWrites[room.Id] = null;
+                looks.Add(await LookWhileStopping(summary, gate.Release));
+            }
+            finally
+            {
+                gate.Release.TrySetResult();
+                StoppingLookRoom.Gates.TryRemove(room.Id, out _);
+            }
 
-            Assert.Null(await RoomLook.At(summary, RoomLook.Wait).WaitAsync(s_wait));
             await summary.Context.Deactivated.WaitAsync(s_wait);
+            Assert.Null(summary.Look);
+            Assert.Equal(0, LookRoomBase.Inspections.GetValueOrDefault(room.Id));
         }
 
         // Every deadline is due by now, and would have run in a room that woke.
@@ -401,8 +442,32 @@ public sealed class RoomLookTests(LookClusterFixture fixture, ITestOutputHelper 
             Assert.False(Table.TryGet(room.ToGrainId(), out _), $"Room {room.Id} woke.");
             Assert.Equal(1, CounterRoomBase.DeadlineFailures[room.Id]);
             Assert.Null(SharedTestStorage.ProviderFormatWrites[room.Id]);
+            Assert.Equal(0, LookRoomBase.Inspections.GetValueOrDefault(room.Id));
             SharedTestStorage.ProviderFormatWrites.TryRemove(room.Id, out _);
         }
+
+        // And nothing holds on to the looks.
+        await Until(() =>
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            return looks.All(look => !look.IsAlive);
+        }, "every look to be collected");
+    }
+
+    // Not inlined, so that nothing of the look stays on the caller's stack.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> LookWhileStopping(RoomSummary summary, TaskCompletionSource release)
+    {
+        RoomLook look = RoomLook.For(summary);
+
+        // The registration returned the tick's timer: it was queued on the stopping activation, not refused.
+        Assert.True(look.Queued);
+        Assert.False(look.Answer.IsCompleted);
+        release.TrySetResult();
+        Assert.Null(await look.Answer.WaitAsync(s_wait));
+        return new WeakReference(look);
     }
 
     [Fact]
@@ -595,17 +660,26 @@ public sealed class RoomLookTests(LookClusterFixture fixture, ITestOutputHelper 
         Assert.Single(details.Members);
         Assert.Equal(1, Serialized());
 
-        // Within the minute the size alone is answered.
-        LookClock.Instance.Advance(TimeSpan.FromSeconds(58));
-        RoomDetails held = await Look(room);
-        Assert.Equal((LookOutcome.StateTooLarge, details.StateBytes), (held.Outcome, held.StateBytes));
-        Assert.Equal(1, Serialized());
+        // Within the minute the size alone is answered. The clock goes back afterwards, for the other tests of the silo.
+        TimeSpan moved = TimeSpan.Zero;
+        try
+        {
+            LookClock.Instance.Advance(TimeSpan.FromSeconds(58));
+            moved += TimeSpan.FromSeconds(58);
+            RoomDetails held = await Look(room);
+            Assert.Equal((LookOutcome.StateTooLarge, details.StateBytes), (held.Outcome, held.StateBytes));
+            Assert.Equal(1, Serialized());
 
-        LookClock.Instance.Advance(TimeSpan.FromSeconds(3));
-        Assert.Equal(LookOutcome.StateTooLarge, (await Look(room)).Outcome);
-        Assert.Equal(2, Serialized());
-
-        await gateway.Command(room, "alice", "a1", "close");
+            LookClock.Instance.Advance(TimeSpan.FromSeconds(3));
+            moved += TimeSpan.FromSeconds(3);
+            Assert.Equal(LookOutcome.StateTooLarge, (await Look(room)).Outcome);
+            Assert.Equal(2, Serialized());
+        }
+        finally
+        {
+            LookClock.Instance.Advance(-moved);
+            await gateway.Command(room, "alice", "a1", "close");
+        }
     }
 
     [Fact]

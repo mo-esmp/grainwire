@@ -66,6 +66,7 @@ internal sealed class RoomLook
     private readonly Lock _gate = new();
     private IGrainTimer? _timer;
     private bool _ended;
+    private bool _queued;
 
     private RoomLook(RoomSummary summary) => _summary = summary;
 
@@ -74,6 +75,12 @@ internal sealed class RoomLook
     /// only when the look could not be queued or the room failed to read itself, which is a bug.
     /// </summary>
     public Task<RoomDetails?> Answer => _answer.Task;
+
+    /// <summary>
+    /// Whether the registration returned the tick's timer, so that the tick was queued on the activation. False while it
+    /// has not returned, and when it threw, for example because the activation had ended and disposed its services.
+    /// </summary>
+    public bool Queued => Volatile.Read(ref _queued);
 
     /// <summary>Looks into the room of <paramref name="summary"/>, sharing the look that waits there already, if any.</summary>
     /// <param name="summary">The room's summary, from the silo's table.</param>
@@ -214,6 +221,7 @@ internal sealed class RoomLook
             return;
         }
 
+        Volatile.Write(ref _queued, true);
         lock (_gate)
         {
             if (!_ended)
