@@ -30,13 +30,18 @@ at 25 commands a second, a drop loses 27 events beyond what the catch-up holds.
 what every active room is doing and a log of each silo's problems, and let a silo and a host answer questions about
 them. This measures what that costs every room and every command while nobody reads any of it: no dashboard, no
 question to an inspector and no metrics listener. **The p50 and p95 latencies, and the CPU time of the commands
-and events, stayed within the older commit's spread against itself or below it. The big room's "command to event"
-p99 did not: it was 0.4 to 1.1 ms higher in all three sets of the newer commit. An active room also holds about
-460 bytes more in the silo.** The design's target (section 9) is no difference in latency or CPU time beyond that
-spread, so the big room's p99 misses it. That spread is taken over three sets of the older commit. The method's own
-pair, old A and B, gives a narrower one, and by it set A of the newer commit is above it on three figures: both of
-the big room's p99s and the silo's CPU time in the small rooms. Old C, run seventh, is the older commit's noisiest
-set and widens its range.
+and events, stayed within the older commit's spread against itself or below it. In the 30-second sets the big
+room's "command to event" p99 did not: it was 0.4 to 1.1 ms higher in all three sets of the newer commit. In
+longer runs of the big room, read by a rule fixed before the first of them, it is within the spread, and so is
+every other latency and CPU figure the rule reads. An active room also holds about 460 bytes more in the silo.**
+The design's target (section 9) is no difference in latency or CPU time beyond that spread, and it is met. The
+30-second figures are kept below as they were measured; they mislead on that p99 because a 30-second run of the big
+room sends only 121 to 132 commands, so its p99 rests on about one event's worth of deliveries
+([the follow-up](#follow-up-the-big-room-in-longer-runs) rests it on about 12). In the 30-second sets the spread
+is taken over three sets of the older commit. The method's own pair, old A and B, gives a narrower one, and by it
+set A of the newer commit is above it on three figures: both of the big room's p99s, which the longer runs measured
+again, and the silo's CPU time in the small rooms. Old C, run seventh, is the older commit's noisiest set and widens
+its range.
 
 - **Commits:** `a8dfc16`, `main` before the metrics, and `2a4b474` on the branch `feat/room-inspection`, which
   adds the metrics (#43), the summaries and the inspection. The baseline is `a8dfc16` because the only commit between
@@ -116,10 +121,11 @@ was killed all 500 of its members came back. Every run:
 | Big room, events: silo, CPU time (s) | 3.3 · 3.5 · 2.8 | 3.1 · 3.3 · 2.3 | 3.2 · 2.6 · 3.4 | 2.4 · 2.8 · 2.0 | 2.5 · 2.8 · 3.0 | 3.3 · 2.6 · 3.4 |
 | Big room: commands sent | 121 · 124 · 125 | 124 · 132 · 125 | 130 · 122 · 121 | 126 · 127 · 129 | 127 · 124 · 124 | 125 · 125 · 125 |
 
-- **The big room's "command to event" p99: higher, a result by the method.** Its medians were 23.9, 23.9 and
-  24.6 ms, against 22.9 to 23.5 ms for the older commit: 0.4, 0.4 and 1.1 ms above its spread (1.7 to 4.7%). The runs
-  themselves vary more than that, from 21.2 to 32.4 ms on the older commit and from 21.8 to 34.7 ms on the newer.
-  Why it is higher was not looked into.
+- **The big room's "command to event" p99: higher in these sets, within the spread in longer runs.** Its medians
+  were 23.9, 23.9 and 24.6 ms, against 22.9 to 23.5 ms for the older commit: 0.4, 0.4 and 1.1 ms above its spread
+  (1.7 to 4.7%). The runs themselves vary more than that, from 21.2 to 32.4 ms on the older commit and from 21.8 to
+  34.7 ms on the newer. Why it was higher in these sets was not looked into. In runs ten times as long, below, both
+  newer sets are within the older commit's spread.
 - **What the big room's p99s rest on.** The benchmark sorts every sample of a run and takes the one at the
   percentile's rank. A big-room run sent 121 to 132 commands, each delivered to 1,000 members. Its "command to
   event" p99 is therefore about the 1,210th to 1,320th slowest of 121,000 to 132,000 deliveries, about one to one and
@@ -176,6 +182,83 @@ growth of the managed heap after a full collection (1 KB = 1,024 bytes):
   leaves about 104 bytes a room unexplained. The benchmark counts only what is still held after forced collections,
   once the rooms are joined and before any command. A heap dump of both commits at the same number of rooms, or
   runs at two numbers of rooms, would settle it.
+
+### Follow-up: the big room in longer runs
+
+The 30-second sets put the big room's "command to event" p99 above the older commit's spread, but each of those
+p99s rests on about one event's worth of deliveries. So the big room alone was run again, ten times as long, later
+the same day.
+
+- **Commits:** `a8dfc16`, as above, and `3389d6e`, the head of `feat/room-inspection`. It differs from `2a4b474` in
+  documents, tests and comments, and in the code that merges the answers of several silos to an inspector, which
+  nobody asked in these runs. `git diff a8dfc16 3389d6e -- bench/` is empty.
+- **Machine:** the same as above.
+- **Workload:** `run --only big --seconds 300 --runs 3` with the default collector: the big room only, 300 s of events
+  a run instead of 30, three runs a set in fresh processes.
+- **Runs:** four sets on 18 December 2026, one at a time, in this order: `a8dfc16` A (07:17 to 07:33 local time),
+  `3389d6e` A (07:49 to 08:04), `a8dfc16` B (08:06 to 08:21) and `3389d6e` B (08:23 to 08:38). The two older sets
+  are its spread against itself, as the method asks.
+- **A quiet machine:** each set started only after two one-minute checks in a row in which no build, test or .NET
+  process other than the benchmark used 1 s of CPU time. The check ran once a minute from 07:12 to 08:38, 86 checks,
+  60 of them during the sets. In none of those 60 did such a process use 1 s or start; only browser processes
+  started, each using less than 1 s a minute. Everything else on the machine used 8.7 to 15.2 s of CPU time a minute
+  during the sets, 1.5 to 2.5% of the ten cores. No set was discarded.
+- **The rule, fixed before the first run.** The figure of record is the big room's "command to event" p99, the
+  median of a set's three runs. It is higher, and the target missed, only if both newer medians are above both
+  older ones and the gap from the higher older median to the lower newer one is larger than the gap between the two
+  older medians. Otherwise it is within the older commit's spread, and the earlier result is not confirmed. The same
+  reading is applied to the "command to event" p50 and p95, the "request to reply" p50, p95 and p99, and the CPU
+  time of the silo and the gateways while the events ran, and every figure is reported, whatever it shows. A run
+  would have been discarded only if the check had shown another process's build or test during it.
+- **What the p99s rest on now.** A run sent 1,229 to 1,239 commands (old A: 1,367 to 1,438), each delivered to
+  1,000 members. The benchmark takes the sample at 0.99 × n, rounded down, of the n sorted samples, so a "command to
+  event" p99 is the 12,290th to 12,390th slowest of 1,229,000 to 1,239,000 deliveries, about 12 events' worth (old A:
+  the 13,670th to 14,380th, about 14). A "request to reply" p99 is the 13th slowest of a run's replies (old A: the
+  14th or 15th), instead of the second slowest.
+
+| Median of three runs | `a8dfc16` A | `a8dfc16` B | `a8dfc16`, spread | `3389d6e` A | `3389d6e` B | By the rule |
+|---|---:|---:|---:|---:|---:|---|
+| Big room: commands sent | 1,436 | 1,230 | 1,230 to 1,436 | 1,238 | 1,230 | |
+| Big room: request to reply, p50 (ms) | 6.8 | 8.5 | 6.8 to 8.5 | 8.2 | 8.2 | within |
+| Big room: request to reply, p95 (ms) | 11.9 | 12.6 | 11.9 to 12.6 | 12.0 | **12.7** | within |
+| Big room: request to reply, p99 (ms) | 14.3 | 16.4 | 14.3 to 16.4 | 14.8 | 15.1 | within |
+| Big room: command to event, p50 (ms) | 10.5 | 13.0 | 10.5 to 13.0 | 12.6 | 12.9 | within |
+| Big room: command to event, p95 (ms) | 16.8 | 17.4 | 16.8 to 17.4 | 17.1 | 17.2 | within |
+| Big room: command to event, p99 (ms) | 19.2 | 20.5 | 19.2 to 20.5 | 19.7 | 20.4 | within (the figure of record) |
+| Big room, events: gateways, CPU time (s) | 78.1 | 75.5 | 75.5 to 78.1 | 74.3 | 71.9 | within |
+| Big room, events: silo, CPU time (s) | 17.2 | 16.6 | 16.6 to 17.2 | 16.7 | 15.3 | within |
+
+| Every run, in the order run | `a8dfc16` A | `3389d6e` A | `a8dfc16` B | `3389d6e` B |
+|---|---|---|---|---|
+| Big room: commands sent | 1,436 · 1,438 · 1,367 | 1,239 · 1,238 · 1,236 | 1,238 · 1,230 · 1,229 | 1,230 · 1,232 · 1,229 |
+| Big room: request to reply, p50 (ms) | 6.2 · 6.8 · 7.5 | 8.2 · 8.2 · 8.3 | 8.3 · 8.5 · 8.6 | 8.5 · 7.8 · 8.2 |
+| Big room: request to reply, p95 (ms) | 11.5 · 11.9 · 12.0 | 11.8 · 12.0 · 12.5 | 12.1 · 13.0 · 12.6 | 13.1 · 12.7 · 12.4 |
+| Big room: request to reply, p99 (ms) | 14.5 · 14.3 · 14.1 | 15.2 · 14.7 · 14.8 | 14.9 · 16.6 · 16.4 | 16.5 · 15.1 · 14.4 |
+| Big room: command to event, p50 (ms) | 9.8 · 10.5 · 11.3 | 12.5 · 12.6 · 12.8 | 13.0 · 13.0 · 13.2 | 13.0 · 12.5 · 12.9 |
+| Big room: command to event, p95 (ms) | 16.4 · 16.8 · 16.8 | 17.1 · 17.0 · 17.2 | 17.2 · 17.4 · 17.5 | 17.4 · 16.9 · 17.2 |
+| Big room: command to event, p99 (ms) | 18.9 · 19.8 · 19.2 | 19.6 · 19.7 · 19.9 | 20.5 · 20.0 · 22.2 | 20.4 · 19.9 · 20.5 |
+| Big room, events: gateways, CPU time (s) | 78.1 · 77.9 · 79.0 | 75.3 · 74.3 · 72.8 | 75.5 · 79.1 · 73.4 | 68.7 · 72.1 · 71.9 |
+| Big room, events: silo, CPU time (s) | 18.2 · 17.0 · 17.2 | 16.7 · 16.5 · 17.5 | 16.4 · 16.6 · 17.9 | 14.5 · 15.3 · 15.7 |
+
+A figure in bold is above the older commit's spread. In all 12 runs no command failed, every delivery arrived once
+(none missing, duplicated or not expected), no presence message was missing, no connection ended, and after a
+gateway was killed all 500 of its members came back.
+
+- **The big room's "command to event" p99: within the spread.** The newer medians, 19.7 and 20.4 ms, both lie
+  between the older ones, 19.2 and 20.5 ms. The earlier result, 0.4 to 1.1 ms above the spread in the 30-second
+  sets, is not confirmed.
+- **Every other figure the rule reads is within the spread too.** The newer sets' "request to reply" p95 is 12.0 and
+  12.7 ms against 11.9 and 12.6 ms: set B is above both older sets, set A is not. Both newer sets used less gateway
+  CPU time than both older ones (74.3 and 71.9 s against 78.1 and 75.5 s), but by 1.2 s at the closest, less than
+  the 2.6 s between the two older sets, so read the other way the rule does not call it lower either. The silo's
+  CPU time, 16.7 and 15.3 s, overlaps the older 16.6 and 17.2 s.
+- **Old A is the odd set.** It sent 1,436 commands (median) against 1,230 to 1,238 in the other three sets, 16 to
+  17% more, and had the lowest p50s: 6.8 ms "request to reply" against 8.2 to 8.5 ms, and 10.5 ms "command to event"
+  against 12.6 to 13.0 ms. So the older commit's two sets differ more from each other than from the newer ones, and
+  its spread is wide on the p50s. Read against old B alone, the "command to event" p99 is still within: 19.7 and
+  20.4 ms against 20.5 ms. Why old A differs was not looked into.
+- **These runs are compared only with each other.** Both commits' figures are lower here than in the 30-second sets
+  (the "command to event" p99 is 19.2 to 20.5 ms here, 22.9 to 24.6 ms there).
 
 ## Measured (2026-12-17): busy kept rooms before and after bounded de-duplication
 
