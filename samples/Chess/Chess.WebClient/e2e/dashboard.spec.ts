@@ -1,0 +1,481 @@
+import { expect, test } from "@playwright/test";
+import type { Browser, Locator, Page, Request, Route } from "@playwright/test";
+
+// The dashboard of the chess server (GrainWire.Dashboard, mapped at /grainwire in Development). Some tests play real
+// games; the others answer the page's questions themselves with page.route, for what a single silo cannot show.
+
+const dashboard = "/grainwire/";
+const api = "/grainwire/api/v1/";
+
+/** A player in their own browser context. */
+async function player(browser: Browser, name: string): Promise<Page> {
+  const context = await browser.newContext();
+  await context.addInitScript((value) => localStorage.setItem("chess.name", value), name);
+  return context.newPage();
+}
+
+/** Two players who have started a game, white first; the game's id. */
+async function startGame(browser: Browser, white: string, black: string): Promise<{ white: Page; black: Page; id: string }> {
+  const whitePage = await player(browser, white);
+  const blackPage = await player(browser, black);
+  await whitePage.goto("/");
+  await whitePage.getByRole("button", { name: "Create a game" }).click();
+  await expect(whitePage).toHaveURL(/#\/g\/[0-9a-f]{32}$/);
+  await blackPage.goto(whitePage.url());
+  await expect(blackPage.locator("#role")).toHaveText("You play black");
+  await expect(whitePage.locator("#status")).toHaveText("Your move.");
+  const id = /#\/g\/([0-9a-f]{32})$/.exec(whitePage.url())![1]!;
+  return { white: whitePage, black: blackPage, id };
+}
+
+async function move(page: Page, from: string, to: string): Promise<void> {
+  await page.locator(`[data-square="${from}"]`).click();
+  await page.locator(`[data-square="${to}"]`).click();
+}
+
+/** The row of a game in the list of rooms. */
+function row(page: Page, id: string) {
+  return page.locator(".room").filter({ has: page.getByRole("link", { name: `chess/${id}`, exact: true }) });
+}
+
+/** Counts the questions the page asks of the API. */
+function countQuestions(page: Page): { readonly count: number; readonly urls: string[] } {
+  const urls: string[] = [];
+  page.on("request", (request: Request) => {
+    if (new URL(request.url()).pathname.startsWith(api)) {
+      urls.push(request.url());
+    }
+  });
+  return {
+    get count() {
+      return urls.length;
+    },
+    urls,
+  };
+}
+
+/** Presses Tab until the focus is on the element, or fails after a bounded number of presses. */
+async function tabTo(page: Page, target: Locator, what: string): Promise<void> {
+  for (let i = 0; i < 40; i++) {
+    await page.keyboard.press("Tab");
+    if (await target.evaluate((element) => element === document.activeElement).catch(() => false)) {
+      return;
+    }
+  }
+
+  throw new Error(`Tab never reached ${what}.`);
+}
+
+// ---------------------------------------------------------------- answers made up for the page
+
+const at = Date.UTC(2026, 11, 18, 12, 0, 0);
+
+function time(seconds: number): string {
+  return new Date(at + seconds * 1000).toISOString().replace(".000Z", "Z");
+}
+
+interface SiloAnswer {
+  silo: string;
+  seconds: number;
+  commands: number;
+  rooms?: number;
+  online?: number;
+  attention?: number;
+}
+
+/** An overview, as GET api/v1/overview answers it. */
+function overview(silos: SiloAnswer[], noAnswer: string[] = [], olderVersion: string[] = []) {
+  return {
+    cluster: "games",
+    silos: silos.map((silo) => ({
+      silo: silo.silo,
+      at: time(silo.seconds),
+      attention: silo.attention ?? 0,
+      commands: silo.commands,
+      rejections: 0,
+      problems: 0,
+      types: [{ type: "chess", rooms: silo.rooms ?? 0, online: silo.online ?? 0 }],
+    })),
+    missing: { noAnswer, olderVersion },
+  };
+}
+
+const siloA = "10.0.0.4:11111@500";
+const siloB = "10.0.0.5:11111@500";
+const none = { noAnswer: [] as string[], olderVersion: [] as string[] };
+
+/** A room's summary, as the lists and one room give it. */
+function roomRow(id: string, extra: Record<string, unknown> = {}) {
+  return {
+    type: "chess",
+    id,
+    silo: siloA,
+    incarnation: "inc-1",
+    createdAt: time(-360),
+    activeSince: time(-360),
+    stored: true,
+    creating: false,
+    members: 2,
+    online: 2,
+    commands: 22,
+    rejections: 0,
+    problems: 0,
+    lastActivity: time(-14),
+    running: null,
+    stuck: false,
+    latestProblem: null,
+    ...extra,
+  };
+}
+
+function details(room: ReturnType<typeof roomRow>, extra: Record<string, unknown> = {}) {
+  return {
+    room,
+    look: "ok",
+    state: { fen: "8/8/8/8/8/8/8/8 w - - 0 1" },
+    stateBytes: 32,
+    stateError: null,
+    members: [
+      { player: "anna", role: "white", presence: "online", joinedAt: time(-300), connections: 1 },
+      { player: "ben", role: "black", presence: "reconnecting", joinedAt: time(-290), connections: 0 },
+    ],
+    memberCount: 2,
+    deadlines: [],
+    deadlineCount: 0,
+    truncated: false,
+    keptEvents: 0,
+    problems: [],
+    missing: none,
+    ...extra,
+  };
+}
+
+function json(route: Route, body: unknown, status = 200, contentType = "application/json; charset=utf-8"): Promise<void> {
+  return route.fulfill({ status, contentType, body: JSON.stringify(body), headers: { "cache-control": "no-store" } });
+}
+
+async function answerOverview(page: Page, body: unknown): Promise<void> {
+  await page.route((url) => url.pathname === `${api}overview`, (route) => json(route, body));
+}
+
+async function answerRooms(page: Page, rooms: unknown[], matched = rooms.length): Promise<void> {
+  await page.route((url) => url.pathname === `${api}rooms`, (route) => json(route, { matched, rooms, missing: none }));
+}
+
+async function answerRoom(page: Page, id: string, status: number, body: unknown): Promise<void> {
+  await page.route(
+    (url) => url.pathname === `${api}rooms/chess/${id}`,
+    (route) => json(route, body, status, status === 200 ? "application/json; charset=utf-8" : "application/problem+json; charset=utf-8"),
+  );
+}
+
+// ---------------------------------------------------------------- with real games
+
+test("an operator finds a game, opens it and sees a move arrive", async ({ browser }) => {
+  const game = await startGame(browser, "anna", "ben");
+  const operator = await browser.newPage();
+  await operator.goto(dashboard);
+
+  await operator.getByLabel("Find").fill(game.id);
+  await expect(row(operator, game.id)).toContainText("2 of 2 online");
+  await row(operator, game.id).getByRole("link").click();
+  await expect(operator).toHaveURL(new RegExp(`#/rooms/chess/${game.id}$`));
+  await expect(operator.locator("#members")).toContainText("anna");
+  await expect(operator.locator("#members")).toContainText("ben");
+  await expect(operator.locator("#state")).toContainText("PPPPPPPP");
+
+  // The page is not loaded again: the move comes with the next answer.
+  await operator.evaluate(() => ((window as unknown as { loadedOnce: boolean }).loadedOnce = true));
+  await move(game.white, "e2", "e4");
+  await expect(operator.locator("#state")).toContainText("4P3", { timeout: 5_000 });
+  expect(await operator.evaluate(() => (window as unknown as { loadedOnce?: boolean }).loadedOnce)).toBe(true);
+});
+
+test("text a player typed is shown as text", async ({ browser }) => {
+  const name = `<img src=x onerror="window.hacked=1">`;
+  const game = await startGame(browser, name, "ben");
+  const operator = await browser.newPage();
+  await operator.goto(`${dashboard}#/rooms/chess/${game.id}`);
+
+  await expect(operator.locator("#members")).toContainText(name);
+  await expect(operator.locator("#state")).toContainText(name.replaceAll('"', '\\"'));
+  await expect(operator.locator("img")).toHaveCount(0);
+  expect(await operator.evaluate(() => typeof (window as unknown as { hacked?: unknown }).hacked)).toBe("undefined");
+});
+
+test("the link to a game opens it in a new window", async ({ browser }) => {
+  const game = await startGame(browser, "anna", "ben");
+  const operator = await browser.newPage();
+  await operator.goto(`${dashboard}#/rooms?search=${game.id}`);
+
+  const link = row(operator, game.id).getByRole("link");
+  const [opened] = await Promise.all([operator.context().waitForEvent("page"), link.click({ modifiers: ["Shift"] })]);
+  await expect(opened).toHaveURL(new RegExp(`/grainwire/#/rooms/chess/${game.id}$`));
+  await expect(opened.locator("#members")).toContainText("anna");
+
+  // The list stays where it was.
+  await expect(operator).toHaveURL(new RegExp(`#/rooms\\?search=${game.id}$`));
+});
+
+test("the list can be used with the keyboard alone", async ({ browser }) => {
+  const game = await startGame(browser, "anna", "ben");
+  const operator = await browser.newPage();
+  await operator.goto(dashboard);
+  await expect(operator.locator("#rooms-list")).toBeVisible();
+
+  await tabTo(operator, operator.locator("#find"), "the find box");
+  await operator.keyboard.type(game.id);
+  await expect(row(operator, game.id)).toBeVisible();
+  await expect(operator).toHaveURL(new RegExp(`search=${game.id}`));
+
+  await tabTo(operator, row(operator, game.id).getByRole("link"), "the game's link");
+
+  // Rows are updated in place: two more answers later, the focus is still on the link.
+  for (let i = 0; i < 2; i++) {
+    await operator.waitForResponse((response) => new URL(response.url()).pathname === `${api}rooms`);
+  }
+
+  await expect(row(operator, game.id).getByRole("link")).toBeFocused();
+  await operator.keyboard.press("Enter");
+  await expect(operator).toHaveURL(new RegExp(`#/rooms/chess/${game.id}$`));
+  await expect(operator.locator("#room-title")).toBeFocused();
+  await expect(operator.locator("#members")).toContainText("anna");
+});
+
+test("nothing scrolls sideways at 360 pixels", async ({ browser }) => {
+  const game = await startGame(browser, "a-player-whose-name-is-long-enough-to-need-wrapping-on-a-phone", "ben");
+  await move(game.white, "e2", "e4");
+  const operator = await browser.newPage();
+  await operator.setViewportSize({ width: 360, height: 740 });
+
+  const sideways = () => operator.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  await operator.goto(dashboard);
+  await expect(row(operator, game.id)).toBeVisible();
+  expect(await sideways()).toBeLessThanOrEqual(0);
+
+  await operator.goto(`${dashboard}#/rooms/chess/${game.id}`);
+  await expect(operator.locator("#state")).toContainText("4P3");
+  expect(await sideways()).toBeLessThanOrEqual(0);
+
+  await operator.goto(`${dashboard}#/problems`);
+  await expect(operator.locator("#problems-list")).toBeAttached();
+  expect(await sideways()).toBeLessThanOrEqual(0);
+});
+
+test("the page asks nothing while its tab is hidden", async ({ page }) => {
+  const questions = countQuestions(page);
+  await page.goto(dashboard);
+  await expect(page.locator("#rooms-list")).toBeVisible();
+  await expect.poll(() => questions.count).toBeGreaterThanOrEqual(2);
+
+  // Playwright's tabs are never hidden, so the page is told it is, as a browser tells it.
+  const setHidden = (hidden: boolean) =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => value });
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (value ? "hidden" : "visible") });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+
+  await setHidden(true);
+  const asked = questions.count;
+  await page.waitForTimeout(5_000);
+  expect(questions.count).toBe(asked);
+
+  // Shown again, it asks at once.
+  await setHidden(false);
+  await expect.poll(() => questions.count, { timeout: 1_500 }).toBeGreaterThan(asked);
+});
+
+// ---------------------------------------------------------------- with answers made up
+
+test("an operator who is signed out is told so", async ({ page }) => {
+  // Round one: from the second poll on, the API answers with a redirect to a login page.
+  // Round two, after a reload: from the second poll on, it answers 401.
+  for (const signedOut of ["redirect", "401"] as const) {
+    await page.unrouteAll();
+    const seen = new Map<string, number>();
+    await page.route(
+      (url) => url.pathname.startsWith(api),
+      async (route) => {
+        const kind = new URL(route.request().url()).pathname;
+        const times = (seen.get(kind) ?? 0) + 1;
+        seen.set(kind, times);
+        if (times === 1) {
+          await route.fallback();
+        } else if (signedOut === "redirect") {
+          await route.fulfill({ status: 302, headers: { location: "/login?returnUrl=%2Fgrainwire%2F" } });
+        } else {
+          await route.fulfill({ status: 401, headers: { "www-authenticate": "Cookie" } });
+        }
+      },
+    );
+    const questions = countQuestions(page);
+    await page.goto(dashboard);
+    await expect(page.locator("#signed-out")).toContainText("You are signed out");
+    await expect(page.locator("#old")).toBeVisible();
+    await expect(page.locator("#summary")).toHaveClass(/\bold\b/);
+
+    // Asking stops.
+    await page.waitForTimeout(500);
+    const asked = questions.count;
+    await page.waitForTimeout(4_500);
+    expect(questions.count, signedOut).toBe(asked);
+  }
+});
+
+test("a silo that is missing is named and the totals are marked as partial", async ({ page }) => {
+  await answerOverview(page, overview([{ silo: siloA, seconds: 0, commands: 100, rooms: 3, online: 5 }], [siloB]));
+  await page.goto(dashboard);
+
+  await expect(page.locator("#silos")).toContainText("1 of 2 silos answered");
+  await expect(page.locator("#missing")).toContainText(siloB);
+  await expect(page.locator("#partial")).toBeVisible();
+  await expect(page.locator("#partial")).toContainText("partial");
+  await expect(page.locator("#rooms-total")).toContainText("3");
+
+  // The same answer again leaves nothing to compare: the rate is not known.
+  await expect(page.locator("#rate")).toContainText("–");
+});
+
+test("a stuck game shows what has been running", async ({ page }) => {
+  const stuck = roomRow("stuck-game", { stuck: true, running: { kind: "command", name: "move", seconds: 14.2 } });
+  await answerOverview(page, overview([{ silo: siloA, seconds: 0, commands: 22, rooms: 1, online: 2, attention: 1 }]));
+  await answerRooms(page, [stuck]);
+  await answerRoom(page, "stuck-game", 200, details(stuck, { look: "no-answer", state: null, stateBytes: 0 }));
+  await page.goto(dashboard);
+
+  await expect(row(page, "stuck-game")).toContainText("move running for 14 s");
+  await expect(row(page, "stuck-game")).toContainText("6 min");
+  await row(page, "stuck-game").getByRole("link").click();
+  await expect(page.locator("#look")).toContainText("move has been running for 14 s");
+  await expect(page.locator("#state")).toHaveCount(0);
+});
+
+test("what came of a look is said in words", async ({ page }) => {
+  const room = roomRow("looked-at");
+  await answerOverview(page, overview([{ silo: siloA, seconds: 0, commands: 22, rooms: 1, online: 2 }]));
+  const looks: [string, Record<string, unknown>, string][] = [
+    ["no-answer", { state: null }, "did not answer"],
+    ["state-failed", { state: null, stateError: "The serializer threw: Boom." }, "The serializer threw: Boom."],
+    ["state-too-large", { state: null, stateBytes: 400 * 1024 }, "400 KB"],
+    ["state-hidden", { state: null }, "shows no state"],
+  ];
+  for (const [look, extra, words] of looks) {
+    await page.unroute((url) => url.pathname === `${api}rooms/chess/looked-at`);
+    await answerRoom(page, "looked-at", 200, details(room, { look, ...extra }));
+    await page.goto(`${dashboard}#/rooms/chess/looked-at`);
+    await page.reload();
+    await expect(page.locator("#look"), look).toContainText(words);
+  }
+});
+
+test("a game that is gone and one that may be there read differently", async ({ page }) => {
+  await answerRoom(page, "gone", 404, { title: "The room is not active.", status: 404, missing: none });
+  await answerRoom(page, "maybe", 503, {
+    title: "The room was not found, and a silo did not answer: it may be there.",
+    status: 503,
+    missing: { noAnswer: [siloB], olderVersion: [] },
+  });
+
+  await page.goto(`${dashboard}#/rooms/chess/gone`);
+  await expect(page.locator("#look")).toContainText("This room is not active.");
+  await expect(page.locator("#look")).not.toContainText("may be there");
+
+  await page.goto(`${dashboard}#/rooms/chess/maybe`);
+  await expect(page.locator("#look")).toContainText("may be there");
+  await expect(page.locator("#look")).toContainText(siloB);
+});
+
+test("a list that was cut says how many there are", async ({ page }) => {
+  await answerRooms(page, [roomRow("one"), roomRow("two")], 10_000);
+  await page.goto(dashboard);
+  await expect(page.locator("#rooms-count")).toContainText("2 of 10,000");
+});
+
+// ---------------------------------------------------------------- the rate, with the shipped rates.js
+
+interface Rate {
+  perSecond: number | null;
+  partial: boolean;
+}
+
+/** Feeds the answers to one Rates of the page's own rates.js, and gives what it returned for each. */
+async function rates(page: Page, answers: unknown[]): Promise<Rate[]> {
+  await page.goto(dashboard);
+  return page.evaluate(
+    async ([url, list]) => {
+      const { Rates } = await import(url as string);
+      const rates = new Rates();
+      return (list as unknown[]).map((answer) => rates.update(answer));
+    },
+    [`${dashboard}rates.js`, answers] as const,
+  );
+}
+
+test.describe("the rate", () => {
+  test("one silo from 100 to 160 commands in 2 s is 30", async ({ page }) => {
+    const result = await rates(page, [
+      overview([{ silo: siloA, seconds: 0, commands: 100 }]),
+      overview([{ silo: siloA, seconds: 2, commands: 160 }]),
+    ]);
+    expect(result).toEqual([
+      { perSecond: null, partial: false },
+      { perSecond: 30, partial: false },
+    ]);
+  });
+
+  test("a new silo, one with a new generation and one that was missing are left out of one round", async ({ page }) => {
+    const restartedA = "10.0.0.4:11111@900";
+    const siloC = "10.0.0.6:11111@500";
+    const result = await rates(page, [
+      overview([{ silo: siloA, seconds: 0, commands: 100 }, { silo: siloB, seconds: 0, commands: 100 }]),
+      // B does not answer: A alone, 10 a second, and the totals are partial.
+      overview([{ silo: siloA, seconds: 2, commands: 120 }], [siloB]),
+      // B is back and C is new: both are left out of this round.
+      overview([{ silo: siloA, seconds: 4, commands: 140 }, { silo: siloB, seconds: 4, commands: 500 }, { silo: siloC, seconds: 4, commands: 7 }]),
+      // All three count.
+      overview([{ silo: siloA, seconds: 6, commands: 160 }, { silo: siloB, seconds: 6, commands: 540 }, { silo: siloC, seconds: 6, commands: 67 }]),
+      // A restarted: a new generation, with fewer commands, is left out of this round.
+      overview([{ silo: restartedA, seconds: 8, commands: 3 }, { silo: siloB, seconds: 8, commands: 580 }, { silo: siloC, seconds: 8, commands: 127 }]),
+      overview([{ silo: restartedA, seconds: 10, commands: 23 }, { silo: siloB, seconds: 10, commands: 620 }, { silo: siloC, seconds: 10, commands: 187 }]),
+    ]);
+    expect(result).toEqual([
+      { perSecond: null, partial: false },
+      { perSecond: 10, partial: true },
+      { perSecond: 10, partial: true },
+      { perSecond: 60, partial: false },
+      { perSecond: 50, partial: true },
+      { perSecond: 60, partial: false },
+    ]);
+  });
+
+  test("a silo that leaves never makes it negative", async ({ page }) => {
+    const result = await rates(page, [
+      overview([{ silo: siloA, seconds: 0, commands: 100 }, { silo: siloB, seconds: 0, commands: 90_000 }]),
+      overview([{ silo: siloA, seconds: 2, commands: 120 }, { silo: siloB, seconds: 2, commands: 90_100 }]),
+      // B has left the cluster: its 90,100 commands leave the totals, and the rate is A's.
+      overview([{ silo: siloA, seconds: 4, commands: 140 }]),
+    ]);
+    expect(result).toEqual([
+      { perSecond: null, partial: false },
+      { perSecond: 60, partial: false },
+      { perSecond: 10, partial: false },
+    ]);
+  });
+
+  test("the same answer twice keeps the last rate", async ({ page }) => {
+    const second = overview([{ silo: siloA, seconds: 2, commands: 160 }]);
+    const result = await rates(page, [overview([{ silo: siloA, seconds: 0, commands: 100 }]), second, second]);
+    expect(result.map((rate) => rate.perSecond)).toEqual([null, 30, 30]);
+  });
+
+  test("with nothing to compare it is null and shows as –", async ({ page }) => {
+    const first = overview([{ silo: siloA, seconds: 0, commands: 100 }]);
+    expect(await rates(page, [first])).toEqual([{ perSecond: null, partial: false }]);
+
+    await answerOverview(page, first);
+    await page.goto(dashboard);
+    await page.reload();
+    await expect(page.locator("#rate")).toHaveText("– commands/s");
+  });
+});

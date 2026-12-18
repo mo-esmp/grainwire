@@ -1,0 +1,46 @@
+// Asking the dashboard's API.
+
+/** An answer the page cannot read, from something between it and the host: asked again, as a network error is. */
+export class UnreadableAnswer extends Error {}
+
+/**
+ * Asks the API at a path relative to the page, such as "api/v1/overview", so that a path base in front of the page
+ * works. Gives { status, body } for an answer in JSON, whatever its status, or { signedOut: true }.
+ *
+ * Signed out is what a sign-in in front of the page looks like to a request it refuses: a redirect to a login page
+ * (opaque, since redirects are not followed), a 401 or a 403, or a page that is not JSON. A failure of the network
+ * throws, as does an answer of 500 or more that is not JSON: that is a proxy whose host is not there, not a sign-in.
+ */
+export async function ask(path, { signal } = {}) {
+  const response = await fetch(path, {
+    redirect: "manual",
+    cache: "no-store",
+    credentials: "same-origin",
+    headers: { accept: "application/json" },
+    signal,
+  });
+  if (response.type === "opaqueredirect" || response.status === 401 || response.status === 403) {
+    return { signedOut: true };
+  }
+
+  let body;
+  try {
+    body = await response.json();
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
+
+    if (response.status >= 500) {
+      throw new UnreadableAnswer(`The answer was ${response.status} ${response.statusText}, and not JSON.`);
+    }
+
+    return { signedOut: true };
+  }
+
+  if (body === null || typeof body !== "object") {
+    return { signedOut: true };
+  }
+
+  return { status: response.status, body };
+}
