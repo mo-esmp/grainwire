@@ -60,4 +60,80 @@ public class LoadOptionsTests
         Assert.Contains("--members", (s_defaults with { Members = 1 }).Problem());
         Assert.Contains("--max-outgoing-queue", (s_defaults with { MaxOutgoingQueue = -1 }).Problem());
     }
+
+    [Fact]
+    public void The_defaults_neither_look_nor_fail()
+    {
+        Assert.False(s_defaults.Look);
+        Assert.False(s_defaults.Failing);
+        Assert.Null(s_defaults.GcDump);
+        Assert.Equal("", s_defaults.FirstGatewayArguments);
+    }
+
+    [Fact]
+    public void Look_without_the_dashboard_is_refused()
+    {
+        LoadOptions look = s_defaults with { Look = true };
+        Assert.Contains("--look", look.Problem(dashboardBuilt: false));
+        Assert.Null(look.Problem(dashboardBuilt: true));
+    }
+
+    [Fact]
+    public void Failing_does_not_need_the_dashboard()
+    {
+        Assert.Null((s_defaults with { Failing = true }).Problem(dashboardBuilt: false));
+    }
+
+    [Fact]
+    public void Only_the_first_gateway_maps_the_dashboard_and_only_when_someone_looks()
+    {
+        LoadOptions look = s_defaults with { Look = true, MaxOutgoingQueue = 250 };
+        Assert.Equal(" --max-outgoing-queue 250 --dashboard", look.FirstGatewayArguments);
+        Assert.Equal(" --max-outgoing-queue 250", look.GatewayArguments);
+        Assert.Equal(" --max-outgoing-queue 250", (look with { Look = false }).FirstGatewayArguments);
+    }
+
+    [Fact]
+    public void Run_without_options_takes_the_defaults()
+    {
+        Assert.Equal(s_defaults, LoadOptions.FromArguments(["run"]));
+    }
+
+    [Fact]
+    public void The_options_of_run_are_read_from_its_arguments()
+    {
+        LoadOptions options = LoadOptions.FromArguments(
+            ["run", "--rooms", "200", "--members", "100", "--seconds", "5", "--runs", "3", "--only", "small", "--rate", "2",
+                "--inbox-qos", "1", "--look", "--failing", "--gcdump", "dumps", "--out", "report.md"]);
+        Assert.Equal(new LoadOptions(200, 100, 5, 3, "small", 2, InboxQos: 1, Look: true, Failing: true, GcDump: "dumps"), options);
+    }
+
+    [Theory]
+    [InlineData("--gcdump")]
+    [InlineData("--gcdump", "--failing")]
+    public void A_gcdump_without_a_directory_is_refused(params string[] options)
+    {
+        LoadOptions parsed = LoadOptions.FromArguments(["run", .. options]);
+        Assert.Contains("--gcdump", parsed.Problem());
+    }
+
+    [Theory]
+    [InlineData("--rooms")]
+    [InlineData("--rooms", "--look")]
+    [InlineData("--seconds", "--failing")]
+    [InlineData("--max-outgoing-bytes")]
+    public void A_number_option_without_its_value_is_refused(params string[] options)
+    {
+        LoadOptions parsed = LoadOptions.FromArguments(["run", .. options]);
+        Assert.Contains(options[0], parsed.Problem(dashboardBuilt: true));
+    }
+
+    [Fact]
+    public void The_silos_dump_is_named_after_its_set_and_its_run_so_that_sets_in_one_directory_keep_their_dumps()
+    {
+        Assert.Equal("silo-run1.gcdump", s_defaults.SiloDumpName(run: 1, gcAdaptationOff: false));
+        Assert.Equal("silo-failing-look-run2.gcdump", (s_defaults with { Look = true, Failing = true }).SiloDumpName(run: 2, gcAdaptationOff: false));
+        Assert.Equal("silo-look-run1.gcdump", (s_defaults with { Look = true }).SiloDumpName(run: 1, gcAdaptationOff: false));
+        Assert.Equal("silo-failing-gc-adaptation-off-run3.gcdump", (s_defaults with { Failing = true }).SiloDumpName(run: 3, gcAdaptationOff: true));
+    }
 }

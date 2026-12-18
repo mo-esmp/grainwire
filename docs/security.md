@@ -12,6 +12,9 @@
       By default every authenticated player may do both.
 - [ ] **Return only what a player may see** from `GetSnapshot(viewer)`, and use `SendTo` for
       private events.
+- [ ] **If you map the dashboard, require authorization for it,** and decide what it shows. It
+      shows every room's state, private messages in a chat room included, unless the room
+      overrides `GetInspectedState()`. See [The dashboard](#the-dashboard).
 - [ ] **Check the limits** below against your app.
 - [ ] **Validate payloads in your handlers.** GrainWire checks who is sending; what they send
       is your app's business. A client that sends a payload the room cannot read gets the first 500
@@ -223,6 +226,51 @@ What an authenticator that reads the request must take care of:
 If you register no authenticator, `DevelopmentAuthenticator` is used: the MQTT user name becomes
 the player id, with no check. It logs a warning, and it refuses to start in the `Production`
 environment unless you set `AllowDevelopmentAuthenticatorInProduction`. Do not set it.
+
+## The dashboard
+
+The [dashboard](dashboard.md) (`GrainWire.Dashboard`) shows what an operator needs to find a fault,
+and so more than any player may see.
+
+- **It shows all of a room's state.** By default a room shows its whole `State`: every player's
+  hand, and the private messages of a chat room that keeps them in its state. A room returns a
+  copy without them, or `null`, from `GetInspectedState()`
+  ([Private state](rooms.md#private-state)). The page also shows player ids, roles, command names,
+  and the message and stack trace of every exception a room threw.
+- **It is closed by default.** Outside the `Development` environment every request is answered
+  `403`, until its endpoints carry an authorization requirement (`RequireAuthorization(...)` or
+  another `IAuthorizeData`, with no `AllowAnonymous` on them or around them), or
+  `AllowAnonymousAccess` is set. A fallback policy of your app, or a policy added as raw metadata,
+  does not open it. The first request it refuses logs a warning. See
+  [Who may open it](dashboard.md#who-may-open-it).
+- **Set `AllowAnonymousAccess` only when nobody but the operators can reach the page,** such as a
+  host of its own on a private network, or a proxy that authenticates every request and that
+  nobody can get around. `RequireHost(...)` matches the `Host` header, which the client chooses.
+- **It writes what comes from a room as text, never as HTML.** Every response of its own
+  endpoints has a content security policy that allows nothing from another site and no inline
+  script, and `nosniff`; what your app's authentication, authorization and routing answer before
+  a request reaches them does not. The API answers only `GET`, and every answer of it is marked
+  `no-store`.
+- **The silos answer any Orleans client of the cluster.** Each silo has an internal grain that
+  answers the dashboard's questions, and any client of the cluster can call it, as it can call a
+  room. That is the trust Orleans already asks for: only your own hosts may reach the silos' ports.
+
+The dashboard's limits:
+
+| Limit | Value |
+|---|---|
+| Questions asked of the cluster at once, by one host | 100; another is answered `503` without being asked |
+| How long a host keeps an answer, shared by every viewer | 1 s |
+| How long a silo is waited for, from when it is asked | 3 s; a question can take about 6 s |
+| Rooms in a list | 100 by default, 500 at most, from each silo and in all |
+| Problems in a list | 50 by default, 200 at most |
+| A text in a list | 256 characters |
+| Problems a silo keeps | the latest 1,000, at most 10 of one room |
+| A problem | 4,000 characters; its message 500 |
+| How long a look waits for the room's turn | 2 s; then the summary alone |
+| A room's state in a look | 256 KB; after a state over it, not serialized again for 1 minute |
+| Members and deadlines in a look | the first 500 members and the 100 deadlines due first, 256 KB of text together |
+| A look waiting in one room | 1, shared by everyone who asks meanwhile |
 
 ## Limits
 

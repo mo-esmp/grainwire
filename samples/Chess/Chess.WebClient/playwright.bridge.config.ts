@@ -8,6 +8,8 @@ const python = process.env.PYTHON ?? "python";
 // It needs a Python with python-chess installed (see ../rules-python/README.md); set PYTHON to pick one.
 export default defineConfig({
   testDir: "e2e",
+  // The bridge server has no dashboard; the dashboard's tests run against Chess.Server in `npm run e2e`.
+  testIgnore: "dashboard.spec.ts",
   timeout: 90_000,
   expect: { timeout: 15_000 },
   use: { baseURL: `http://127.0.0.1:${port}` },

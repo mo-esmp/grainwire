@@ -1,4 +1,5 @@
 ﻿using GrainWire;
+using GrainWire.Dashboard;
 using GrainWire.Server;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -21,10 +22,21 @@ builder.UseOrleans(silo =>
 });
 builder.Services.AddGrainWireGateway();
 
+// The live view of the active games, at /grainwire. Only in Development: it has no sign-in here, and shows every
+// game's state. An app that keeps it in Production maps it with RequireAuthorization(...).
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddGrainWireDashboard();
+}
+
 WebApplication app = builder.Build();
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.MapGrainWire();
+if (app.Environment.IsDevelopment())
+{
+    app.MapGrainWireDashboard();
+}
 
 app.Run();

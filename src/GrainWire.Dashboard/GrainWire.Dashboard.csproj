@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>GrainWire.Dashboard</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <Description>GrainWire dashboard: a live page of the active rooms of a GrainWire cluster, and its HTTP API, for any ASP.NET Core host that is an Orleans silo or client of the cluster. Closed by default outside Development.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../GrainWire.Abstractions/GrainWire.Abstractions.csproj" PrivateAssets="none" />
+    <!-- The page is served from the assembly, under these names; nothing is looked up by a path from a request. -->
+    <EmbeddedResource Include="page/**" LogicalName="page/%(RecursiveDir)%(Filename)%(Extension)" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <InternalsVisibleTo Include="GrainWire.Tests" />
+  </ItemGroup>
+</Project>

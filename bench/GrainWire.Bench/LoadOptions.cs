@@ -1,4 +1,6 @@
-﻿namespace GrainWire.Bench;
+﻿using System.Globalization;
+
+namespace GrainWire.Bench;
 
 /// <summary>What <c>run</c> was asked for.</summary>
 /// <param name="Rooms">Rooms of two in "many small rooms".</param>
@@ -10,6 +12,19 @@
 /// <param name="InboxQos">The QoS every client subscribes to its inbox with: 0, 1 or 2.</param>
 /// <param name="MaxOutgoingQueue">The gateways' <c>MaxOutgoingQueue</c>; 0 leaves the default.</param>
 /// <param name="MaxOutgoingBytes">The gateways' <c>MaxOutgoingBytes</c>; 0 leaves the default.</param>
+/// <param name="Look">
+/// Whether someone looks at the rooms: the first gateway maps the dashboard, and while the commands run the benchmark
+/// asks it for the list of rooms and for one room of the workload, each every <see cref="LookPeriodMs"/> after the last
+/// answer, as the page does. Needs a build with the dashboard (<see cref="DashboardBuilt"/>).
+/// </param>
+/// <param name="Failing">
+/// Whether every room's first player also sends the command <c>fail</c>, whose handler throws, every
+/// <see cref="FailPeriodMs"/> while the commands run. Those commands are not in the latencies or the commands counted.
+/// </param>
+/// <param name="GcDump">
+/// The directory a heap dump of the silo is written to at the end of every run, after its last workload, with its
+/// report; <see langword="null"/> for none.
+/// </param>
 public sealed record LoadOptions(
     int Rooms,
     int Members,
@@ -19,9 +34,73 @@ public sealed record LoadOptions(
     int Rate = 1,
     int InboxQos = 0,
     int MaxOutgoingQueue = 0,
-    int MaxOutgoingBytes = 0)
+    int MaxOutgoingBytes = 0,
+    bool Look = false,
+    bool Failing = false,
+    string? GcDump = null)
 {
+    /// <summary>Milliseconds from an answer of the dashboard to the next question of the same kind.</summary>
+    public const int LookPeriodMs = 2000;
+
+    /// <summary>Milliseconds between two failing commands of one room.</summary>
+    public const int FailPeriodMs = 2000;
+
     private const int BasePeriodMs = 5000;
+
+    /// <summary>
+    /// Whether this build has the dashboard: the constant <c>DASHBOARD</c>, set when <c>src/GrainWire.Dashboard</c>
+    /// exists, so that the benchmark still builds against a version of the repository without it.
+    /// </summary>
+    public static bool DashboardBuilt =>
+#if DASHBOARD
+        true;
+#else
+        false;
+#endif
+
+    /// <summary>
+    /// An option of <see cref="FromArguments"/> whose value was missing or was the next option, which
+    /// <see cref="Problem()"/> refuses; null when every option had its value. The first of them when there are several.
+    /// </summary>
+    public string? MissingValue { get; init; }
+
+    /// <summary>
+    /// The options of <c>run</c> in its arguments (the mode first). An option that is not given takes its default. One
+    /// whose value is missing, or is the next option, is named in <see cref="MissingValue"/>, so that
+    /// <see cref="Problem()"/> refuses the options rather than run with a default nobody asked for.
+    /// </summary>
+    /// <exception cref="FormatException">The value of a number option is not a number.</exception>
+    public static LoadOptions FromArguments(string[] args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        string? missing = null;
+        LoadOptions options = new(
+            Number("--rooms", 5000), Number("--members", 1000), Number("--seconds", 30), Number("--runs", 1), Text("--only"),
+            Number("--rate", 1), Number("--inbox-qos", 0), Number("--max-outgoing-queue", 0), Number("--max-outgoing-bytes", 0),
+            Flag("--look"), Flag("--failing"), Text("--gcdump"));
+        return options with { MissingValue = missing };
+
+        bool Flag(string name) => Array.IndexOf(args, name) >= 0;
+
+        string? Text(string name)
+        {
+            int i = Array.IndexOf(args, name);
+            if (i < 0)
+            {
+                return null;
+            }
+
+            if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+            {
+                return args[i + 1];
+            }
+
+            missing ??= name;
+            return null;
+        }
+
+        int Number(string name, int fallback) => Text(name) is string value ? int.Parse(value, CultureInfo.InvariantCulture) : fallback;
+    }
 
     /// <summary>Whether "many small rooms" runs.</summary>
     public bool SmallRooms => Only is null or "small";
@@ -43,9 +122,30 @@ public sealed record LoadOptions(
         (MaxOutgoingQueue > 0 ? $" --max-outgoing-queue {MaxOutgoingQueue}" : "")
         + (MaxOutgoingBytes > 0 ? $" --max-outgoing-bytes {MaxOutgoingBytes}" : "");
 
+    /// <summary>
+    /// The file name of the silo's heap dump of a run: the set (<c>failing</c>, <c>look</c>, <c>gc-adaptation-off</c>,
+    /// those that apply) and the run, so that the dumps of several sets in one directory never replace each other's.
+    /// </summary>
+    /// <param name="run">The run, from 1.</param>
+    /// <param name="gcAdaptationOff">Whether the servers run with <c>DOTNET_GCDynamicAdaptationMode=0</c>.</param>
+    public string SiloDumpName(int run, bool gcAdaptationOff) =>
+        $"silo{(Failing ? "-failing" : "")}{(Look ? "-look" : "")}{(gcAdaptationOff ? "-gc-adaptation-off" : "")}-run{run}.gcdump";
+
+    /// <summary>The first gateway's arguments: <see cref="GatewayArguments"/>, and the dashboard when someone looks.</summary>
+    public string FirstGatewayArguments => GatewayArguments + (Look ? " --dashboard" : "");
+
+    /// <summary>What is wrong with these options, or <see langword="null"/> when this build of the benchmark can run with them.</summary>
+    public string? Problem() => Problem(DashboardBuilt);
+
     /// <summary>What is wrong with these options, or <see langword="null"/> when the benchmark can run with them.</summary>
-    public string? Problem()
+    /// <param name="dashboardBuilt">Whether the build has the dashboard, which <see cref="Look"/> needs.</param>
+    public string? Problem(bool dashboardBuilt)
     {
+        if (MissingValue is not null)
+        {
+            return $"{MissingValue} needs a value.";
+        }
+
         if (Rooms < 1 || Members < 2 || Seconds < 1 || Runs < 1)
         {
             return "--rooms, --seconds and --runs must be at least 1, and --members at least 2.";
@@ -69,6 +169,16 @@ public sealed record LoadOptions(
         if (MaxOutgoingQueue < 0 || MaxOutgoingBytes < 0)
         {
             return "--max-outgoing-queue and --max-outgoing-bytes cannot be negative.";
+        }
+
+        if (Look && !dashboardBuilt)
+        {
+            return "--look needs the dashboard, and this version of the repository has none (src/GrainWire.Dashboard).";
+        }
+
+        if (GcDump is "")
+        {
+            return "--gcdump needs the directory the silo's heap dumps go to.";
         }
 
         return null;

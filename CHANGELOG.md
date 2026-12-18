@@ -284,3 +284,13 @@ First preview.
   - Chat sample: the API and the chat rooms reach inboxes and open chats with `IRoomCommands`, through handlers
     marked `From = CommandSenders.Server`. `IInboxRoom`, `IChatRoom` and the rooms' `Loaded` flags are removed. A member change that an open chat
     answers with an error is sent once more.
+- `GrainWire.Dashboard`, a new package: a live page of the rooms active in a cluster, and its HTTP API, for
+  operators ([Dashboard](docs/dashboard.md)). `services.AddGrainWireDashboard()` and
+  `app.MapGrainWireDashboard("/grainwire")` add it to any ASP.NET Core host that is a silo or an Orleans client of
+  the cluster; the silos need only `AddGrainWire()`. It lists the rooms of every silo with the stuck and failing
+  ones first, opens one room to show its state, members, deadlines and problems, and shows the latest problems of
+  all rooms. The API, under `api/v1/`, answers `overview`, `rooms`, `rooms/{type}/{id}` and `problems` in JSON, and
+  names the silos that did not answer. A room's state is what `GetInspectedState()` returns, the whole state by
+  default. Outside the Development environment every request is answered `403` until the endpoints require
+  authorization (`RequireAuthorization(...)`), or `GrainWireDashboardOptions.AllowAnonymousAccess` is set for a page
+  protected in another way. The chess sample maps it at `/grainwire` in Development, with browser tests.

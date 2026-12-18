@@ -8,6 +8,7 @@
     <PackageReference Include="Gera.Chess" />
     <PackageReference Include="Microsoft.Orleans.Server" />
     <ProjectReference Include="../../../src/GrainWire.Abstractions/GrainWire.Abstractions.csproj" />
+    <ProjectReference Include="../../../src/GrainWire.Dashboard/GrainWire.Dashboard.csproj" />
     <ProjectReference Include="../../../src/GrainWire.Server/GrainWire.Server.csproj" />
   </ItemGroup>
 </Project>

@@ -430,6 +430,12 @@ public sealed class BenchClient : IAsyncDisposable
         RequestAsync($"rooms/{room}/cmd/say", $",\"d\":{{\"ts\":{Stopwatch.GetTimestamp()},\"pad\":\"{pad}\"}}");
 
     /// <summary>
+    /// Sends the command "fail", which the room's handler throws for; returns when the reply arrives: false when the room
+    /// refused it, as it should; true when it accepted it; null when there was no reply in time or the link was aborted.
+    /// </summary>
+    public Task<bool?> FailAsync(string room) => ReplyAsync($"rooms/{room}/cmd/fail", "");
+
+    /// <summary>
     /// Sends a "say" to a kept room, stamped with the current time and marked for <paramref name="mark"/> when it is
     /// not null; returns when the reply arrives. False when it was refused, had no reply or could not be sent.
     /// </summary>
@@ -438,7 +444,18 @@ public sealed class BenchClient : IAsyncDisposable
             ? $",\"d\":{{\"ts\":{Stopwatch.GetTimestamp()},\"pad\":\"{pad}\"}}"
             : $",\"d\":{{\"ts\":{Stopwatch.GetTimestamp()},\"pad\":\"{pad}\",\"mark\":\"{mark}\"}}");
 
-    private async Task<bool> RequestAsync(string topic, string bodyAfterCommandId)
+    /// <summary>The requests of this client waiting for their reply now.</summary>
+    public int WaitingReplies => _replies.Count;
+
+    /// <summary>Sends a request; true only when the reply accepted it.</summary>
+    private async Task<bool> RequestAsync(string topic, string bodyAfterCommandId) => await ReplyAsync(topic, bodyAfterCommandId) == true;
+
+    /// <summary>
+    /// Sends a request and returns its reply's "ok"; null when there was no reply in time or the link was aborted under it.
+    /// Any other failure, such as a publish on a client that is not connected, is thrown. However it ends, the request no
+    /// longer waits for its reply.
+    /// </summary>
+    private async Task<bool?> ReplyAsync(string topic, string bodyAfterCommandId)
     {
         string command = $"{_clientId[..8]}-{Interlocked.Increment(ref _commandCounter)}";
         Task<bool> waiting = _replies.Add(command);
@@ -452,8 +469,12 @@ public sealed class BenchClient : IAsyncDisposable
         catch (Exception e) when (e is TimeoutException || link.Aborted)
         {
             // No reply in time, or the benchmark aborted the link under the request.
+            return null;
+        }
+        finally
+        {
+            // A reply that came was removed with it; this drops the wait of every request that ended without one.
             _replies.Forget(command);
-            return false;
         }
     }
 

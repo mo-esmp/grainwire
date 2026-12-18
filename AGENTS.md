@@ -14,11 +14,12 @@ differs from it.
 | `src/GrainWire.Abstractions` | Package `GrainWire.Abstractions`: `RoomGrain<TState>` (the room pipeline), the room API (`RoomApi/`), identities (`RoomIdentity/`), the grain contracts and wire envelope (`Protocol/`), stored records (`Storage/`, with the history of kept events) and silo registration (`Hosting/`). Its internals are in `Internal/`, with the history log and its block stores. |
 | `src/GrainWire.Server` | Package `GrainWire.Server`: the MQTT gateway for ASP.NET Core, on MqttWire's server, and the authenticators (`Authentication/`). Runs inside a silo or as a standalone Orleans client. Its internals are in `Internal/`. |
 | `src/GrainWire.Client` | Package `GrainWire.Client`: the .NET client, on MqttWire's client, with no Orleans dependency. Its internals are in `Internal/`. |
+| `src/GrainWire.Dashboard` | Package `GrainWire.Dashboard`: the live page of a cluster's active rooms and its HTTP API, for any ASP.NET Core host that is a silo or an Orleans client. The API, access and answer cache are in `Internal/`; the page (HTML, CSS and JavaScript modules, no build step) is in `page/`, embedded in the assembly. It reads what the silos' inspectors in `GrainWire.Abstractions` (`Internal/Inspection/`) answer. |
 | `clients/ts` | Package `@grainwire/client`: the browser client in TypeScript, on MQTT.js. Tests in `test/` (Vitest, fast-check). |
-| `tests/GrainWire.Tests` | The .NET tests: the room pipeline through a fake gateway, persistence, the wire format, the gateway and failover on Orleans test clusters, and the .NET client (`Client/`). Shared rooms and fixtures are in `Support/`. |
+| `tests/GrainWire.Tests` | The .NET tests: the room pipeline through a fake gateway, persistence, the wire format, the gateway and failover on Orleans test clusters, the dashboard's API, and the .NET client (`Client/`). Shared rooms and fixtures are in `Support/`. |
 | `tests/GrainWire.TestHost` | A server with fault injection that the TypeScript tests start. It compiles `tests/GrainWire.Tests/Support/TestRooms.cs` as a linked file. |
 | `tests/blazor-e2e` | The browser tests of the two Blazor WebAssembly clients (Playwright, a Node package outside the solution): they start the chess and chat servers and each client's development server, on ports of their own ([the design](docs/specs/2026-11-30-blazor-browser-test-design.md)). |
-| `samples/Chess` | The chess sample: the server (`Chess.Server`), a browser client with its Playwright test (`Chess.WebClient`) and a Blazor WebAssembly client (`Chess.BlazorClient`), tested in `tests/blazor-e2e`. |
+| `samples/Chess` | The chess sample: the server (`Chess.Server`), a browser client (`Chess.WebClient`) with its Playwright tests, the dashboard's among them, and a Blazor WebAssembly client (`Chess.BlazorClient`), tested in `tests/blazor-e2e`. |
 | `samples/Chat` | The chat sample: GrainWire inside an ordinary ASP.NET app with a database, a Web API, JWT sign-in (`Chat.Server`) and a Blazor client (`Chat.BlazorClient`), tested in `tests/blazor-e2e`. |
 | `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). It names no type of the MQTT server, so that it also builds against the last gateway on MQTTnet. |
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
@@ -41,8 +42,8 @@ The TypeScript client (its integration tests start `tests/GrainWire.TestHost` an
 cd clients/ts && npm ci && npm run typecheck && npm test
 ```
 
-The chess sample's browser test needs `clients/ts` built, and Playwright's Chromium once
-(`npx playwright install chromium`):
+The chess sample's browser tests (a game, and the dashboard the server maps at `/grainwire`) need `clients/ts`
+built, and Playwright's Chromium once (`npx playwright install chromium`):
 
 ```
 cd samples/Chess/Chess.WebClient && npm ci && npm run e2e
@@ -99,7 +100,7 @@ it by hand; the IDE shows it.
 
 Follow `.editorconfig`; these supplement it:
 
-* File-scoped namespaces. Public types of a package live in its root namespace (`GrainWire`, `GrainWire.Client`), whatever their folder; internal ones in `<Package>.Internal`.
+* File-scoped namespaces. Public types of a package live in its root namespace (`GrainWire`, `GrainWire.Client`, `GrainWire.Dashboard`), whatever their folder; internal ones in `<Package>.Internal`.
 * Primary constructors for services; constructor injection only.
 * Name the type on the left and infer it on the right: no `var`, and target-typed `new` (`List<string> filters = [];`, `RoomState state = new();`).
 * Private fields take `_`, private and internal static fields `s_`. No `this.`. Braces on every control statement; guard clauses and early return.
@@ -127,7 +128,7 @@ Follow `.editorconfig`; these supplement it:
 
 ## Build, CI & Docs
 
-* Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too. For a change to a sample, a client or the gateway, run the chess sample's browser test and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
+* Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too. For a change to a sample, a client, the gateway or the dashboard, run the chess sample's browser tests and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
 * CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack; and the TypeScript typecheck, build, tests and pack. The browser tests run only locally. A green run on Windows is not enough, since timing differs; check CI after every push.
 * `docs/specs` is the authority. Code that has to diverge from a spec records it in `docs/adr` (or updates the spec) in the same pull request. A change to an approved design is written as a dated amendment design that names the section it amends.
 * Keep these in step with the code in the same pull request:
@@ -135,6 +136,7 @@ Follow `.editorconfig`; these supplement it:
   * `docs/protocol.md` and `docs/protocol-golden`: whenever the wire format changes.
   * `docs/rooms.md`, `docs/api-reference.md`: whenever the room or client API changes.
   * `docs/security.md`: whenever a limit, a default or a check changes.
+  * `docs/dashboard.md`: whenever the dashboard's page, its API or who may open it changes.
   * `README.md` and `clients/ts/README.md`: whenever usage changes.
 
 ## Branches, Commits & Pull Requests
