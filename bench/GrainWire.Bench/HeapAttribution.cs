@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Text.RegularExpressions;
 
 namespace GrainWire.Bench;
@@ -100,6 +101,41 @@ public static partial class HeapAttribution
         }
 
         return new TypeCount(objects, bytes);
+    }
+
+    /// <summary>
+    /// The bytes a string takes beyond its characters, at most, on a 64-bit runtime: the object's header and type (16),
+    /// its length (4), the terminating character (2), and up to 6 bytes of padding to a multiple of 8.
+    /// </summary>
+    public const int StringOverhead = 28;
+
+    /// <summary>
+    /// An upper bound of the bytes of the problems in a dump: their own bytes, and for each, every character it may hold
+    /// at 2 bytes and a string's <see cref="StringOverhead"/> for every string field. Strings that problems share, and
+    /// fields that are null or shorter, make the true figure smaller. The log's own list and per-room counts are not in it.
+    /// </summary>
+    /// <param name="problems">The problems counted in the dump, with their own bytes.</param>
+    /// <param name="stringFields">The string fields of one problem.</param>
+    /// <param name="maxCharacters">The most characters one problem holds in all its strings together.</param>
+    public static long UpperBound(TypeCount problems, int stringFields, int maxCharacters) =>
+        problems.Bytes + (problems.Objects * ((2L * maxCharacters) + ((long)stringFields * StringOverhead)));
+
+    /// <summary>
+    /// The shape of the silo's problems, read from <c>GrainWire.Internal.RoomProblem</c> itself: its string properties,
+    /// and its constant <c>MaxCharacters</c>. Null when this version of GrainWire has no such type. By name, so that the
+    /// benchmark builds against versions without it.
+    /// </summary>
+    public static (int StringFields, int MaxCharacters)? ProblemShape()
+    {
+        Type? problem = typeof(RoomGrain<>).Assembly.GetType("GrainWire.Internal.RoomProblem");
+        object? max = problem?.GetField("MaxCharacters", BindingFlags.Public | BindingFlags.Static)?.GetRawConstantValue();
+        if (problem is null || max is not int maxCharacters)
+        {
+            return null;
+        }
+
+        int strings = problem.GetProperties(BindingFlags.Public | BindingFlags.Instance).Count(property => property.PropertyType == typeof(string));
+        return (strings, maxCharacters);
     }
 
     /// <summary>The heap's own total, from the report's "GC Heap bytes" line; null if there is none.</summary>

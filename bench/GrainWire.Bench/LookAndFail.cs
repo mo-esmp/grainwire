@@ -3,13 +3,15 @@
 namespace GrainWire.Bench;
 
 /// <summary>
-/// For <c>run --look</c>: someone looking at the rooms on the dashboard, as its page does. It asks for the list of rooms
-/// and for one room, one question of each kind at a time, the next a period after the last was answered.
+/// For <c>run --look</c>: someone looking at the rooms on the dashboard. It asks for the list of rooms and for one room
+/// (not the overview or the problems), one question of each kind at a time, the next a period after the last was
+/// answered or failed.
 /// </summary>
 /// <param name="dashboard">The dashboard's address, ending in a slash, such as <c>http://127.0.0.1:5000/grainwire/</c>.</param>
 /// <param name="roomType">The type of the room looked at.</param>
 /// <param name="roomId">The id of the room looked at.</param>
-public sealed class DashboardLook(string dashboard, string roomType, string roomId)
+/// <param name="answerTimeout">How long a question waits for its answer before it has failed; 10 s when null.</param>
+public sealed class DashboardLook(string dashboard, string roomType, string roomId, TimeSpan? answerTimeout = null)
 {
     private int _failed;
     private string? _firstFailure;
@@ -20,7 +22,7 @@ public sealed class DashboardLook(string dashboard, string roomType, string room
     /// <summary>How long each answered question for the room took, from asking to the last byte of the answer.</summary>
     public Stats Rooms { get; } = new();
 
-    /// <summary>Questions that were not answered with a success: another status, an error or no answer within 10 s.</summary>
+    /// <summary>Questions that were not answered with a success: another status, an error or no answer in time.</summary>
     public int Failed => Volatile.Read(ref _failed);
 
     /// <summary>What the first failed question got; null when none failed.</summary>
@@ -37,7 +39,7 @@ public sealed class DashboardLook(string dashboard, string roomType, string room
     /// <param name="stop">Ends the looking.</param>
     public async Task RunAsync(TimeSpan period, CancellationToken stop)
     {
-        using HttpClient http = new() { Timeout = TimeSpan.FromSeconds(10) };
+        using HttpClient http = new() { Timeout = answerTimeout ?? TimeSpan.FromSeconds(10) };
         await Task.WhenAll(
             AskAsync("api/v1/rooms", Lists),
             AskAsync($"api/v1/rooms/{Uri.EscapeDataString(roomType)}/{Uri.EscapeDataString(roomId)}", Rooms));
@@ -59,8 +61,6 @@ public sealed class DashboardLook(string dashboard, string roomType, string room
                     {
                         Fail($"{question}: {(int)response.StatusCode}");
                     }
-
-                    await Task.Delay(period, stop);
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested)
                 {
@@ -70,6 +70,17 @@ public sealed class DashboardLook(string dashboard, string roomType, string room
                 {
                     // The client's own timeout ends in a TaskCanceledException that stop did not ask for.
                     Fail($"{question}: {e.Message}");
+                }
+
+                // After every question, answered or failed, as the page's poller waits: a gateway that refuses is not
+                // asked again at once.
+                try
+                {
+                    await Task.Delay(period, stop);
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                {
+                    return;
                 }
             }
         }
@@ -89,27 +100,38 @@ public sealed class DashboardLook(string dashboard, string roomType, string room
 public sealed class FailingCommands
 {
     private int _sent;
+    private int _refused;
+    private int _unanswered;
     private int _accepted;
 
-    /// <summary>Failing commands sent.</summary>
+    /// <summary>Failing commands sent, or tried: <see cref="Refused"/>, <see cref="Unanswered"/> and <see cref="Accepted"/> together.</summary>
     public int Sent => Volatile.Read(ref _sent);
+
+    /// <summary>Failing commands the room refused, as it should: the handler threw.</summary>
+    public int Refused => Volatile.Read(ref _refused);
+
+    /// <summary>Failing commands that got no reply in time, or could not be sent.</summary>
+    public int Unanswered => Volatile.Read(ref _unanswered);
 
     /// <summary>Failing commands a room accepted, where none should be: every one should fail.</summary>
     public int Accepted => Volatile.Read(ref _accepted);
 
     /// <summary>
     /// Sends from every sender until <paramref name="stop"/> is cancelled, each starting at a random time in the first
-    /// period so that the rooms are spread over it. A command being sent then is still waited for, within its 60 s.
+    /// period so that the rooms are spread over it. A command being sent then is still waited for, within its own limit.
     /// </summary>
-    /// <param name="senders">The players that send, each with its room.</param>
+    /// <param name="senders">
+    /// Each sends one failing command and returns its reply: false when it was refused, true when it was accepted, and
+    /// null when there was none. One that throws could not send, and counts as without a reply.
+    /// </param>
     /// <param name="period">The time between two commands of one sender.</param>
     /// <param name="stop">Ends the sending.</param>
-    public Task RunAsync(IReadOnlyList<(BenchClient Client, string Room)> senders, TimeSpan period, CancellationToken stop)
+    public Task RunAsync(IReadOnlyList<Func<Task<bool?>>> senders, TimeSpan period, CancellationToken stop)
     {
         ArgumentNullException.ThrowIfNull(senders);
-        return Task.WhenAll(senders.Select(sender => Task.Run(() => SendAsync(sender.Client, sender.Room))));
+        return Task.WhenAll(senders.Select(sender => Task.Run(() => SendAsync(sender))));
 
-        async Task SendAsync(BenchClient client, string room)
+        async Task SendAsync(Func<Task<bool?>> send)
         {
             try
             {
@@ -117,11 +139,28 @@ public sealed class FailingCommands
                 while (!stop.IsCancellationRequested)
                 {
                     Interlocked.Increment(ref _sent);
-                    if (await client.FailAsync(room))
+                    bool? reply;
+                    try
+                    {
+                        reply = await send();
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        reply = null;
+                    }
+
+                    if (reply is null)
+                    {
+                        Interlocked.Increment(ref _unanswered);
+                    }
+                    else if (reply.Value)
                     {
                         Interlocked.Increment(ref _accepted);
                     }
-
+                    else
+                    {
+                        Interlocked.Increment(ref _refused);
+                    }
                     await Task.Delay(period, stop);
                 }
             }

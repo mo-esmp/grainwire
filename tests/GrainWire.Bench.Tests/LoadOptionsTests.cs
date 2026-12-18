@@ -116,4 +116,24 @@ public class LoadOptionsTests
         LoadOptions parsed = LoadOptions.FromArguments(["run", .. options]);
         Assert.Contains("--gcdump", parsed.Problem());
     }
+
+    [Theory]
+    [InlineData("--rooms")]
+    [InlineData("--rooms", "--look")]
+    [InlineData("--seconds", "--failing")]
+    [InlineData("--max-outgoing-bytes")]
+    public void A_number_option_without_its_value_is_refused(params string[] options)
+    {
+        LoadOptions parsed = LoadOptions.FromArguments(["run", .. options]);
+        Assert.Contains(options[0], parsed.Problem(dashboardBuilt: true));
+    }
+
+    [Fact]
+    public void The_silos_dump_is_named_after_its_set_and_its_run_so_that_sets_in_one_directory_keep_their_dumps()
+    {
+        Assert.Equal("silo-run1.gcdump", s_defaults.SiloDumpName(run: 1, gcAdaptationOff: false));
+        Assert.Equal("silo-failing-look-run2.gcdump", (s_defaults with { Look = true, Failing = true }).SiloDumpName(run: 2, gcAdaptationOff: false));
+        Assert.Equal("silo-look-run1.gcdump", (s_defaults with { Look = true }).SiloDumpName(run: 1, gcAdaptationOff: false));
+        Assert.Equal("silo-failing-gc-adaptation-off-run3.gcdump", (s_defaults with { Failing = true }).SiloDumpName(run: 3, gcAdaptationOff: true));
+    }
 }

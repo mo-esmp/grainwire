@@ -429,8 +429,11 @@ public sealed class BenchClient : IAsyncDisposable
     public Task<bool> SayAsync(string room, string pad) =>
         RequestAsync($"rooms/{room}/cmd/say", $",\"d\":{{\"ts\":{Stopwatch.GetTimestamp()},\"pad\":\"{pad}\"}}");
 
-    /// <summary>Sends the command "fail", which the room's handler throws for; returns when the reply arrives. True would mean the room accepted it.</summary>
-    public Task<bool> FailAsync(string room) => RequestAsync($"rooms/{room}/cmd/fail", "");
+    /// <summary>
+    /// Sends the command "fail", which the room's handler throws for; returns when the reply arrives: false when the room
+    /// refused it, as it should; true when it accepted it; null when there was no reply in time or the link was aborted.
+    /// </summary>
+    public Task<bool?> FailAsync(string room) => ReplyAsync($"rooms/{room}/cmd/fail", "");
 
     /// <summary>
     /// Sends a "say" to a kept room, stamped with the current time and marked for <paramref name="mark"/> when it is
@@ -441,7 +444,11 @@ public sealed class BenchClient : IAsyncDisposable
             ? $",\"d\":{{\"ts\":{Stopwatch.GetTimestamp()},\"pad\":\"{pad}\"}}"
             : $",\"d\":{{\"ts\":{Stopwatch.GetTimestamp()},\"pad\":\"{pad}\",\"mark\":\"{mark}\"}}");
 
-    private async Task<bool> RequestAsync(string topic, string bodyAfterCommandId)
+    /// <summary>Sends a request; true only when the reply accepted it.</summary>
+    private async Task<bool> RequestAsync(string topic, string bodyAfterCommandId) => await ReplyAsync(topic, bodyAfterCommandId) == true;
+
+    /// <summary>Sends a request and returns its reply's "ok"; null when there was no reply in time or the link was aborted under it.</summary>
+    private async Task<bool?> ReplyAsync(string topic, string bodyAfterCommandId)
     {
         string command = $"{_clientId[..8]}-{Interlocked.Increment(ref _commandCounter)}";
         Task<bool> waiting = _replies.Add(command);
@@ -456,7 +463,7 @@ public sealed class BenchClient : IAsyncDisposable
         {
             // No reply in time, or the benchmark aborted the link under the request.
             _replies.Forget(command);
-            return false;
+            return null;
         }
     }
 

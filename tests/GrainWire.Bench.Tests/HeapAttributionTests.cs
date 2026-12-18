@@ -67,4 +67,21 @@ public class HeapAttributionTests
         Assert.Equal(new TypeCount(1_000, 120_000), HeapAttribution.CountOf(report, "GrainWire.Internal.RoomProblem"));
         Assert.Equal(new TypeCount(0, 0), HeapAttribution.CountOf(report, "GrainWire.Internal.Missing"));
     }
+
+    [Fact]
+    public void An_upper_bound_of_the_problems_bytes_counts_every_character_and_a_strings_header_for_every_string_field()
+    {
+        // 1,000 problems of 104 bytes each; at most 4,000 characters of 2 bytes in 8 strings, each with 28 bytes of header,
+        // length, terminator and padding.
+        Assert.Equal(104_000 + (1_000 * ((2 * 4_000) + (8 * 28))), HeapAttribution.UpperBound(new TypeCount(1_000, 104_000), stringFields: 8, maxCharacters: 4_000));
+        Assert.Equal(0, HeapAttribution.UpperBound(new TypeCount(0, 0), stringFields: 8, maxCharacters: 4_000));
+    }
+
+    [Fact]
+    public void The_shape_of_a_problem_is_read_from_the_silos_own_type()
+    {
+        // GrainWire.Internal.RoomProblem: the room type and id, the incarnation, the name, the player, the exception's
+        // type, its message and its stack trace, in RoomProblem.MaxCharacters characters together.
+        Assert.Equal((8, 4_000), HeapAttribution.ProblemShape());
+    }
 }

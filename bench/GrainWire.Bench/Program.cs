@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Reflection;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -27,14 +28,20 @@ using GrainWire.Server;
 // --only runs one of the two workloads. --rate multiplies the command rate of "many small rooms". --inbox-qos is the
 // QoS every client subscribes to its inbox with. The two --max-outgoing options set the gateways' limits of that name.
 // --look has someone look at the rooms: the first gateway maps the dashboard (AllowAnonymousAccess), and while the
-// commands run the benchmark asks it for the list of rooms and for one room, each 2 s after its last answer, as the
-// page does. The room is the first of "many small rooms" (its two players send commands like every other's), and the
-// big room itself. It needs a build with the dashboard (src/GrainWire.Dashboard); older versions refuse it.
+// commands run the benchmark asks it two questions, GET /grainwire/api/v1/rooms (the list, in the API's default order
+// and limit) and GET /grainwire/api/v1/rooms/bench/<id> (one room), one of each at a time, each 2 s after its last was
+// answered or failed. It does not ask for the overview or the problems, nor load the page. The room is the first of
+// "many small rooms" (its two players send commands like every other's), and the big room itself. It needs a build
+// with the dashboard (src/GrainWire.Dashboard); older versions refuse it.
 // --failing has every room's first player also send the command "fail" every 2 s while the commands run; the room's
-// handler throws, so the silo records a problem each time. Those commands are counted apart and are not in the latencies.
+// handler throws, so the silo records a problem each time. Those commands are counted apart (refused, without a reply,
+// accepted) and are not in the latencies.
 // --gcdump dumps the silo's heap at the end of every run, after its last workload (dotnet-gcdump must be installed),
-// to silo-run<n>.gcdump with its report beside it, and counts the problems kept (GrainWire.Internal.RoomProblem) and
-// their own bytes; their strings are counted as System.String, which the report does not attribute to them.
+// to silo[-failing][-look][-gc-adaptation-off]-run<n>.gcdump, with its report beside it as .txt; gc-adaptation-off when
+// DOTNET_GCDynamicAdaptationMode=0 is in the environment, which the servers inherit. It counts the problems kept
+// (GrainWire.Internal.RoomProblem) and their own bytes. Their strings are counted as System.String, which the report does
+// not attribute to them, so beside the count it prints an upper bound: every character a problem may hold and a
+// string's header for each of its string fields, from RoomProblem itself.
 //
 //   dotnet run -c Release --project bench/GrainWire.Bench -- idle [--connections 3000] [--factor 4] [--rooms-per-connection 1] [--inbox-qos 0] [--churn-wait 25]
 //       [--out <file>] [--gcdump <directory> [--gcdump-state 2]]
@@ -171,26 +178,51 @@ static async Task<int> RunGateway(int http, int orleansGatewayPort, bool withCla
             limit.SetValue(options, maxOutgoingBytes);
         }
     });
-#if DASHBOARD
     if (dashboard)
     {
-        // The gateways run in Development, where the dashboard is open anyway; set as a host outside it would.
-        builder.Services.AddGrainWireDashboard(options => options.AllowAnonymousAccess = true);
+        AddDashboard(builder);
     }
-#endif
 
     WebApplication app = builder.Build();
     app.MapGrainWire();
-#if DASHBOARD
     if (dashboard)
     {
-        app.MapGrainWireDashboard();
+        MapDashboard(app);
     }
-#endif
 
     MapStats(app);
     await app.RunAsync();
     return 0;
+}
+
+// The dashboard's calls are in methods of their own that are never inlined, so that a gateway nobody looks at compiles
+// and runs no code of the dashboard. Its assembly is loaded in every process all the same, the silo's too: Orleans' code
+// generator lists GrainWire.Dashboard, which has Orleans-generated code of its own, as an application part of this
+// assembly, and Orleans loads every part when it starts. Only a build without the dashboard has no such load.
+
+/// <summary>Adds the dashboard, open without authorization, as a host outside Development would set it.</summary>
+/// <exception cref="InvalidOperationException">This build has no dashboard; <c>LoadOptions.Problem()</c> refuses --look before.</exception>
+[MethodImpl(MethodImplOptions.NoInlining)]
+static void AddDashboard(WebApplicationBuilder builder)
+{
+#if DASHBOARD
+    // The gateways run in Development, where the dashboard is open anyway.
+    builder.Services.AddGrainWireDashboard(options => options.AllowAnonymousAccess = true);
+#else
+    throw new InvalidOperationException("This build of the benchmark has no dashboard.");
+#endif
+}
+
+/// <summary>Maps the dashboard at /grainwire.</summary>
+/// <exception cref="InvalidOperationException">This build has no dashboard.</exception>
+[MethodImpl(MethodImplOptions.NoInlining)]
+static void MapDashboard(WebApplication app)
+{
+#if DASHBOARD
+    app.MapGrainWireDashboard();
+#else
+    throw new InvalidOperationException("This build of the benchmark has no dashboard.");
+#endif
 }
 
 // ---------------------------------------------------------------- the benchmark
@@ -323,7 +355,8 @@ static async Task LoadRun(LoadOptions options, int run, List<IReadOnlyList<Figur
 
         if (options.GcDump is not null)
         {
-            string dump = Path.Combine(options.GcDump, $"silo-run{run}.gcdump");
+            bool gcAdaptationOff = Environment.GetEnvironmentVariable("DOTNET_GCDynamicAdaptationMode") == "0";
+            string dump = Path.Combine(options.GcDump, options.SiloDumpName(run, gcAdaptationOff));
             if (await DumpHeap(processes[0].Id, dump, "the silo", line) is string failure)
             {
                 line($"- No heap dump of the silo: {failure}.");
@@ -334,13 +367,21 @@ static async Task LoadRun(LoadOptions options, int run, List<IReadOnlyList<Figur
                 long heap = HeapAttribution.TotalOf(report) ?? 0;
                 TypeCount problems = HeapAttribution.CountOf(report, "GrainWire.Internal.RoomProblem");
                 line($"- The silo's heap in the dump: {heap:N0} bytes. Problems kept (GrainWire.Internal.RoomProblem): {problems.Objects:N0}, {problems.Bytes:N0} bytes of their own, without their strings");
-                line("");
-                dumps.Add(
+                List<Figure> figures =
                 [
                     new Figure("Silo heap in the dump (MB)", heap / 1024.0 / 1024.0),
                     new Figure("Problems kept", problems.Objects, "N0"),
                     new Figure("Problems' own bytes, without their strings", problems.Bytes, "N0"),
-                ]);
+                ];
+                if (HeapAttribution.ProblemShape() is (int stringFields, int maxCharacters))
+                {
+                    long bound = HeapAttribution.UpperBound(problems, stringFields, maxCharacters);
+                    line($"- Upper bound of the problems' bytes, strings included: {bound:N0} bytes ({Mb(bound)} MB): their own bytes, and for each problem {maxCharacters:N0} characters at 2 bytes and {HeapAttribution.StringOverhead} bytes of header for each of its {stringFields} string fields. Not a measurement: shared, null and shorter strings make the true figure smaller");
+                    figures.Add(new Figure("Problems' bytes, upper bound", bound, "N0"));
+                }
+
+                line("");
+                dumps.Add(figures);
             }
         }
     }
@@ -391,7 +432,7 @@ static async Task<IReadOnlyList<Figure>> ManySmallRooms(LoadOptions options, str
     DashboardLook? look = options.Look ? new DashboardLook(dashboard, "bench", $"s{run}-0") : null;
     FailingCommands? failing = options.Failing ? new FailingCommands() : null;
     Task looking = look?.RunAsync(TimeSpan.FromMilliseconds(LoadOptions.LookPeriodMs), window.Token) ?? Task.CompletedTask;
-    Task failures = failing?.RunAsync([.. Enumerable.Range(0, rooms).Select(i => (clients[i * 2], $"bench/s{run}-{i}"))],
+    Task failures = failing?.RunAsync([.. Enumerable.Range(0, rooms).Select<int, Func<Task<bool?>>>(i => () => clients[i * 2].FailAsync($"bench/s{run}-{i}"))],
         TimeSpan.FromMilliseconds(LoadOptions.FailPeriodMs), window.Token) ?? Task.CompletedTask;
     List<Task> tasks = [];
     for (int i = 0; i < rooms; i++)
@@ -555,7 +596,7 @@ static async Task<IReadOnlyList<Figure>> BigRoom(LoadOptions options, string[] u
     DashboardLook? look = options.Look ? new DashboardLook(dashboard, "bench", room["bench/".Length..]) : null;
     FailingCommands? failing = options.Failing ? new FailingCommands() : null;
     Task looking = look?.RunAsync(TimeSpan.FromMilliseconds(LoadOptions.LookPeriodMs), window.Token) ?? Task.CompletedTask;
-    Task failures = failing?.RunAsync([(clients[0], room)], TimeSpan.FromMilliseconds(LoadOptions.FailPeriodMs), window.Token) ?? Task.CompletedTask;
+    Task failures = failing?.RunAsync([() => clients[0].FailAsync(room)], TimeSpan.FromMilliseconds(LoadOptions.FailPeriodMs), window.Token) ?? Task.CompletedTask;
     int sent = 0;
     List<Task<bool>> answers = [];
     while (stop.Elapsed.TotalSeconds < seconds)
@@ -1225,7 +1266,7 @@ static void LookAndFailLines(DashboardLook? look, FailingCommands? failing, Acti
 
     if (failing is not null)
     {
-        line($"- Failing commands: {failing.Sent:N0} sent, {failing.Accepted:N0} accepted (none should be)");
+        line($"- Failing commands: {failing.Sent:N0} sent: {failing.Refused:N0} refused, as they should be; {failing.Unanswered:N0} without a reply; {failing.Accepted:N0} accepted (none should be)");
     }
 }
 
@@ -1243,6 +1284,7 @@ static void AddLookAndFail(List<Figure> figures, DashboardLook? look, FailingCom
     if (failing is not null)
     {
         figures.Add(new Figure("Failing commands sent", failing.Sent, "N0"));
+        figures.Add(new Figure("Failing commands without a reply", failing.Unanswered, "N0"));
         figures.Add(new Figure("Failing commands accepted", failing.Accepted, "N0"));
     }
 }

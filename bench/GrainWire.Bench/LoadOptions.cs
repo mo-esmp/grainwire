@@ -59,18 +59,26 @@ public sealed record LoadOptions(
 #endif
 
     /// <summary>
-    /// The options of <c>run</c> in its arguments (the mode first). An option that is not given takes its default; one
-    /// whose value is missing, or is the next option, has none (<c>--gcdump</c> then has an empty directory, which
-    /// <see cref="Problem()"/> refuses).
+    /// An option of <see cref="FromArguments"/> whose value was missing or was the next option, which
+    /// <see cref="Problem()"/> refuses; null when every option had its value. The first of them when there are several.
+    /// </summary>
+    public string? MissingValue { get; init; }
+
+    /// <summary>
+    /// The options of <c>run</c> in its arguments (the mode first). An option that is not given takes its default. One
+    /// whose value is missing, or is the next option, is named in <see cref="MissingValue"/>, so that
+    /// <see cref="Problem()"/> refuses the options rather than run with a default nobody asked for.
     /// </summary>
     /// <exception cref="FormatException">The value of a number option is not a number.</exception>
     public static LoadOptions FromArguments(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
-        return new LoadOptions(
+        string? missing = null;
+        LoadOptions options = new(
             Number("--rooms", 5000), Number("--members", 1000), Number("--seconds", 30), Number("--runs", 1), Text("--only"),
             Number("--rate", 1), Number("--inbox-qos", 0), Number("--max-outgoing-queue", 0), Number("--max-outgoing-bytes", 0),
             Flag("--look"), Flag("--failing"), Text("--gcdump"));
+        return options with { MissingValue = missing };
 
         bool Flag(string name) => Array.IndexOf(args, name) >= 0;
 
@@ -82,10 +90,16 @@ public sealed record LoadOptions(
                 return null;
             }
 
-            return i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[i + 1] : "";
+            if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+            {
+                return args[i + 1];
+            }
+
+            missing ??= name;
+            return null;
         }
 
-        int Number(string name, int fallback) => Text(name) is { Length: > 0 } value ? int.Parse(value, CultureInfo.InvariantCulture) : fallback;
+        int Number(string name, int fallback) => Text(name) is string value ? int.Parse(value, CultureInfo.InvariantCulture) : fallback;
     }
 
     /// <summary>Whether "many small rooms" runs.</summary>
@@ -108,6 +122,15 @@ public sealed record LoadOptions(
         (MaxOutgoingQueue > 0 ? $" --max-outgoing-queue {MaxOutgoingQueue}" : "")
         + (MaxOutgoingBytes > 0 ? $" --max-outgoing-bytes {MaxOutgoingBytes}" : "");
 
+    /// <summary>
+    /// The file name of the silo's heap dump of a run: the set (<c>failing</c>, <c>look</c>, <c>gc-adaptation-off</c>,
+    /// those that apply) and the run, so that the dumps of several sets in one directory never replace each other's.
+    /// </summary>
+    /// <param name="run">The run, from 1.</param>
+    /// <param name="gcAdaptationOff">Whether the servers run with <c>DOTNET_GCDynamicAdaptationMode=0</c>.</param>
+    public string SiloDumpName(int run, bool gcAdaptationOff) =>
+        $"silo{(Failing ? "-failing" : "")}{(Look ? "-look" : "")}{(gcAdaptationOff ? "-gc-adaptation-off" : "")}-run{run}.gcdump";
+
     /// <summary>The first gateway's arguments: <see cref="GatewayArguments"/>, and the dashboard when someone looks.</summary>
     public string FirstGatewayArguments => GatewayArguments + (Look ? " --dashboard" : "");
 
@@ -118,6 +141,11 @@ public sealed record LoadOptions(
     /// <param name="dashboardBuilt">Whether the build has the dashboard, which <see cref="Look"/> needs.</param>
     public string? Problem(bool dashboardBuilt)
     {
+        if (MissingValue is not null)
+        {
+            return $"{MissingValue} needs a value.";
+        }
+
         if (Rooms < 1 || Members < 2 || Seconds < 1 || Runs < 1)
         {
             return "--rooms, --seconds and --runs must be at least 1, and --members at least 2.";
