@@ -61,7 +61,7 @@ set and widens its range.
   in the small rooms (7.0 s, against 6.5 to 6.7 s). Old C widens the older commit's range: its silo used 7.4 to
   7.9 s in the small rooms, and in single runs of the big room it gave the lowest "request to reply" p50 (6.7 ms,
   against 7.6 ms or more in every other run of either commit), the lowest "command to event" p50 (10.4 ms, against
-  11.8 ms or more) and the lowest gateway CPU time for the events (5.5 s, against 5.7 s or more).
+  11.8 ms or more) and the lowest gateway CPU time for the events (5.5 s, against 6.2 s or more).
 - **A quiet machine:** each set started only after two one-minute checks in a row in which no build, test or .NET
   process other than the benchmark used 1 s of CPU time. The same check ran once a minute from 02:53 to 03:42, during
   the sets and between them, 50 checks in all, the last one after the last set had ended. In none of them did such a
@@ -166,13 +166,14 @@ growth of the managed heap after a full collection (1 KB = 1,024 bytes):
 - **An active room holds about 460 bytes more in the silo.** The newer commit's 12 runs give 10.6 to 10.8 KB, the
   older commit's 10.2 to 10.3 KB, with no overlap. The means differ by 0.45 KB, 461 bytes. The benchmark rounds each
   run to 0.1 KB, about 100 bytes.
-- **The summary itself is 237.0 bytes.** A test (`MetricsAllocationTests`) creates 100,000 summaries in the
-  silo's table and divides the growth of the heap by their number. It measures the summary and its entry in the
-  table, against the design's bound of 256 bytes a room. The benchmark sees 224 bytes a room more than that.
+- **The summary itself is 237.0 bytes, measured at 100,000 rooms.** A test (`MetricsAllocationTests`) creates
+  100,000 summaries in the silo's table and divides the growth of the heap by their number. It measures the summary
+  and its entry in the table, against the design's bound of 256 bytes a room. The benchmark sees 224 bytes a room
+  more than that.
 - **Where the rest goes: an estimate from reading the code, not measured.** The room's grain has seven new fields
   (four references, two longs and an int, about 56 bytes), and each room now also subscribes a callback for its
-  stop to the grain's lifecycle (one more delegate, about 48 bytes). With the summary that is about 341 bytes, which
-  leaves about 120 bytes a room unexplained. The benchmark counts only what is still held after forced collections,
+  stop to the grain's lifecycle (one more delegate, about 64 bytes). With the summary that is about 357 bytes, which
+  leaves about 104 bytes a room unexplained. The benchmark counts only what is still held after forced collections,
   once the rooms are joined and before any command. A heap dump of both commits at the same number of rooms, or
   runs at two numbers of rooms, would settle it.
 
@@ -495,5 +496,5 @@ Memory figures are the growth of the managed heap after a full garbage collectio
 - What metrics and the live view cost while someone looks: the dashboard, questions to the inspectors, a metrics
   listener, and rooms that fail. The design (section 9) asks for these states too; the 2026-12-18 runs measured
   only the state where nobody looks.
-- Where about 120 of the 461 bytes a room more that the silo held on 2026-12-18 are held. No heap dump of the
+- Where about 104 of the 461 bytes a room more that the silo held on 2026-12-18 are held. No heap dump of the
   silo was taken.
