@@ -28,15 +28,23 @@ at 25 commands a second, a drop loses 27 events beyond what the catch-up holds.
 
 [The dashboard](dashboard.md) lets someone look at a cluster's rooms while they run. This measures what that costs
 the rooms, with healthy rooms and with rooms that fail, and how much memory a silo's log of problems takes when every
-room fails. **Looking at healthy rooms missed the design's target (section 9: no difference in latency or CPU time
-beyond nobody looking's spread against itself), by a rule fixed before the first run: five of the 18 latency and CPU
-figures were above that spread by more than its own width.** They are the many small rooms' "request to reply" p95
-(12.5 ms, against 12.0 to 12.1 ms) and p99 (20.5 ms, against 18.0 to 18.1 ms), the gateways' CPU time there (11.5 s,
-against 10.8 to 11.0 s), and the big room's "request to reply" p95 (16.4 ms, against 15.6 to 15.8 ms) and "command
-to event" p95 (19.2 ms, against 18.3 to 18.7 ms). This goes to the owner. **The problems a silo keeps when all its
-rooms fail took 2.52 MB (2,517,524 and 2,510,980 bytes in the two pairs of dumps), within the target of 8 MB.** What
-looking costs is reported, not judged; so is what failing costs by itself, which is far larger than what looking
-costs.
+room fails. **Looking at healthy rooms missed the design's target, by a rule fixed before the first run: five of the
+18 latency and CPU figures were above nobody looking's spread by more than its own width.** They are the many small
+rooms' "request to reply" p95 (12.5 ms, against 12.0 to 12.1 ms) and p99 (20.5 ms, against 18.0 to 18.1 ms), the
+gateways' CPU time there (11.5 s, against 10.8 to 11.0 s), and the big room's "request to reply" p95 (16.4 ms,
+against 15.6 to 15.8 ms) and "command to event" p95 (19.2 ms, against 18.3 to 18.7 ms). This goes to the owner.
+**The problems a silo keeps when all its rooms fail took 2.52 MB (2,517,524 and 2,510,980 bytes in the two pairs of
+dumps), within the target of 8 MB, for these failures;** problems at the bound of 4,000 characters each would take up
+to 8,328,000 bytes. What looking costs is reported, not judged; so is what failing costs by itself, which is far
+larger than what looking costs.
+
+- **The targets, as the design states them** (section 9): "no difference in latency or CPU beyond the spread of the
+  old version against itself while nobody looks", and "at most 8 MB for the problems of a silo whose rooms all
+  fail". The spread used here is this build's own: nobody looking, run twice. That was the coordinator's ruling,
+  because part 4 adds no code to a room's path and nobody looking was already compared with `main` before the
+  metrics, in [the section below](#measured-2026-12-18-room-summaries-and-metrics-while-nobody-looks) and its
+  follow-up. With the same build on both sides, the only thing that differs between `--look` and nobody looking is
+  the looking.
 
 - **What `--look` asks.** The first gateway maps the dashboard (`AllowAnonymousAccess`), and while the commands of
   each workload run the benchmark asks it two questions: `GET /grainwire/api/v1/rooms` (the list, in the API's
@@ -51,12 +59,14 @@ costs.
   with its stack trace to its console, which the benchmark writes to its own output: about 220,000 log entries and
   276 MB of output for a set of three runs. The rooms have storage, so after each failure the room reloads its
   saved state.
-- **Commit:** `97fc6d4` on `feat/dashboard`, which has the dashboard (part 4) and the benchmark's `--look`,
-  `--failing` and `--gcdump`. Only this commit is measured: part 4 does not change a room's path, and nobody looking
-  was compared with `main` before the metrics in [the section below](#measured-2026-12-18-room-summaries-and-metrics-while-nobody-looks)
-  and its follow-up. The Dashboard assembly is loaded in every process of this build, with or without `--look`,
-  because Orleans loads every application part; without `--look` no dashboard service is registered and none of its
-  code runs, and since every comparison here is between runs of the same build, that is on both sides.
+- **Commit:** `97fc6d4` on `feat/dashboard`, which has the dashboard (part 4) and the benchmark's `--look`, `--failing`
+  and `--gcdump`. Only this commit is measured. Part 4 does not change a room's path: under `src/`, `git diff --stat
+  034d83a 97fc6d4 -- src/` (`034d83a`, on `main`, is where this branch starts, with parts 1 to 3) lists 15 files of
+  `src/GrainWire.Dashboard` and one line of `src/GrainWire.Abstractions/GrainWire.Abstractions.csproj`, which lets the
+  dashboard see the package's internals; nothing in `GrainWire.Server`, `GrainWire.Client` or the code of
+  `GrainWire.Abstractions` changes. The Dashboard assembly is loaded in every process of this build, with or without
+  `--look`, because Orleans loads every application part; without `--look` no dashboard service is registered and none
+  of its code runs, and since every comparison here is between runs of the same build, that is on both sides.
 - **Machine:** the same as below: Windows 11 10.0.26300 (ARM64), 10 logical cores, 31 GB RAM as the benchmark reports
   it, .NET 10.0.16, MqttWire 0.1.0-preview.6. It runs the silo, both gateways and the load generator.
 - **Workload:** `run --runs 3` with the benchmark's defaults, both workloads ("many small rooms", 5,000 rooms of
@@ -73,10 +83,12 @@ costs.
   process other than the benchmark used 1 s of CPU time or started. The check ran once a minute from 18:21 to 19:15,
   55 checks; in none did such a process use 1 s or start. An earlier start of the check, from 18:14, counted the
   desktop app's web view (`msedgewebview2`) as a browser test and so found no quiet minute; it was restarted without
-  it at 18:20, before any set. Everything else on the machine used 22.9 to 33.0 s of CPU time a minute during the
-  sets, 3.8 to 5.5% of the ten cores, mostly an IDE's background processes (Visual Studio with ReSharper) and Task
-  Manager. That is more than in the sets below (8.3 to 15.2 s a minute). No set failed, and none was discarded or
-  run again.
+  it at 18:20, before any set. Everything else on the machine, mostly an IDE's background processes (Visual Studio
+  with ReSharper) and Task Manager, used 22.9 to 29.3 s of CPU time a minute in the 35 checks in which the benchmark
+  ran, 3.8 to 4.9% of the ten cores, and 28.0 to 33.2 s in the 20 in which it did not (before, between and after the
+  sets). The IDE gave way under load: its busiest process used 9.2 to 12.3 s a minute while the benchmark ran and
+  10.9 to 14.3 s while it did not. That is more than in the sets below (8.3 to 15.2 s a minute). No set failed, and
+  none was discarded or run again.
 - **The rule, fixed before the first run.** A figure's spread is the range of the medians of nobody looking A and
   B, and its width is the gap between them. A set's median is within it, below it, above it by no more than its
   width (a difference smaller than the spread is not a result, by [the method](step-7-measure-again.md)), or above
@@ -150,12 +162,41 @@ was missing, no connection ended, and after a gateway was killed all 500 of its 
   commands, so its "request to reply" p95 is about the 7th slowest reply of a run, and its "command to event" p95
   about the 6,400th slowest of about 128,000 deliveries, some six events' worth. The gateways' CPU time is the sum of
   both gateways; the dashboard runs in the first one, which also carries half the connections. Why each figure is
-  higher was not looked into, and nothing was run again to replace a miss.
+  higher was not measured, and nothing was run again to replace a miss.
+- **A plausible cause: reasoning from the code, not measured.** *The big room.* A look into a room is a one-time grain
+  timer queued on the room's own activation, which does not interleave with its operations (`RoomLook` in
+  `src/GrainWire.Abstractions/Internal/Inspection`). In its turn the room serializes the state it shows (by default its
+  state: here the 50 KB the benchmark pads it with) and lists up to 500 of its members. The big room was looked into 15
+  times a run while about 128 commands were sent, and a command that arrives during such a turn waits for it. That would
+  raise the slow end and not the middle, which is what the figures show: both p95s rose by 0.5 to 0.6 ms, while both
+  p50s were within the spread or below it (8.0 and 10.6 ms). It also fits the bytes below: about 260 KB a question at
+  the gateways for the big room, against about 140 KB in the small rooms, and 3.8 MB more at the silo against 0.3 MB.
+  How long a look's turn takes was not measured. *The small rooms.* The room looked at is one of 5,000, with about 12 of
+  a run's about 29,700 replies, so its turns cannot move a p95 or a p99. If those misses are real, they come from what
+  looking costs outside the rooms: the first gateway's HTTP requests, JSON and calls to the silo, in the process that
+  also serves half the connections (the gateways' CPU time is one of the misses), or the silo ranking the summaries of
+  all its rooms (5,000 in the small rooms) for each list (`RoomOrder.Select`); the silo's CPU time stayed within its
+  spread.
+- **Context that AGENTS.md leaves out of the judgement.** Latency and CPU time are judged only from the runs with the
+  default collector, so this does not change the verdict, which stays missed. The adaptation-off sets of the same
+  session go the other way on all five missed figures: `--look` against nobody looking was 11.5 against 12.4 ms (the
+  small rooms' "request to reply" p95), 15.5 against 16.9 ms (its p99), 11.5 against 12.1 s (their gateways' CPU
+  time), 13.4 against 15.8 ms (the big room's "request to reply" p95) and 16.8 against 17.4 ms (its "command to
+  event" p95). And run by run, only two of the five medians lie above every one of the six runs of nobody looking:
+  the small rooms' gateways' CPU time (11.5 s; its runs 10.1, 11.5 and 11.5 s, against at most 11.2 s) and the big
+  room's "request to reply" p95 (16.4 ms; its runs 16.4, 14.7 and 16.8 ms, against at most 16.0 ms).
 - **What failing costs by itself (reported).** About 2,440 failing commands a second in the many small rooms doubled
   the gateways' CPU time (22.7 s against 10.8 to 11.0 s), more than tripled the silo's (22.9 s against 6.3 to 6.9 s),
   and doubled the ordinary commands' p95s (25.2 ms "request to reply" and 25.6 ms "command to event", against 12.0
   to 12.8 ms). The big room, with one failing command every 2 s, was within or below nobody looking's spread on
   every figure.
+- **Something in the failing sets that was not looked into.** In the default-collector sets with failing rooms, the
+  silo allocated 1,688.2 to 2,887.3 MB while the big room's members joined, against 1,666.3 to 1,669.0 MB in every
+  other run of either collector setting, the adaptation-off failing sets included. Run 3 of `--failing` also sent 145
+  big-room commands (126 to 130 in every other default-collector run) and had the lowest big-room p50s of all (4.8 ms
+  "request to reply", 7.7 ms "command to event"). A guess, not measured: work left over from the small rooms'
+  failures, such as writing their log entries, may still run when the big room starts. None of it changes a verdict:
+  nothing in the failing sets is judged.
 - **Looking at failing rooms (reported).** `--look --failing` against `--failing` differs by more than nobody
   looking's width on the small rooms' "request to reply" p95 (+0.8 ms) and p99 (+8.5 ms), "command to event" p95
   (+0.9 ms) and p99 (+7.1 ms), and gateways' CPU time (+0.9 s), and on the big room's "request to reply" p95 (+0.8 ms),
@@ -215,13 +256,27 @@ the dumps without failing rooms to those with them, of the same kind:
 - **Within the target, by 5.5 MB.** The problems of a silo whose rooms all fail took 2.52 MB (2.40 MiB) in both pairs,
   against 8 MB read as 8,000,000 bytes, the stricter of the two readings (8 MiB is 8,388,608). The strings' totals
   hardly vary between dumps of a kind: 11,553,532 to 11,566,858 bytes with failing rooms, 9,141,920 to 9,153,100
-  without.
+  without. Every dump, in the order run:
+
+| Every dump, in the order run (bytes) | Nobody looking | `--look` | `--failing` | `--look --failing` |
+|---|---|---|---|---|
+| `System.String` | 9,141,920 · 9,150,286 · 9,146,454 | 9,145,474 · 9,153,100 · 9,149,160 | 11,559,978 · 11,564,014 · 11,558,658 | 11,566,858 · 11,553,532 · 11,556,140 |
+| The whole heap | 98,098,072 · 98,982,259 · 96,449,214 | 96,211,992 · 98,363,651 · 101,440,001 | 96,219,700 · 100,764,576 · 109,742,897 | 109,205,546 · 107,655,329 · 110,557,645 |
+| Problems kept | 0 · 0 · 0 | 0 · 0 · 0 | 1,000 · 1,000 · 1,000 | 1,000 · 1,000 · 1,000 |
+
+- **Met for these failures, not for every failure.** The problems here held about 2,190 bytes of their own strings each:
+  their stack traces are about 1,000 characters. A problem keeps at most 4,000 characters, and problems at that bound
+  give the upper bound the benchmark prints, 8,328,000 bytes: above 8,000,000, though within 8 MiB (8,388,608) and
+  consistent with the design's own description of the bound, "about 8 MB on a silo" (section 6.1 of the design, where it
+  bounds a problem to 4,000 characters).
 - **How the strings were counted, and a change from the rule.** The rule took each type's bytes from the lines of
   `dotnet-gcdump report`, as the benchmark does. That report prints one size per line of a type and the count, and
   for strings the size is far from their average: the report's `System.String` lines give 4,460,866 bytes for a dump
   whose strings take 11,559,978, and its lines add up to 84 to 122% of the heap's total. So the figures above are
-  taken from the dumps themselves: each object's own size, summed by type, read with the graph reader that
-  dotnet-gcdump uses (its sums equal each dump's heap total exactly, and no dump was sampled). By the report's lines,
+  taken from the dumps themselves: each object's own size, summed by type. They were read by a small program written
+  for this measurement and not kept in the repository, with the graph classes of dotnet-gcdump 10.0.750501, the
+  version that took the dumps (`GCHeapDump` and its `MemoryGraph`). Its sums equal each dump's heap total exactly,
+  and no dump was sampled. By the report's lines,
   as the rule said, the figure is 2,258,276 and 2,261,026 bytes, also within the target.
 - **A check from the dumps' references.** The strings that only problems point to number 3,024 to 3,028 in each dump
   and take 2,191,828 to 2,192,184 bytes, about 2,190 bytes a problem: mostly its stack trace (about 1,000 characters
@@ -230,10 +285,12 @@ the dumps without failing rooms to those with them, of the same kind:
 - **What else grew** by more than 100,000 bytes between the pairs was `System.Byte[]` alone: 368,614 bytes in the
   first pair and 8,420,829 in the second, whose dumps hold from 21,932,184 to 33,535,495 bytes of byte arrays each.
   A problem holds no byte array (only strings, a time and a kind), so this is not counted as the problems'. It is
-  most of the whole heap's growth in the second pair.
+  most of the whole heap's growth in the second pair, where the byte arrays of the dumps do not overlap (21,932,184
+  to 27,010,171 bytes without failing rooms, 30,837,803 to 33,535,495 with them). Why was not looked into.
 - **The upper bound** the benchmark prints, 8,328,000 bytes, assumes every problem holds 4,000 characters and a
   string's header for each of its 8 string fields. These problems held about a quarter of that. A room whose
-  exceptions carry longer messages and stack traces keeps more, up to that bound.
+  exceptions carry longer messages and stack traces keeps more, up to that bound, which is above the target as read
+  here.
 
 ## Measured (2026-12-18): room summaries and metrics, while nobody looks
 
