@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text;
 using Orleans.Concurrency;
 using Orleans.GrainDirectory;
 using Orleans.Metadata;
@@ -31,8 +30,6 @@ internal sealed class SiloInspectorGrain(
 {
     /// <summary>The name of the grain type.</summary>
     public const string GrainTypeName = "gw-inspector";
-
-    private static readonly byte[] s_roomTypePrefix = Encoding.ASCII.GetBytes(RoomAddress.GrainTypePrefix);
 
     /// <summary>The grain type, as the silos' manifests list it.</summary>
     public static GrainType GrainType { get; } = GrainType.Create(GrainTypeName);
@@ -165,22 +162,8 @@ internal sealed class SiloInspectorGrain(
                 continue;
             }
 
-            bool hasRooms = false;
-            bool hasInspector = false;
-            if (current.Silos.TryGetValue(member.SiloAddress, out GrainManifest? grains))
-            {
-                hasInspector = grains.Grains.ContainsKey(GrainType);
-                foreach (GrainType grainType in grains.Grains.Keys)
-                {
-                    if (grainType.AsSpan().StartsWith(s_roomTypePrefix))
-                    {
-                        hasRooms = true;
-                        break;
-                    }
-                }
-            }
-
-            peers.Add(new PeerSilo(member.SiloAddress, hasRooms, hasInspector));
+            current.Silos.TryGetValue(member.SiloAddress, out GrainManifest? grains);
+            peers.Add(ClusterSilos.Describe(member.SiloAddress, grains));
         }
 
         return peers;
