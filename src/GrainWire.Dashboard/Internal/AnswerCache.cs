@@ -10,7 +10,10 @@ namespace GrainWire.Dashboard.Internal;
 /// a new one is not asked and fails with <see cref="AnswerCacheFullException"/>. A fetch that fails is not kept: those
 /// waiting for it get its failure, and the next request asks again.
 /// </summary>
-/// <param name="time">The clock of <see cref="KeepFor"/>, and of the timer that drops the answers kept too long.</param>
+/// <param name="time">
+/// The clock of <see cref="KeepFor"/>, read as a timestamp, so that a change of the time of day does not make an old
+/// answer look new; and the timer that drops the answers kept too long.
+/// </param>
 internal sealed class AnswerCache(TimeProvider time) : IDisposable
 {
     /// <summary>The most questions kept, those being fetched included.</summary>
@@ -54,10 +57,10 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
         Entry entry;
         lock (_lock)
         {
-            DateTimeOffset now = time.GetUtcNow();
+            long now = time.GetTimestamp();
             if (_entries.TryGetValue(question, out Entry? kept))
             {
-                if (kept.AnsweredAt is not { } answeredAt || now - answeredAt < KeepFor)
+                if (kept.AnsweredAt is not { } answeredAt || time.GetElapsedTime(answeredAt, now) < KeepFor)
                 {
                     return (Task<T>)kept.Answer;
                 }
@@ -71,7 +74,7 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
                 return Task.FromException<T>(new AnswerCacheFullException());
             }
 
-            entry = new Entry(fetch.Task, ++_order);
+            entry = new Entry(fetch.Task);
             _entries.Add(question, entry);
         }
 
@@ -138,7 +141,8 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
 
         lock (_lock)
         {
-            entry.AnsweredAt = time.GetUtcNow();
+            entry.AnsweredAt = time.GetTimestamp();
+            entry.Order = ++_order;
             if (!_sweepArmed && !_disposed)
             {
                 _sweep ??= CreateSweep();
@@ -191,13 +195,13 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
                 return;
             }
 
-            DateTimeOffset now = time.GetUtcNow();
-            DateTimeOffset? earliest = DropExpired(now);
+            long now = time.GetTimestamp();
+            long? earliest = DropExpired(now);
             _sweepArmed = earliest is not null;
             if (earliest is { } answeredAt)
             {
                 // At least a millisecond, so that a clock that has not moved past the due time yet does not spin the timer.
-                TimeSpan due = answeredAt + KeepFor - now;
+                TimeSpan due = KeepFor - time.GetElapsedTime(answeredAt, now);
                 _sweep.Change(due > TimeSpan.FromMilliseconds(1) ? due : TimeSpan.FromMilliseconds(1), Timeout.InfiniteTimeSpan);
             }
         }
@@ -207,10 +211,11 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
     /// Under the lock: drops every answer kept too long, looking at <see cref="MaxAnswers"/> questions at most; a fetch
     /// still running is never dropped.
     /// </summary>
-    /// <returns>When the earliest answer left arrived, or null when no answer is left.</returns>
-    private DateTimeOffset? DropExpired(DateTimeOffset now)
+    /// <param name="now">A timestamp of <see cref="TimeProvider.GetTimestamp"/>.</param>
+    /// <returns>The timestamp of the earliest answer left, or null when no answer is left.</returns>
+    private long? DropExpired(long now)
     {
-        DateTimeOffset? earliest = null;
+        long? earliest = null;
 
         // Removing while enumerating is allowed for Dictionary since .NET Core 3.0: it does not invalidate the enumerator.
         foreach (KeyValuePair<string, Entry> kept in _entries)
@@ -220,7 +225,7 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
                 continue;
             }
 
-            if (now - answeredAt >= KeepFor)
+            if (time.GetElapsedTime(answeredAt, now) >= KeepFor)
             {
                 _entries.Remove(kept.Key);
             }
@@ -235,7 +240,7 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
 
     /// <summary>
     /// Under the lock, after <see cref="DropExpired"/>: makes room for one more question, if there is none, by pushing out
-    /// the oldest answer. A fetch still running is never pushed out.
+    /// the answer that arrived first. A fetch still running is never pushed out.
     /// </summary>
     /// <returns>False when every question kept is being fetched, so that there is no room.</returns>
     private bool MakeRoom()
@@ -260,15 +265,21 @@ internal sealed class AnswerCache(TimeProvider time) : IDisposable
 
     /// <summary>A question's answer, fetched or being fetched.</summary>
     /// <param name="answer">The fetch's task.</param>
-    /// <param name="order">When the question was asked, in the order of all questions: the lowest is the oldest.</param>
-    private sealed class Entry(Task answer, long order)
+    private sealed class Entry(Task answer)
     {
         public Task Answer { get; } = answer;
 
-        public long Order { get; } = order;
+        /// <summary>
+        /// When the answer arrived, in the order of all answers: the lowest arrived first. Set with
+        /// <see cref="AnsweredAt"/>, and read and written under the lock.
+        /// </summary>
+        public long Order { get; set; }
 
-        /// <summary>When the answer arrived; null while it is being fetched. Read and written under the lock.</summary>
-        public DateTimeOffset? AnsweredAt { get; set; }
+        /// <summary>
+        /// When the answer arrived, as a timestamp of <see cref="TimeProvider.GetTimestamp"/>; null while it is being
+        /// fetched. Read and written under the lock.
+        /// </summary>
+        public long? AnsweredAt { get; set; }
     }
 }
 

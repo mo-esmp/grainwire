@@ -19,13 +19,17 @@ class Poller {
   #timer = 0;
   #asking = null;
 
+  #exact;
+
   /**
    * question gives the path to ask, or null when there is nothing to ask. answered gets { status, body },
-   * { signedOut: true } or { error }, and says whether to ask again.
+   * { signedOut: true } or { error }, and says whether to ask again. exact says whether the answer holds a room's
+   * state, whose numbers are kept as the host wrote them.
    */
-  constructor(question, answered) {
+  constructor(question, answered, exact = () => false) {
     this.#question = question;
     this.#answered = answered;
+    this.#exact = exact;
   }
 
   /** Asks now, and drops a question still being asked. */
@@ -51,7 +55,7 @@ class Poller {
     this.#asking = asking;
     let answer;
     try {
-      answer = await ask(question, { signal: asking.signal });
+      answer = await ask(question, { signal: asking.signal, exact: this.#exact() });
     } catch (error) {
       if (asking.signal.aborted) {
         return;
@@ -174,7 +178,11 @@ function addressOf(next) {
 // ---------------------------------------------------------------- asking
 
 const overview = new Poller(() => "api/v1/overview", (answer) => answered("overview", answer, showOverview));
-const place = new Poller(() => view.question(), (answer) => answered("place", answer, (shown) => view.show(shown)));
+const place = new Poller(
+  () => view.question(),
+  (answer) => answered("place", answer, (shown) => view.show(shown)),
+  () => view instanceof RoomView,
+);
 
 /**
  * Takes an answer of one kind: shows it, or marks the numbers as old and says why. Gives whether to ask again: not

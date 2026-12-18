@@ -395,6 +395,32 @@ test("the numbers of a room's state are shown as the room wrote them", async ({ 
   await expect(page.locator("#state-rounding")).toBeHidden();
 });
 
+test("only a room's answer is read number by number", async ({ page }) => {
+  // Counts the answers read with and without a reviver; the page's own check of the browser parses "1".
+  await page.addInitScript(() => {
+    const parse = JSON.parse;
+    const counts = { plain: 0, revived: 0 };
+    Reflect.set(window, "answersParsed", counts);
+    JSON.parse = (text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+      if (text.startsWith("{")) {
+        counts[reviver ? "revived" : "plain"]++;
+      }
+
+      return parse(text, reviver);
+    };
+  });
+  const parsed = () => page.evaluate(() => Reflect.get(window, "answersParsed") as { plain: number; revived: number });
+  await answerRoomWithState(page, "exact", exactState);
+
+  await page.goto(`${dashboard}#/rooms`);
+  await expect.poll(async () => (await parsed()).plain).toBeGreaterThanOrEqual(2);
+  expect((await parsed()).revived).toBe(0);
+
+  await page.goto(`${dashboard}#/rooms/chess/exact`);
+  await expect.poll(() => page.locator("#state").textContent()).toContain("9007199254740993");
+  expect((await parsed()).revived).toBeGreaterThan(0);
+});
+
 test("a browser that would round the numbers of a state says so", async ({ page }) => {
   await page.addInitScript(() => Reflect.deleteProperty(JSON, "rawJSON"));
   await answerRoomWithState(page, "rounded", exactState);

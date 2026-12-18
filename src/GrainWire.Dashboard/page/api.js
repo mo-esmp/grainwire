@@ -53,18 +53,27 @@ function keepExact(key, value, context) {
     return value;
   }
 
-  return decimal(context.source) === decimal(String(value)) ? value : JSON.rawJSON(context.source);
+  // Most numbers are written as a double writes them back, and need no closer look.
+  const source = context.source;
+  const written = String(value);
+  if (source === written) {
+    return value;
+  }
+
+  return decimal(source) === decimal(written) ? value : JSON.rawJSON(source);
 }
 
 /**
  * Asks the API at a path relative to the page, such as "api/v1/overview", so that a path base in front of the page
- * works. Gives { status, body } for an answer in JSON, whatever its status, or { signedOut: true }.
+ * works. Gives { status, body } for an answer in JSON, whatever its status, or { signedOut: true }. With exact, a number
+ * a double cannot hold is kept as the host wrote it (see keepExact): for a room's state, which the page shows and does not
+ * count with; every other answer is read as plain JSON.
  *
  * Signed out is what a sign-in in front of the page looks like to a request it refuses: a redirect to a login page
  * (opaque, since redirects are not followed), a 401 or a 403, or a page that is not JSON. A failure of the network
  * throws, as does an answer of 500 or more that is not JSON: that is a proxy whose host is not there, not a sign-in.
  */
-export async function ask(path, { signal } = {}) {
+export async function ask(path, { signal, exact = false } = {}) {
   const response = await fetch(path, {
     redirect: "manual",
     cache: "no-store",
@@ -79,7 +88,8 @@ export async function ask(path, { signal } = {}) {
   let body;
   try {
     // As text, so that a number in a room's state that a double would round can be kept as it was written.
-    body = JSON.parse(await response.text(), keepExact);
+    const text = await response.text();
+    body = exact ? JSON.parse(text, keepExact) : JSON.parse(text);
   } catch (error) {
     if (!(error instanceof SyntaxError)) {
       throw error;

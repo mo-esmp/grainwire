@@ -70,6 +70,52 @@ public sealed class AnswerCacheTests
     }
 
     [Fact]
+    public async Task The_101st_question_pushes_out_the_answer_that_arrived_first_whenever_it_was_asked()
+    {
+        FakeTimeProvider clock = new();
+        using AnswerCache cache = new(clock);
+        Fetches fetches = new();
+
+        // The first question asked gets its answer last, after the 99 others have theirs.
+        Task<string> slowest = cache.GetAsync("question 0", fetches.Held);
+        for (int i = 1; i < AnswerCache.MaxAnswers; i++)
+        {
+            Assert.Equal($"{i + 1}", await cache.GetAsync($"question {i}", fetches.At).WaitAsync(s_wait));
+        }
+
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        fetches.Release("slow");
+        Assert.Equal("slow 1", await slowest.WaitAsync(s_wait));
+
+        Assert.Equal("101", await cache.GetAsync("question 100", fetches.At).WaitAsync(s_wait));
+
+        // The answer that has just arrived stays; the one that arrived first went, and is fetched again.
+        Assert.Equal("slow 1", await cache.GetAsync("question 0", fetches.At).WaitAsync(s_wait));
+        Assert.Equal(101, fetches.Count);
+        Assert.Equal("102", await cache.GetAsync("question 1", fetches.At).WaitAsync(s_wait));
+    }
+
+    [Fact]
+    public async Task A_change_of_the_time_of_day_neither_keeps_an_answer_longer_nor_drops_it_sooner()
+    {
+        FakeTimeProvider clock = new();
+        using AnswerCache cache = new(clock);
+        Fetches fetches = new();
+        Assert.Equal("1", await cache.GetAsync("overview", fetches.At).WaitAsync(s_wait));
+
+        // Set a minute forward, the answer is still the one that arrived a moment ago.
+        clock.AdjustUtc(TimeSpan.FromMinutes(1));
+        Assert.Equal("1", await cache.GetAsync("overview", fetches.At).WaitAsync(s_wait));
+
+        // Set two minutes back, it still goes a second after it arrived, by the timer and for a request.
+        clock.AdjustUtc(-TimeSpan.FromMinutes(2));
+        clock.Advance(AnswerCache.KeepFor);
+        Assert.Equal(0, cache.Count);
+        Assert.Equal("2", await cache.GetAsync("overview", fetches.At).WaitAsync(s_wait));
+        Assert.Equal(2, fetches.Count);
+    }
+
+    [Fact]
     public async Task A_viewer_who_leaves_does_not_cancel_the_fetch_for_the_others()
     {
         FakeTimeProvider clock = new();
@@ -266,6 +312,10 @@ public sealed class AnswerCacheTests
     private sealed class ClockWithoutTimers(TimeProvider clock) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => clock.GetUtcNow();
+
+        public override long TimestampFrequency => clock.TimestampFrequency;
+
+        public override long GetTimestamp() => clock.GetTimestamp();
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => new NeverTimer();
 

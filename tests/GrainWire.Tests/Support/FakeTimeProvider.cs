@@ -1,13 +1,16 @@
-﻿namespace GrainWire.Tests.Support;
+namespace GrainWire.Tests.Support;
 
 /// <summary>
 /// A clock that moves only when the test says so, with timers that fire, on the test's thread, when it is moved past
-/// their due time. Periodic timers are not supported: the code under test arms its timers one shot at a time.
+/// their due time. Periodic timers are not supported: the code under test arms its timers one shot at a time. Its
+/// timestamps count the time <see cref="Advance"/> moved it, and <see cref="AdjustUtc"/> changes only the time of day,
+/// as a correction of a machine's clock does.
 /// </summary>
 public sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
 {
     private readonly List<FakeTimer> _timers = [];
     private DateTimeOffset _now = start;
+    private long _elapsed;
 
     public FakeTimeProvider()
         : this(new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero))
@@ -55,6 +58,32 @@ public sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
         }
     }
 
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp()
+    {
+        lock (_timers)
+        {
+            return _elapsed;
+        }
+    }
+
+    /// <summary>
+    /// Sets the time of day forward or back, without any time passing: timestamps stay, and timers still fire when the
+    /// time they were armed for has passed.
+    /// </summary>
+    public void AdjustUtc(TimeSpan by)
+    {
+        lock (_timers)
+        {
+            _now += by;
+            foreach (FakeTimer timer in _timers)
+            {
+                timer.Due += by;
+            }
+        }
+    }
+
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
         if (period != Timeout.InfiniteTimeSpan)
@@ -96,6 +125,7 @@ public sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
 
                 if (next is null)
                 {
+                    _elapsed += (target - _now).Ticks;
                     _now = target;
                     return;
                 }
@@ -103,6 +133,7 @@ public sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
                 // The callback sees the clock at the timer's due time, as a real timer that fires on time would.
                 if (next.Due > _now)
                 {
+                    _elapsed += (next.Due.Value - _now).Ticks;
                     _now = next.Due.Value;
                 }
 
