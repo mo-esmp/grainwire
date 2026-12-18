@@ -10,8 +10,10 @@ public sealed class ProblemLogTests
 {
     private static readonly DateTimeOffset s_at = new(2026, 12, 17, 12, 0, 0, TimeSpan.Zero);
 
-    private static RoomProblem Problem(string type, string id, string message) =>
-        RoomProblem.Create(s_at, ProblemKind.Command, type, id, "i1", "move", "alice", new InvalidOperationException(message));
+    private static RoomProblem Problem(string type, string id, string message) => Problem(type, id, message, s_at);
+
+    private static RoomProblem Problem(string type, string id, string message, DateTimeOffset at) =>
+        RoomProblem.Create(at, ProblemKind.Command, type, id, "i1", "move", "alice", new InvalidOperationException(message));
 
     private static string[] Messages(IEnumerable<RoomProblem> problems) => [.. problems.Select(p => p.Message)];
 
@@ -56,6 +58,48 @@ public sealed class ProblemLogTests
         Assert.Equal("u10", log.Latest(null, 2_000)[^1].Message);
         Assert.Equal(4, log.OfRoom("u", "r0").Count);
         Assert.Equal(5, log.OfRoom("u", "r10").Count);
+    }
+
+    /// <summary>
+    /// A problem's time is taken before it is formatted and added, so two rooms can add theirs in the other order. The
+    /// latest are the latest by time, also at both limits.
+    /// </summary>
+    [Fact]
+    public void Problems_are_kept_by_their_time_whatever_order_they_arrive_in()
+    {
+        ProblemLog log = new();
+        log.Add(Problem("t", "a", "late", s_at.AddSeconds(10)));
+        log.Add(Problem("t", "b", "early", s_at.AddSeconds(1)));
+        Assert.Equal(["late"], Messages(log.Latest(null, 1)));
+        Assert.Equal(["late", "early"], Messages(log.Latest(null, 2)));
+
+        // At the limit of a room: one older than all it keeps is the oldest, and goes; one in between pushes out the oldest.
+        for (int i = 0; i < ProblemLog.PerRoom; i++)
+        {
+            log.Add(Problem("t", "c", $"c{i}", s_at.AddSeconds(100 + (10 * i))));
+        }
+
+        log.Add(Problem("t", "c", "too-old", s_at.AddSeconds(50)));
+        Assert.Equal([.. Enumerable.Range(0, ProblemLog.PerRoom).Reverse().Select(i => $"c{i}")], Messages(log.OfRoom("t", "c")));
+        log.Add(Problem("t", "c", "between", s_at.AddSeconds(105)));
+        Assert.Equal(["c9", "c8", "c7", "c6", "c5", "c4", "c3", "c2", "c1", "between"], Messages(log.OfRoom("t", "c")));
+
+        // At the limit of the silo: the same, with the silo's oldest.
+        ProblemLog full = new();
+        for (int i = 0; i < ProblemLog.Capacity; i++)
+        {
+            full.Add(Problem("u", $"r{i / ProblemLog.PerRoom}", $"u{i}", s_at.AddSeconds(100 + i)));
+        }
+
+        full.Add(Problem("t", "new", "too-old", s_at.AddSeconds(50)));
+        Assert.Empty(full.OfRoom("t", "new"));
+        Assert.Equal(("u999", "u0"), (full.Latest(null, 2_000)[0].Message, full.Latest(null, 2_000)[^1].Message));
+        full.Add(Problem("t", "new", "between", s_at.AddSeconds(100.5)));
+        IReadOnlyList<RoomProblem> latest = full.Latest(null, 2_000);
+        Assert.Equal(ProblemLog.Capacity, latest.Count);
+        Assert.Equal(["u2", "u1", "between"], Messages(latest.TakeLast(3)));
+        Assert.Equal(["between"], Messages(full.OfRoom("t", "new")));
+        Assert.Equal(ProblemLog.PerRoom - 1, full.OfRoom("u", "r0").Count);
     }
 
     [Fact]

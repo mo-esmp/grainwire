@@ -189,6 +189,44 @@ public sealed class RoomOrderTests
     }
 
     [Fact]
+    public void Rows_merged_from_several_silos_break_ties_as_their_summaries_do()
+    {
+        // Equal in every order, and named so that an order other than the ordinal one of type, then id, would show.
+        (string Type, string Id)[] names =
+        [
+            ("go", "b"), ("go", "a"), ("chess", "b"), ("chess", "c"), ("chess", "a"), ("Chess", "a"), ("chess", "A"),
+            ("chess", "ab"), ("chess", "a-b"), ("chess", "a.b"), ("chess", "a_b"), ("chess", "a9"), ("chess", "aa"), ("go-x", "a"),
+        ];
+        RoomSummary[] rooms = [.. names.Select(name => Summary(name.Id, name.Type))];
+        foreach (RoomSort sort in Enum.GetValues<RoomSort>())
+        {
+            (IReadOnlyList<RoomRow> fromSummaries, _) = RoomOrder.Select(rooms, Query(sort), s_silo, 1);
+
+            // Each silo has every other room, so the merge orders rows it did not get in order.
+            SiloRooms even = new() { Silo = s_silo, Rooms = [.. fromSummaries.Where((_, i) => i % 2 == 0).Reverse()] };
+            SiloRooms odd = new() { Silo = s_silo, Rooms = [.. fromSummaries.Where((_, i) => i % 2 == 1).Reverse()] };
+            (IReadOnlyList<RoomRow> merged, _) = RoomOrder.Merge([odd, even], Query(sort));
+
+            Assert.Equal(fromSummaries.Select(row => $"{row.Type}/{row.Id}"), merged.Select(row => $"{row.Type}/{row.Id}"));
+        }
+    }
+
+    [Fact]
+    public void A_name_in_a_row_is_never_cut_between_the_halves_of_a_pair()
+    {
+        // A character of two units at 256 and 257 of the name.
+        string name = new string('d', RoomOrder.MaxText - 1) + "\U0001F600" + "tail";
+        RoomSummary summary = Summary("r1");
+        summary.EnterTurn(TurnKind.Deadline, name);
+        summary.CountProblem(ProblemKind.Hook, name, 10);
+
+        RoomRow row = RoomOrder.Row(summary, s_silo, 1);
+
+        Assert.Equal(name[..(RoomOrder.MaxText - 1)], row.RunningName);
+        Assert.Equal(name[..(RoomOrder.MaxText - 1)], row.LatestProblemName);
+    }
+
+    [Fact]
     public void The_limit_is_taken_as_1_to_500()
     {
         RoomSummary[] rooms = [.. Enumerable.Range(0, 600).Select(i => Summary($"r{i:D3}"))];
@@ -227,9 +265,9 @@ public sealed class RoomOrderTests
             foreach (RoomSummary summary in new[] { quiet, active, problem, creating, stuck })
             {
                 RoomRank fromSummary = RoomOrder.Rank(summary, sort, now);
-                RoomRank fromRow = RoomOrder.Rank(RoomOrder.Row(summary, s_silo, now), sort);
-                Assert.Equal(fromSummary, fromRow);
-                Assert.Equal(summary.Id, fromRow.Room);
+                RowRank fromRow = RoomOrder.Rank(RoomOrder.Row(summary, s_silo, now), sort);
+                Assert.Equal((fromSummary.Group, fromSummary.Value), (fromRow.Group, fromRow.Value));
+                Assert.Equal(summary.Id, new RoomAddress(fromRow.Type, fromRow.Id).ToGrainId());
             }
         }
     }
@@ -291,6 +329,90 @@ public sealed class RoomOrderTests
                 Assert.Equal(fewBytes, manyBytes);
             }
         }
+
+        [Fact]
+        public void Ranking_a_row_allocates_nothing()
+        {
+            RoomRow[] rows = [.. Make(1_000).Select(summary => RoomOrder.Row(summary, s_silo, 1))];
+            foreach (RoomSort sort in Enum.GetValues<RoomSort>())
+            {
+                Rank(rows, sort);
+
+                long least = long.MaxValue;
+                for (int i = 0; i < 5; i++)
+                {
+                    long before = GC.GetAllocatedBytesForCurrentThread();
+                    Rank(rows, sort);
+                    least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+                }
+
+                Assert.Equal(0, least);
+            }
+        }
+
+        /// <summary>
+        /// The host's merge of the rows of every silo allocates for the rows, not for their texts: rows whose ids are
+        /// long cost what rows whose ids are short cost.
+        /// </summary>
+        [Fact]
+        public void Merging_the_rows_of_the_silos_allocates_the_same_for_long_ids_as_for_short()
+        {
+            SiloRooms[] shortIds = Answers(8);
+            // The longest id a room can have.
+            SiloRooms[] longIds = Answers(128);
+            foreach (RoomSort sort in Enum.GetValues<RoomSort>())
+            {
+                RoomQuery query = new(null, null, false, sort, RoomOrder.MaxLimit);
+                RoomOrder.Merge(shortIds, query);
+                RoomOrder.Merge(longIds, query);
+
+                long shortBytes = MeasureMerge(shortIds, query);
+                long longBytes = MeasureMerge(longIds, query);
+                output.WriteLine($"{sort}: {shortBytes} bytes to merge rows with short ids, {longBytes} with long ones");
+
+                Assert.Equal(shortBytes, longBytes);
+            }
+        }
+
+        private static void Rank(RoomRow[] rows, RoomSort sort)
+        {
+            foreach (RoomRow row in rows)
+            {
+                _ = RoomOrder.Rank(row, sort);
+            }
+        }
+
+        private static long MeasureMerge(SiloRooms[] answers, RoomQuery query)
+        {
+            long least = long.MaxValue;
+            for (int i = 0; i < 5; i++)
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                (IReadOnlyList<RoomRow> rows, _) = RoomOrder.Merge(answers, query);
+                long after = GC.GetAllocatedBytesForCurrentThread();
+                Assert.Equal(RoomOrder.MaxLimit, rows.Count);
+                least = Math.Min(least, after - before);
+            }
+
+            return least;
+        }
+
+        /// <summary>The answers of two silos, 500 rows each, whose ids are <paramref name="idLength"/> characters long.</summary>
+        private static SiloRooms[] Answers(int idLength) =>
+        [
+            .. Enumerable.Range(0, 2).Select(silo => new SiloRooms
+            {
+                Silo = s_silo,
+                Matched = RoomOrder.MaxLimit,
+                Rooms =
+                [
+                    .. Make(RoomOrder.MaxLimit).Select(summary => RoomOrder.Row(summary, s_silo, 1) with
+                    {
+                        Id = $"{silo}-{summary.RoomId}".PadRight(idLength, 'x'),
+                    }),
+                ],
+            }),
+        ];
 
         /// <summary>
         /// The least a question allocated of a few tries: the runtime may allocate on this thread now and then while it

@@ -64,38 +64,8 @@ internal sealed class ClusterInspector(IClusterSilos silos)
     {
         ArgumentNullException.ThrowIfNull(query);
         Answers<SiloRooms> answers = await AskAsync(inspector => inspector.Rooms(query), static _ => false, cancellationToken).ConfigureAwait(false);
-
-        // At most MaxLimit rows of each silo that answered.
-        Dictionary<(string Type, string Id), RoomRow> rooms = [];
-        int matched = 0;
-        foreach (SiloRooms answer in answers.Received)
-        {
-            matched += answer.Matched;
-            foreach (RoomRow row in answer.Rooms)
-            {
-                if (rooms.TryGetValue((row.Type, row.Id), out RoomRow? other))
-                {
-                    matched--;
-                    if (row.ActiveSince <= other.ActiveSince)
-                    {
-                        continue;
-                    }
-                }
-
-                rooms[(row.Type, row.Id)] = row;
-            }
-        }
-
-        // Ranked as each silo ranked them, by the rows' own values, not by Stuck: see RoomRow.Stuck.
-        RoomRow[] merged =
-        [
-            .. rooms.Values
-                .Select(row => (Rank: RoomOrder.Rank(row, query.Sort), Row: row))
-                .OrderBy(static ranked => ranked.Rank)
-                .Take(Math.Clamp(query.Limit, 1, RoomOrder.MaxLimit))
-                .Select(static ranked => ranked.Row),
-        ];
-        return new ClusterRooms(merged, Math.Max(0, matched), answers.Missing);
+        (IReadOnlyList<RoomRow> merged, int matched) = RoomOrder.Merge(answers.Received, query);
+        return new ClusterRooms(merged, matched, answers.Missing);
     }
 
     /// <summary>

@@ -363,25 +363,14 @@ internal sealed class RoomLook
         }
 
         Type type = exception.GetType();
-        return Cut($"{type.FullName ?? type.Name}: {message}", MaxStateError);
+        return RoomOrder.Cut($"{type.FullName ?? type.Name}: {message}", MaxStateError);
     }
 
     /// <summary>Cuts a text of a list to <see cref="RoomOrder.MaxText"/> characters, and notes when it did.</summary>
     private static string Cut(string text, ref bool truncated)
     {
-        string cut = Cut(text, RoomOrder.MaxText);
+        string cut = RoomOrder.Cut(text, RoomOrder.MaxText);
         truncated |= cut.Length != text.Length;
         return cut;
-    }
-
-    /// <summary>At most <paramref name="max"/> characters of a text, never cut between the two halves of a pair.</summary>
-    private static string Cut(string text, int max)
-    {
-        if (text.Length <= max)
-        {
-            return text;
-        }
-
-        return text[..(char.IsHighSurrogate(text[max - 1]) ? max - 1 : max)];
     }
 }

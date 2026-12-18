@@ -61,22 +61,23 @@ internal static class RoomOrder
     /// <summary>
     /// A row's place in an order: the same as that of the summary it was made of, for the merge of the answers of
     /// several silos. A row's <see cref="RoomRow.RunningMs"/> is taken when its silo answered, so two stuck rooms on
-    /// different silos are compared by ages taken up to the inspector's limit apart.
+    /// different silos are compared by ages taken up to the inspector's limit apart. It allocates nothing: the row has
+    /// the strings its ties are broken by.
     /// </summary>
     /// <param name="row">The row.</param>
     /// <param name="sort">The order.</param>
     /// <returns>The rank.</returns>
-    public static RoomRank Rank(RoomRow row, RoomSort sort)
+    public static RowRank Rank(RoomRow row, RoomSort sort)
     {
         ArgumentNullException.ThrowIfNull(row);
-        GrainId room = new RoomAddress(row.Type, row.Id).ToGrainId();
-        return sort switch
+        (int group, long value) = sort switch
         {
-            RoomSort.Members => new RoomRank(0, row.Members, room),
-            RoomSort.Commands => new RoomRank(0, row.Commands, room),
-            RoomSort.Newest => new RoomRank(0, Created(Ticks(row.CreatedAt), row.ActiveSince.UtcTicks), room),
-            _ => AttentionRank(row.RunningMs, Ticks(row.LatestProblemAt), Ticks(row.LastActivity), row.ActiveSince.UtcTicks, room),
+            RoomSort.Members => (0, row.Members),
+            RoomSort.Commands => (0, row.Commands),
+            RoomSort.Newest => (0, Created(Ticks(row.CreatedAt), row.ActiveSince.UtcTicks)),
+            _ => AttentionPlace(row.RunningMs, Ticks(row.LatestProblemAt), Ticks(row.LastActivity), row.ActiveSince.UtcTicks),
         };
+        return new RowRank(group, value, row.Type, row.Id);
     }
 
     /// <summary>Makes the row of a room, with its strings. Each value of the summary is read once.</summary>
@@ -173,6 +174,50 @@ internal static class RoomOrder
         return (rows, matched);
     }
 
+    /// <summary>
+    /// Merges the rooms of several silos in the order of <paramref name="query"/>, cut to its limit, which is taken as 1
+    /// to <see cref="MaxLimit"/>. A room that two silos list, for a moment after a failover, is listed once, as the silo
+    /// where it became active later has it, and counted once.
+    /// </summary>
+    /// <param name="answers">The answers of the silos that answered, each with at most <see cref="MaxLimit"/> rows.</param>
+    /// <param name="query">The question each silo answered.</param>
+    /// <returns>The best rooms, best first, and how many matched on those silos.</returns>
+    public static (IReadOnlyList<RoomRow> Rooms, int Matched) Merge(IReadOnlyList<SiloRooms> answers, RoomQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(answers);
+        ArgumentNullException.ThrowIfNull(query);
+        Dictionary<(string Type, string Id), RoomRow> rooms = [];
+        int matched = 0;
+        foreach (SiloRooms answer in answers)
+        {
+            matched += answer.Matched;
+            foreach (RoomRow row in answer.Rooms)
+            {
+                if (rooms.TryGetValue((row.Type, row.Id), out RoomRow? other))
+                {
+                    matched--;
+                    if (row.ActiveSince <= other.ActiveSince)
+                    {
+                        continue;
+                    }
+                }
+
+                rooms[(row.Type, row.Id)] = row;
+            }
+        }
+
+        // Ranked as each silo ranked them, by the rows' own values, not by Stuck: see RoomRow.Stuck.
+        RoomRow[] merged =
+        [
+            .. rooms.Values
+                .Select(row => (Rank: Rank(row, query.Sort), Row: row))
+                .OrderBy(static ranked => ranked.Rank)
+                .Take(Math.Clamp(query.Limit, 1, MaxLimit))
+                .Select(static ranked => ranked.Row),
+        ];
+        return (merged, Math.Max(0, matched));
+    }
+
     /// <summary>Whether the room is stuck or has had a problem.</summary>
     /// <param name="summary">The room's summary.</param>
     /// <param name="nowTicks">Now, as <see cref="Environment.TickCount64"/>.</param>
@@ -227,17 +272,24 @@ internal static class RoomOrder
     /// </summary>
     private static RoomRank AttentionRank(long runningMs, long problemAt, long lastActivity, long activeSince, GrainId room)
     {
+        (int group, long value) = AttentionPlace(runningMs, problemAt, lastActivity, activeSince);
+        return new RoomRank(group, value, room);
+    }
+
+    /// <summary>The group and value of a room in the attention order (<see cref="AttentionRank"/>).</summary>
+    private static (int Group, long Value) AttentionPlace(long runningMs, long problemAt, long lastActivity, long activeSince)
+    {
         if (runningMs > StuckAfterMs)
         {
-            return new RoomRank(0, runningMs, room);
+            return (0, runningMs);
         }
 
         if (problemAt != 0)
         {
-            return new RoomRank(1, problemAt, room);
+            return (1, problemAt);
         }
 
-        return new RoomRank(2, lastActivity != 0 ? lastActivity : activeSince, room);
+        return (2, lastActivity != 0 ? lastActivity : activeSince);
     }
 
     /// <summary>When a room was created; one being created is as new as its activation.</summary>
@@ -250,7 +302,22 @@ internal static class RoomOrder
 
     private static long Ticks(DateTimeOffset? time) => time?.UtcTicks ?? 0;
 
-    private static string Cut(string text) => text.Length <= MaxText ? text : text[..MaxText];
+    /// <summary>At most <paramref name="max"/> characters of a text, never cut between the two halves of a pair.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="max">The most characters, at least 1.</param>
+    /// <returns><paramref name="text"/> itself when it is short enough; otherwise its start.</returns>
+    public static string Cut(string text, int max)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (text.Length <= max)
+        {
+            return text;
+        }
+
+        return text[..(char.IsHighSurrogate(text[max - 1]) ? max - 1 : max)];
+    }
+
+    private static string Cut(string text) => Cut(text, MaxText);
 
     private static string? CutOrNull(string? text) => text is null ? null : Cut(text);
 }
@@ -258,7 +325,7 @@ internal static class RoomOrder
 /// <summary>
 /// A room's place in an order: by <see cref="Group"/>, the lower first; then by <see cref="Value"/>, the higher first;
 /// then by the room's grain id, which is its type and id, so that equal rooms keep their places and the list does not
-/// jump. One comparison serves a silo's summaries and the rows of several silos.
+/// jump. It ranks a silo's summaries; <see cref="RowRank"/> ranks the rows of several silos the same way.
 /// </summary>
 /// <param name="Group">The group: in the attention order 0 for stuck rooms, 1 for rooms with problems, 2 for the rest; 0 in the others.</param>
 /// <param name="Value">What orders the rooms of a group, the higher first.</param>
@@ -276,5 +343,37 @@ internal readonly record struct RoomRank(int Group, long Value, GrainId Room) : 
 
         int byValue = other.Value.CompareTo(Value);
         return byValue != 0 ? byValue : Room.CompareTo(other.Room);
+    }
+}
+
+/// <summary>
+/// A row's place in an order, for the merge of the rows of several silos: as the <see cref="RoomRank"/> of the summary
+/// the row was made of. Ties are broken by the room type, then the id, compared ordinally. That orders them as their
+/// grain ids do: both are ASCII, and a grain id holds the type after the same prefix for every room, then the id. Made
+/// of the row's own strings, it allocates nothing.
+/// </summary>
+/// <param name="Group">As in <see cref="RoomRank.Group"/>.</param>
+/// <param name="Value">As in <see cref="RoomRank.Value"/>.</param>
+/// <param name="Type">The room type name.</param>
+/// <param name="Id">The room's id.</param>
+internal readonly record struct RowRank(int Group, long Value, string Type, string Id) : IComparable<RowRank>
+{
+    /// <inheritdoc />
+    public int CompareTo(RowRank other)
+    {
+        int byGroup = Group.CompareTo(other.Group);
+        if (byGroup != 0)
+        {
+            return byGroup;
+        }
+
+        int byValue = other.Value.CompareTo(Value);
+        if (byValue != 0)
+        {
+            return byValue;
+        }
+
+        int byType = string.CompareOrdinal(Type, other.Type);
+        return byType != 0 ? byType : string.CompareOrdinal(Id, other.Id);
     }
 }
