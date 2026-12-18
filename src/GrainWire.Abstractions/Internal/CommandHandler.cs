@@ -53,6 +53,7 @@ internal sealed class CommandHandler
             _valueTaskAsTask = returns.GetMethod(nameof(ValueTask<int>.AsTask));
         }
 
+        Senders = attribute.From;
         if (!string.IsNullOrWhiteSpace(attribute.Roles))
         {
             Roles = new HashSet<string>(
@@ -67,10 +68,15 @@ internal sealed class CommandHandler
     public HashSet<string>? Roles { get; }
 
     /// <summary>
+    /// Who may send the command, from <see cref="OnMessageAttribute.From"/>.
+    /// </summary>
+    public CommandSenders Senders { get; }
+
+    /// <summary>
     /// Runs the handler.
     /// </summary>
     /// <param name="target">The room grain.</param>
-    /// <param name="player">The player who sent the command.</param>
+    /// <param name="player">The player who sent the command, or <see cref="PlayerId.Server"/>.</param>
     /// <param name="data">The serialized payload, if any.</param>
     /// <param name="serializer">Used to read the payload.</param>
     /// <returns>The handler's return value, or null.</returns>
