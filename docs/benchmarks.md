@@ -33,7 +33,10 @@ question to an inspector and no metrics listener. **The p50 and p95 latencies, a
 and events, stayed within the older commit's spread against itself or below it. The big room's "command to event"
 p99 did not: it was 0.4 to 1.1 ms higher in all three sets of the newer commit. An active room also holds about
 460 bytes more in the silo.** The design's target (section 9) is no difference in latency or CPU time beyond that
-spread, so the big room's p99 misses it.
+spread, so the big room's p99 misses it. That spread is taken over three sets of the older commit. The method's own
+pair, old A and B, gives a narrower one, and by it set A of the newer commit is above it on three figures: both of
+the big room's p99s and the silo's CPU time in the small rooms. Old C, run seventh, is the older commit's noisiest
+set and widens its range.
 
 - **Commits:** `a8dfc16`, `main` before the metrics, and `2a4b474` on the branch `feat/room-inspection`, which
   adds the metrics (#43), the summaries and the inspection. The baseline is `a8dfc16` because the only commit between
@@ -51,11 +54,19 @@ spread, so the big room's p99 misses it.
   their spread is not a result. The method asks for two sets of the older commit and one of the newer; the other
   three were added before any run of the newer commit, so that each commit has three. Latency and CPU time come
   from the default-collector sets, bytes allocated only from the other two.
+- **The two readings of the spread.** By the three older sets, as in the tables below, only the big room's "command
+  to event" p99 is above the spread in all three newer sets. By the method's pair alone, old A and B, set A of the
+  newer commit, the method's one set, is above it on three figures: the big room's "command to event" p99 (23.9 ms,
+  against 22.9 to 22.9 ms), its "request to reply" p99 (20.7 ms, against 20.1 to 20.3 ms), and the silo's CPU time
+  in the small rooms (7.0 s, against 6.5 to 6.7 s). Old C widens the older commit's range: its silo used 7.4 to
+  7.9 s in the small rooms, and in single runs of the big room it gave the lowest "request to reply" p50 (6.7 ms,
+  against 7.6 ms or more in every other run of either commit), the lowest "command to event" p50 (10.4 ms, against
+  11.8 ms or more) and the lowest gateway CPU time for the events (5.5 s, against 5.7 s or more).
 - **A quiet machine:** each set started only after two one-minute checks in a row in which no build, test or .NET
-  process other than the benchmark used 1 s of CPU time. The same check ran once a minute from 02:53 to 03:41,
-  during the sets and between them, 50 checks in all; the last 12 s of the last set came after the last check. In
-  none of them did such a process use 1 s or start. Everything else on the machine (mostly an open Task Manager)
-  used 8.3 to 12.3 s of CPU time a minute, 1.4 to 2.1% of the ten cores. No set was discarded.
+  process other than the benchmark used 1 s of CPU time. The same check ran once a minute from 02:53 to 03:42, during
+  the sets and between them, 50 checks in all, the last one after the last set had ended. In none of them did such a
+  process use 1 s or start. Everything else on the machine (mostly an open Task Manager) used 8.3 to 12.3 s of CPU
+  time a minute, 1.4 to 2.1% of the ten cores. No set was discarded.
 
 | Median of three runs | `a8dfc16` A | `a8dfc16` B | `a8dfc16` C | `a8dfc16`, spread | `2a4b474` A | `2a4b474` B | `2a4b474` C |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -114,9 +125,10 @@ was killed all 500 of its members came back. Every run:
   "command to event" p99 (24.6 ms, against 21.9 to 24.0 ms; 20.8 and 19.4 ms), the big room's "request to reply"
   p99 (21.8 ms in set C, against 20.1 to 21.6 ms; 20.7 and 18.1 ms), and the gateways' CPU time while the big room
   fills (6.2 s in set B, against 5.6 to 6.0 s; 5.9 and 6.0 s).
-- **Every p50 and p95, and the CPU time of the commands and events, were within the spread or below it**, in all
-  three sets. In the big room the p50s were lower in all three: 7.9 to 8.0 ms "request to reply" against 8.5 to
-  9.1 ms, and 12.1 to 12.3 ms "command to event" against 12.9 to 13.2 ms. Why was not looked into.
+- **Every p50 and p95, and the CPU time of the commands and events, were within the three-set spread or below it**, in
+  all three sets. By the method's pair alone, the silo's CPU time in the small rooms is above it in set A. In the big
+  room the p50s were lower in all three: 7.9 to 8.0 ms "request to reply" against 8.5 to 9.1 ms, and 12.1 to 12.3 ms
+  "command to event" against 12.9 to 13.2 ms. Why was not looked into.
 
 Bytes allocated, from the two sets run with the collector's dynamic adaptation off:
 
@@ -131,10 +143,11 @@ Bytes allocated, from the two sets run with the collector's dynamic adaptation o
 | Big room, events: silo, allocated (MB) | 652.0 · 652.2 · 649.9 → **652.0** | 652.5 · 649.8 · 652.1 → **652.1** |
 | Big room, events: gateways, allocated (MB) | 100.1 · 100.2 · 99.3 → **100.1** | 100.1 · 99.3 · 100.0 → **100.0** |
 
-- **Bytes allocated: about the same.** In the small rooms the silo allocated 47,195 bytes a command against
-  47,175, 20 bytes or 0.04% more, and the runs of the two commits overlap (47,166 to 47,184 and 47,178 to 47,200).
-  Every other figure differs by 1.2 MB or less, 0.22% or less, also with overlapping runs. Each commit has one set
-  of these runs, so there is no spread of the older commit against itself for bytes.
+- **Bytes allocated: about the same.** In the small rooms the silo allocated 47,195 bytes a command against 47,175, 20
+  bytes or 0.04% more, and the runs of the two commits overlap (47,166 to 47,184 and 47,178 to 47,200). Its total is
+  5.0 MB (0.37%) more, with 115 more commands completed (29,756 against 29,641). Every other figure differs by 1.2 MB
+  or less, 0.22% or less, also with overlapping runs. Each commit has one set of these runs, so there is no spread of
+  the older commit against itself for bytes.
 
 The silo's memory per room is measured once a run, after the 5,000 small rooms are created and joined, as the
 growth of the managed heap after a full collection (1 KB = 1,024 bytes):
@@ -151,8 +164,13 @@ growth of the managed heap after a full collection (1 KB = 1,024 bytes):
   run to 0.1 KB, about 100 bytes.
 - **The summary itself is 237.0 bytes.** A test (`MetricsAllocationTests`) creates 100,000 summaries in the
   silo's table and divides the growth of the heap by their number. It measures the summary and its entry in the
-  table, against the design's bound of 256 bytes a room. The benchmark sees about 220 bytes a room more than that.
-  Where those bytes are held was not looked into.
+  table, against the design's bound of 256 bytes a room. The benchmark sees 224 bytes a room more than that.
+- **Where the rest goes: an estimate from reading the code, not measured.** The room's grain has seven new fields
+  (four references, two longs and an int, about 56 bytes), and each room now also subscribes a callback for its
+  stop to the grain's lifecycle (one more delegate, about 48 bytes). With the summary that is about 341 bytes, which
+  leaves about 120 bytes a room unexplained. The benchmark counts only what is still held after forced collections,
+  once the rooms are joined and before any command. A heap dump of both commits at the same number of rooms, or
+  runs at two numbers of rooms, would settle it.
 
 ## Measured (2026-12-17): busy kept rooms before and after bounded de-duplication
 
@@ -473,3 +491,5 @@ Memory figures are the growth of the managed heap after a full garbage collectio
 - What metrics and the live view cost while someone looks: the dashboard, questions to the inspectors, a metrics
   listener, and rooms that fail. The design (section 9) asks for these states too; the 2026-12-18 runs measured
   only the state where nobody looks.
+- Where about 120 of the 461 bytes a room more that the silo held on 2026-12-18 are held. No heap dump of the
+  silo was taken.
