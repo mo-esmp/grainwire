@@ -304,6 +304,11 @@ export class RoomsView {
     this.title.focus();
   }
 
+  /** Ends the pause after typing, so that a view that has left asks nothing and changes no address. */
+  dispose() {
+    clearTimeout(this.#pending);
+  }
+
   /** Shows an answer; gives null when it was shown, or why not. */
   show(answer) {
     if (answer.status !== 200) {
@@ -352,6 +357,12 @@ function updateRoomRow(row, room, now) {
 
 // ---------------------------------------------------------------- one room
 
+/**
+ * A type or an id the page cannot ask for: a browser takes . and .. out of a path, so the request would be for
+ * something else (".." would ask for the list of rooms), though a room may have such an id.
+ */
+const unaskable = new Set([".", ".."]);
+
 /** One room: its summary, what came of looking in, its state, members, deadlines and problems. */
 export class RoomView {
   #context;
@@ -399,13 +410,24 @@ export class RoomView {
     );
     const back = h("p", { className: "back" }, h("a", { href: "#/rooms" }, "← Rooms"));
     this.element = h("article", { className: "place room-place" }, back, this.title, this.facts, this.look, this.panes);
+    const name = [route.type, route.id].find((part) => unaskable.has(part));
+    if (name !== undefined) {
+      this.#notThere(`The dashboard cannot open a room whose type or id is "${name}": a browser takes it out of the address it asks.`);
+    }
   }
 
+  /** The path of the room, or null for a type or an id that cannot be asked for. */
   question() {
+    if (unaskable.has(this.#route.type) || unaskable.has(this.#route.id)) {
+      return null;
+    }
+
     return `api/v1/rooms/${encodeURIComponent(this.#route.type)}/${encodeURIComponent(this.#route.id)}`;
   }
 
   types() {}
+
+  dispose() {}
 
   focus() {
     this.title.focus();
@@ -606,6 +628,8 @@ export class ProblemsView {
   focus() {
     this.title.focus();
   }
+
+  dispose() {}
 
   show(answer) {
     if (answer.status !== 200) {

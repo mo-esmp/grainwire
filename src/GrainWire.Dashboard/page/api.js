@@ -32,7 +32,7 @@ export async function ask(path, { signal } = {}) {
     }
 
     if (response.status >= 500) {
-      throw new UnreadableAnswer(`The answer was ${response.status} ${response.statusText}, and not JSON.`);
+      throw new UnreadableAnswer(`The host answered ${response.status}${response.statusText ? ` ${response.statusText}` : ""}.`);
     }
 
     return { signedOut: true };

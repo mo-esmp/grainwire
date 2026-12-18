@@ -193,9 +193,12 @@ pre {
   display: none;
 }
 
-/* Old numbers stay readable, and look it. */
-.old {
-  opacity: 0.6;
+/* Old numbers keep their contrast: they turn to the muted colour, which is 4.5:1 or more in both schemes, with a
+   dotted line under them. The notice above says in words that they are old and since when. */
+.summary.old .figure {
+  color: var(--muted);
+  text-decoration: underline dotted;
+  text-underline-offset: 0.2em;
 }
 
 /* ---------------------------------------------------------------- filters and lists */
@@ -336,7 +339,7 @@ td {
   text-align: left;
   padding: 0.25rem 0.5rem 0.25rem 0;
   border-bottom: 1px solid var(--line);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   vertical-align: top;
 }
 
@@ -346,8 +349,10 @@ thead th {
   font-size: 0.9em;
 }
 
+/* A player id or a deadline name can be one long word: it alone may break anywhere, so the table still fits. */
 tbody th {
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 td.number {
@@ -455,6 +460,8 @@ tr.left td:nth-child(3) {
     border: 0;
     padding: 0;
     text-align: left;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   #members th {

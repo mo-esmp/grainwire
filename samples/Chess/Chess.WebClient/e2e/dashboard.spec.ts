@@ -288,32 +288,36 @@ test("the page asks nothing while its tab is hidden", async ({ page }) => {
 
 // ---------------------------------------------------------------- with answers made up
 
+/** Lets the first question of each kind through to the server, and answers every later one with answer. */
+async function answerFromTheSecondPoll(page: Page, answer: (route: Route) => Promise<void>): Promise<void> {
+  await page.unrouteAll();
+  const seen = new Map<string, number>();
+  await page.route(
+    (url) => url.pathname.startsWith(api),
+    async (route) => {
+      const kind = new URL(route.request().url()).pathname;
+      const times = (seen.get(kind) ?? 0) + 1;
+      seen.set(kind, times);
+      await (times === 1 ? route.fallback() : answer(route));
+    },
+  );
+}
+
 test("an operator who is signed out is told so", async ({ page }) => {
   // Round one: from the second poll on, the API answers with a redirect to a login page.
-  // Round two, after a reload: from the second poll on, it answers 401.
+  // Round two, on a new load: from the second poll on, it answers 401.
   for (const signedOut of ["redirect", "401"] as const) {
-    await page.unrouteAll();
-    const seen = new Map<string, number>();
-    await page.route(
-      (url) => url.pathname.startsWith(api),
-      async (route) => {
-        const kind = new URL(route.request().url()).pathname;
-        const times = (seen.get(kind) ?? 0) + 1;
-        seen.set(kind, times);
-        if (times === 1) {
-          await route.fallback();
-        } else if (signedOut === "redirect") {
-          await route.fulfill({ status: 302, headers: { location: "/login?returnUrl=%2Fgrainwire%2F" } });
-        } else {
-          await route.fulfill({ status: 401, headers: { "www-authenticate": "Cookie" } });
-        }
-      },
+    await answerFromTheSecondPoll(page, (route) =>
+      signedOut === "redirect"
+        ? route.fulfill({ status: 302, headers: { location: "/login?returnUrl=%2Fgrainwire%2F" } })
+        : route.fulfill({ status: 401, headers: { "www-authenticate": "Cookie" } }),
     );
     const questions = countQuestions(page);
     await page.goto(dashboard);
     await expect(page.locator("#signed-out")).toContainText("You are signed out");
     await expect(page.locator("#old")).toBeVisible();
     await expect(page.locator("#summary")).toHaveClass(/\bold\b/);
+    await expect(page.locator("body")).not.toContainText("JSON");
 
     // Asking stops.
     await page.waitForTimeout(500);
@@ -478,4 +482,102 @@ test.describe("the rate", () => {
     await page.reload();
     await expect(page.locator("#rate")).toHaveText("– commands/s");
   });
+});
+
+// ---------------------------------------------------------------- fix round 1
+
+test("a login page, a proxy's error page and a 403 are told apart", async ({ page }) => {
+  const rounds: [string, (route: Route) => Promise<void>, boolean][] = [
+    ["a login page answered 200", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!DOCTYPE html><title>Sign in</title><form><input name=user></form>" }), true],
+    ["a proxy's 502 page", (route) => route.fulfill({ status: 502, contentType: "text/html", body: "<html><body><h1>502 Bad Gateway</h1></body></html>" }), false],
+    ["403", (route) => route.fulfill({ status: 403 }), true],
+  ];
+  for (const [what, answer, signedOut] of rounds) {
+    await answerFromTheSecondPoll(page, answer);
+    const questions = countQuestions(page);
+    await page.goto(dashboard);
+    await expect(page.locator("#old"), what).toBeVisible();
+    if (signedOut) {
+      await expect(page.locator("#signed-out"), what).toContainText("You are signed out");
+      await page.waitForTimeout(500);
+      const asked = questions.count;
+      await page.waitForTimeout(4_500);
+      expect(questions.count, what).toBe(asked);
+    } else {
+      // The numbers are old and the page asks again: a host behind a proxy comes back.
+      await expect(page.locator("#old"), what).toContainText("502");
+      const asked = questions.count;
+      await expect.poll(() => questions.count, { message: what, timeout: 6_000 }).toBeGreaterThanOrEqual(asked + 2);
+      await expect(page.locator("#signed-out"), what).toBeHidden();
+    }
+
+    await expect(page.locator("body"), what).not.toContainText("JSON");
+  }
+});
+
+test("an answer the page cannot show marks the numbers as old, and the page asks again", async ({ page }) => {
+  const questions = countQuestions(page);
+  await answerRoom(page, "broken", 200, { missing: none });
+  await page.goto(`${dashboard}#/rooms/chess/broken`);
+
+  await expect(page.locator("#old")).toContainText("could not be shown");
+  const asked = () => questions.urls.filter((url) => new URL(url).pathname === `${api}rooms/chess/broken`).length;
+  await expect.poll(asked, { timeout: 6_000 }).toBeGreaterThanOrEqual(3);
+});
+
+test("a room named . or .. is not asked for, and the rest of the page goes on", async ({ page }) => {
+  const questions = countQuestions(page);
+  const overviews = () => questions.urls.filter((url) => new URL(url).pathname === `${api}overview`).length;
+  for (const id of ["..", "."]) {
+    await page.goto(`${dashboard}#/rooms/chess/${id}`);
+    await expect(page.locator("#look"), id).toContainText("cannot open a room");
+    await expect(page.locator("#signed-out"), id).toBeHidden();
+    const asked = overviews();
+    await expect.poll(overviews, { message: id, timeout: 6_000 }).toBeGreaterThan(asked);
+  }
+
+  // A browser takes . and .. out of a path: asking for them would ask for something else.
+  expect(questions.urls.filter((url) => new URL(url).pathname.startsWith(`${api}rooms`))).toEqual([]);
+});
+
+test("typing in Find and leaving at once does not bring the list back", async ({ page }) => {
+  await page.goto(dashboard);
+  await expect(page.locator("#find")).toBeVisible();
+
+  // In one turn of the page, so that the place changes well within the pause that typing waits for.
+  await page.evaluate(() => {
+    const find = document.getElementById("find") as HTMLInputElement;
+    find.value = "abc";
+    find.dispatchEvent(new Event("input", { bubbles: true }));
+    location.hash = "#/problems";
+  });
+  await expect(page.locator("#problems-list")).toBeAttached();
+  await page.waitForTimeout(1_000);
+  await expect(page).toHaveURL(/#\/problems$/);
+  await expect(page.locator("#problems-list")).toBeAttached();
+});
+
+test("a question the API calls not valid is not asked again until the filters change", async ({ page }) => {
+  const questions = countQuestions(page);
+  const lists = () => questions.urls.filter((url) => new URL(url).pathname === `${api}rooms`).length;
+  await page.route(
+    (url) => url.pathname === `${api}rooms`,
+    (route) => json(route, { title: "The question is not valid.", status: 400, detail: "limit must be a whole number from 1 to 500." }, 400, "application/problem+json; charset=utf-8"),
+  );
+  await page.goto(dashboard);
+
+  await expect(page.locator("#old")).toContainText("The question is not valid.");
+  await expect(page.locator("#old")).toContainText("stopped asking");
+  await page.waitForTimeout(4_500);
+  expect(lists()).toBe(1);
+
+  await page.getByLabel("needs attention").check();
+  await expect.poll(lists).toBe(2);
+});
+
+test("the page's address without its trailing slash opens the page", async ({ page }) => {
+  await page.goto("/grainwire");
+  await expect(page).toHaveURL(/\/grainwire\/$/);
+  await expect(page.locator("#silos")).toContainText(/\d+ of \d+ silos? answered/);
+  await expect(page.locator("#rooms-list")).toBeVisible();
 });

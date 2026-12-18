@@ -19,7 +19,10 @@ class Poller {
   #timer = 0;
   #asking = null;
 
-  /** answered gets { status, body }, { signedOut: true } or { error }, and says whether to ask again. */
+  /**
+   * question gives the path to ask, or null when there is nothing to ask. answered gets { status, body },
+   * { signedOut: true } or { error }, and says whether to ask again.
+   */
   constructor(question, answered) {
     this.#question = question;
     this.#answered = answered;
@@ -39,11 +42,16 @@ class Poller {
   }
 
   async #ask() {
+    const question = this.#question();
+    if (question === null) {
+      return;
+    }
+
     const asking = new AbortController();
     this.#asking = asking;
     let answer;
     try {
-      answer = await ask(this.#question(), { signal: asking.signal });
+      answer = await ask(question, { signal: asking.signal });
     } catch (error) {
       if (asking.signal.aborted) {
         return;
@@ -58,7 +66,15 @@ class Poller {
     }
 
     this.#asking = null;
-    if (this.#answered(answer)) {
+    let again = true;
+    try {
+      again = this.#answered(answer);
+    } catch (error) {
+      // A fault of the page must not end the asking without a word: it is reported, and the next answer may do.
+      reportError(error);
+    }
+
+    if (again) {
       this.#timer = setTimeout(() => void this.#ask(), interval);
     }
   }
@@ -76,7 +92,7 @@ let types = [];
 let signedOut = false;
 let lastAnswered = 0;
 
-/** Why each kind of question last failed; empty when every kind's last answer was good. */
+/** Why each kind of question last failed, and whether it is asked again; empty when every kind's last answer was good. */
 const failures = new Map();
 
 let view = null;
@@ -160,14 +176,31 @@ function addressOf(next) {
 const overview = new Poller(() => "api/v1/overview", (answer) => answered("overview", answer, showOverview));
 const place = new Poller(() => view.question(), (answer) => answered("place", answer, (shown) => view.show(shown)));
 
-/** Takes an answer of one kind: shows it, or marks the numbers as old and says why. Gives whether to ask again. */
+/**
+ * Takes an answer of one kind: shows it, or marks the numbers as old and says why. Gives whether to ask again: not
+ * after a 400 for the place's question, which cannot get better until its filters or the place change.
+ */
 function answered(kind, answer, show) {
   if (answer.signedOut) {
     signOut();
     return false;
   }
 
-  const failure = answer.error ? errorText(answer.error) : show(answer);
+  let failure = null;
+  if (answer.error) {
+    failure = { text: errorText(answer.error), again: true };
+  } else {
+    try {
+      const text = show(answer);
+      if (text !== null) {
+        const again = !(kind === "place" && answer.status === 400);
+        failure = { text: again ? text : `${text} The page has stopped asking it until the filters or the place change.`, again };
+      }
+    } catch (error) {
+      failure = { text: `The last answer could not be shown (${error}).`, again: true };
+    }
+  }
+
   if (failure === null) {
     failures.delete(kind);
     lastAnswered = Date.now();
@@ -176,7 +209,7 @@ function answered(kind, answer, show) {
   }
 
   showFreshness();
-  return true;
+  return failure?.again ?? true;
 }
 
 function errorText(error) {
@@ -283,7 +316,8 @@ function showFreshness() {
   }
 
   const since = lastAnswered ? `These numbers are old: the last answer came at ${clock(lastAnswered)}.` : "There is no answer yet.";
-  const why = signedOut ? "" : ` ${[...failures.values()][0]} Asking again every 2 s.`;
+  const failure = [...failures.values()][0];
+  const why = signedOut ? "" : ` ${failure.text}${failure.again ? " Asking again every 2 s." : ""}`;
   setMarked(note, "⏱", `${since}${why}`);
 }
 
@@ -291,6 +325,9 @@ function showFreshness() {
 
 function show(focus) {
   const next = parseAddress(location.hash);
+
+  // The view that leaves takes its timers with it, so that it cannot change the address of the next one.
+  view?.dispose();
   view = next.view === "room" ? new RoomView(context, next) : next.view === "problems" ? new ProblemsView(context, next) : new RoomsView(context, next);
   main.replaceChildren(view.element);
   for (const [id, current] of [["nav-rooms", next.view !== "problems"], ["nav-problems", next.view === "problems"]]) {
