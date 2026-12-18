@@ -95,7 +95,7 @@ public sealed class MetricsRegistrationTests
         using Refusing refusing = new Refusing().Start();
         using RoomMetrics rooms = new(new RoomTable());
         using GatewayMetrics gateway = new();
-        Assert.Equal(16, refusing.Thrown);
+        Assert.Equal(17, refusing.Thrown);
 
         Assert.False(rooms.TimesCommands);
         Assert.False(rooms.TimesSaves);
@@ -113,6 +113,7 @@ public sealed class MetricsRegistrationTests
         gateway.Request("chess", "command", Outcomes.Ok, arrivedAt: 1, startedAt: 2);
         gateway.RequestRefused(RefusalReasons.NotJoined);
         gateway.ConnectionRefused(RefusalReasons.BadClientId);
+        gateway.ConnectionExpired();
         gateway.Delivered("chess", 1);
         gateway.BatchesDropped("chess", 1);
     }

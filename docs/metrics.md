@@ -116,6 +116,7 @@ client can ask for any name. The room's id, a player's id and a client id are ne
 | `grainwire.gateway.request.wait` | Histogram, `s` | `grainwire.room.type` | The part of that time in which the request waited behind earlier requests of its own connection |
 | `grainwire.gateway.request.refusals` | Counter, `{request}` | `grainwire.refusal.reason` | Requests refused by a rule of the gateway's own |
 | `grainwire.gateway.connection.refusals` | Counter, `{connection}` | `grainwire.refusal.reason` | Connections that GrainWire's own rules refused |
+| `grainwire.gateway.connections.expired` | Counter, `{connection}` | | Connections the gateway closed because their token expired. One that ended for another reason first, its client's DISCONNECT included, is not counted. Counted a moment after the close, on another thread |
 | `grainwire.gateway.deliveries` | Counter, `{message}` | `grainwire.room.type` | Copies of events and notices handed to connections |
 | `grainwire.gateway.batches.dropped` | Counter, `{batch}` | `grainwire.room.type` | Batches dropped because a room sent faster than they could be published |
 
@@ -136,6 +137,10 @@ handle it. A connection's requests are handled one at a time, so a request behin
 **Deliveries** count copies that MqttWire took for a connection: an event or notice for one member is one, and
 one for many members is one measurement with the number of copies, none when there are none. Events held back
 while a join is answered are counted when they are sent. Replies and snapshots are not deliveries.
+
+**Expired connections** are those the gateway closed with `0xA0` because the time their authenticator gave them
+(`expiresAt`) had come, counted when the gateway closes them. A connection that ends for another reason first is
+not counted. Their clients reconnect at once with a fresh token, so a steady number goes with as many reconnects.
 
 **Dropped batches** mean that a room sent faster than the gateway could publish. The clients of the room see a
 gap and catch up with a sync. Each dropped batch counts, and the gateway logs a warning once for each stretch
@@ -165,6 +170,7 @@ that has already ended, a subscription to another topic than the client's own in
 | `bad_client_id` | The client id is not 16 to 128 characters of `A-Z`, `a-z`, `0-9`, `-` and `_` |
 | `authentication_failed` | The authenticator said no, or named no player or one over 256 characters |
 | `authenticator_error` | The authenticator threw |
+| `token_expired` | The authenticator let the client in with an `expiresAt` that had already passed |
 | `client_id_in_use` | The client id is open for another player |
 | `too_many_connections` | The player is at `MaxConnectionsPerPlayer` |
 

@@ -176,6 +176,18 @@ public sealed class FakeGateway : IGatewayObserver
     public Task Detach(RoomAddress room, string clientId, long generation = 1) =>
         Room(room).Detach(new DetachRequest { Gateway = Ref.Id, Connections = [new ConnectionId(clientId, generation)] });
 
+    public Task<RoomReply> Leave(RoomAddress room, string player, string clientId, long generation = 1) =>
+        Room(room).Leave(new LeaveRequest { Gateway = Ref.Id, Connection = new ConnectionId(clientId, generation), Player = new PlayerId(player) });
+
+    /// <summary>A renewal that lists one connection, of the generation given.</summary>
+    public Task<RenewReply> Renew(RoomAddress room, string player, string clientId, long generation) =>
+        Room(room).Renew(new RenewRequest
+        {
+            Gateway = Ref,
+            Connections = [new RenewEntry { Connection = new ConnectionId(clientId, generation), Player = new PlayerId(player) }],
+            Known = Known,
+        });
+
     public Task<RenewReply> Renew(RoomAddress room, params (string ClientId, string Player)[] connections) =>
         Room(room).Renew(new RenewRequest
         {

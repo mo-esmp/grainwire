@@ -30,6 +30,8 @@ public class GatewayOptionsTests
         { nameof(GrainWireGatewayOptions.MaxQoS), o => o.MaxQoS = 3 },
         { nameof(GrainWireGatewayOptions.RoomCreationsPerMinute), o => o.RoomCreationsPerMinute = -1 },
         { nameof(GrainWireGatewayOptions.LeaseRenewInterval), o => o.LeaseRenewInterval = TimeSpan.Zero },
+        { nameof(GrainWireGatewayOptions.ExpirySpread), o => o.ExpirySpread = TimeSpan.FromTicks(-1) },
+        { nameof(GrainWireGatewayOptions.ExpirySpread), o => o.ExpirySpread = TimeSpan.FromMinutes(5) + TimeSpan.FromTicks(1) },
     };
 
     [Fact]
@@ -42,6 +44,7 @@ public class GatewayOptionsTests
         Assert.Equal(1000, options.MaxOutgoingQueue);
         Assert.Null(options.MaxConnections);
         Assert.Null(options.MaxTotalOutgoingBytes);
+        Assert.Equal(TimeSpan.FromSeconds(5), options.ExpirySpread);
     }
 
     [Fact]
@@ -61,8 +64,9 @@ public class GatewayOptionsTests
             RoomCreationsPerMinute = 0,
             MaxConnections = 1,
             MaxTotalOutgoingBytes = 64 * 1024,
+            ExpirySpread = TimeSpan.Zero,
         }.Validate();
-        new GrainWireGatewayOptions { MaxPayloadBytes = 16 * 1024 * 1024, MaxOutgoingBytes = int.MaxValue }.Validate();
+        new GrainWireGatewayOptions { MaxPayloadBytes = 16 * 1024 * 1024, MaxOutgoingBytes = int.MaxValue, ExpirySpread = TimeSpan.FromMinutes(5) }.Validate();
     }
 
     [Theory]

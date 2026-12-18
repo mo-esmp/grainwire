@@ -34,6 +34,9 @@ public sealed class TestClient : IAsyncDisposable
     /// <summary>Why the connection ended, as MQTTnet reports it (the reason code of the server's DISCONNECT, if it sent one); null while it is open.</summary>
     public MqttClientDisconnectReason? DisconnectReason { get; private set; }
 
+    /// <summary>The reason string of the server's DISCONNECT, if it sent one with a reason string.</summary>
+    public string? DisconnectReasonString { get; private set; }
+
     /// <summary>
     /// Sees each message as it arrives, in order and one at a time, before it joins the inbox; a message it returns
     /// <see langword="true"/> for is not kept. For a test that receives more than it should keep, or scan on every wait.
@@ -68,6 +71,7 @@ public sealed class TestClient : IAsyncDisposable
         };
         mqtt.DisconnectedAsync += e =>
         {
+            client.DisconnectReasonString = e.ReasonString;
             client.DisconnectReason = e.Reason;
             return Task.CompletedTask;
         };

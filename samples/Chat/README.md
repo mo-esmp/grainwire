@@ -79,9 +79,10 @@ The server address is set in [`Chat.BlazorClient/wwwroot/appsettings.json`](Chat
 - **Migrations.** The schema is created at startup with `EnsureCreated`. A real app uses EF Core migrations.
 - **A real key store.** The JWT signing key sits in `appsettings.Development.json`. A real app keeps it in a
   secret store, and the server refuses to start without a key outside development.
-- **Token expiry and refresh.** The sign-in token lasts 7 days and is not renewed. When the server refuses it at
-  connect time the client signs the user out. A connection that is already open and later loses the token keeps
-  trying to reconnect with it, and nothing signs the user out until the next call to the API.
+- **Token refresh.** The sign-in token lasts 7 days and is not renewed. When the server refuses it at connect time
+  the client signs the user out. The gateway closes a connection when its token runs out; the client reconnects at
+  once with the token it has, which the server then refuses, and keeps trying with it: nothing signs the user out
+  until the next call to the API. A real app would renew the token before then.
 - **Private inboxes.** Whether a room exists, such as whether a user's inbox room is running (so whether they
   were online recently), can be seen by anyone who can name the room, and inbox ids are usernames. A real app
   would use unguessable inbox ids.

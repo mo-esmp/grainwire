@@ -12,6 +12,12 @@ First preview.
     and members online (observable), rooms created and closed, joins, departures by reason, how long commands
     and saves take by outcome, the size of snapshots, and problems by kind. See [Metrics](docs/metrics.md).
     No package is added, and nothing is reported or timed while nobody listens.
+  - Fixed: a player who had disconnected could be shown as online again, and stay so while their gateway held
+    another connection in the room. A gateway's lease renewal lists its connections, and one made just before a
+    connection ended could reach the room after the disconnect; the room then attached the connection again. The
+    same happened after a leave, and after a kick when the player was back from another tab. A room now remembers
+    for a minute which connections have ended, at most 1,024 of them, and a renewal does not attach those. The
+    fix is in the room alone: it also works with gateways of an earlier version.
 - `GrainWire.Server`: the MQTT gateway over WebSockets. Inbox-only subscriptions,
   a publish allow-list, limits, ordered delivery, lease renewal and recovery. Runs inside a silo
   or as a standalone Orleans client.
@@ -227,6 +233,25 @@ First preview.
   room cannot read the join data the client sends again after a reconnect, ends for the client with the reason
   `Removed` (`"removed"`) and the room's message, as any rejected rejoin does, and the client does not try it again.
   Before `RoomPayload.As<T>()` rejected such a payload, the client got `handler-error` and rejoined for ever.
+- **Closing a connection when its token expires** ([#46](https://github.com/mo-esmp/grainwire/issues/46)).
+  - `GrainWire.Server`: `AuthenticationResult.Success` takes an optional `expiresAt`, read back as the new
+    `AuthenticationResult.ExpiresAt`. The gateway closes such a connection with `0xA0` (maximum connect time) and
+    the reason string "The token has expired.", at a moment it draws between the expiry and the new option
+    `ExpirySpread` after it (default 5 s, at most 5 minutes, `TimeSpan.Zero` for none), never before. The rooms
+    see an ordinary lost connection and keep the player's seat for their grace period. An expiry that has already
+    passed refuses the client with `0x86` and the same reason, counted as the refusal reason `token_expired`. The
+    new counter `grainwire.gateway.connections.expired` counts the connections closed for their expiry. One queue
+    and one timer serve every connection of a gateway, made only once a connection with an expiry arrives: a
+    connection without one costs nothing more, and one with an expiry holds no timer of its own. The clock is the
+    host's `TimeProvider`, or the system's. Without `expiresAt` nothing changes: a connection stays open until it
+    ends for another reason. **Breaking:** the new parameter changes the signature of `AuthenticationResult.Success`.
+  - `GrainWire.Client` and `@grainwire/client`: a connection the server closes with `0xA0` is a planned end. The
+    reconnect back-off starts again from `ReconnectDelay` (`reconnectDelayMs`), however long the connection lasted,
+    and the reconnect asks the token provider for a token, as every reconnect does. The rooms are joined again as
+    after any reconnect. The close is certain but its `0xA0` is not: MqttWire aborts the socket instead of sending
+    DISCONNECT while a write to the client is in progress, and the client then reconnects with its ordinary
+    back-off, asking the token provider all the same (`docs/protocol.md`, section 1).
+  - The chat sample's authenticator passes the token's expiry, plus the clock skew its validation allows.
 - Commands from server code ([#47](https://github.com/mo-esmp/grainwire/issues/47)):
   - `GrainWire.Abstractions`: new `IRoomCommands`. `SendAsync(room, name, data, commandId, cancellationToken)` sends
     a room a command from a Web API endpoint, a background job or another grain and returns a `RoomCommandResult`

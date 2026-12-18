@@ -8,7 +8,8 @@ using GrainWire.Tests.Support;
 
 // A real GrainWire server for the TypeScript client's integration tests and for manual experiments.
 // It hosts the test rooms and adds HTTP endpoints that inject faults (lost messages, dropped connections,
-// failing storage). Never deploy this.
+// failing storage). A token "expires-in-ms:N" expires N milliseconds after the client connects with it
+// (ExpiringAuthenticator), and the connection is closed at most 200 ms after that. Never deploy this.
 //
 //   dotnet run --project tests/GrainWire.TestHost -- --port 5080
 
@@ -36,7 +37,9 @@ builder.Services.AddGrainWireGateway(options =>
     options.CommandBurst = 10_000;
     options.RoomCreationsPerMinute = 1_000_000;
     options.MaxConnectionsPerPlayer = 1000;
+    options.ExpirySpread = TimeSpan.FromMilliseconds(200);
 });
+builder.Services.AddSingleton<IConnectionAuthenticator, ExpiringAuthenticator>();
 
 WebApplication app = builder.Build();
 app.MapGrainWire();

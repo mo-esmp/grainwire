@@ -94,6 +94,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     // Gateways that have talked to this room recently: where to deliver events and when they last checked in.
     private readonly Dictionary<string, GatewayLease> _gateways = new(StringComparer.Ordinal);
 
+    // Connections that ended a short while ago, so that a lease renewal made before does not attach them again. Null
+    // while there is none.
+    private EndedConnections? _ended;
+
     // Armed Orleans timers for the deadlines in Record.Deadlines, and how often each one's hook has failed in a row.
     private readonly Dictionary<string, IGrainTimer> _deadlineTimers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _deadlineFailures = new(StringComparer.Ordinal);
@@ -840,6 +844,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             // Only this connection is detached; membership is not removed here. If it was the member's last
             // connection, they turn "reconnecting" and are removed when the grace period runs out.
             DetachConnection(request.Connection);
+            RememberEnded(request.Connection);
             await CommitAsync(op);
             return RoomReply.Ok(Wire.Codes.Left);
         }
@@ -864,6 +869,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             foreach (ConnectionId connection in request.Connections)
             {
                 DetachConnection(connection);
+                RememberEnded(connection);
             }
 
             await CommitAsync(op);
@@ -892,7 +898,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         try
         {
             // Connections whose player is no longer a member are reported back so the gateway can drop them;
-            // connections the room did not know yet are attached and get a snapshot.
+            // connections the room did not know yet are attached and get a snapshot. One that ended while the renewal
+            // was on its way is neither: the gateway has let go of it already.
             List<(ConnectionId Connection, string Player)>? newlyAttached = null;
             foreach (RenewEntry entry in request.Connections)
             {
@@ -900,7 +907,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 {
                     reply.NotMembers.Add(entry.Connection);
                 }
-                else if (Attach(entry.Connection, entry.Player.Value, gateway))
+                else if (_ended?.Contains(entry.Connection, Now) != true && Attach(entry.Connection, entry.Player.Value, gateway))
                 {
                     (newlyAttached ??= []).Add((entry.Connection, entry.Player.Value));
                 }
@@ -1272,9 +1279,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                         [.. runtime.Connections.Select(c => (c.Value.Gateway, c.Key, c.Value.Generation))]));
                 }
 
-                foreach (string clientId in runtime.Connections.Keys)
+                // Their gateways list them until the notice arrives, and the player can be back from elsewhere by then.
+                foreach ((string clientId, AttachedConnection connection) in runtime.Connections)
                 {
                     _connectionOwner.Remove(clientId);
+                    RememberEnded(new ConnectionId(clientId, connection.Generation));
                 }
 
                 // The remaining members learn that this one left.
@@ -1803,6 +1812,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // Store (or replace with the newer generation / new gateway) and mark the member online if they were not.
         runtime.Connections[connection.ClientId] = new AttachedConnection(connection.Generation, gateway);
         _connectionOwner[connection.ClientId] = player;
+        _ended?.Forget(connection.ClientId);
         if (runtime.Status != PresenceStatus.Online)
         {
             SetPresence(player, runtime, PresenceStatus.Online);
@@ -1837,6 +1847,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             SetPresence(player, runtime, PresenceStatus.Reconnecting);
         }
     }
+
+    /// <summary>
+    /// Remembers that a connection ended, for lease renewals made before that reach the room later. Not for the
+    /// connections of a gateway whose lease ran out: it may only have been slow, and its next renewal brings them back.
+    /// </summary>
+    private void RememberEnded(ConnectionId connection) => (_ended ??= new EndedConnections()).Add(connection, Now);
 
     /// <summary>
     /// Changes a member's presence: (re)starts or stops the grace timer, queues a presence event for the other members,
@@ -1914,6 +1930,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// </summary>
     private async Task CheckLeases()
     {
+        if (_ended?.DropExpired(Now) == true)
+        {
+            _ended = null;
+        }
+
         if (_gateways.Count == 0)
         {
             return;

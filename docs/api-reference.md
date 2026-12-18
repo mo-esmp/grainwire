@@ -205,7 +205,13 @@ Setting `MaxEvents` or `MaxBytes` below 1, or `MaxAge` to zero or less, throws
 `ArgumentOutOfRangeException`.
 
 The gateway (`AddGrainWireGateway`, `MapGrainWire`) and sign-in (`IConnectionAuthenticator`) are
-covered in [Hosting](hosting.md) and [Security](security.md).
+covered in [Hosting](hosting.md) and [Security](security.md). An authenticator answers with
+`AuthenticationResult.Success(player, claims, expiresAt)` or `AuthenticationResult.Fail(reason)`.
+`expiresAt` (a `DateTimeOffset?`, read back as `ExpiresAt`) is when the client's token stops being
+valid: the gateway closes the connection then, at most `GrainWireGatewayOptions.ExpirySpread` (5 s by
+default) later, with `0xA0`, and both clients reconnect at once with a fresh token. `null`, the
+default, lets the connection stay until it ends for another reason. An `expiresAt` that has already
+passed refuses the client with `0x86`. See [Security](security.md#authentication).
 
 ### Commands from the server
 
@@ -289,14 +295,14 @@ Connection options:
 |---|---|---|---|
 | `Url` | `url` | | The gateway address, for example `wss://example.com/mqtt`. Required. |
 | `AccessToken` | `token` (a string) | | The access token your server's authenticator checks. |
-| `AccessTokenProvider` | `token` (a function) | | Returns the token. Called again before every reconnect, so an expired token can be replaced. |
+| `AccessTokenProvider` | `token` (a function) | | Returns the token. Called again before every reconnect, so an expired token can be replaced. When the server closes the connection because its token expired (`0xA0`), the client reconnects after `ReconnectDelay` with the token this returns then. |
 | `Username` | `username` | `token` | What it means is up to your server's authenticator. The development authenticator takes it as the player id. |
 | `ClientId` | `clientId` | random | The id of this connection. In a browser the TypeScript client keeps it per tab. |
 | `RequestTimeout` | `requestTimeoutMs` | 15 s | How long a request waits for a reply. |
 | `RetryInterval` | `retryIntervalMs` | 3 s | How often a request without a reply is sent again. |
 | `SyncInterval` | `syncIntervalMs` | 15 s | A room that has been silent this long is checked against the server. |
 | `GapWait` | `gapWaitMs` | 250 ms | How long to wait for a missing event before asking for a snapshot. |
-| `ReconnectDelay` | `reconnectDelayMs` | 500 ms | The first wait before reconnecting. It doubles each time, and starts from here again once a connection has lasted as long as `MaxReconnectDelay`. A connection that ends sooner keeps the wait it had reached, so a server that accepts a client and drops it again at once is not reconnected to at the shortest wait for ever. |
+| `ReconnectDelay` | `reconnectDelayMs` | 500 ms | The first wait before reconnecting. It doubles each time, and starts from here again once a connection has lasted as long as `MaxReconnectDelay`. A connection that ends sooner keeps the wait it had reached, so a server that accepts a client and drops it again at once is not reconnected to at the shortest wait for ever. A connection the server closes because its token expired (`0xA0`) starts the wait from here again, however long it lasted. |
 | `MaxReconnectDelay` | `maxReconnectDelayMs` | 15 s | The longest wait before reconnecting, and how long a connection has to last before the wait starts from `ReconnectDelay` again. |
 | `ConnectTimeout` | `connectTimeoutMs` | 10 s | How long a connection attempt may take. In .NET it covers getting the token, connecting and subscribing to the inbox, and the MQTT handshake inside it ends after 10 s at the latest, so a longer value gives only the token provider and the subscription more time. |
 | `ConfigureWebSocket` | | | .NET only. Extra settings for the WebSocket underneath (`ClientWebSocketOptions`), such as TLS options, a proxy or request headers. Called for every connection attempt. In a browser (Blazor WebAssembly) most of them are not supported. |

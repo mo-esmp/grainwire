@@ -8,5 +8,6 @@
     <ProjectReference Include="../../src/GrainWire.Abstractions/GrainWire.Abstractions.csproj" />
     <ProjectReference Include="../../src/GrainWire.Server/GrainWire.Server.csproj" />
     <Compile Include="../GrainWire.Tests/Support/TestRooms.cs" Link="TestRooms.cs" />
+    <Compile Include="../GrainWire.Tests/Support/ExpiringAuthenticator.cs" Link="ExpiringAuthenticator.cs" />
   </ItemGroup>
 </Project>
