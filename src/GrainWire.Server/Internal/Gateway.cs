@@ -46,6 +46,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private readonly RequestPump _requests;
     private readonly MqttQoS _maxQoS;
 
+    // The clock that token expiries are read against, and the one timer that closes connections when they expire.
+    private readonly TimeProvider _time;
+    private readonly long _expirySpread;
+    private readonly ConnectionExpiries _expiries;
+
     // What one join may take of its room's messages from its start to its end: a quarter of what may wait to be
     // sent to the connection. That bounds the memory of a join. Whether what is held may also be sent, behind a
     // snapshot of any size, is decided when it is sent (see SendHeld).
@@ -62,8 +67,16 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private readonly Lock _refGate = new();
 
     /// <summary>Creates the gateway. MqttWire's server creates it, as its handler, when the host starts.</summary>
+    /// <param name="grains">Reaches the room grains.</param>
+    /// <param name="manifest">Says which room types exist in the cluster.</param>
+    /// <param name="authenticator">Decides who a connecting client is.</param>
+    /// <param name="options">The gateway's options.</param>
+    /// <param name="server">MqttWire's server, for the connection a reply goes to.</param>
+    /// <param name="log">The gateway's log.</param>
+    /// <param name="metrics">The gateway's instruments.</param>
+    /// <param name="time">The host's clock, for token expiries; <see cref="TimeProvider.System"/> when the host registers none.</param>
     /// <exception cref="ArgumentException">An option has a value the gateway cannot run with, so the host does not start.</exception>
-    public Gateway(IGrainFactory grains, IClusterManifestProvider manifest, IConnectionAuthenticator authenticator, GrainWireGatewayOptions options, MqttWireServer server, ILogger<Gateway> log, GatewayMetrics metrics)
+    public Gateway(IGrainFactory grains, IClusterManifestProvider manifest, IConnectionAuthenticator authenticator, GrainWireGatewayOptions options, MqttWireServer server, ILogger<Gateway> log, GatewayMetrics metrics, TimeProvider? time = null)
     {
         options.Validate();
         _grains = grains;
@@ -82,6 +95,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             CountDropped);
         _detachRetries = new DetachRetryQueue(SendDetachAsync, TimeSpan.FromSeconds(5));
         _requests = new RequestPump(HandleAsync, CleanUpAsync, options.MaxPendingRequests, log);
+        _time = time ?? TimeProvider.System;
+        _expirySpread = options.ExpirySpread.Ticks;
+        _expiries = new ConnectionExpiries(_time, CloseExpired);
     }
 
     public GatewayId Id { get; } = new(Guid.NewGuid().ToString("N"));
@@ -139,7 +155,22 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             return MqttConnectResult.Refuse(MqttReasonCode.BadUserNameOrPassword, result.FailureReason ?? "Authentication failed.");
         }
 
-        GatewayConnection connection = new(request.ClientId, result.Player, result.Claims, _requests, _options.CommandBurst);
+        long closesAt = 0;
+        if (result.ExpiresAt is { } expiresAt)
+        {
+            // Accepted, it would only be closed again at once, and its client would reconnect with the same token.
+            long expires = expiresAt.UtcTicks;
+            if (expires <= _time.GetUtcNow().UtcTicks)
+            {
+                _metrics.ConnectionRefused(RefusalReasons.TokenExpired);
+                return MqttConnectResult.Refuse(MqttReasonCode.BadUserNameOrPassword, ConnectionExpiries.Expired);
+            }
+
+            // Never before the expiry: a token provider that keeps its token until then would hand the same one back.
+            closesAt = _expirySpread == 0 ? expires : expires + Random.Shared.NextInt64(_expirySpread + 1);
+        }
+
+        GatewayConnection connection = new(request.ClientId, result.Player, result.Claims, _requests, _options.CommandBurst, closesAt);
         return MqttConnectResult.Accept(connection, [new MqttWireUserProperty("gw-player", result.Player.Value)]);
     }
 
@@ -185,6 +216,12 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
 
         admitted.Transport = connection;
+        if (admitted.ClosesAt != 0)
+        {
+            // After Transport is set: the timer may close the connection as soon as it is queued.
+            _expiries.Add(admitted);
+        }
+
         return MqttAdmitResult.Accepted;
     }
 
@@ -311,7 +348,52 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
 
         _requests.Close(state);
+        if (state.ClosesAt != 0)
+        {
+            // After Close above: the queue may be rebuilt here, and it keeps only connections that are not closed.
+            _expiries.Closed();
+
+            // The timer's Close changes nothing on a connection that was already ending, for instance one whose client
+            // sent DISCONNECT in the meantime: MqttWire then reports that other reason, and it is not an expiry.
+            if (state.ClosingForExpiry && reason == MqttCloseReason.ClosedByHost)
+            {
+                _metrics.ConnectionExpired();
+            }
+        }
     }
+
+    /// <summary>
+    /// Closes a connection whose token has expired, with 0xA0 (maximum connect time), which tells the client to
+    /// reconnect with a fresh token. <see cref="OnClosed"/> then detaches it from its rooms as for any other end, so
+    /// its seats are kept for the rooms' grace periods, and counts it as expired. The timer of
+    /// <see cref="ConnectionExpiries"/> calls it for each connection of a round, one after the other; the tests call it
+    /// to play one connection's turn.
+    /// </summary>
+    internal void CloseExpired(GatewayConnection connection)
+    {
+        // The round took the connection while it was open, and it may have ended since, before its turn came. The
+        // transport is set before the connection is queued.
+        if (connection.IsClosed || connection.Transport is not { } transport)
+        {
+            return;
+        }
+
+        // Counted in OnClosed, not here: this runs on the one timer that closes every connection, which a slow
+        // listener must not hold up, and this Close may change nothing if the connection is ending already.
+        connection.ClosingForExpiry = true;
+        try
+        {
+            transport.Close(MqttReasonCode.MaximumConnectTime, ConnectionExpiries.Expired);
+        }
+        catch (Exception ex)
+        {
+            // Called from the timer, which has nobody to throw to.
+            _log.LogError(ex, "Could not close {ClientId}, whose token has expired.", connection.ClientId);
+        }
+    }
+
+    /// <summary>Stops closing connections for their expiry. Called when the gateway stops.</summary>
+    internal void StopExpiries() => _expiries.Dispose();
 
     /// <summary>Closes a client's connection from the server side, like a network failure. For the tests' fault injection.</summary>
     /// <returns>True when a connection with this client id was found.</returns>

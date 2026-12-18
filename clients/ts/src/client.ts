@@ -12,7 +12,11 @@ export type ConnectionState = "connected" | "reconnecting" | "disconnected";
 export interface ConnectOptions {
   /** The gateway's WebSocket endpoint, for example `wss://example.com/mqtt`. */
   url: string;
-  /** Access token, sent as the MQTT password. A function is called again before every reconnect. */
+  /**
+   * Access token, sent as the MQTT password. A function is called again before every reconnect. A server that closes
+   * the connection because its token has expired (MQTT reason code 0xA0) is reconnected to after `reconnectDelayMs`,
+   * with the token the function returns then.
+   */
   token?: string | (() => string | Promise<string>);
   /** MQTT user name. What it means is up to the server's authenticator. */
   username?: string;
@@ -29,7 +33,8 @@ export interface ConnectOptions {
   /**
    * First reconnect delay; it doubles with every attempt, up to `maxReconnectDelayMs`. It starts from here again once
    * a connection has lasted as long as `maxReconnectDelayMs`: a connection that ends sooner keeps the delay it had
-   * reached. Default 500 ms.
+   * reached. It also starts from here again, however long the connection lasted, when the server closes it because
+   * its token has expired. Default 500 ms.
    */
   reconnectDelayMs?: number;
   /**
@@ -149,6 +154,9 @@ interface Settings {
   inboxQos: 0 | 1 | 2;
 }
 
+/** MQTT 5's "maximum connect time": the reason code the gateway closes a connection with when its token expires. */
+const tokenExpired = 0xa0;
+
 /** Connects to a GrainWire gateway. Resolves once the connection is up and the inbox is subscribed. */
 export function connect(options: ConnectOptions): Promise<GrainWireClient> {
   return GrainWireClient.open(options);
@@ -169,6 +177,8 @@ export class GrainWireClient {
   private reconnectDelay: number;
   /** When the current connection was made; undefined while there is none. */
   private connectedAt: number | undefined;
+  /** The reason code of the DISCONNECT the server sent on the current connection, if it sent one. */
+  private serverReasonCode: number | undefined;
   private closedByUser = false;
   /** The highest QoS the server of the current connection takes, as its CONNACK said; 2 when it said nothing. */
   private serverMaxQos = 2;
@@ -396,6 +406,7 @@ export class GrainWireClient {
       });
 
       this.mqtt.on("connect", (connack) => {
+        this.serverReasonCode = undefined;
         const player = connack.properties?.userProperties?.["gw-player"];
         this._playerId = Array.isArray(player) ? player[0] : player;
         this.serverMaxQos = connack.properties?.maximumQoS ?? 2;
@@ -422,10 +433,17 @@ export class GrainWireClient {
         fail(new ConnectError(error.message, typeof code === "number" ? code : undefined));
       });
 
+      // The server says why it ends the connection; "close" follows.
+      this.mqtt.on("disconnect", (packet) => {
+        this.serverReasonCode = packet.reasonCode;
+      });
+
       this.mqtt.on("close", () => {
+        const expired = this.serverReasonCode === tokenExpired;
+        this.serverReasonCode = undefined;
         if (this.closedByUser) return;
         if (!settled) return; // still in the first attempt; the timeout or the error handler decides
-        this.connectionEnded();
+        this.connectionEnded(expired);
         this.setState("reconnecting");
         this.scheduleReconnect();
       });
@@ -435,14 +453,15 @@ export class GrainWireClient {
   }
 
   /**
-   * Starts the back-off again only when the connection that just ended lasted at least `maxReconnectDelayMs`. A
-   * connection can be made and still be of no use: the server may end it as soon as a room is joined again. Were the
-   * back-off started again on every connect, such a client would reconnect at the shortest delay for ever. An attempt
-   * that never connected changes nothing here.
+   * Starts the back-off again only when the connection that just ended lasted at least `maxReconnectDelayMs`, or
+   * when the server closed it because its token expired: a planned end, after which the client reconnects at once
+   * with a token from the provider. A connection can be made and still be of no use: the server may end it as soon
+   * as a room is joined again. Were the back-off started again on every connect, such a client would reconnect at
+   * the shortest delay for ever. An attempt that never connected changes nothing here.
    */
-  private connectionEnded(): void {
+  private connectionEnded(expired: boolean): void {
     if (this.connectedAt === undefined) return;
-    if (Date.now() - this.connectedAt >= this.settings.maxReconnectDelayMs) {
+    if (expired || Date.now() - this.connectedAt >= this.settings.maxReconnectDelayMs) {
       this.reconnectDelay = this.settings.reconnectDelayMs;
     }
 

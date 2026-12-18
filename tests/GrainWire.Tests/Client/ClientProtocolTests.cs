@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using GrainWire.Client;
+using MqttWire;
 using JoinOptions = GrainWire.Client.JoinOptions;
 
 namespace GrainWire.Tests.Client;
@@ -1145,6 +1146,46 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         await _gateway.Disconnect(client.ClientId);
         await Until(() => states.Count == 4, "the second reconnect");
         Assert.Equal([ConnectionState.Reconnecting, ConnectionState.Connected, ConnectionState.Reconnecting, ConnectionState.Connected], states);
+        Assert.Equal(TimeSpan.FromMilliseconds(100), client.NextReconnectDelay);
+    }
+
+    [Fact]
+    public async Task A_token_expiry_that_the_ticker_notices_first_still_reconnects_after_the_first_delay()
+    {
+        int tokens = 0;
+        TaskCompletionSource askedAgain = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        GrainWireClient client = await Connect(options =>
+        {
+            options.ReconnectDelay = TimeSpan.FromMilliseconds(50);
+            options.MaxReconnectDelay = TimeSpan.FromSeconds(8);
+            options.AccessTokenProvider = _ =>
+            {
+                if (Interlocked.Increment(ref tokens) == 2)
+                {
+                    askedAgain.TrySetResult();
+                }
+
+                return ValueTask.FromResult<string?>("token");
+            };
+        });
+
+        // Earlier connections that ended soon have grown the back-off.
+        client.NextReconnectDelay = TimeSpan.FromSeconds(4);
+
+        // MqttWire says the connection is gone before it reports why. Its report is held until the ticker has found
+        // the connection gone and the reconnect loop is waiting on the grown delay (it has doubled it for next time).
+        bool tickerFirst = false;
+        client.BeforeConnectionLost = () =>
+        {
+            client.BeforeConnectionLost = null;
+            tickerFirst = SpinWait.SpinUntil(() => client.NextReconnectDelay == TimeSpan.FromSeconds(8), s_patience);
+        };
+        await _gateway.Disconnect(client.ClientId, MqttReasonCode.MaximumConnectTime);
+
+        // The grown delay would be at least 3 s; started again, the wait is at most 62.5 ms after the 100 ms tick.
+        await askedAgain.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(tickerFirst);
+        await Until(() => client.State == ConnectionState.Connected, "the reconnect");
         Assert.Equal(TimeSpan.FromMilliseconds(100), client.NextReconnectDelay);
     }
 

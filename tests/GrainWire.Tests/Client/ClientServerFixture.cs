@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using System.Text;
+using GrainWire.Server;
 using GrainWire.Server.Internal;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
@@ -8,7 +9,8 @@ namespace GrainWire.Tests.Client;
 
 /// <summary>
 /// A real GrainWire server for the .NET client's integration tests: one silo with its gateway, in this process, with
-/// the same fault injection tests/GrainWire.TestHost offers the TypeScript client over HTTP.
+/// the same fault injection tests/GrainWire.TestHost offers the TypeScript client over HTTP, and the same tokens
+/// that expire (<see cref="ExpiringAuthenticator"/>), closed at most 200 ms after their expiry.
 /// </summary>
 public sealed class ClientServerFixture : IAsyncLifetime
 {
@@ -25,7 +27,9 @@ public sealed class ClientServerFixture : IAsyncLifetime
             options.CommandBurst = 10_000;
             options.RoomCreationsPerMinute = 1_000_000;
             options.MaxConnectionsPerPlayer = 1000;
-        });
+            options.ExpirySpread = TimeSpan.FromMilliseconds(200);
+        },
+        services => services.AddSingleton<IConnectionAuthenticator, ExpiringAuthenticator>());
         Node.App.Services.GetRequiredService<Gateway>().OutboundFilter = Deliver;
     }
 

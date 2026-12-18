@@ -5,7 +5,10 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace ChatSample.Server.Auth;
 
-/// <summary>Checks the token a client sends when it connects and turns it into a player identity.</summary>
+/// <summary>
+/// Checks the token a client sends when it connects and turns it into a player identity. The gateway closes the
+/// connection when the token runs out, and the client reconnects with the token it has then.
+/// </summary>
 public sealed class JwtConnectionAuthenticator(JwtSettings settings) : IConnectionAuthenticator
 {
     private readonly JsonWebTokenHandler _handler = new();
@@ -34,6 +37,12 @@ public sealed class JwtConnectionAuthenticator(JwtSettings settings) : IConnecti
         Dictionary<string, string> claims = result.ClaimsIdentity.Claims
             .GroupBy(claim => claim.Type)
             .ToDictionary(group => group.Key, group => group.First().Value);
-        return AuthenticationResult.Success(new PlayerId(subject), claims);
+        // The validation accepts a token up to its clock skew past its expiry, so the connection may stay as long.
+        // A token without an expiry reads as DateTime.MinValue: its connection stays.
+        DateTime validTo = result.SecurityToken.ValidTo;
+        DateTimeOffset? expiresAt = validTo == DateTime.MinValue
+            ? null
+            : new DateTimeOffset(DateTime.SpecifyKind(validTo, DateTimeKind.Utc)) + _parameters.ClockSkew;
+        return AuthenticationResult.Success(new PlayerId(subject), claims, expiresAt);
     }
 }

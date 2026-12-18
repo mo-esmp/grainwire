@@ -233,3 +233,22 @@ First preview.
   room cannot read the join data the client sends again after a reconnect, ends for the client with the reason
   `Removed` (`"removed"`) and the room's message, as any rejected rejoin does, and the client does not try it again.
   Before `RoomPayload.As<T>()` rejected such a payload, the client got `handler-error` and rejoined for ever.
+- **Closing a connection when its token expires** ([#46](https://github.com/mo-esmp/grainwire/issues/46)).
+  - `GrainWire.Server`: `AuthenticationResult.Success` takes an optional `expiresAt`, read back as the new
+    `AuthenticationResult.ExpiresAt`. The gateway closes such a connection with `0xA0` (maximum connect time) and
+    the reason string "The token has expired.", at a moment it draws between the expiry and the new option
+    `ExpirySpread` after it (default 5 s, at most 5 minutes, `TimeSpan.Zero` for none), never before. The rooms
+    see an ordinary lost connection and keep the player's seat for their grace period. An expiry that has already
+    passed refuses the client with `0x86` and the same reason, counted as the refusal reason `token_expired`. The
+    new counter `grainwire.gateway.connections.expired` counts the connections closed for their expiry. One queue
+    and one timer serve every connection of a gateway, made only once a connection with an expiry arrives: a
+    connection without one costs nothing more, and one with an expiry holds no timer of its own. The clock is the
+    host's `TimeProvider`, or the system's. Without `expiresAt` nothing changes: a connection stays open until it
+    ends for another reason. **Breaking:** the new parameter changes the signature of `AuthenticationResult.Success`.
+  - `GrainWire.Client` and `@grainwire/client`: a connection the server closes with `0xA0` is a planned end. The
+    reconnect back-off starts again from `ReconnectDelay` (`reconnectDelayMs`), however long the connection lasted,
+    and the reconnect asks the token provider for a token, as every reconnect does. The rooms are joined again as
+    after any reconnect. The close is certain but its `0xA0` is not: MqttWire aborts the socket instead of sending
+    DISCONNECT while a write to the client is in progress, and the client then reconnects with its ordinary
+    back-off, asking the token provider all the same (`docs/protocol.md`, section 1).
+  - The chat sample's authenticator passes the token's expiry, plus the clock skew its validation allows.

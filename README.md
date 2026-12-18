@@ -44,7 +44,8 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
   together, with no duplicates.
 - **Presence and reconnection.** Others see a dropped player as "reconnecting". When they come
   back, even on another server, they get the current state. A quiet room is checked against the
-  server, so a lost last message cannot leave a client stuck.
+  server, so a lost last message cannot leave a client stuck. A connection whose token expires is
+  closed, and comes back at once with a fresh token, keeping its seat.
 - **Kept events.** A handler keeps an event with `Broadcast("message", message, keep: true)`. A
   client that comes back gets the kept events it missed, in order and each once, before the
   current state, and can page back through older ones. The history is bounded by count, bytes

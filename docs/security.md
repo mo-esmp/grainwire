@@ -71,7 +71,10 @@ public sealed class JwtAuthenticator(TokenValidationParameters parameters) : ICo
         var claims = result.ClaimsIdentity.Claims
             .GroupBy(claim => claim.Type)
             .ToDictionary(group => group.Key, group => group.First().Value);
-        return AuthenticationResult.Success(new PlayerId(subject), claims);
+
+        // The connection is closed when the token runs out, with the clock skew the validation allows.
+        var expiresAt = new DateTimeOffset(DateTime.SpecifyKind(result.SecurityToken.ValidTo, DateTimeKind.Utc)) + parameters.ClockSkew;
+        return AuthenticationResult.Success(new PlayerId(subject), claims, expiresAt);
     }
 }
 ```
@@ -93,9 +96,31 @@ In the browser, pass a function so that a fresh token is used on every reconnect
 const client = await connect({ url, token: () => getAccessToken() });
 ```
 
-A token is checked when the connection is made. A connection that is already open stays open
-after its token expires; close connections yourself if you need to cut someone off sooner
-(kick them from their rooms, and refuse the next connect).
+A token is checked when the connection is made, and an authenticator says how long the
+connection may stay with `expiresAt`, usually the token's `exp`. Without it, a connection that is
+open stays open until it ends for another reason, whatever happens to the token.
+
+With it, the gateway closes the connection when the token expires, with `0xA0` (maximum connect
+time) and the reason "The token has expired.". It does so at a moment it draws between the expiry
+and `ExpirySpread` after it (5 s by default, at most 5 minutes, `TimeSpan.Zero` for none), never
+before, so that tokens issued together do not all reconnect in the same instant. **A connection
+may outlive its token by at most `ExpirySpread`.** Both GrainWire clients reconnect at once, ask
+their token provider for a token, and join their rooms again; the rooms keep the player's seat
+for their grace period, as for any lost connection. A player whose token cannot be renewed is
+refused on that connect. The close is certain, but its `0xA0` is not: MqttWire sends the
+DISCONNECT only when nothing is being written to the client, and aborts the socket instead while a
+write is in progress, so a busy client may see a plain loss. Both GrainWire clients ask their token
+provider anew on every reconnect, whatever the cause, so the only difference is the wait: the
+ordinary back-off, which starts again from the first delay after a connection that lasted at least
+the longest delay (15 s by default), so only a connection shorter than that waits longer. A
+client written from [the protocol](protocol.md#1-transport-and-session) should do the same: renew
+its credentials on every reconnect, not only after `0xA0`. An expiry that has already passed when
+the client connects is refused with `0x86` (bad user name or password), not accepted and closed
+again at once; an authenticator that allows for clock skew passes the expiry plus that skew, as
+the example above does. The gateway's clock is the host's `TimeProvider`, or the system clock when none is registered.
+
+To cut someone off sooner than their token runs out, kick them from their rooms and refuse their
+next connect.
 
 ### Cookies, headers and the signed-in user
 
@@ -179,8 +204,8 @@ What an authenticator that reads the request must take care of:
   service taken from it, such as a `DbContext`, is released then, not when the authenticator
   returns. For anything that should be released sooner, create a scope of your own
   (`IServiceScopeFactory`) and dispose of it before you return.
-- **The user is checked once.** As with a token, a connection that is open stays open after the
-  user signs out or the cookie expires.
+- **The user is checked once.** A connection that is open stays open after the user signs out or
+  the cookie expires, unless the authenticator gave it an `expiresAt`, as for a token.
 
 ### The development authenticator
 
@@ -206,6 +231,7 @@ up in the [benchmarks](benchmarks.md).
 | `MaxTotalOutgoingBytes` | none | The bytes waiting for all connections of the gateway together; at least `MaxOutgoingBytes`. The connection with the most waiting is disconnected with `0x97`, and the next, until the message fits. Each reconnects and gets a snapshot. Only a connection with nothing waiting is never disconnected for it. It is a budget for queues, not for the process (see below). |
 | `MaxQoS` | 2 | A client that publishes above it is disconnected. An inbox subscribed above it is granted this level. |
 | `RoomCreationsPerMinute` | 10 per player | Creation is rejected (`rate-limited`). Joining existing rooms still works. |
+| `ExpirySpread` | 5 s | Not a limit: how long after its `expiresAt` a connection may stay open, from zero to 5 minutes. The connection is closed with `0xA0` at a random moment in that span (see [Authentication](#authentication)). |
 | `RoomOptions.MaxMembers` | 1000 | The join is rejected (`room-full`). |
 
 These limits are per gateway process. A player connected to several gateways gets the allowance
