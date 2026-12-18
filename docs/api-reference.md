@@ -37,7 +37,7 @@ A room class has four kinds of API:
 |---|---|---|
 | [Attributes](#attributes) | Declare the room type and its commands. | `[RoomType]`, `[OnMessage]` |
 | [Properties](#properties) | Read the room's data. | `State`, `Members`, `Now` |
-| [Hooks](#hooks) | Methods GrainWire calls. You override them. | `OnJoin`, `OnDeadline`, `GetSnapshot` |
+| [Hooks](#hooks) | Methods GrainWire calls. You override them. | `OnJoin`, `OnDeadline`, `GetSnapshot`, `GetInspectedState` |
 | [Actions](#actions) | Methods you call from a handler or a hook. | `Broadcast`, `Reject`, `Schedule` |
 
 ### Attributes
@@ -99,6 +99,7 @@ GrainWire calls these at set moments. Override the ones you need; each has a def
 | `Task OnDeadline(string name)` | A deadline set with `Schedule` is due. | Nothing | The flag falls: the player to move loses on time. |
 | `Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)` | A member sent a command that has no `[OnMessage]` handler. It runs like a handler, but no `Roles` check applies. See [Commands without a handler](rooms.md#commands-without-a-handler). | No such command (`unknown-command`) | Not used. The [Python chess server](../samples/Chess/README.md#rules-in-python) passes every command on with it. |
 | `object? GetSnapshot(PlayerId viewer)` | A player needs the current picture: after joining, reconnecting or catching up. Return only what this viewer may see. | The whole `State` | Returns a `GameView`, the same for every viewer. |
+| `object? GetInspectedState()` | An operator looks into the room in the live room view. It runs in the room's turn, between operations, and must not change the state. Return `null` to show none. An exception is shown in place of the state and does not affect the room. See [Private state](rooms.md#private-state). | The whole `State`, private content included | Not overridden: the operator sees the whole game. |
 
 `OnPlayerLeft` is not called for `Kick` or `RemoveMember`, so its `reason` is always
 `LeaveReason.GraceExpired`.

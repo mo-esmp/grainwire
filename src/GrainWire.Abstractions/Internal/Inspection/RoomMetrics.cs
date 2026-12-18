@@ -211,16 +211,17 @@ internal sealed class RoomMetrics : IDisposable
 }
 
 /// <summary>
-/// The table and metrics that rooms use in a silo where <c>AddGrainWire</c> was not called: one pair for the process,
-/// created when the first room asks, so that a listener sees one instrument of each name and not one for every room.
-/// It is a type of its own because a static field of <see cref="RoomGrain{TState}"/> would exist once per room class.
+/// The table, metrics and log of problems that rooms use in a silo where <c>AddGrainWire</c> was not called: one set
+/// for the process, created when the first room asks, so that a listener sees one instrument of each name and not one
+/// for every room, and the problems keep their bound. It is a type of its own because a static field of
+/// <see cref="RoomGrain{TState}"/> would exist once per room class.
 /// </summary>
 internal static class FallbackInspection
 {
-    private static readonly Lazy<(RoomTable Table, RoomMetrics Metrics)> s_shared = new(static () =>
+    private static readonly Lazy<(RoomTable Table, RoomMetrics Metrics, ProblemLog Problems)> s_shared = new(static () =>
     {
         RoomTable table = new();
-        return (table, new RoomMetrics(table));
+        return (table, new RoomMetrics(table), new ProblemLog());
     });
 
     /// <summary>The table of the rooms of every such silo in the process.</summary>
@@ -228,6 +229,9 @@ internal static class FallbackInspection
 
     /// <summary>The metrics of the rooms of every such silo in the process.</summary>
     public static RoomMetrics Metrics => s_shared.Value.Metrics;
+
+    /// <summary>The problems of the rooms of every such silo in the process.</summary>
+    public static ProblemLog Problems => s_shared.Value.Problems;
 }
 
 /// <summary>

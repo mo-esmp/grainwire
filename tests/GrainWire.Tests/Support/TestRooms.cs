@@ -71,6 +71,12 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
     /// </summary>
     public static readonly ConcurrentDictionary<string, TaskCompletionSource> HeldCreations = new();
 
+    /// <summary>
+    /// Room ids whose OnDeadline waits until the test completes the room's entry. The test adds the entry before the
+    /// deadline is due.
+    /// </summary>
+    public static readonly ConcurrentDictionary<string, TaskCompletionSource> HeldDeadlines = new();
+
     protected override async Task<CreateResult> OnCreate(CreateContext context)
     {
         CreateOptions? options = context.Options.As<CreateOptions>();
@@ -113,8 +119,13 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
 
     protected override object? GetSnapshot(PlayerId viewer) => new CounterView(State.Value, viewer.Value, State.Log);
 
-    protected override Task OnDeadline(string name)
+    protected override async Task OnDeadline(string name)
     {
+        if (HeldDeadlines.TryGetValue(RoomId, out TaskCompletionSource? held))
+        {
+            await held.Task;
+        }
+
         State.Value += 100;
         Broadcast("bumped", new { value = State.Value, name });
         if (DeadlineFailures.TryGetValue(RoomId, out int left) && left > 0)
@@ -122,8 +133,6 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
             DeadlineFailures[RoomId] = left - 1;
             throw new InvalidOperationException("Simulated deadline failure.");
         }
-
-        return Task.CompletedTask;
     }
 
     protected override Task OnPlayerLeft(PlayerId player, LeaveReason reason)
@@ -233,9 +242,26 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
         }
     }
 
+    /// <summary>Room ids whose "hold" handler has started.</summary>
+    public static readonly ConcurrentDictionary<string, bool> Holding = new();
+
     /// <summary>Does not return until the test completes the room's entry in <see cref="Held"/>.</summary>
     [OnMessage("hold")]
-    public Task Hold(PlayerId player) => Held.GetOrAdd(RoomId, static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+    public Task Hold(PlayerId player)
+    {
+        Holding[RoomId] = true;
+        return Held.GetOrAdd(RoomId, static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+    }
+
+    /// <summary>
+    /// Starts a timer whose callback runs work through ExecuteAsync, outside any operation, that does not return until
+    /// the test completes the room's entry in <see cref="Held"/>.
+    /// </summary>
+    [OnMessage("execute-hold")]
+    public void ExecuteHold(PlayerId player) =>
+        this.RegisterGrainTimer(
+            () => ExecuteAsync(() => Held.GetOrAdd(RoomId, static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task),
+            new GrainTimerCreationOptions { DueTime = TimeSpan.FromMilliseconds(10), Period = Timeout.InfiniteTimeSpan });
 
     [OnMessage("where")]
     public string Where() => RuntimeIdentity;
@@ -428,7 +454,9 @@ public sealed class PersistentMetricsRoom : CounterRoomBase;
 
 /// <summary>
 /// In memory with a short grace period. Each hook fails once, when the test has named it for the room's id in
-/// <see cref="Failing"/>; "remove" removes a member, and "execute-fail" runs work that fails through ExecuteAsync.
+/// <see cref="Failing"/>, or rejects once, when the test has named it in <see cref="Rejecting"/>; so do GetSnapshot and
+/// the work that "execute" runs through ExecuteAsync. "remove" removes a member, and "execute-fail" runs work that
+/// fails through ExecuteAsync.
 /// </summary>
 [RoomType("hooky")]
 public sealed class HookyRoom : CounterRoomBase
@@ -436,13 +464,48 @@ public sealed class HookyRoom : CounterRoomBase
     /// <summary>Room ids whose next call of the named hook throws, once.</summary>
     public static readonly ConcurrentDictionary<string, string> Failing = new();
 
+    /// <summary>Room ids whose next call of the named hook rejects, once.</summary>
+    public static readonly ConcurrentDictionary<string, string> Rejecting = new();
+
     private void FailOnce(string hook)
     {
         if (Failing.TryGetValue(RoomId, out string? named) && named == hook && Failing.TryRemove(RoomId, out _))
         {
             throw new InvalidOperationException($"Simulated failure of {hook}.");
         }
+
+        if (Rejecting.TryGetValue(RoomId, out named) && named == hook && Rejecting.TryRemove(RoomId, out _))
+        {
+            Reject($"Simulated rejection in {hook}.");
+        }
     }
+
+    protected override object? GetSnapshot(PlayerId viewer)
+    {
+        FailOnce(nameof(GetSnapshot));
+        return base.GetSnapshot(viewer);
+    }
+
+    /// <summary>Starts a timer whose callback runs work through ExecuteAsync, outside any operation.</summary>
+    [OnMessage("execute")]
+    public void Execute(PlayerId player) =>
+        this.RegisterGrainTimer(
+            async () =>
+            {
+                try
+                {
+                    await ExecuteAsync(() =>
+                    {
+                        FailOnce(nameof(ExecuteAsync));
+                        return Task.CompletedTask;
+                    });
+                }
+                catch (Exception ex) when (ex is RoomRejectedException or InvalidOperationException)
+                {
+                    // The caller gets the exception, as documented: this is the caller.
+                }
+            },
+            new GrainTimerCreationOptions { DueTime = TimeSpan.FromMilliseconds(10), Period = Timeout.InfiniteTimeSpan });
 
     protected override Task<CreateResult> OnCreate(CreateContext context)
     {
@@ -777,6 +840,18 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     /// <summary>Room ids for which the reads of the room record fail.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailRecordReads = new();
 
+    /// <summary>
+    /// Room ids whose reads of blocks of kept events wait until the test completes the room's entry. The test adds the
+    /// entry before the read.
+    /// </summary>
+    public static readonly ConcurrentDictionary<string, TaskCompletionSource> HoldBlockReads = new();
+
+    /// <summary>
+    /// Room ids whose reads of blocks of remembered command ids wait until the test completes the room's entry. The
+    /// test adds the entry before the read.
+    /// </summary>
+    public static readonly ConcurrentDictionary<string, TaskCompletionSource> HoldDedupBlockReads = new();
+
     /// <summary>Room ids for which a block of kept events cannot be deleted.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailBlockClears = new();
 
@@ -829,21 +904,46 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
 
     public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
+        if (!HoldBlockReads.IsEmpty
+            && stateName.StartsWith(BlockPrefix, StringComparison.Ordinal)
+            && HoldBlockReads.TryGetValue(grainId.Key.ToString(), out TaskCompletionSource? held))
+        {
+            return ReadWhenReleasedAsync(held.Task, stateName, grainId, grainState);
+        }
+
+        if (!HoldDedupBlockReads.IsEmpty
+            && IsDedupBlock(stateName)
+            && HoldDedupBlockReads.TryGetValue(grainId.Key.ToString(), out TaskCompletionSource? heldDedup))
+        {
+            return ReadWhenReleasedAsync(heldDedup.Task, stateName, grainId, grainState);
+        }
+
+        return ReadNowAsync(stateName, grainId, grainState);
+    }
+
+    private async Task ReadWhenReleasedAsync<T>(Task released, string stateName, GrainId grainId, IGrainState<T> grainState)
+    {
+        await released;
+        await ReadNowAsync(stateName, grainId, grainState);
+    }
+
+    private Task ReadNowAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
+    {
         if (!s_recordReads.IsEmpty
             && !IsAnyBlock(stateName)
-            && s_recordReads.TryGetValue(grainId.Key.ToString()!, out RecordReads? counted))
+            && s_recordReads.TryGetValue(grainId.Key.ToString(), out RecordReads? counted))
         {
             counted.Add();
         }
 
-        if (!IsAnyBlock(stateName) && FailRecordReads.ContainsKey(grainId.Key.ToString()!))
+        if (!IsAnyBlock(stateName) && FailRecordReads.ContainsKey(grainId.Key.ToString()))
         {
             throw new IOException("Simulated storage failure.");
         }
 
         if (IsDedupBlock(stateName))
         {
-            string room = grainId.Key.ToString()!;
+            string room = grainId.Key.ToString();
             DedupBlockReads.AddOrUpdate(room, 1, (_, reads) => reads + 1);
             DedupBlockReadsByBlock.AddOrUpdate((room, stateName), 1, (_, reads) => reads + 1);
             if (FailDedupBlockReads.ContainsKey(room))
@@ -874,7 +974,7 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
         bool isDedupChunk = stateName.StartsWith(DedupChunkPrefix, StringComparison.Ordinal);
         bool isDedupBlock = IsDedupBlock(stateName);
         bool isBlock = isHistoryBlock || isDedupBlock || isDedupChunk;
-        string room = grainId.Key.ToString()!;
+        string room = grainId.Key.ToString();
         if (FailWrites.ContainsKey(room) || (isHistoryBlock && FailBlockWrites.ContainsKey(room))
             || (isDedupBlock && FailDedupBlockWrites.ContainsKey(room)) || (isDedupChunk && FailDedupChunkWrites.ContainsKey(room))
             || (!isBlock && FailRecordWrites.ContainsKey(room)))
@@ -926,11 +1026,11 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
         bool isDedup = stateName.StartsWith(DedupBlockPrefix, StringComparison.Ordinal);
         if (isDedup)
         {
-            DedupDeletes.AddOrUpdate(grainId.Key.ToString()!, 1, (_, deletes) => deletes + 1);
+            DedupDeletes.AddOrUpdate(grainId.Key.ToString(), 1, (_, deletes) => deletes + 1);
         }
 
-        if (FailWrites.ContainsKey(grainId.Key.ToString()!) || (stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) && FailBlockClears.ContainsKey(grainId.Key.ToString()!))
-            || (isDedup && FailDedupDeletes.ContainsKey(grainId.Key.ToString()!)))
+        if (FailWrites.ContainsKey(grainId.Key.ToString()) || (stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) && FailBlockClears.ContainsKey(grainId.Key.ToString()))
+            || (isDedup && FailDedupDeletes.ContainsKey(grainId.Key.ToString())))
         {
             throw new IOException("Simulated storage failure.");
         }

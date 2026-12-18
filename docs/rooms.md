@@ -200,6 +200,24 @@ protected override object GetSnapshot(PlayerId viewer) =>
 Use `SendTo` for private events ("you drew the ace"). A player's private and public events arrive
 in one ordered stream.
 
+An operator who looks into a running room in the live room view sees what `GetInspectedState()`
+returns. By default that is the whole `State`, private content included: every player's hand in a
+card game, which is what an operator needs to find a bug in one, and the private messages of a chat
+room that keeps them in its state. Return a copy without what an operator must not see, or `null` to
+show no state at all:
+
+```csharp
+protected override object? GetInspectedState() =>
+    new { State.Table, Hands = State.Hands.ToDictionary(h => h.Key, h => h.Value.Count) };
+```
+
+The chat sample's `ChatRoom` keeps its messages in the database, so its default shows only the
+chat's kind, title and member names. `GetInspectedState` runs in the room's own turn, between its
+operations, and its result is serialized with the room's serializer. It must not change the state
+and cannot send anything. If it throws, the operator sees the error in place of the state, and the
+room is not affected. A state over 256 KB is not shown, only its size, and is not serialized for a
+look again for a minute: return something smaller.
+
 ## Presence and the grace period
 
 Each member is **online** (at least one connection), **reconnecting** (no connection, grace

@@ -60,7 +60,7 @@ namespace GrainWire;
 /// The type of the room's state. It must be a class with a parameterless constructor, and it must be serializable
 /// when the room type has a storage provider.
 /// </typeparam>
-public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class, new()
+public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom where TState : class, new()
 {
     private const string StateName = "grainwire-room";
     private static readonly IReadOnlyDictionary<string, string> s_noClaims = new Dictionary<string, string>();
@@ -121,10 +121,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     // The operation currently running, or null between operations.
     private Operation? _op;
 
-    // The table of the rooms active on this silo and this activation's entry in it.
+    // The table of the rooms active on this silo and this activation's entry in it, and the silo's problems.
     private readonly RoomTable _table;
     private readonly RoomSummary _summary;
     private readonly RoomMetrics _metrics;
+    private readonly ProblemLog _problems;
 
     // When the running command and the running save began, or 0 when nobody listened to their durations then. Kept
     // here and not in a local of the async methods, where it would cost every command and save its bytes, also while
@@ -164,12 +165,13 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 .Create<RoomRecord<TState>>(GrainContext, new PersistentStateAttribute(StateName, provider));
         }
 
-        // A silo without AddGrainWire shares one table and one set of metrics in the process, as options and
-        // serializer fall back.
+        // A silo without AddGrainWire shares one table, one set of metrics and one log of problems in the process, as
+        // options and serializer fall back.
         _table = services.GetService<RoomTable>() ?? FallbackInspection.Table;
         _metrics = services.GetService<RoomMetrics>() ?? FallbackInspection.Metrics;
+        _problems = services.GetService<ProblemLog>() ?? FallbackInspection.Problems;
 
-        _summary = new RoomSummary(GrainContext, _info.RoomType, stored: _storage is not null);
+        _summary = new RoomSummary(GrainContext, _info.RoomType, stored: _storage is not null, activeSince: _time.GetUtcNow().UtcTicks);
 
         // Starts after stored state is loaded and before OnActivateAsync. Stops, even when the activation fails, when
         // the room has been deactivated.
@@ -308,6 +310,53 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     protected virtual object? GetSnapshot(PlayerId viewer) => State;
 
     /// <summary>
+    /// What an operator who looks into the room in the live room view sees as its state. Default: the whole state, private
+    /// content included, such as hidden cards or the private messages of a chat room. Return a copy without what the
+    /// operator must not see, or <see langword="null"/> to show none.
+    /// </summary>
+    /// <remarks>
+    /// It runs in the room's own turn, between its operations, and is serialized with the room's
+    /// <see cref="IRoomSerializer"/>. It must not change the state, and it cannot send anything. An exception it throws is
+    /// shown to the operator in place of the state; it does not affect the room and is not counted as a problem. A state
+    /// whose serialized form is over 256 KB is not shown, only its size, and is not serialized for a look again for a
+    /// minute.
+    /// </remarks>
+    /// <returns>The object shown as the room's state, or <see langword="null"/> for none.</returns>
+    protected virtual object? GetInspectedState() => State;
+
+    RoomDetails? IInspectedRoom.Inspect()
+    {
+        // Starts no operation and changes no activity: it reads, between the room's operations. A room that has closed is
+        // not active, as if it had not been there. One that is stopping never gets here: Orleans runs no tick once it has
+        // begun to stop the activation (RoomLook).
+        RoomRecord<TState> record = Record;
+        if (!record.Exists)
+        {
+            return null;
+        }
+
+        // The row first, as the room was before the look. Then the look has the turn: GetInspectedState and the
+        // serializer run in it, commands wait behind them, and one that hangs shows as a stuck room.
+        RoomRow row = RoomOrder.Row(_summary, GrainContext.Address.SiloAddress ?? SiloAddress.Zero, Environment.TickCount64);
+
+        // Those the record holds, past their age or not: telling them apart would take the sealed blocks from storage.
+        long keptEvents = record.History is { } history ? Math.Max(0, history.Head - history.First + 1) : 0;
+        _summary.EnterTurn(TurnKind.Inspect, null);
+        try
+        {
+            return RoomLook.Read(row, _summary, GetInspectedState, _serializer, _time, record.Deadlines, record.Members.Values,
+                player => _runtime.TryGetValue(player, out MemberRuntime? runtime)
+                    ? (runtime.Status, runtime.Connections.Count)
+                    : (PresenceStatus.Reconnecting, 0),
+                keptEvents);
+        }
+        finally
+        {
+            _summary.LeaveTurn();
+        }
+    }
+
+    /// <summary>
     /// Sends an event to every member (optionally all but one) once the current command has committed.
     /// </summary>
     /// <param name="name">The event name. It must be a valid segment and may not start with a dollar sign.</param>
@@ -436,7 +485,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
 
         // Otherwise (a custom grain method or timer) it gets its own operation, and failures surface to the caller.
-        Operation op = Begin();
+        Operation op = Begin(TurnKind.Execute);
         try
         {
             Exception? failure = await Guarded(action);
@@ -479,7 +528,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
         string player = request.Player.Value;
         IReadOnlyDictionary<string, string> claims = (IReadOnlyDictionary<string, string>?)request.Claims ?? s_noClaims;
-        Operation op = Begin();
+        Operation op = Begin(Record.Exists ? TurnKind.Join : TurnKind.Create);
         try
         {
             bool created = false;
@@ -600,6 +649,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 _metrics.Joined(RoomType);
             }
 
+            // The summary shows the committed room now, not at the end of the turn: GetSnapshot and the serializer below
+            // can hang, and the room is then worth a look as what it is.
+            UpdateTable();
+
             // The joiner gets a full snapshot; its stream position (At) is where the events it receives next continue.
             // A client that followed this incarnation before says how far it got in the room's history, and the
             // snapshot then carries what it missed.
@@ -702,16 +755,17 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             return RoomReply.Error(Wire.Codes.RoomNotFound);
         }
 
-        // 1. Validate. The grain is the authority; the gateway's own checks can be stale.
+        // 1. Validate. The grain is the authority; the gateway's own checks can be stale. A command refused here has
+        //    reached the room all the same, and is counted.
         if (request.Incarnation is { } incarnation && incarnation != Record.Incarnation)
         {
-            return RoomReply.Error(Wire.Codes.StaleRoom);
+            return Counted(RoomReply.Error(Wire.Codes.StaleRoom));
         }
 
         MemberRecord? member = null;
         if (origin == CommandOrigin.Member && !Record.Members.TryGetValue(player, out member))
         {
-            return RoomReply.Error(Wire.Codes.NotMember);
+            return Counted(RoomReply.Error(Wire.Codes.NotMember));
         }
 
         // A declared handler wins. Without one, a room that overrides OnCommand gets a member's command; any other
@@ -719,30 +773,52 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // handlers that said it may.
         if (!_info.Handlers.TryGetValue(request.Name, out CommandHandler? handler) && (origin != CommandOrigin.Member || !_info.OverridesOnCommand))
         {
-            return UnknownCommandReply(request.Name);
+            return Counted(UnknownCommandReply(request.Name));
         }
 
         if (handler is not null && (handler.Senders & (origin == CommandOrigin.Member ? CommandSenders.Members : CommandSenders.Server)) == 0)
         {
-            return RoomReply.Rejected(Wire.Codes.Forbidden, origin != CommandOrigin.Member
+            return Counted(RoomReply.Rejected(Wire.Codes.Forbidden, origin != CommandOrigin.Member
                 ? "This command does not accept commands from the server."
-                : "Only the server may send this command.");
+                : "Only the server may send this command."));
         }
 
         // Roles are the members': the server has none, and reaches the handler because From allows it.
         if (origin == CommandOrigin.Member && handler?.Roles is not null && (member?.Role is not { } role || !handler.Roles.Contains(role)))
         {
-            return RoomReply.Rejected(Wire.Codes.Forbidden, "Your role may not send this command.");
+            return Counted(RoomReply.Rejected(Wire.Codes.Forbidden, "Your role may not send this command."));
         }
+
+        // The command has the room's turn from here, one turn from the lookup below to its end: the lookup can wait for
+        // storage while the room handles nothing else. Every way out below leaves it.
+        _summary.EnterTurn(TurnKind.Command, request.Name);
 
         // 2. De-duplicate: a retried command returns its recorded outcome and does nothing else. The server's ids are
         // remembered under its own player id, so they never meet a member's.
-        if (request.CommandId is { } commandId && await FindRecordedAsync(player, commandId) is { } recorded)
+        if (request.CommandId is { } commandId)
         {
-            return recorded;
+            RoomReply? recorded;
+            try
+            {
+                recorded = await FindRecordedAsync(player, commandId);
+            }
+            catch
+            {
+                _summary.LeaveTurn();
+                throw;
+            }
+
+            if (recorded is not null)
+            {
+                _summary.LeaveTurn();
+
+                // A command answered from the record is not counted again; one the room cannot answer now has reached
+                // it all the same.
+                return recorded.Status == ReplyStatus.Ok ? recorded : Counted(recorded);
+            }
         }
 
-        Operation op = Begin();
+        Operation op = Begin(TurnKind.Command, request.Name, turnNoted: true);
         op.DiscardsResult = origin == CommandOrigin.ServerPost;
         _commandStartedAt = _metrics.TimesCommands ? Stopwatch.GetTimestamp() : 0;
         try
@@ -829,11 +905,21 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
     }
 
-    /// <summary>Reports how long the running command took, if somebody listened when it began.</summary>
+    /// <summary>Counts a command that was refused before it ran.</summary>
+    /// <param name="reply">The refusal.</param>
+    /// <returns><paramref name="reply"/>.</returns>
+    private RoomReply Counted(RoomReply reply)
+    {
+        _table.CountCommand(_summary, Outcomes.Of(reply) == Outcomes.Rejected, Now.UtcTicks);
+        return reply;
+    }
+
+    /// <summary>Counts the running command, and reports how long it took if somebody listened when it began.</summary>
     /// <param name="name">The name the client sent. It is reported only when the room declares a handler for it: the client chooses every other name.</param>
     /// <param name="outcome">One of the <see cref="Outcomes"/>.</param>
     private void ReportCommand(string name, string outcome)
     {
+        _table.CountCommand(_summary, outcome == Outcomes.Rejected, Now.UtcTicks);
         if (_commandStartedAt != 0)
         {
             _metrics.Command(RoomType, _info.Handlers.ContainsKey(name) ? name : RoomMetrics.Other, outcome, _commandStartedAt);
@@ -856,7 +942,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             return RoomReply.Error(Wire.Codes.NotMember);
         }
 
-        Operation op = Begin();
+        Operation op = Begin(TurnKind.Sync);
         try
         {
             // Commit only publishes the presence change, if attaching caused one; there is nothing to save.
@@ -894,12 +980,16 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             return RoomReply.Error(Wire.Codes.RoomNotFound);
         }
 
-        Operation op = Begin();
+        Operation op = Begin(TurnKind.Leave);
         try
         {
             // Only this connection is detached; membership is not removed here. If it was the member's last
             // connection, they turn "reconnecting" and are removed when the grace period runs out.
-            DetachConnection(request.Connection);
+            if (DetachConnection(request.Connection))
+            {
+                NoteDeparture();
+            }
+
             RememberEnded(request.Connection);
             await CommitAsync(op);
             return RoomReply.Ok(Wire.Codes.Left);
@@ -919,12 +1009,16 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             return;
         }
 
-        Operation op = Begin();
+        Operation op = Begin(TurnKind.Detach);
         try
         {
             foreach (ConnectionId connection in request.Connections)
             {
-                DetachConnection(connection);
+                if (DetachConnection(connection))
+                {
+                    NoteDeparture();
+                }
+
                 RememberEnded(connection);
             }
 
@@ -950,7 +1044,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         // this room, which lets a freshly reactivated room learn who is connected without waiting for each client.
         TouchGateway(request.Gateway, request.Known);
         string gateway = request.Gateway.Id.Value;
-        Operation op = Begin();
+        Operation op = Begin(TurnKind.Renew);
         try
         {
             // Connections whose player is no longer a member are reported back so the gateway can drop them;
@@ -1026,8 +1120,20 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
 
         int limit = Math.Clamp(request.Limit ?? RoomHistoryLog.DefaultPageEvents, 1, RoomHistoryLog.PageEvents);
-        HistoryRead read = await HistoryLog().ReadAsync(history, Record.Incarnation ?? "", player, after: 0,
-            request.Before ?? long.MaxValue, limit, Now.UtcTicks);
+
+        // No operation, but the read can wait for storage while the room handles nothing else: it has the turn.
+        HistoryRead read;
+        _summary.EnterTurn(TurnKind.History, null);
+        try
+        {
+            read = await HistoryLog().ReadAsync(history, Record.Incarnation ?? "", player, after: 0,
+                request.Before ?? long.MaxValue, limit, Now.UtcTicks);
+        }
+        finally
+        {
+            _summary.LeaveTurn();
+        }
+
         if (read.Failed && read.Events is null)
         {
             return RoomReply.Error(Wire.Codes.Unavailable, "The room's history could not be read.");
@@ -1045,10 +1151,19 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     private RoomRecord<TState> Record => _storage is not null ? _storage.State : _memory;
 
     /// <summary>
-    /// Starts an operation. Orleans runs a non-reentrant grain one turn at a time (timer callbacks included), so a
-    /// second operation can only appear if the class was made reentrant despite <see cref="RoomTypeInfo"/>'s check.
+    /// Starts an operation, and notes in the summary that it has the room's turn. Orleans runs a non-reentrant grain
+    /// one turn at a time (timer callbacks included), so a second operation can only appear if the class was made
+    /// reentrant despite <see cref="RoomTypeInfo"/>'s check.
     /// </summary>
-    private Operation Begin()
+    /// <param name="kind">What the operation is. A create, a join and a member whose grace period ran out are activity as
+    /// soon as they begin, so a create or a join that is then refused counts too; a command is, when it is counted; a
+    /// connection that leaves or is lost is, when it was attached (<see cref="NoteDeparture"/>).</param>
+    /// <param name="name">The command's or the deadline's name, or null.</param>
+    /// <param name="turnNoted">
+    /// Whether the call noted its turn already, before something it awaited ahead of the operation. The turn then keeps
+    /// the start it has: it is one call, so the time it has had the turn includes that wait.
+    /// </param>
+    private Operation Begin(TurnKind kind, string? name = null, bool turnNoted = false)
     {
         if (_op is not null)
         {
@@ -1056,16 +1171,37 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
                 "A room operation is already running. Room grains must not be reentrant.");
         }
 
+        if (kind is TurnKind.Create or TurnKind.Join or TurnKind.Grace)
+        {
+            _summary.LastActivity = Now.UtcTicks;
+        }
+
+        if (!turnNoted)
+        {
+            _summary.EnterTurn(kind, name);
+        }
+
         return _op = new Operation();
     }
+
+    /// <summary>
+    /// Notes a connection that left the room as its activity. Only one that was attached: a late disconnect of an older
+    /// connection, or a gateway gone that had none here, changes nothing and is none.
+    /// </summary>
+    private void NoteDeparture() => _summary.LastActivity = Now.UtcTicks;
 
     private void End()
     {
         _op = null;
+        _summary.LeaveTurn();
         UpdateTable();
     }
 
-    private void UpdateTable() => _table.Update(_summary, Record.Exists, Record.Members.Count, _online);
+    private void UpdateTable()
+    {
+        RoomRecord<TState> record = Record;
+        _table.Update(_summary, record.Exists, record.Incarnation, record.CreatedAt.UtcTicks, record.Members.Count, _online);
+    }
 
     private Scope CurrentScope() => (_op ?? throw new InvalidOperationException(
         "This can only be called while the room is handling a command, a hook, or inside ExecuteAsync.")).Current;
@@ -1880,18 +2016,19 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     /// <summary>
     /// Detaches a connection, but only the exact generation named: a late disconnect never removes a newer connection.
     /// </summary>
-    private void DetachConnection(ConnectionId connection)
+    /// <returns>True when the connection was attached and is not any more; false when it changed nothing.</returns>
+    private bool DetachConnection(ConnectionId connection)
     {
         if (!_connectionOwner.TryGetValue(connection.ClientId, out string? player) ||
             !_runtime.TryGetValue(player, out MemberRuntime? runtime))
         {
-            return;
+            return false;
         }
 
         if (!runtime.Connections.TryGetValue(connection.ClientId, out AttachedConnection attached) ||
             attached.Generation != connection.Generation)
         {
-            return;
+            return false;
         }
 
         runtime.Connections.Remove(connection.ClientId);
@@ -1902,6 +2039,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         {
             SetPresence(player, runtime, PresenceStatus.Reconnecting);
         }
+
+        return true;
     }
 
     /// <summary>
@@ -1955,7 +2094,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
         runtime.GraceTimer?.Dispose();
         runtime.GraceTimer = null;
-        Operation op = Begin();
+        Operation op = Begin(TurnKind.Grace);
         try
         {
             if (_info.OverridesOnPlayerLeft)
@@ -2013,7 +2152,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
             return;
         }
 
-        Operation op = Begin();
+        Operation op = Begin(TurnKind.Leases);
         try
         {
             List<ConnectionId> lost = [];
@@ -2030,7 +2169,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
 
             foreach (ConnectionId connection in lost)
             {
-                DetachConnection(connection);
+                if (DetachConnection(connection))
+                {
+                    NoteDeparture();
+                }
             }
 
             await CommitAsync(op);
@@ -2113,7 +2255,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
 
         bool failed = false;
-        Operation op = Begin();
+        Operation op = Begin(TurnKind.Deadline, name);
         try
         {
             // Removing the deadline is part of the hook's own scope: a hook that throws changes nothing, so its
@@ -2311,8 +2453,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
     }
 
     /// <summary>
-    /// Counts a problem: the only way a room does. A rejection and an unknown command are the room doing its job,
-    /// and are none.
+    /// Counts a problem in the metrics, the summary and the silo's totals, and keeps it in the silo's log: the only way
+    /// a room does. A rejection and an unknown command are the room doing its job, and are none. Never throws: a
+    /// problem that cannot be kept must not fail the room's operation or hide the exception it is about.
     /// </summary>
     /// <param name="kind">What went wrong.</param>
     /// <param name="name">The command or hook, or the call that failed.</param>
@@ -2326,6 +2469,17 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain where TState : class
         }
 
         _metrics.Problem(RoomType, kind);
+        try
+        {
+            DateTimeOffset at = Now;
+            _table.CountProblem(_summary, kind, name, at.UtcTicks);
+            _problems.Add(RoomProblem.Create(at, kind, RoomType, RoomId, Record.Incarnation, name, player, exception));
+        }
+        catch (Exception)
+        {
+            // Nothing here is expected to throw. If something does, the problem is still counted in the metrics, and
+            // the exception it is about goes on as it would have; logging this could throw again.
+        }
     }
 
     /// <summary>
