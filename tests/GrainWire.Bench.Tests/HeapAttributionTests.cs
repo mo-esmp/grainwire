@@ -55,4 +55,16 @@ public class HeapAttributionTests
         IReadOnlyDictionary<string, long> buckets = HeapAttribution.Parse("     1,603,588  GC Heap bytes\n\n  Object Bytes     Count  Type\n");
         Assert.All(buckets.Values, bytes => Assert.Equal(0, bytes));
     }
+
+    [Fact]
+    public void The_objects_of_one_type_are_counted_with_their_own_bytes_over_every_line_of_the_type()
+    {
+        string report = "     1,603,588  GC Heap bytes\n\n  Object Bytes     Count  Type\n"
+            + "            120       700  GrainWire.Internal.RoomProblem  [GrainWire.Abstractions.dll]\n"
+            + "            120       300  GrainWire.Internal.RoomProblem (Bytes > 1K)  [GrainWire.Abstractions.dll]\n"
+            + "             56        10  GrainWire.Internal.ProblemLog  [GrainWire.Abstractions.dll]\n"
+            + "             56         5  GrainWire.Internal.RoomProblem[]  [GrainWire.Abstractions.dll]\n";
+        Assert.Equal(new TypeCount(1_000, 120_000), HeapAttribution.CountOf(report, "GrainWire.Internal.RoomProblem"));
+        Assert.Equal(new TypeCount(0, 0), HeapAttribution.CountOf(report, "GrainWire.Internal.Missing"));
+    }
 }

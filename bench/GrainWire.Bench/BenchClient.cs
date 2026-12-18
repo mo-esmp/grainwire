@@ -429,6 +429,9 @@ public sealed class BenchClient : IAsyncDisposable
     public Task<bool> SayAsync(string room, string pad) =>
         RequestAsync($"rooms/{room}/cmd/say", $",\"d\":{{\"ts\":{Stopwatch.GetTimestamp()},\"pad\":\"{pad}\"}}");
 
+    /// <summary>Sends the command "fail", which the room's handler throws for; returns when the reply arrives. True would mean the room accepted it.</summary>
+    public Task<bool> FailAsync(string room) => RequestAsync($"rooms/{room}/cmd/fail", "");
+
     /// <summary>
     /// Sends a "say" to a kept room, stamped with the current time and marked for <paramref name="mark"/> when it is
     /// not null; returns when the reply arrives. False when it was refused, had no reply or could not be sent.
