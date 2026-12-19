@@ -3,13 +3,17 @@ using ChatSample.Server.Auth;
 using ChatSample.Server.Data;
 using ChatSample.Server.Rooms;
 using GrainWire;
+using GrainWire.Dashboard;
 using GrainWire.Server;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
 namespace ChatSample.Server;
 
-/// <summary>Builds the chat server: Orleans silo, GrainWire gateway, database, sign-in and the Web API.</summary>
+/// <summary>
+/// Builds the chat server: Orleans silo, GrainWire gateway, database, sign-in, the Web API and, in Development, the
+/// dashboard.
+/// </summary>
 public static class ChatServerHost
 {
     /// <summary>
@@ -56,6 +60,15 @@ public static class ChatServerHost
             });
         builder.Services.AddAuthorization();
 
+        // The live view of the open chats and the signed-in users' inboxes, at /grainwire. Only in Development: it has
+        // no sign-in here, and shows every open chat's title and members. The bearer tokens of the API cannot open it,
+        // since a browser that opens a page sends none; an app that keeps it in Production adds a cookie scheme for its
+        // operators and maps it with RequireAuthorization(...) (docs/dashboard.md).
+        if (builder.Environment.IsDevelopment())
+        {
+            builder.Services.AddGrainWireDashboard();
+        }
+
         string[] origins = config.GetSection("Chat:ClientOrigins").Get<string[]>() ?? ["http://localhost:5302"];
         builder.Services.AddCors(o => o.AddDefaultPolicy(policy =>
             policy.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod()));
@@ -72,6 +85,10 @@ public static class ChatServerHost
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapGrainWire();
+        if (app.Environment.IsDevelopment())
+        {
+            app.MapGrainWireDashboard();
+        }
 
         app.MapGroup("/api").MapAuth();
         app.MapGroup("/api").RequireAuthorization().MapChats();

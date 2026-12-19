@@ -11,6 +11,7 @@
     <!-- Pins a patched version over the one JwtBearer brings in; see Directory.Packages.props. -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <ProjectReference Include="../../../src/GrainWire.Abstractions/GrainWire.Abstractions.csproj" />
+    <ProjectReference Include="../../../src/GrainWire.Dashboard/GrainWire.Dashboard.csproj" />
     <ProjectReference Include="../../../src/GrainWire.Server/GrainWire.Server.csproj" />
   </ItemGroup>
 </Project>

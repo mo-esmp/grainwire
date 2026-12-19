@@ -293,4 +293,4 @@ First preview.
   names the silos that did not answer. A room's state is what `GetInspectedState()` returns, the whole state by
   default. Outside the Development environment every request is answered `403` until the endpoints require
   authorization (`RequireAuthorization(...)`), or `GrainWireDashboardOptions.AllowAnonymousAccess` is set for a page
-  protected in another way. The chess sample maps it at `/grainwire` in Development, with browser tests.
+  protected in another way. The chess and chat samples map it at `/grainwire` in Development, with browser tests.
