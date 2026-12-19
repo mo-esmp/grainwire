@@ -80,6 +80,36 @@ public partial class HeapDumpTests
         Assert.Throws<InvalidDataException>(() => HeapDump.Read(whole[..100]));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(16)]
+    [InlineData(64)]
+    [InlineData(88)]
+    public void A_heap_dump_cut_off_after_its_objects_is_refused(int missing)
+    {
+        // The last 88 bytes follow the multipliers: the dump's own fields, its end, and the stream's table and trailer.
+        byte[] whole = File.ReadAllBytes(Sample);
+        Assert.Throws<InvalidDataException>(() => HeapDump.Read(whole[..^missing]));
+    }
+
+    [Fact]
+    public void A_heap_dump_with_bytes_after_its_end_is_refused()
+    {
+        byte[] whole = File.ReadAllBytes(Sample);
+        Assert.Throws<InvalidDataException>(() => HeapDump.Read([.. whole, 0, 0, 0, 0]));
+    }
+
+    [Fact]
+    public void A_heap_dump_is_read_the_same_from_its_file_as_from_its_bytes()
+    {
+        HeapDump fromFile = HeapDump.Read(Sample);
+        HeapDump fromBytes = HeapDump.Read(File.ReadAllBytes(Sample));
+        Assert.Equal(fromBytes.TotalBytes, fromFile.TotalBytes);
+        Assert.Equal(fromBytes.Objects, fromFile.Objects);
+        Assert.Equal(fromBytes.Types, fromFile.Types);
+    }
+
     [Fact]
     public void A_sampled_heap_dump_is_refused_since_its_objects_are_not_the_whole_heap()
     {

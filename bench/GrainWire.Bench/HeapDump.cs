@@ -21,8 +21,9 @@ public readonly record struct HeapType(string Name, long Objects, long Bytes);
 /// </para>
 /// <para>
 /// The file is the format of dotnet-gcdump's own reader (its <c>GCHeapDump</c> and <c>MemoryGraph</c>, read with
-/// FastSerialization), which ships in no package; this reads the part of it that holds the objects, and stops after the
-/// two numbers that say whether the dump was sampled. Checked against the reader of dotnet-gcdump 10.0.750501.
+/// FastSerialization), which ships in no package. This reads the whole file, so that one cut off anywhere is refused,
+/// but keeps in memory only the two parts of the graph it needs: each node's place, and the nodes themselves. It skips
+/// the nodes' addresses and the names of the types' modules. Checked against the reader of dotnet-gcdump 10.0.750501.
 /// </para>
 /// </remarks>
 /// <param name="TotalBytes">The dump's own total of the heap, which the objects' sizes add up to exactly.</param>
@@ -32,7 +33,13 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
 {
     /// <summary>Reads a ".gcdump" file.</summary>
     /// <exception cref="InvalidDataException">The file is not a heap dump this can read, is cut off, or was sampled.</exception>
-    public static HeapDump Read(string path) => Read(File.ReadAllBytes(path));
+    /// <exception cref="IOException">The file could not be opened or read.</exception>
+    public static HeapDump Read(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        using FileStream file = new(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1 << 16);
+        return Read(file);
+    }
 
     /// <summary>Reads the bytes of a ".gcdump" file.</summary>
     /// <exception cref="InvalidDataException">
@@ -42,19 +49,29 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
     public static HeapDump Read(byte[] bytes)
     {
         ArgumentNullException.ThrowIfNull(bytes);
+        using MemoryStream stream = new(bytes, writable: false);
+        return Read(stream);
+    }
+
+    private static HeapDump Read(Stream stream)
+    {
         try
         {
-            return new Reader(bytes).ReadDump();
+            return new Reader(stream).ReadDump();
+        }
+        catch (EndOfStreamException e)
+        {
+            throw new InvalidDataException("The heap dump ends too early.", e);
         }
         catch (Exception e) when (e is ArgumentOutOfRangeException or IndexOutOfRangeException or OverflowException)
         {
-            // A position or a length past the end: the file is cut off, or a field was misread.
-            throw new InvalidDataException("The heap dump ends too early.", e);
+            // A position or a length past the end of a part: the file is cut off, or a field was misread.
+            throw new InvalidDataException("The heap dump ends too early, or a field of it does not fit.", e);
         }
     }
 
-    /// <summary>A forward-only reader of FastSerialization's stream, for the objects that a ".gcdump" file holds.</summary>
-    private ref struct Reader(byte[] bytes)
+    /// <summary>A reader of FastSerialization's stream, for the objects that a ".gcdump" file holds.</summary>
+    private sealed class Reader(Stream stream)
     {
         private const string Signature = "!FastSerialization.1";
 
@@ -70,18 +87,24 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
         private const byte TaggedInt16 = 9;
         private const byte TaggedInt32 = 10;
         private const byte TaggedInt64 = 11;
+        private const byte SkipRegion = 12;
         private const byte TaggedString = 13;
         private const byte Blob = 14;
 
         // A node's offset in the graph's blob when it has no definition.
         private const uint UndefinedNode = uint.MaxValue;
 
-        private readonly ReadOnlySpan<byte> _bytes = bytes;
-        private int _position;
+        private readonly long _length = stream.Length;
+
+        // Where each forward reference points, and where the objects end: from the stream's trailer.
+        private long[] _forwardReferences = [];
+        private long _endOfObjects;
 
         public HeapDump ReadDump()
         {
-            if (ReadInt32() != Signature.Length || Encoding.ASCII.GetString(Take(Signature.Length)) != Signature)
+            ReadTrailer();
+            stream.Position = 0;
+            if (ReadInt32() != Signature.Length || Encoding.ASCII.GetString(ReadBytes(Signature.Length)) != Signature)
             {
                 throw new InvalidDataException("Not a heap dump: the file does not start with FastSerialization's signature.");
             }
@@ -110,8 +133,8 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
             HeapDump dump = ReadGraph();
 
             // The rest of the graph: each node's address, then whether it is 64-bit, tagged.
-            int addresses = ReadInt32();
-            Skip(checked(addresses * 8L));
+            int addresses = ReadNonNegativeInt32("addresses");
+            Skip(addresses * 8L);
             SkipToEndOfObject();
 
             ReadByte();     // whether the process is 64-bit, again
@@ -122,7 +145,78 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
                 throw new InvalidDataException($"The heap dump was sampled (its objects are multiplied by {countMultiplier} in count and {sizeMultiplier} in size), so its objects are not the whole heap.");
             }
 
+            // The dump's other fields (GCHeapDump's FromStream), then what a newer writer added, tagged, and the dump's end.
+            ExpectNull("information about a JavaScript heap");
+            ExpectNull("information about the .NET heap's segments");
+            SkipString();       // the collection's log
+            Skip(8);            // when the dump was taken
+            SkipString();       // the machine's name
+            SkipString();       // the process's name
+            Skip(4 + 8 + 8);    // the process's id, its committed memory and its working set
+            int multipliersByType = ReadNonNegativeInt32("multipliers by type");
+            if (multipliersByType != 0)
+            {
+                throw new InvalidDataException($"The heap dump was sampled (it has {multipliersByType:N0} multipliers by type), so its objects are not the whole heap.");
+            }
+
+            SkipToEndOfObject();
+            ExpectTag(EndObject, "the end of the stream's objects");
+            if (stream.Position != _endOfObjects)
+            {
+                throw new InvalidDataException($"The heap dump's objects end at {stream.Position:N0}, but its trailer says they end at {_endOfObjects:N0}.");
+            }
+
             return dump;
+        }
+
+        /// <summary>
+        /// The end of FastSerialization's stream: the table of its forward references, then a trailer that holds where
+        /// the table starts, then where the trailer starts. A file cut off, or with bytes after its end, has no such end.
+        /// </summary>
+        private void ReadTrailer()
+        {
+            if (_length < 12)
+            {
+                throw new EndOfStreamException();
+            }
+
+            stream.Position = _length - 4;
+            long trailer = ReadInt32();
+            if (trailer < 0 || trailer > _length - 8)
+            {
+                throw CutOff($"its last bytes point to a trailer at {trailer:N0}");
+            }
+
+            stream.Position = trailer;
+            long table = ReadInt32();
+            if (table < 0 || table > trailer - 4)
+            {
+                throw CutOff($"its trailer points to a table at {table:N0}");
+            }
+
+            stream.Position = table;
+            int count = ReadInt32();
+            if (count < 0 || table + 4 + (count * 4L) != trailer)
+            {
+                throw CutOff($"its table of {count:N0} forward references does not end where its trailer starts");
+            }
+
+            _forwardReferences = new long[count];
+            for (int i = 0; i < count; i++)
+            {
+                long label = ReadInt32();
+                if (label < 0 || label > table)
+                {
+                    throw CutOff($"forward reference {i} points to {label:N0}");
+                }
+
+                _forwardReferences[i] = label;
+            }
+
+            _endOfObjects = table;
+
+            static InvalidDataException CutOff(string what) =>
+                new($"The heap dump does not end as FastSerialization ends a stream: {what}. It is cut off, or has bytes after its end.");
         }
 
         /// <summary>The fields of a Graph (its <c>FromStream</c>), with each node's type and size read from its blob.</summary>
@@ -137,13 +231,13 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
             {
                 names[i] = ReadString() ?? "";
                 sizes[i] = ReadInt32();
-                ReadString();   // the module
+                SkipString();   // the module
             }
 
             int nodeCount = ReadNonNegativeInt32("nodes");
-            ReadOnlySpan<byte> labels = Take(checked(nodeCount * 4));
+            ReadOnlySpan<byte> labels = ReadBytes(checked(nodeCount * 4));
             int blobLength = ReadNonNegativeInt32("bytes of nodes");
-            ReadOnlySpan<byte> blob = Take(blobLength);
+            ReadOnlySpan<byte> blob = ReadBytes(blobLength);
 
             long[] objects = new long[typeCount];
             long[] bytesOfType = new long[typeCount];
@@ -205,7 +299,7 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
 
         /// <summary>
         /// Skips what a newer writer added to the end of an object, as FastSerialization does after every object: tagged
-        /// values and whole objects, up to the object's own end.
+        /// values, regions it can skip, and whole objects, up to the object's own end.
         /// </summary>
         private void SkipToEndOfObject()
         {
@@ -231,10 +325,14 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
                         Skip(8);
                         break;
                     case TaggedString:
-                        ReadString();
+                        SkipString();
                         break;
                     case Blob:
                         Skip(ReadNonNegativeInt32("bytes of a blob"));
+                        break;
+                    case SkipRegion:
+                        // A tagged object: a forward reference to its end, then the object, which the reference skips.
+                        SkipRegionTo(ReadInt32());
                         break;
                     case NullReference:
                         break;
@@ -250,11 +348,25 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
 
                         break;
                     default:
-                        // A region skipped by a forward reference would need the stream's table of them; the parts read
-                        // here have none.
-                        throw new InvalidDataException($"Unexpected tag {tag} at {_position - 1:N0} in the heap dump.");
+                        throw new InvalidDataException($"Unexpected tag {tag} at {stream.Position - 1:N0} in the heap dump.");
                 }
             }
+        }
+
+        private void SkipRegionTo(int forwardReference)
+        {
+            if ((uint)forwardReference >= (uint)_forwardReferences.Length)
+            {
+                throw new InvalidDataException($"The heap dump skips a region to forward reference {forwardReference}, which its table does not hold.");
+            }
+
+            long end = _forwardReferences[forwardReference];
+            if (end < stream.Position || end > _endOfObjects)
+            {
+                throw new InvalidDataException($"The heap dump skips a region from {stream.Position:N0} to {end:N0}, outside its objects.");
+            }
+
+            stream.Position = end;
         }
 
         private void ExpectTag(byte tag, string what)
@@ -262,15 +374,30 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
             byte found = ReadByte();
             if (found != tag)
             {
-                throw new InvalidDataException($"Not a heap dump this can read: tag {found} where {what} should start, at {_position - 1:N0}.");
+                throw new InvalidDataException($"Not a heap dump this can read: tag {found} where {what} should start, at {stream.Position - 1:N0}.");
             }
         }
 
+        /// <summary>An object that dotnet-gcdump writes as null; anything else is refused, since this cannot skip it.</summary>
+        private void ExpectNull(string what)
+        {
+            byte found = ReadByte();
+            if (found != NullReference)
+            {
+                throw new InvalidDataException($"The heap dump holds {what} (tag {found} at {stream.Position - 1:N0}), which dotnet-gcdump does not write and this does not read.");
+            }
+        }
+
+        private string? ReadString() => ReadString(keep: true);
+
+        private void SkipString() => ReadString(keep: false);
+
         /// <summary>
         /// A string as FastSerialization writes it: its number of characters (-1 for null), then each character in one to
-        /// three bytes, as UTF-8 writes characters below U+10000.
+        /// three bytes, as UTF-8 writes characters below U+10000. Without <paramref name="keep"/>, the characters are only
+        /// passed over, and nothing is allocated.
         /// </summary>
-        private string? ReadString()
+        private string? ReadString(bool keep)
         {
             int length = ReadInt32();
             if (length == -1)
@@ -278,24 +405,25 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
                 return null;
             }
 
-            if (length < 0 || length > _bytes.Length - _position)
+            if (length < 0 || length > _length - stream.Position)
             {
-                throw new InvalidDataException($"A string of {length:N0} characters at {_position - 4:N0} does not fit in the heap dump.");
+                throw new InvalidDataException($"A string of {length:N0} characters at {stream.Position - 4:N0} does not fit in the heap dump.");
             }
 
-            StringBuilder text = new(length);
+            StringBuilder? text = keep ? new(length) : null;
             for (int i = 0; i < length; i++)
             {
                 int b = ReadByte();
-                text.Append(b switch
+                char character = b switch
                 {
                     < 0x80 => (char)b,
                     < 0xE0 => (char)(((b & 0x1F) << 6) | (ReadByte() & 0x3F)),
                     _ => (char)(((b & 0x0F) << 12) | ((ReadByte() & 0x3F) << 6) | (ReadByte() & 0x3F)),
-                });
+                };
+                text?.Append(character);
             }
 
-            return text.ToString();
+            return text?.ToString();
         }
 
         /// <summary>
@@ -326,21 +454,54 @@ public sealed record HeapDump(long TotalBytes, long Objects, IReadOnlyList<HeapT
             return value;
         }
 
-        private ReadOnlySpan<byte> Take(long length)
+        /// <summary>The next bytes, in an array of their own: only for the parts of the graph this keeps.</summary>
+        private byte[] ReadBytes(int length)
         {
-            ReadOnlySpan<byte> taken = _bytes.Slice(_position, checked((int)length));
-            _position += (int)length;
-            return taken;
+            CheckRemaining(length);
+            byte[] bytes = GC.AllocateUninitializedArray<byte>(length);
+            stream.ReadExactly(bytes);
+            return bytes;
         }
 
-        private void Skip(long length) => Take(length);
+        private void Skip(long length)
+        {
+            CheckRemaining(length);
+            stream.Position += length;
+        }
 
-        private byte ReadByte() => Take(1)[0];
+        private void CheckRemaining(long length)
+        {
+            if (length < 0 || length > _length - stream.Position)
+            {
+                throw new EndOfStreamException();
+            }
+        }
 
-        private int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4));
+        private byte ReadByte()
+        {
+            int b = stream.ReadByte();
+            return b >= 0 ? (byte)b : throw new EndOfStreamException();
+        }
 
-        private long ReadInt64() => BinaryPrimitives.ReadInt64LittleEndian(Take(8));
+        private int ReadInt32()
+        {
+            Span<byte> bytes = stackalloc byte[4];
+            stream.ReadExactly(bytes);
+            return BinaryPrimitives.ReadInt32LittleEndian(bytes);
+        }
 
-        private float ReadSingle() => BinaryPrimitives.ReadSingleLittleEndian(Take(4));
+        private long ReadInt64()
+        {
+            Span<byte> bytes = stackalloc byte[8];
+            stream.ReadExactly(bytes);
+            return BinaryPrimitives.ReadInt64LittleEndian(bytes);
+        }
+
+        private float ReadSingle()
+        {
+            Span<byte> bytes = stackalloc byte[4];
+            stream.ReadExactly(bytes);
+            return BinaryPrimitives.ReadSingleLittleEndian(bytes);
+        }
     }
 }

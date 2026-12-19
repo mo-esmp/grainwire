@@ -73,11 +73,12 @@ public static class HeapAttribution
     {
         ArgumentNullException.ThrowIfNull(types);
         ArgumentNullException.ThrowIfNull(typeName);
+        string sizeClass = typeName + " (";
         long objects = 0;
         long bytes = 0;
         foreach (HeapType type in types)
         {
-            if (type.Name == typeName || type.Name.StartsWith(typeName + " (", StringComparison.Ordinal))
+            if (type.Name == typeName || type.Name.StartsWith(sizeClass, StringComparison.Ordinal))
             {
                 objects += type.Objects;
                 bytes += type.Bytes;

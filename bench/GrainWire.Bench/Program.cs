@@ -357,7 +357,7 @@ static async Task LoadRun(LoadOptions options, int run, List<IReadOnlyList<Figur
         {
             bool gcAdaptationOff = Environment.GetEnvironmentVariable("DOTNET_GCDynamicAdaptationMode") == "0";
             string dump = Path.Combine(options.GcDump, options.SiloDumpName(run, gcAdaptationOff));
-            (HeapDump? heapDump, string? unreadable) = await DumpHeap(processes[0].Id, dump, "the silo", line) is string failure
+            (HeapDump? heapDump, string? unreadable) = await GcDumpTool.DumpAsync(processes[0].Id, dump, "the silo", line) is string failure
                 ? (null, failure)
                 : ReadDump(dump);
             if (heapDump is null)
@@ -1000,7 +1000,7 @@ static async Task<IdleStates> IdleRun(int connections, int roomsPerConnection, i
             int firstGateway = processes[1].Process.Id;
             afterSample = async state =>
             {
-                if (state == gcdumpState && await DumpHeap(firstGateway, Path.Combine(gcdump, DumpName(connections, state, "gcdump")), "the first gateway", log) is string failure)
+                if (state == gcdumpState && await GcDumpTool.DumpAsync(firstGateway, Path.Combine(gcdump, DumpName(connections, state, "gcdump")), "the first gateway", log) is string failure)
                 {
                     dumpFailures.Add(failure);
                 }
@@ -1038,77 +1038,6 @@ static (HeapDump? Dump, string? Failure) ReadDump(string path)
 /// one directory and compared: taking one never deletes another's.
 /// </summary>
 static string DumpName(int connections, int state, string extension) => $"gateway-{connections}-state{state}.{extension}";
-
-/// <summary>
-/// Takes a heap dump of a process with dotnet-gcdump to <paramref name="dump"/>, and saves its report beside it with the
-/// extension .txt, for reading by eye: what the benchmark counts it reads from the dump itself, since the report's sizes
-/// of strings and arrays are those of one object each. Returns what failed, or null. A failure never stops the run: the
-/// report then says there is no dump.
-/// </summary>
-static async Task<string?> DumpHeap(int pid, string dump, string who, Action<string> log)
-{
-    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dump))!);   // a full path always has a directory
-    string text = Path.ChangeExtension(dump, ".txt");
-    File.Delete(dump);
-    File.Delete(text);
-
-    Stopwatch watch = Stopwatch.StartNew();
-    (string? failure, _) = await RunTool(["collect", "-p", pid.ToString(CultureInfo.InvariantCulture), "-o", dump]);
-    if (failure is not null)
-    {
-        return failure;
-    }
-
-    (failure, string report) = await RunTool(["report", dump]);
-    if (failure is not null)
-    {
-        return failure;
-    }
-
-    await File.WriteAllTextAsync(text, report);
-    log($"- Heap dump of {who} in {watch.Elapsed.TotalSeconds:F1} s: {dump}");
-    return null;
-
-    static async Task<(string? Failure, string Output)> RunTool(string[] arguments)
-    {
-        ProcessStartInfo start = new("dotnet-gcdump") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (string argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        string what = $"dotnet-gcdump {arguments[0]}";
-        Process process;
-        try
-        {
-            process = Process.Start(start)!;
-        }
-        catch (Exception e)
-        {
-            return ($"{what} could not be started ({e.Message})", "");
-        }
-
-        using (process)
-        {
-            Task<string> output = process.StandardOutput.ReadToEndAsync();
-            Task<string> error = process.StandardError.ReadToEndAsync();
-            using CancellationTokenSource limit = new(TimeSpan.FromMinutes(3));
-            try
-            {
-                await process.WaitForExitAsync(limit.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                process.Kill(entireProcessTree: true);
-                return ($"{what} took more than three minutes", "");
-            }
-
-            return process.ExitCode == 0
-                ? (null, await output)
-                : ($"{what} exited with code {process.ExitCode} ({(await error).Trim()})", "");
-        }
-    }
-}
 
 // ---------------------------------------------------------------- the floor (step 0)
 
