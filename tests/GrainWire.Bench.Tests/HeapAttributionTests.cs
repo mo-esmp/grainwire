@@ -23,49 +23,59 @@ public class HeapAttributionTests
     }
 
     [Fact]
-    public void A_report_is_summed_per_bucket()
+    public void Every_type_is_counted_in_full_under_its_bucket()
     {
-        // The sample is a real "dotnet-gcdump report" of a gateway: its header, its first 40 type lines and a few lines
-        // from further down. The first column is the size of one object, so a line counts bytes × count (exact for
-        // fixed-size classes, approximate for strings and arrays).
-        // Counted by hand: MQTTnet is 192 × 1 + 152 × 100; "Other" is every line whose name starts with no listed namespace.
-        IReadOnlyDictionary<string, long> buckets = HeapAttribution.Parse(File.ReadAllText("gcdump-report-sample.txt"));
-        Assert.Equal(15_392, buckets[HeapAttribution.MqttNet]);
-        Assert.Equal(4_197_008, buckets[HeapAttribution.Other]);
+        HeapType[] types =
+        [
+            new("MQTTnet.Server.Internal.MqttSession", 10, 1_520),
+            new("MqttWire.Server.MqttWireConnection", 10, 2_000),
+            new("System.String", 3_000, 180_000),
+            new("System.Byte[] (Bytes > 1K)", 20, 41_000),
+            new("GrainWire.Server.Internal.GatewayConnection", 10, 1_200),
+            new("GrainWire.Internal.RoomAttachments", 2, 96),
+        ];
+
+        IReadOnlyDictionary<string, long> buckets = HeapAttribution.Attribute(types);
+        Assert.Equal(1_520, buckets[HeapAttribution.MqttNet]);
+        Assert.Equal(2_000, buckets[HeapAttribution.MqttWire]);
+        Assert.Equal(1_296, buckets[HeapAttribution.GrainWire]);
+        Assert.Equal(221_000, buckets[HeapAttribution.Other]);
+        Assert.Equal(0, buckets[HeapAttribution.Orleans]);
         Assert.Equal(HeapAttribution.Buckets.Length, buckets.Count);   // every bucket is present, with 0 if nothing fell into it
     }
 
     [Fact]
-    public void The_total_is_the_dumps_own_heap_bytes_not_the_sum_of_the_lines()
+    public void The_buckets_of_a_dump_add_up_to_its_own_total()
     {
-        // For strings and arrays the report shows the size of one object, not the average, so bytes × count does not add
-        // up to the heap. The header line does.
-        Assert.Equal(9_354_919, HeapAttribution.TotalOf(File.ReadAllText("gcdump-report-sample.txt")));
+        HeapDump dump = HeapDump.Read("heap-sample.gcdump");
+        IReadOnlyDictionary<string, long> buckets = HeapAttribution.Attribute(dump.Types);
+        Assert.Equal(dump.TotalBytes, buckets.Values.Sum());
+
+        // The sample's strings and byte arrays alone are 336,572 + 31,616 and 1,523,500 + 3,158 bytes, all under "Other".
+        Assert.True(buckets[HeapAttribution.Other] >= 336_572 + 31_616 + 1_523_500 + 3_158);
     }
 
     [Fact]
-    public void A_report_without_its_header_has_no_total()
+    public void The_objects_of_one_type_are_counted_with_their_own_bytes_over_every_entry_of_the_type()
     {
-        Assert.Null(HeapAttribution.TotalOf("            288       404  System.IO.Pipelines.Pipe  [System.IO.Pipelines.dll]\n"));
+        HeapType[] types =
+        [
+            new("GrainWire.Internal.RoomProblem", 700, 84_000),
+            new("GrainWire.Internal.RoomProblem (Bytes > 1K)", 300, 36_000),
+            new("GrainWire.Internal.ProblemLog", 10, 560),
+            new("GrainWire.Internal.RoomProblem[]", 5, 280),
+        ];
+        Assert.Equal(new TypeCount(1_000, 120_000), HeapAttribution.CountOf(types, "GrainWire.Internal.RoomProblem"));
+        Assert.Equal(new TypeCount(0, 0), HeapAttribution.CountOf(types, "GrainWire.Internal.Missing"));
     }
 
     [Fact]
-    public void Lines_that_are_not_types_are_skipped()
+    public void The_strings_of_a_dump_are_counted_at_their_own_sizes()
     {
-        IReadOnlyDictionary<string, long> buckets = HeapAttribution.Parse("     1,603,588  GC Heap bytes\n\n  Object Bytes     Count  Type\n");
-        Assert.All(buckets.Values, bytes => Assert.Equal(0, bytes));
-    }
-
-    [Fact]
-    public void The_objects_of_one_type_are_counted_with_their_own_bytes_over_every_line_of_the_type()
-    {
-        string report = "     1,603,588  GC Heap bytes\n\n  Object Bytes     Count  Type\n"
-            + "            120       700  GrainWire.Internal.RoomProblem  [GrainWire.Abstractions.dll]\n"
-            + "            120       300  GrainWire.Internal.RoomProblem (Bytes > 1K)  [GrainWire.Abstractions.dll]\n"
-            + "             56        10  GrainWire.Internal.ProblemLog  [GrainWire.Abstractions.dll]\n"
-            + "             56         5  GrainWire.Internal.RoomProblem[]  [GrainWire.Abstractions.dll]\n";
-        Assert.Equal(new TypeCount(1_000, 120_000), HeapAttribution.CountOf(report, "GrainWire.Internal.RoomProblem"));
-        Assert.Equal(new TypeCount(0, 0), HeapAttribution.CountOf(report, "GrainWire.Internal.Missing"));
+        // The report's lines give the sample's strings 22 × 2,241 + 31,616 = 80,918 bytes: one size per line, times the count.
+        HeapDump dump = HeapDump.Read("heap-sample.gcdump");
+        TypeCount strings = HeapAttribution.CountOf(dump.Types, "System.String");
+        Assert.Equal(336_572 + 31_616, strings.Bytes);
     }
 
     [Fact]

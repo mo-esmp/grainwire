@@ -76,27 +76,40 @@ at most 1.4% on the new side and 0.4% on the old; the three floors by 3 bytes in
 
 ### 3.1 Who owns the bytes in state 2
 
-One run with heap dumps of the first gateway in state 2 (`idle --gcdump`), read by the benchmark from `dotnet-gcdump
-report`. Per connection is the slope between the dumps at 1,500 and 6,000 connections on that gateway.
+**Corrected on 18 December 2026.** This section first gave a table that the benchmark had read from the text of
+`dotnet-gcdump report`, and said that "other" fell to about 7,200 bytes. That text gives one size per type: for a
+class it is the size of every object, but for strings and arrays it is the size of one of them (an empty string shows
+as 22 bytes), so the rows of strings and arrays were too low, and the rows missed the dumps' own total by 833 bytes.
+The difference row beside them did not bound any one row, since a row's under- and over-counts cancel out. The
+benchmark now reads the `.gcdump` files themselves, each object at its own size, and its rows add up to the dumps'
+total exactly. The dumps of the first run were not kept, so the table below is from a new run of the same code
+(commit `97568d3` and its own benchmark, `idle --gcdump`, on the same machine), read that way. It gives the same rows
+as the first table within 32 bytes, except **"other": about 8,000 bytes, not 7,200**.
 
-| Owner | Bytes per connection |
-|---|---|
-| MQTTnet | 0 |
-| MqttWire | 275 |
-| ASP.NET Core Connections layer and pipes | 832 |
-| Kestrel, ASP.NET Core, WebSocket, sockets | 4,952 |
-| GrainWire | 256 |
-| Orleans | 9 |
-| Other (strings, arrays, runtime, tasks) | 7,248 |
-| Difference from the dumps' own total (strings and arrays are approximate) | 833 |
-| **The dumps' own total** | **14,406** |
+The first table, as the benchmark printed it on 29 November: MQTTnet 0, MqttWire 275, Connections layer and pipes
+832, Kestrel and ASP.NET Core 4,952, GrainWire 256, Orleans 9, other 7,248, a difference of 833 from the dumps' own
+total of 14,406 bytes.
+
+The new run: heap dumps of the first gateway in state 2. Per connection is the slope between the dumps at 1,500 and
+6,000 connections on that gateway.
+
+| Owner | Bytes per connection, read object by object | By the report's text, as the benchmark first read it |
+|---|---:|---:|
+| MQTTnet | 0 | 0 |
+| MqttWire | 275 | 275 |
+| ASP.NET Core Connections layer and pipes | 832 | 832 |
+| Kestrel, ASP.NET Core, WebSocket, sockets | 4,960 | 4,961 |
+| GrainWire | 288 | 288 |
+| Orleans | 8 | 6 |
+| Other (strings, arrays, runtime, tasks) | 7,974 | 7,065 |
+| **The dumps' own total** | **14,337** | rows add up to 13,426 |
 
 Step 0 read the old gateway's dumps object by object and came to MQTTnet 1,752, the Connections layer and pipes 2,176,
-Kestrel and ASP.NET Core 5,096, GrainWire 384, Orleans 16 and "other" 24,859, of 34,283 bytes. The table above comes
-from the report's text, which is approximate for strings and arrays, so only the sizes of the differences are to be
-read: the second Connections layer is gone (2,176 to 832 bytes), and "other", where a library's strings, arrays and
-tasks are counted, fell from about 24,900 bytes to about 7,200. The dump's own total, 14,406 bytes, is 2% above the
-14,083 that `/stats` gave in the same run.
+Kestrel and ASP.NET Core 5,096, GrainWire 384, Orleans 16 and "other" 24,859, of 34,283 bytes (confirmed by a new run
+on 18 December 2026; [step 0](step-0-idle-memory.md), section 5). So the second Connections layer is gone (2,176 to 832
+bytes), and "other", where a library's strings, arrays and tasks are counted, fell from about 24,900 bytes to about
+8,000. The largest single type in it is `System.String`, 954 bytes per connection. The dumps' own total, 14,337 bytes,
+is 2% above the 14,058 that `/stats` gave in the same run (14,406 against 14,083 in the first run).
 
 ### 3.2 What stays after activity
 
@@ -689,6 +702,11 @@ such client was measured.
   directory of its own, and read with a one-off reader of the `.gcdump` files, as in step 0. (The benchmark now puts
   the state in a dump's file name, `gateway-<connections>-state<n>.gcdump`, so that the dumps of several states can
   share a directory.)
+- **The correction of 3.1** (18 December 2026): `idle --gcdump <directory>` once with the benchmark of `97568d3` on a
+  checkout of that commit, on the same machine, then on Windows 10.0.26300 and .NET 10.0.16 (the runtime the processes
+  rolled forward to). Its states, per connection: 13,020, 14,058, 14,386 and 14,479 bytes; no delivery was missing.
+  The four dumps were read with the benchmark's own reader (`HeapDump`), and also with dotnet-gcdump 10.0.750501's
+  `GCHeapDump` and `MemoryGraph`: every type's objects and bytes are the same in both, and add up to each dump's total.
 
 ## 11. Every run of the load workloads
 

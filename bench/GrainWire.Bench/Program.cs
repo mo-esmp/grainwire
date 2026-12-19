@@ -39,8 +39,8 @@ using GrainWire.Server;
 // --gcdump dumps the silo's heap at the end of every run, after its last workload (dotnet-gcdump must be installed),
 // to silo[-failing][-look][-gc-adaptation-off]-run<n>.gcdump, with its report beside it as .txt; gc-adaptation-off when
 // DOTNET_GCDynamicAdaptationMode=0 is in the environment, which the servers inherit. It counts the problems kept
-// (GrainWire.Internal.RoomProblem) and their own bytes. Their strings are counted as System.String, which the report does
-// not attribute to them, so beside the count it prints an upper bound: every character a problem may hold and a
+// (GrainWire.Internal.RoomProblem) and their own bytes, read from the dump. Their strings are counted as System.String,
+// which the dump does not attribute to them, so beside the count it prints an upper bound: every character a problem may hold and a
 // string's header for each of its string fields, from RoomProblem itself.
 //
 //   dotnet run -c Release --project bench/GrainWire.Bench -- idle [--connections 3000] [--factor 4] [--rooms-per-connection 1] [--inbox-qos 0] [--churn-wait 25]
@@ -357,15 +357,17 @@ static async Task LoadRun(LoadOptions options, int run, List<IReadOnlyList<Figur
         {
             bool gcAdaptationOff = Environment.GetEnvironmentVariable("DOTNET_GCDynamicAdaptationMode") == "0";
             string dump = Path.Combine(options.GcDump, options.SiloDumpName(run, gcAdaptationOff));
-            if (await DumpHeap(processes[0].Id, dump, "the silo", line) is string failure)
+            (HeapDump? heapDump, string? unreadable) = await GcDumpTool.DumpAsync(processes[0].Id, dump, "the silo", line) is string failure
+                ? (null, failure)
+                : ReadDump(dump);
+            if (heapDump is null)
             {
-                line($"- No heap dump of the silo: {failure}.");
+                line($"- No heap dump of the silo: {unreadable}.");
             }
             else
             {
-                string report = await File.ReadAllTextAsync(Path.ChangeExtension(dump, ".txt"));
-                long heap = HeapAttribution.TotalOf(report) ?? 0;
-                TypeCount problems = HeapAttribution.CountOf(report, "GrainWire.Internal.RoomProblem");
+                long heap = heapDump.TotalBytes;
+                TypeCount problems = HeapAttribution.CountOf(heapDump.Types, "GrainWire.Internal.RoomProblem");
                 line($"- The silo's heap in the dump: {heap:N0} bytes. Problems kept (GrainWire.Internal.RoomProblem): {problems.Objects:N0}, {problems.Bytes:N0} bytes of their own, without their strings");
                 List<Figure> figures =
                 [
@@ -924,18 +926,32 @@ static async Task<int> RunIdle(int connections, int factor, int roomsPerConnecti
 
     if (gcdump is not null)
     {
-        string smallText = Path.Combine(gcdump, DumpName(small.Connections, gcdumpState, "txt"));
-        string largeText = Path.Combine(gcdump, DumpName(large.Connections, gcdumpState, "txt"));
+        string smallDump = Path.Combine(gcdump, DumpName(small.Connections, gcdumpState, "gcdump"));
+        string largeDump = Path.Combine(gcdump, DumpName(large.Connections, gcdumpState, "gcdump"));
         Line();
-        if (dumpFailures.Count > 0 || !File.Exists(smallText) || !File.Exists(largeText))
+        HeapDump? smallHeap = null, largeHeap = null;
+        if (dumpFailures.Count == 0 && File.Exists(smallDump) && File.Exists(largeDump))
         {
-            Line($"- No attribution: {(dumpFailures.Count > 0 ? string.Join("; ", dumpFailures.Distinct()) : "a heap dump report is missing")}.");
+            try
+            {
+                smallHeap = HeapDump.Read(smallDump);
+                largeHeap = HeapDump.Read(largeDump);
+            }
+            catch (Exception e) when (e is InvalidDataException or IOException)
+            {
+                dumpFailures.Add($"a heap dump could not be read ({e.Message})");
+            }
+        }
+
+        if (smallHeap is null || largeHeap is null)
+        {
+            Line($"- No attribution: {(dumpFailures.Count > 0 ? string.Join("; ", dumpFailures.Distinct()) : "a heap dump is missing")}.");
         }
         else
         {
             // The first gateway carries half of the connections.
-            IReadOnlyDictionary<string, long> smallBuckets = HeapAttribution.Parse(await File.ReadAllTextAsync(smallText));
-            IReadOnlyDictionary<string, long> largeBuckets = HeapAttribution.Parse(await File.ReadAllTextAsync(largeText));
+            IReadOnlyDictionary<string, long> smallBuckets = HeapAttribution.Attribute(smallHeap.Types);
+            IReadOnlyDictionary<string, long> largeBuckets = HeapAttribution.Attribute(largeHeap.Types);
             Line(gcdumpState == 4
                 ? "Who owns the bytes in state 4, per connection that was on one gateway and has gone (slope between the two heap dumps):"
                 : $"Who owns the bytes in state {gcdumpState}, per connection on one gateway (slope between the two heap dumps):");
@@ -943,26 +959,15 @@ static async Task<int> RunIdle(int connections, int factor, int roomsPerConnecti
             Line("| Owner | Bytes per connection |");
             Line("|---|---|");
             double PerConnection(long smallBytes, long largeBytes) => Slope.Between(small.Connections / 2, smallBytes, large.Connections / 2, largeBytes).PerConnection;
-            double attributed = 0;
             foreach (string bucket in HeapAttribution.Buckets)
             {
-                double perConnection = PerConnection(smallBuckets[bucket], largeBuckets[bucket]);
-                attributed += perConnection;
-                Line($"| {bucket} | {perConnection:N0} |");
+                Line($"| {bucket} | {PerConnection(smallBuckets[bucket], largeBuckets[bucket]):N0} |");
             }
 
-            string smallReport = await File.ReadAllTextAsync(smallText);
-            string largeReport = await File.ReadAllTextAsync(largeText);
-            if (HeapAttribution.TotalOf(smallReport) is long smallTotal && HeapAttribution.TotalOf(largeReport) is long largeTotal)
-            {
-                double total = PerConnection(smallTotal, largeTotal);
-                Line($"| Difference from the dumps' own total (strings and arrays are approximate) | {total - attributed:N0} |");
-                Line($"| **The dumps' own total** | **{total:N0}** |");
-            }
-
+            Line($"| **The dumps' own total** | **{PerConnection(smallHeap.TotalBytes, largeHeap.TotalBytes):N0}** |");
             Line();
+            Line("Every object is counted at its own size, read from the dump files, so the rows add up to the total (each row is rounded).");
             Line("A type is counted under its own namespace, so the strings, arrays and tasks that belong to a library's objects are under \"Other\". Compare with the floor to see how much of \"Other\" comes with any WebSocket.");
-            Line("For strings and arrays the dump's report gives the size of one object, not the average, so their rows are approximate; the difference row shows by how much the rows miss the dumps' own total.");
         }
     }
 
@@ -995,7 +1000,7 @@ static async Task<IdleStates> IdleRun(int connections, int roomsPerConnection, i
             int firstGateway = processes[1].Process.Id;
             afterSample = async state =>
             {
-                if (state == gcdumpState && await DumpHeap(firstGateway, Path.Combine(gcdump, DumpName(connections, state, "gcdump")), "the first gateway", log) is string failure)
+                if (state == gcdumpState && await GcDumpTool.DumpAsync(firstGateway, Path.Combine(gcdump, DumpName(connections, state, "gcdump")), "the first gateway", log) is string failure)
                 {
                     dumpFailures.Add(failure);
                 }
@@ -1015,80 +1020,24 @@ static async Task<IdleStates> IdleRun(int connections, int roomsPerConnection, i
     }
 }
 
+/// <summary>Reads a heap dump; on failure, the dump is null and the reason says why it could not be read.</summary>
+static (HeapDump? Dump, string? Failure) ReadDump(string path)
+{
+    try
+    {
+        return (HeapDump.Read(path), null);
+    }
+    catch (Exception e) when (e is InvalidDataException or IOException)
+    {
+        return (null, $"it could not be read ({e.Message})");
+    }
+}
+
 /// <summary>
 /// The file of a heap dump or of its report. The state is in the name, so that the dumps of two states can be kept in
 /// one directory and compared: taking one never deletes another's.
 /// </summary>
 static string DumpName(int connections, int state, string extension) => $"gateway-{connections}-state{state}.{extension}";
-
-/// <summary>
-/// Takes a heap dump of a process with dotnet-gcdump to <paramref name="dump"/>, and saves its report beside it with the
-/// extension .txt. Returns what failed, or null. A failure never stops the run: the report then says there is no dump.
-/// </summary>
-static async Task<string?> DumpHeap(int pid, string dump, string who, Action<string> log)
-{
-    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dump))!);   // a full path always has a directory
-    string text = Path.ChangeExtension(dump, ".txt");
-    File.Delete(dump);
-    File.Delete(text);
-
-    Stopwatch watch = Stopwatch.StartNew();
-    (string? failure, _) = await RunTool(["collect", "-p", pid.ToString(CultureInfo.InvariantCulture), "-o", dump]);
-    if (failure is not null)
-    {
-        return failure;
-    }
-
-    (failure, string report) = await RunTool(["report", dump]);
-    if (failure is not null)
-    {
-        return failure;
-    }
-
-    await File.WriteAllTextAsync(text, report);
-    log($"- Heap dump of {who} in {watch.Elapsed.TotalSeconds:F1} s: {dump}");
-    return null;
-
-    static async Task<(string? Failure, string Output)> RunTool(string[] arguments)
-    {
-        ProcessStartInfo start = new("dotnet-gcdump") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (string argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        string what = $"dotnet-gcdump {arguments[0]}";
-        Process process;
-        try
-        {
-            process = Process.Start(start)!;
-        }
-        catch (Exception e)
-        {
-            return ($"{what} could not be started ({e.Message})", "");
-        }
-
-        using (process)
-        {
-            Task<string> output = process.StandardOutput.ReadToEndAsync();
-            Task<string> error = process.StandardError.ReadToEndAsync();
-            using CancellationTokenSource limit = new(TimeSpan.FromMinutes(3));
-            try
-            {
-                await process.WaitForExitAsync(limit.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                process.Kill(entireProcessTree: true);
-                return ($"{what} took more than three minutes", "");
-            }
-
-            return process.ExitCode == 0
-                ? (null, await output)
-                : ($"{what} exited with code {process.ExitCode} ({(await error).Trim()})", "");
-        }
-    }
-}
 
 // ---------------------------------------------------------------- the floor (step 0)
 
