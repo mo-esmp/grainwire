@@ -868,3 +868,97 @@ describe("a rejoin the room cannot read", () => {
     expect(sent("sys/join").length).toBe(2);
   });
 });
+
+describe("the user channel", () => {
+  const channel = "$user/me";
+  const you = { player: "alice", status: "online" } as const;
+
+  function channelSnapshot(ri = "i1", se = "e1", h = 0): SnapshotEnvelope {
+    return { t: "$snapshot", room: channel, ri, se, at: 0, h, d: null, members: [you], you };
+  }
+
+  function invite(seq: number, game: string, extra: { h?: number; ri?: string; se?: string } = {}): EventEnvelope {
+    const event: EventEnvelope = { t: "invite", room: channel, ri: extra.ri ?? "i1", se: extra.se ?? "e1", seq, d: { game } };
+    if (extra.h !== undefined) event.h = extra.h;
+    return event;
+  }
+
+  /** A client whose gateway offers the channel, as CONNACK says when UserChannels is on. */
+  async function offered(): Promise<GrainWireClient> {
+    const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1" });
+    await vi.advanceTimersByTimeAsync(0);
+    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice", "gw-user-channel": "1" } } });
+    client = await connecting;
+    return client;
+  }
+
+  function channelJoins(): Published[] {
+    return gateway.published.filter((p) => p.topic === "rooms/$user/me/sys/join");
+  }
+
+  /** Waits for join number `count` of the channel and answers it with a snapshot and a reply. */
+  async function answerJoin(count: number, first = channelSnapshot()): Promise<Published> {
+    for (let elapsed = 0; channelJoins().length < count; elapsed += 100) {
+      if (elapsed >= 10_000) throw new Error(`The client did not join its channel ${count} times within 10 s.`);
+      await vi.advanceTimersByTimeAsync(100);
+    }
+
+    const join = channelJoins()[count - 1]!;
+    await deliver(first);
+    await deliver({ t: "$reply", room: channel, cmd: join.cmd, status: "ok", code: count === 1 ? "created" : "joined", ri: first.ri });
+    return join;
+  }
+
+  it("is not there when the gateway offers none", async () => {
+    const plain = await connected();
+    expect(plain.user).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(gateway.published.filter((p) => p.topic.startsWith("rooms/$user"))).toEqual([]);
+  });
+
+  it("is joined once, when the app first asks for it, and its notices reach the app", async () => {
+    const c = await offered();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(channelJoins()).toEqual([]);
+
+    const user = c.user!;
+    expect(c.user).toBe(user);
+    const seen: string[] = [];
+    user.onSnapshot((info) => seen.push(`S:${info.you.player}`));
+    user.on<{ game: string }>("invite", (data, meta) => seen.push(`${data.game}#${meta.seq}`));
+
+    await answerJoin(1);
+    await deliver(invite(1, "g1"));
+    expect(seen).toEqual(["S:alice", "g1#1"]);
+    expect(channelJoins()).toHaveLength(1);
+  });
+
+  it("is joined again with its place after a reconnect", async () => {
+    const c = await offered();
+    const seen: string[] = [];
+    c.user!.on<{ game: string }>("invite", (data) => seen.push(data.game));
+    await answerJoin(1);
+    await deliver(invite(1, "g1", { h: 1 }));
+    expect(seen).toEqual(["g1"]);
+
+    gateway.handlers.get("close")?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice", "gw-user-channel": "1" } } });
+    await vi.advanceTimersByTimeAsync(0);
+    const rejoin = await answerJoin(2, channelSnapshot("i1", "e1", 1));
+    expect(rejoin.body).toMatchObject({ ri: "i1", h: 1 });
+  });
+
+  it("is joined again when it is taken away, and keeps its handlers", async () => {
+    const c = await offered();
+    const seen: string[] = [];
+    c.user!.on<{ game: string }>("invite", (data) => seen.push(data.game));
+    await answerJoin(1);
+
+    // The channel is lost (with its silo, say): the client does not give it up.
+    await deliver({ t: "$closed", room: channel, ri: "i1", d: { reason: "removed", message: "gone" } });
+    await answerJoin(2, channelSnapshot("i2", "e2"));
+    await deliver(invite(1, "g2", { ri: "i2", se: "e2" }));
+    expect(seen).toEqual(["g2"]);
+  });
+});

@@ -430,8 +430,17 @@ public abstract class Room
 
     // ---------------------------------------------------------------- driven by the client
 
-    /// <summary>True once the server has accepted a join, also while the first snapshot is still on its way.</summary>
-    internal bool NeedsRejoinLocked => _closedReason is null && !_attached && _joinedOnce;
+    /// <summary>
+    /// True once the server has accepted a join, also while the first snapshot is still on its way. The user channel
+    /// is joined on every connection from the moment the app has asked for it.
+    /// </summary>
+    internal bool NeedsRejoinLocked => _closedReason is null && !_attached && (_joinedOnce || IsUserChannel);
+
+    /// <summary>
+    /// True for the user channel (<see cref="GrainWireClient.User"/>): a room that never ends for the client. Whatever
+    /// takes it away on the server, the client joins it again, and the server creates it anew if it has to.
+    /// </summary>
+    internal bool IsUserChannel { get; init; }
 
     /// <summary>True while a join that failed waits to be tried again on this connection.</summary>
     internal bool RejoinIsScheduledLocked => _nextRejoinAt is not null;
@@ -679,6 +688,15 @@ public abstract class Room
     {
         if (_closedReason is not null)
         {
+            return;
+        }
+
+        if (IsUserChannel)
+        {
+            // Every player has a channel, so one that is gone (lost with its silo, say) is joined again, which creates
+            // it anew. Its handlers and its place stay; the new channel's snapshot starts the place over.
+            _attached = false;
+            RetryRejoinLaterLocked();
             return;
         }
 

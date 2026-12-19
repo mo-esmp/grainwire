@@ -69,7 +69,10 @@ app.MapGrainWire();
 app.Run();
 ```
 
-The gateway processes do not need your room classes. They only pass messages along.
+The gateway processes do not need your room classes. They only pass messages along. Give every
+gateway the same options, `UserChannels` above all: a client that reconnects through a gateway
+without user channels loses its channel until it reconnects through one that has them
+([A channel for each user](rooms.md#a-channel-for-each-user)).
 `AddGrainWireClient` is in the `GrainWire` namespace (package `GrainWire.Abstractions`). It also
 registers `IRoomCommands`, so any app that is an Orleans client, with or without a gateway, can send
 rooms commands ([Commands from the server](rooms.md#commands-from-the-server)).

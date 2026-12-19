@@ -157,6 +157,11 @@ interface Settings {
 /** MQTT 5's "maximum connect time": the reason code the gateway closes a connection with when its token expires. */
 const tokenExpired = 0xa0;
 
+/** The CONNACK user property with which the server offers a user channel, and the channel's room as a client names it. */
+const userChannelProperty = "gw-user-channel";
+const userChannelType = "$user";
+const userChannelId = "me";
+
 /** Connects to a GrainWire gateway. Resolves once the connection is up and the inbox is subscribed. */
 export function connect(options: ConnectOptions): Promise<GrainWireClient> {
   return GrainWireClient.open(options);
@@ -184,6 +189,9 @@ export class GrainWireClient {
   private serverMaxQos = 2;
   private _state: ConnectionState = "disconnected";
   private _playerId: string | undefined;
+  /** Whether the server of the current connection offers a user channel. */
+  private userChannelOffered = false;
+  private _user: UserChannel | undefined;
 
   private constructor(private readonly options: ConnectOptions) {
     // Checked here and not left to MQTT.js: a value from plain JavaScript or from configuration is not held to the types.
@@ -219,6 +227,23 @@ export class GrainWireClient {
   /** The player id the server derived from the credentials. */
   get playerId(): string | undefined {
     return this._playerId;
+  }
+
+  /**
+   * This user's channel: notices the server sends the user outside any room. Undefined when the server does not offer
+   * one (`UserChannels` is off on the gateway). The first time it is read, the client joins the channel; from then on it
+   * joins it again after every reconnect. Add its handlers right after reading it: nothing arrives before a round trip
+   * to the server.
+   */
+  get user(): UserChannel | undefined {
+    if (!this._user && this.userChannelOffered && !this.closedByUser) {
+      const room = new Room<unknown>(this, userChannelType, userChannelId, undefined, this.settings, true);
+      this.rooms.set(room.key, room);
+      this._user = new UserChannel(room);
+      if (this._state === "connected") void room._rejoin();
+    }
+
+    return this._user;
   }
 
   /** Called whenever the connection state changes. Returns a function that removes the listener. */
@@ -409,6 +434,7 @@ export class GrainWireClient {
         this.serverReasonCode = undefined;
         const player = connack.properties?.userProperties?.["gw-player"];
         this._playerId = Array.isArray(player) ? player[0] : player;
+        this.userChannelOffered = connack.properties?.userProperties?.[userChannelProperty] !== undefined;
         this.serverMaxQos = connack.properties?.maximumQoS ?? 2;
         this.mqtt.subscribe(inboxTopic(this.clientId), { qos: this.settings.inboxQos }, (error, granted) => {
           if (error || !granted || granted.some((g) => g.qos > 2)) {
@@ -501,7 +527,8 @@ export class GrainWireClient {
    * room that could not be joined yet keeps its commands until it is back.
    */
   private async resume(): Promise<void> {
-    const rooms = [...this.rooms.values()].filter((room) => room._needsRejoin);
+    // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
+    const rooms = [...this.rooms.values()].filter((room) => room._needsRejoin && (this.userChannelOffered || !room._userChannel));
     await Promise.allSettled(rooms.map((room) => room._rejoin()));
     this._resendCommands();
   }
@@ -654,6 +681,11 @@ export class Room<TView = unknown> {
     readonly id: string,
     private readonly joinData: unknown,
     private readonly settings: { gapWaitMs: number; syncIntervalMs: number; reconnectDelayMs: number; maxReconnectDelayMs: number },
+    /**
+     * True for the user channel: a room that never ends for the client. Whatever takes it away on the server, the
+     * client joins it again, and the server creates it anew if it has to.
+     */
+    private readonly permanent = false,
   ) {
     this.key = `${type}/${id}`;
     this.rejoinDelay = settings.reconnectDelayMs;
@@ -795,9 +827,17 @@ export class Room<TView = unknown> {
 
   // ---------------------------------------------------------------- driven by the client
 
-  /** @internal True once the server has accepted a join, also while the first snapshot is still on its way. */
+  /**
+   * @internal True once the server has accepted a join, also while the first snapshot is still on its way. The user
+   * channel is joined on every connection from the moment the app has asked for it.
+   */
   get _needsRejoin(): boolean {
-    return !this.closed && !this.attached && this.joinedOnce;
+    return !this.closed && !this.attached && (this.joinedOnce || this.permanent);
+  }
+
+  /** @internal True for the user channel. */
+  get _userChannel(): boolean {
+    return this.permanent;
   }
 
   /** @internal True while this connection is joined to the room on the server, as far as the client knows. */
@@ -943,6 +983,14 @@ export class Room<TView = unknown> {
   /** @internal */
   _close(reason: ClosedReason | "left", message: string | undefined, notify: boolean): void {
     if (this.closed) return;
+    if (this.permanent) {
+      // Every player has a channel, so one that is gone (lost with its silo, say) is joined again, which creates it
+      // anew. Its handlers and its place stay; the new channel's snapshot starts the place over.
+      this.attached = false;
+      this.retryRejoinLater();
+      return;
+    }
+
     this._closedReason = reason;
     this.attached = false;
     this.client._forget(this as Room<unknown>);
@@ -1090,4 +1138,51 @@ function defaultClientId(): string {
   }
 
   return randomHex(16);
+}
+
+/**
+ * This user's channel: notices the server sends the user outside any room (`IRoomCommands.SendToUserAsync` on the
+ * server), such as an invite or a message in a chat the user does not have open. Every connection of the user that has
+ * the channel open gets them, in order, each once. Get it from `client.user`; there is nothing to join or leave.
+ *
+ * The client joins the channel when the app first asks for it, and again after every reconnect, as it does a room. A
+ * client that comes back gets the notices the server kept for the user meanwhile, marked as replayed, before newer
+ * ones. A client that starts fresh reads the kept notices with `history()`. The channel never closes for the client: if
+ * the server loses it, the client joins it again.
+ */
+export class UserChannel {
+  /** @internal */
+  constructor(private readonly room: Room<unknown>) {}
+
+  /** Called for every notice with this name, in order. */
+  on<TData = unknown>(name: string, handler: (data: TData, meta: EventMeta) => void): Unsubscribe {
+    return this.room.on(name, handler);
+  }
+
+  /** Called for every notice, in order. */
+  onAny(handler: (name: string, data: unknown, meta: EventMeta) => void): Unsubscribe {
+    return this.room.onAny(handler);
+  }
+
+  /**
+   * Called each time the client has (re)joined the channel and caught up: after the first join, after a reconnect, and
+   * whenever it had to catch up. Notices may have been missed before it; when `historyGap` is true, kept notices were,
+   * and `history()` reads them. If the channel has caught up already, the handler is called at once.
+   */
+  onSnapshot(handler: (info: SnapshotInfo) => void): Unsubscribe {
+    return this.room.onSnapshot((_view, info) => handler(info));
+  }
+
+  /**
+   * Reads a page of the notices the server kept for this user (`keep: true`), backwards, oldest first in the page. They
+   * are returned, not passed to the handlers. See `Room.history`.
+   */
+  history<TData = unknown>(options: HistoryOptions = {}): Promise<HistoryPage<TData>> {
+    return this.room.history<TData>(options);
+  }
+
+  /** Checks the channel against the server now, instead of waiting for the next automatic check. */
+  sync(): Promise<void> {
+    return this.room.sync();
+  }
 }

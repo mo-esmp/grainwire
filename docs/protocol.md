@@ -34,7 +34,8 @@ of MQTT 5, packet by packet and property by property, is in its
 [mqtt-support.md](https://github.com/mo-esmp/mqttwire/blob/main/docs/mqtt-support.md).
 
 On success, CONNACK carries the user property `gw-player` with the player id the server derived
-from the credentials. A refused CONNECT carries a reason code and, unless the client asked for no
+from the credentials, and `gw-user-channel` with the value `1` when the gateway gives every
+connection a user channel (section 8). A refused CONNECT carries a reason code and, unless the client asked for no
 problem information, a reason string of at most 256 bytes. When the server stops, it closes every
 connection with `0x8B` (server shutting down).
 
@@ -74,10 +75,13 @@ A client may **publish** only to:
 ```
 rooms/{type}/{id}/sys/{join|leave|sync|history}     framework requests
 rooms/{type}/{id}/cmd/{name}                 app commands
+rooms/$user/me/sys/{join|leave|sync|history}        the connection's user channel (section 8)
 ```
 
-`type`, `id` and `name` are 1–128 characters of `A-Z a-z 0-9 _ . ~ -`. Anything else a client
-publishes is refused in the PUBACK (reason code and string). Nothing a client publishes is ever
+`type`, `id` and `name` are 1–128 characters of `A-Z a-z 0-9 _ . ~ -`. The user channel is the one
+exception: `$user/me` names the channel of the connection's own player, and takes framework
+requests only. Anything else a client publishes, a command to `$user/me` or a topic that names
+another player's channel among it, is refused in the PUBACK (reason code and string). Nothing a client publishes is ever
 routed to another client.
 
 ## 3. Messages from client to server
@@ -108,7 +112,8 @@ Examples: [`client-join.json`](protocol-golden/client-join.json),
 
 ## 4. Messages from server to client (the inbox)
 
-Every inbox message is a JSON object with a type `t` and the room `room` (`"type/id"`).
+Every inbox message is a JSON object with a type `t` and the room `room` (`"type/id"`, or
+`"$user/me"` for the user channel).
 Types starting with `$` belong to the framework; every other `t` is an app event.
 
 ### 4.1 Events
@@ -345,3 +350,37 @@ or an event sent to them alone. That includes broadcasts kept before they joined
    is attached, or who comes back while it is still kept: in order, once, and before any newer
    event. If more was missed than is kept, or than one catch-up carries, the client is told
    (`gap`) and can page back.
+
+## 8. The user channel
+
+A gateway with user channels (CONNACK says `gw-user-channel: 1`) gives every player a channel of
+their own: a room of the reserved type `$user`, one per player, that only that player can join.
+Server code sends it notices (`IRoomCommands.SendToUserAsync`); nothing else does, and the client
+sends it no commands.
+
+On the wire the channel is always `$user/me`, whoever the player is: a client publishes to
+`rooms/$user/me/sys/{name}`, and every message about the channel names `"room":"$user/me"`. The
+gateway maps it to the connection's own player, so a client can neither name nor reach another
+player's channel, and no player id appears in a topic or a `room` field.
+
+A notice is an ordinary event ([`event-user.json`](protocol-golden/event-user.json)):
+
+```json
+{"t":"invite","room":"$user/me","ri":"c1a0","se":"7f30","seq":3,"h":12,"d":{"game":"abc123"}}
+```
+
+Everything in sections 4 to 7 holds for the channel as for any room: `join`, `sync`, `history`,
+sequence numbers, kept notices (with `h`) and their catch-up. What differs:
+
+- **Join it on every connection.** The gateway creates the channel when it is joined, whether
+  `create` is set or not, and the join is not counted against the rooms a connection may be in or
+  the rooms a player may create in a minute. A client joins it again after every reconnect, like
+  any room, and also after a `$closed` or a `room-not-found`: the channel is never over for the
+  client, and joining it again creates it anew.
+- **Its snapshot has no view.** `d` is `null`, `members` and `you` name the player alone.
+- **Notices are not repeated to a player who was away** unless the server kept them. A notice
+  that is not kept reaches only the connections that have joined the channel at that moment.
+  A kept one also waits in the channel's history: a client that comes back with its place (`h`)
+  gets it in the snapshot's catch-up, and a new client reads it with `sys/history`.
+- **Not offered:** a gateway without user channels answers a join of `$user/me` with
+  `unknown-room-type`.

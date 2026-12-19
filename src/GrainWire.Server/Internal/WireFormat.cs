@@ -1,6 +1,7 @@
 ﻿using System.Buffers;
 using System.Buffers.Text;
 using System.Text.Json;
+using GrainWire.Internal;
 using GrainWire.Protocol;
 
 namespace GrainWire.Server.Internal;
@@ -20,7 +21,7 @@ internal readonly struct EventTemplate
         {
             writer.WriteStartObject();
             writer.WriteString("t", item.Type);
-            writer.WriteString("room", batch.Room);
+            writer.WriteString("room", UserChannel.WireName(batch.Room));
             writer.WriteString("ri", batch.Incarnation);
             writer.WriteString("se", batch.Epoch);
             writer.WritePropertyName("seq");

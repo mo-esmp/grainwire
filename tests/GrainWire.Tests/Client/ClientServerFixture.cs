@@ -28,6 +28,7 @@ public sealed class ClientServerFixture : IAsyncLifetime
             options.RoomCreationsPerMinute = 1_000_000;
             options.MaxConnectionsPerPlayer = 1000;
             options.ExpirySpread = TimeSpan.FromMilliseconds(200);
+            options.UserChannels = true;
         },
         services => services.AddSingleton<IConnectionAuthenticator, ExpiringAuthenticator>());
         Node.App.Services.GetRequiredService<Gateway>().OutboundFilter = Deliver;

@@ -55,6 +55,10 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
   room a command with `IRoomCommands`: `await rooms.SendAsync(new RoomAddress("chess", gameId), "admin-close")`.
   It runs through the same pipeline as a player's, but only in handlers marked
   `[OnMessage("admin-close", From = CommandSenders.Server)]`, which no client can reach.
+- **A channel for each user.** With `UserChannels` on, server code sends one user a notice wherever
+  they are, outside any room: `await rooms.SendToUserAsync(new PlayerId("bob"), "invite", invite)`.
+  Every tab of that user gets it on `client.User` (`client.user`), nobody else can, and a notice
+  sent with `keep: true` waits for a user who is away.
 - **Recovery from server failures.** A saved room carries on from another server without
   anyone reconnecting, and nobody loses their seat because a server failed.
 - **A live view of the rooms.** The dashboard lists the rooms active in a cluster, with the ones

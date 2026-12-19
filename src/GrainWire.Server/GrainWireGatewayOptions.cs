@@ -88,6 +88,15 @@ public sealed class GrainWireGatewayOptions
     /// </summary>
     public int MaxQoS { get; set; } = 2;
 
+    /// <summary>
+    /// Whether clients get a user channel: one room for each player, outside any room the app has, on which server code
+    /// sends them notices with <c>IRoomCommands.SendToUserAsync</c>. When it is on, the gateway says so in every
+    /// CONNACK, and a client joins the channel (<c>$user/me</c>) the first time its app reads <c>client.User</c>
+    /// (<c>client.user</c> in the browser). The channel does not count against <see cref="MaxRoomsPerConnection"/> or
+    /// <see cref="RoomCreationsPerMinute"/>. Off by default: an app that does not use it pays nothing for it.
+    /// </summary>
+    public bool UserChannels { get; set; }
+
     /// <summary>Rooms one player may create per minute through this gateway. Zero or more; with zero, nobody creates rooms here.</summary>
     public int RoomCreationsPerMinute { get; set; } = 10;
 

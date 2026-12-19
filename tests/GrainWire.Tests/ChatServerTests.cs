@@ -20,7 +20,7 @@ public sealed class ChatServerTests(ChatServerFixture server)
 
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
-    /// <summary>The data of an inbox event: the chat, and the message for <c>activity</c>.</summary>
+    /// <summary>The data of a notice on the user's channel: the chat, and the message for <c>activity</c>.</summary>
     private sealed record InboxEvent(string ChatId, MessageDto? Message);
 
     /// <summary>The data of <c>member-added</c> and <c>member-left</c>.</summary>
@@ -40,8 +40,23 @@ public sealed class ChatServerTests(ChatServerFixture server)
         return seen.Task.WaitAsync(Wait);
     }
 
-    private static Task<Room<JsonElement>> OpenInboxAsync(GrainWireClient client, string username) =>
-        client.JoinAsync("inbox", username, new JoinOptions { Create = true });
+    /// <summary>Completes with the data of the first <paramref name="name"/> notice on the user's channel.</summary>
+    private static Task<T> NextAsync<T>(UserChannel channel, string name)
+    {
+        TaskCompletionSource<T> seen = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        channel.On<T>(name, data => seen.TrySetResult(data));
+        return seen.Task.WaitAsync(Wait);
+    }
+
+    /// <summary>The user's channel, once the client has joined it.</summary>
+    private static async Task<UserChannel> OpenInboxAsync(GrainWireClient client)
+    {
+        UserChannel channel = client.User ?? throw new InvalidOperationException("The chat server offers no user channel.");
+        TaskCompletionSource<SnapshotInfo> joined = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using IDisposable subscription = channel.OnSnapshot(info => joined.TrySetResult(info));
+        await joined.Task.WaitAsync(Wait);
+        return channel;
+    }
 
     private static Task<Room<ChatView>> OpenChatAsync(GrainWireClient client, string chatId) =>
         client.JoinAsync<ChatView>("chat", chatId, new JoinOptions { Create = true });
@@ -159,22 +174,26 @@ public sealed class ChatServerTests(ChatServerFixture server)
     }
 
     [Fact]
-    public async Task Only_the_owner_can_join_an_inbox()
+    public async Task Each_user_hears_on_a_channel_of_their_own()
     {
         string alice = ChatServerFixture.NewName("alice");
         string bob = ChatServerFixture.NewName("bob");
         await using GrainWireClient aliceClient = await ConnectAsync(await server.SignUpAsync(alice));
         await using GrainWireClient bobClient = await ConnectAsync(await server.SignUpAsync(bob));
 
-        // Bob can neither create Alice's inbox nor join it once it is open.
-        await Assert.ThrowsAnyAsync<GrainWireClientException>(() => OpenInboxAsync(bobClient, alice));
-        Room<JsonElement> inbox = await OpenInboxAsync(aliceClient, alice);
-        Assert.Equal(alice, inbox.You!.Player);
-        await Assert.ThrowsAnyAsync<GrainWireClientException>(() => OpenInboxAsync(bobClient, alice));
+        // The server gives every connection its user's channel; there is no inbox room to name any more.
+        TaskCompletionSource<SnapshotInfo> snapshot = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        (await OpenInboxAsync(aliceClient)).OnSnapshot(info => snapshot.TrySetResult(info));
+        SnapshotInfo seen = await snapshot.Task.WaitAsync(Wait);
+        Assert.Equal(alice, seen.You.Player);
+        Assert.Equal(alice, Assert.Single(seen.Members).Player);
+        await OpenInboxAsync(bobClient);
+        RoomException gone = await Assert.ThrowsAsync<RoomException>(() => bobClient.JoinAsync("inbox", alice, new JoinOptions { Create = true }));
+        Assert.Equal("unknown-room-type", gone.Code);
     }
 
     [Fact]
-    public async Task A_message_reaches_the_open_chat_and_the_other_inbox()
+    public async Task A_message_reaches_the_open_chat_and_the_other_users_channel()
     {
         string alice = ChatServerFixture.NewName("alice");
         string bob = ChatServerFixture.NewName("bob");
@@ -185,8 +204,8 @@ public sealed class ChatServerTests(ChatServerFixture server)
         await using GrainWireClient aliceClient = await ConnectAsync(aliceToken);
         await using GrainWireClient bobClient = await ConnectAsync(bobToken);
 
-        Room<JsonElement> bobInbox = await OpenInboxAsync(bobClient, bob);
-        Room<JsonElement> aliceInbox = await OpenInboxAsync(aliceClient, alice);
+        UserChannel bobInbox = await OpenInboxAsync(bobClient);
+        UserChannel aliceInbox = await OpenInboxAsync(aliceClient);
         Task<InboxEvent> added = NextAsync<InboxEvent>(bobInbox, "added");
         Task<InboxEvent> addedForAlice = NextAsync<InboxEvent>(aliceInbox, "added");
         HttpResponseMessage started = await aliceHttp.PostAsJsonAsync("/api/chats/direct", new DirectRequest(bob));
@@ -266,7 +285,7 @@ public sealed class ChatServerTests(ChatServerFixture server)
         Room<ChatView> room = await OpenChatAsync(aliceClient, chat.Id);
         await room.RequestAsync<MessageDto>("send", new { Text = "before" });
 
-        Room<JsonElement> carolInbox = await OpenInboxAsync(carolClient, carol);
+        UserChannel carolInbox = await OpenInboxAsync(carolClient);
         Task<InboxEvent> added = NextAsync<InboxEvent>(carolInbox, "added");
         Task<MemberEvent> memberAdded = NextAsync<MemberEvent>(room, "member-added");
         HttpResponseMessage add = await aliceHttp.PostAsJsonAsync($"/api/chats/{chat.Id}/members", new AddMemberRequest(carol.ToUpperInvariant()));
@@ -300,7 +319,7 @@ public sealed class ChatServerTests(ChatServerFixture server)
 
         Room<ChatView> aliceRoom = await OpenChatAsync(aliceClient, chat.Id);
         Room<ChatView> bobRoom = await OpenChatAsync(bobClient, chat.Id);
-        Room<JsonElement> bobInbox = await OpenInboxAsync(bobClient, bob);
+        UserChannel bobInbox = await OpenInboxAsync(bobClient);
         TaskCompletionSource<ClosedInfo> closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         bobRoom.OnClosed(info => closed.TrySetResult(info));
         Task<MemberEvent> memberLeft = NextAsync<MemberEvent>(aliceRoom, "member-left");

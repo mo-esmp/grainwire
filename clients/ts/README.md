@@ -35,6 +35,8 @@ try {
 - **Safe retries.** A request without a reply is re-sent with the same command id, so it never
   runs twice. If no reply arrives in time you get `OutcomeUnknownError`, never a false "rejected".
 - **Reconnecting.** With back-off; rooms are re-joined and requests in flight are re-sent.
+- **A channel for each user.** When the server has user channels, `client.user` gets the notices
+  server code sends this user, outside any room. See [The user channel](#the-user-channel).
 - **No offline queue.** While disconnected, `request()` and `send()` fail fast with
   `NotConnectedError`, so your UI can say so.
 
@@ -77,6 +79,25 @@ if (page.more) showLoadEarlier();
   Otherwise it fails like `request()`.
 
 You read the kept events that were sent to you, including public ones kept before you joined.
+
+## The user channel
+
+When the gateway has `UserChannels` on, every player has a channel on which the server sends them
+notices: an invitation, a message in a chat they are not looking at. `client.user` is that channel,
+or `undefined` when the server has none. The first time you read it the client joins it, and it
+joins it again after every reconnect; you never join or leave it.
+
+```ts
+const user = client.user;
+user?.on<Invite>("invite", (invite) => showInvite(invite.game));
+user?.onSnapshot(() => reloadNotifications()); // joined, or back after a reconnect
+
+const page = await user?.history<Invite>({ limit: 20 }); // notices the server kept, oldest first
+```
+
+Only you get your notices. One the server did not keep reaches only the clients that have the
+channel open at that moment; a kept one is replayed to a client that comes back, like a room's kept
+events, and can be read with `history()`. Register your handlers right after reading `client.user`.
 
 ## Errors from `request()`
 

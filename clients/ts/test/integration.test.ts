@@ -588,4 +588,34 @@ describe("GrainWire client against a real server", () => {
     expect(seen.seqs).toEqual([]);
     await expect(bobRoom.request("add", { amount: 1 })).rejects.toBeInstanceOf(RoomClosedError);
   });
+
+  it("gets notices from server code on every tab of its user, and a new tab reads the kept ones", async () => {
+    const player = `user-${newId()}`;
+    const tab1 = await open(player);
+    const tab2 = await open(player);
+    const seen1: string[] = [];
+    const seen2: string[] = [];
+    const snapshots: string[] = [];
+    tab1.user!.on<{ game: string }>("invite", (data) => seen1.push(data.game));
+    tab1.user!.onSnapshot((info) => snapshots.push(info.you.player));
+    tab2.user!.on<{ game: string }>("invite", (data) => seen2.push(data.game));
+    tab2.user!.onSnapshot((info) => snapshots.push(info.you.player));
+    await until(() => snapshots.length === 2, "both tabs join their channel");
+    expect(snapshots).toEqual([player, player]);
+
+    const notify = async (game: string, keep: boolean): Promise<string> => {
+      const response = await fetch(`http://127.0.0.1:${port}/control/notify?player=${player}&name=invite&game=${game}&keep=${keep}`, { method: "POST" });
+      return response.text();
+    };
+    expect(await notify("g1", true)).toBe("Sent");
+    await until(() => seen1.length === 1 && seen2.length === 1, "both tabs get the notice");
+    expect(seen1).toEqual(["g1"]);
+
+    // Both tabs close; the kept notice waits in the history for the next one.
+    await tab1.close();
+    await tab2.close();
+    const later = await open(player);
+    const page = await later.user!.history<{ game: string }>();
+    expect(page.events.map((e) => e.data)).toEqual([{ game: "g1" }]);
+  });
 });

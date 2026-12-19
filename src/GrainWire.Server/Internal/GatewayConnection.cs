@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics.CodeAnalysis;
+using GrainWire.Internal;
 using GrainWire.Protocol;
 using MqttWire;
 using MqttWire.Server;
@@ -93,14 +94,31 @@ internal sealed class GatewayConnection(
     /// <summary>True once the connection has ended. No request is accepted after that.</summary>
     public bool IsClosed => _closed;
 
-    /// <summary>How many rooms this connection has joined through this gateway.</summary>
+    /// <summary>
+    /// How many rooms this connection has joined through this gateway, not counting its user channel, which
+    /// <see cref="GrainWireGatewayOptions.MaxRoomsPerConnection"/> does not limit.
+    /// </summary>
     public int RoomCount
     {
         get
         {
             lock (_gate)
             {
-                return _rooms?.Count ?? 0;
+                if (_rooms is null)
+                {
+                    return 0;
+                }
+
+                int count = _rooms.Count;
+                foreach (RoomAttachments room in _rooms)
+                {
+                    if (room.Address.Type is UserChannel.RoomType)
+                    {
+                        count--;
+                    }
+                }
+
+                return count;
             }
         }
     }

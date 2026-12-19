@@ -1,6 +1,7 @@
 ﻿using System.Collections.Concurrent;
 using GrainWire.Client;
 using GrainWire.Tests.Support;
+using Microsoft.Extensions.DependencyInjection;
 using JoinOptions = GrainWire.Client.JoinOptions;
 
 namespace GrainWire.Tests.Client;
@@ -683,5 +684,37 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
         await aliceRoom.RequestAsync("add", new { Amount = 1 });
         await Until(() => bobSees.Values.LastOrDefault() == 14, "bob receives the next event");
         Assert.False(bobRoom.IsClosed);
+    }
+
+    private sealed record Invite(string Game);
+
+    [Fact]
+    public async Task Notices_from_server_code_reach_every_client_of_the_user_and_the_kept_ones_wait_for_a_new_one()
+    {
+        string player = "user-" + NewId();
+        IRoomCommands commands = server.Node.App.Services.GetRequiredService<IRoomCommands>();
+        GrainWireClient tab1 = await Open(player);
+        GrainWireClient tab2 = await Open(player);
+        ConcurrentQueue<string> seen1 = new();
+        ConcurrentQueue<string> seen2 = new();
+        ConcurrentQueue<SnapshotInfo> snapshots1 = new();
+        ConcurrentQueue<SnapshotInfo> snapshots2 = new();
+        tab1.User!.On<Invite>("invite", invite => seen1.Enqueue(invite.Game));
+        tab1.User.OnSnapshot(snapshots1.Enqueue);
+        tab2.User!.On<Invite>("invite", invite => seen2.Enqueue(invite.Game));
+        tab2.User.OnSnapshot(snapshots2.Enqueue);
+        await Until(() => !snapshots1.IsEmpty && !snapshots2.IsEmpty, "both tabs have joined the channel");
+        Assert.Equal(player, snapshots1.Single().You.Player);
+
+        Assert.Equal(UserNoticeOutcome.Sent, await commands.SendToUserAsync(new PlayerId(player), "invite", new { Game = "g1" }, keep: true));
+        await Until(() => seen1.Count == 1 && seen2.Count == 1, "both tabs get the notice");
+        Assert.Equal(["g1"], seen1);
+
+        // Both tabs close; a kept notice waits in the history for the next one.
+        await tab1.DisposeAsync();
+        await tab2.DisposeAsync();
+        GrainWireClient later = await Open(player);
+        HistoryPage page = await later.User!.GetHistoryAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("g1", Assert.Single(page.Events).Data.GetProperty("game").GetString());
     }
 }

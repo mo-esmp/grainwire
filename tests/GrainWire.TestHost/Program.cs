@@ -2,6 +2,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using GrainWire;
 using GrainWire.Server;
 using GrainWire.Server.Internal;
 using GrainWire.Tests.Support;
@@ -38,6 +39,7 @@ builder.Services.AddGrainWireGateway(options =>
     options.RoomCreationsPerMinute = 1_000_000;
     options.MaxConnectionsPerPlayer = 1000;
     options.ExpirySpread = TimeSpan.FromMilliseconds(200);
+    options.UserChannels = true;
 });
 builder.Services.AddSingleton<IConnectionAuthenticator, ExpiringAuthenticator>();
 
@@ -99,6 +101,10 @@ app.MapPost("/control/fail-writes", (string roomId, bool on) =>
 
     return Results.Ok();
 });
+
+// Send a notice to a player's user channel, as server code does: {"game": game}, kept when keep is true.
+app.MapPost("/control/notify", async (string player, string name, string game, bool keep, IRoomCommands rooms) =>
+    Results.Text((await rooms.SendToUserAsync(new PlayerId(player), name, new { game }, keep)).ToString()));
 
 await app.RunAsync();
 

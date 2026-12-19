@@ -701,6 +701,80 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
     }
 
     /// <summary>
+    /// Sends a member a notice from server code, as one operation: the user channel's way to reach its owner. The
+    /// payload is sent as the caller wrote it; no handler runs and the state is not copied. A notice nobody would get,
+    /// and that is not to be kept or has nowhere to be kept, changes nothing.
+    /// </summary>
+    /// <remarks>
+    /// A notice for a player who is online goes to their connections (and into the history too when it is kept). One
+    /// for a member in the grace period is kept or dropped. One for a player who is not a member is kept only when the
+    /// room has storage, which creates the room when it does not exist: an in-memory room with no member ends at once.
+    /// A room left with no member deactivates when the operation is over, so that notices to players who are away
+    /// leave no activation behind.
+    /// </remarks>
+    /// <param name="player">Who gets the notice.</param>
+    /// <param name="request">The notice.</param>
+    /// <returns>What became of it.</returns>
+    /// <exception cref="RoomNotCommittedException">A kept notice could not be saved; nothing was kept or sent.</exception>
+    private protected async Task<UserNoticeOutcome> NotifyAsync(string player, UserNoticeRequest request)
+    {
+        RoomRecord<TState> record = Record;
+        bool member = record.Exists && record.Members.ContainsKey(player);
+        bool online = member && _runtime.TryGetValue(player, out MemberRuntime? runtime) && runtime.Status == PresenceStatus.Online;
+        if (!online && (!request.Keep || (!member && _storage is null)))
+        {
+            if (record.Members.Count == 0)
+            {
+                DeactivateOnIdle();
+            }
+
+            return UserNoticeOutcome.Dropped;
+        }
+
+        Operation op = Begin(record.Exists ? TurnKind.Command : TurnKind.Create, request.Name);
+        try
+        {
+            bool created = false;
+            if (!record.Exists)
+            {
+                // Only a notice to keep gets here for a room that does not exist, and only with storage: the room is
+                // created to keep it, with a new incarnation, and is saved with it.
+                record.Exists = true;
+                record.Incarnation = NewId();
+                record.CreatedAt = Now;
+                created = true;
+            }
+
+            // Not through Broadcast or SendTo: the name was checked by the caller, and the payload is already bytes.
+            op.Current.Events.Add(new OutEvent { Type = request.Name, Data = request.Data, Only = player, Keep = request.Keep });
+            op.NeedsSave = request.Keep;
+            bool committed = await CommitAsync(op);
+
+            // A failed save has reloaded the record, which no longer exists if this notice created it.
+            if (Record.Members.Count == 0)
+            {
+                DeactivateOnIdle();
+            }
+
+            if (!committed)
+            {
+                throw new RoomNotCommittedException();
+            }
+
+            if (created)
+            {
+                _metrics.Created(RoomType);
+            }
+
+            return online ? UserNoticeOutcome.Sent : UserNoticeOutcome.Kept;
+        }
+        finally
+        {
+            End();
+        }
+    }
+
+    /// <summary>
     /// A command from server code, in the form the pipeline takes. It names no gateway and no connection: the server
     /// is never attached, and the pipeline reads neither for a command that is not a member's. An incarnation, when
     /// the caller gave one, binds the command (and its retries) to that creation of the room: the room answers

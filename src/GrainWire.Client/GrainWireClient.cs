@@ -34,6 +34,10 @@ public sealed class GrainWireClient : IAsyncDisposable
     private Action<ConnectionState>? _stateChanged;
     private ConnectionState _state = ConnectionState.Disconnected;
     private string? _playerId;
+
+    // Whether the server of the current connection offers a user channel, and the channel once the app has asked for it.
+    private bool _userChannelOffered;
+    private UserChannel? _user;
     private TimeSpan _reconnectDelay;
     private long _connectedAt;
     private bool _reconnecting;
@@ -97,6 +101,34 @@ public sealed class GrainWireClient : IAsyncDisposable
             lock (Gate)
             {
                 return _playerId;
+            }
+        }
+    }
+
+    /// <summary>
+    /// This user's channel: notices the server sends the user outside any room. Null when the server does not offer
+    /// one (<c>GrainWireGatewayOptions.UserChannels</c> is off). The first time it is read, the client joins the
+    /// channel; from then on it joins it again after every reconnect. Add its handlers right after reading it: nothing
+    /// arrives before a round trip to the server.
+    /// </summary>
+    public UserChannel? User
+    {
+        get
+        {
+            lock (Gate)
+            {
+                if (_user is null && _userChannelOffered && !_disposed)
+                {
+                    Room<JsonElement> room = new(this, Wire.UserChannelType, Wire.UserChannelId, null) { IsUserChannel = true };
+                    _rooms[room.Key] = room;
+                    _user = new UserChannel(room);
+                    if (_state == ConnectionState.Connected)
+                    {
+                        room.RejoinLocked(null);
+                    }
+                }
+
+                return _user;
             }
         }
     }
@@ -484,13 +516,17 @@ public sealed class GrainWireClient : IAsyncDisposable
             }
 
             string? player = null;
+            bool userChannel = false;
             IReadOnlyList<MqttWireUserProperty> properties = connected.UserProperties;
             for (int i = 0; i < properties.Count; i++)
             {
                 if (properties[i].Name == Wire.PlayerProperty)
                 {
-                    player = properties[i].Value;
-                    break;
+                    player ??= properties[i].Value;
+                }
+                else if (properties[i].Name == Wire.UserChannelProperty)
+                {
+                    userChannel = true;
                 }
             }
 
@@ -519,6 +555,7 @@ public sealed class GrainWireClient : IAsyncDisposable
                 previous = _mqtt;
                 _mqtt = mqtt;
                 _playerId = player;
+                _userChannelOffered = userChannel;
                 _connectedAt = Now;
                 _reconnecting = false;
                 SetStateLocked(ConnectionState.Connected);
@@ -699,7 +736,8 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// </summary>
     private void ResumeLocked()
     {
-        Room[] rooms = [.. _rooms.Values.Where(room => room.NeedsRejoinLocked)];
+        // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
+        Room[] rooms = [.. _rooms.Values.Where(room => room.NeedsRejoinLocked && (_userChannelOffered || !room.IsUserChannel))];
         int waiting = rooms.Length;
         if (waiting == 0)
         {

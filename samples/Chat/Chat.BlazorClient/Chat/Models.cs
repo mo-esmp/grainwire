@@ -15,13 +15,10 @@ public sealed record ChatSummary(
 /// <summary>What the chat room shows when it is opened.</summary>
 public sealed record ChatView(string Id, string Kind, string? Title, IReadOnlyList<string> Members);
 
-/// <summary>The inbox room's snapshot. It carries nothing: the chat list comes from the API.</summary>
-public sealed record InboxView;
-
 /// <summary>The answer to a successful register or sign-in.</summary>
 public sealed record SignedIn(string Token, string Username);
 
-/// <summary>The data of an inbox event: the chat it is about, and the new message for <c>activity</c>.</summary>
+/// <summary>The data of a notice on the user's channel: the chat it is about, and the new message for <c>activity</c>.</summary>
 public sealed record InboxEvent(string ChatId, MessageDto? Message);
 
 /// <summary>The data of the chat room's <c>member-added</c> and <c>member-left</c> events.</summary>

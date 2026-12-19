@@ -222,6 +222,58 @@ public class WireFormatTests
     }
 
     [Fact]
+    public void Everything_from_a_user_channel_names_it_as_the_client_does_and_never_names_its_user()
+    {
+        // The channel's key holds the player id, which may be anything (here an e-mail address). On the wire it is
+        // always "$user/me".
+        DeliveryBatch batch = new() { Room = "$user/alice@example.com", Incarnation = "c1a0", Epoch = "7f30" };
+        DeliveryItem invite = new() { Type = "invite", Data = Json("""{"game":"abc123"}"""), History = 12 };
+        EventTemplate template = new(batch, invite);
+        Assert.Equal(Golden("event-user.json"), Encoding.UTF8.GetString(template.Render(3)));
+        Assert.Equal(template.Render(3).Length, template.Length(3));
+
+        const string key = "$user/alice@example.com";
+        MemberInfo alice = new() { Player = "alice@example.com", Status = PresenceStatus.Online };
+        SnapshotData snapshot = new() { Incarnation = "c1a0", Epoch = "7f30", Members = [alice], You = alice };
+        Assert.Contains("\"room\":\"$user/me\"", Encoding.UTF8.GetString(Envelopes.Snapshot(key, snapshot)));
+        Assert.Contains("\"room\":\"$user/me\"", Encoding.UTF8.GetString(Envelopes.Reply(key, "0b6e", RoomReply.Ok())));
+        Assert.Contains("\"room\":\"$user/me\"", Encoding.UTF8.GetString(Envelopes.Closed(key, "c1a0", "ended", null)));
+        DeliveryItem closed = new() { Type = Wire.Types.Closed, Sequenced = false, Data = FrameworkJson.Serialize(new ClosedNotice("ended", null)) };
+        Assert.Contains("\"room\":\"$user/me\"", Encoding.UTF8.GetString(Envelopes.Notice(batch, closed)));
+
+        // A room whose key only looks a little like one is named as it is.
+        Assert.Equal(("chess/$user", "$user/me", "$user/me"), (UserChannel.WireName("chess/$user"), UserChannel.WireName("$user/x"), UserChannel.WireName("$user/")));
+        Assert.Equal("$users/x", UserChannel.WireName("$users/x"));
+    }
+
+    [Theory]
+    [InlineData("rooms/$user/me/sys/join", "join")]
+    [InlineData("rooms/$user/me/sys/sync", "sync")]
+    [InlineData("rooms/$user/me/sys/history", "history")]
+    [InlineData("rooms/$user/me/sys/leave", "leave")]
+    public void The_user_channel_topic_is_parsed_and_named_by_its_wire_name(string topic, string name)
+    {
+        Assert.True(ClientTopic.TryParse(Encoding.UTF8.GetBytes(topic), out ClientTopic parsed));
+        Assert.True(parsed.IsUserChannel);
+        Assert.Equal((new RoomAddress("$user", "me"), TopicKind.System, name), (parsed.Room, parsed.Kind, parsed.Name));
+        Assert.True(ClientTopic.TryParse("rooms/chess/abc/sys/join"u8, out parsed));
+        Assert.False(parsed.IsUserChannel);
+    }
+
+    [Theory]
+    [InlineData("rooms/$user/me/cmd/notify")]   // the channel takes no commands
+    [InlineData("rooms/$user/bob/sys/join")]    // nor can anyone name someone else's
+    [InlineData("rooms/$user/alice@example.com/sys/join")]
+    [InlineData("rooms/$room/me/sys/join")]
+    [InlineData("rooms/user/$me/sys/join")]
+    [InlineData("rooms/$USER/me/sys/join")]
+    [InlineData("rooms/$user/me/sys/jo$n")]
+    public void Other_topics_that_look_like_the_user_channel_are_refused(string topic)
+    {
+        Assert.False(ClientTopic.TryParse(Encoding.UTF8.GetBytes(topic), out _));
+    }
+
+    [Fact]
     public void Client_messages_in_the_golden_files_are_understood()
     {
         Assert.True(ClientMessage.TryParse(Json(Golden("client-join.json")), out ClientMessage? join));

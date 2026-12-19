@@ -4,9 +4,9 @@ using GrainWire.Client;
 namespace ChatSample.BlazorClient.Chat;
 
 /// <summary>
-/// The user's chat list, kept up to date. It joins the user's inbox room, loads the list from the API and applies
-/// the inbox events that follow: a new message moves its chat to the top and counts as unread, and a chat that was
-/// added or removed reloads the list. There is one for the whole app.
+/// The user's chat list, kept up to date. It listens to the user's channel, loads the list from the API and applies
+/// the notices that follow: a new message moves its chat to the top and counts as unread, and a chat that was added
+/// or removed reloads the list. There is one for the whole app.
 /// </summary>
 public sealed class Inbox(ChatConnection connection, ChatApi api, Session session)
 {
@@ -16,7 +16,6 @@ public sealed class Inbox(ChatConnection connection, ChatApi api, Session sessio
     private readonly List<InboxEvent> _pending = [];
     private IReadOnlyList<ChatSummary> _chats = [];
     private string? _listOwner; // the user the list belongs to
-    private Room<InboxView>? _room;
     private int _loads; // loads in progress; events that arrive during one are applied to its result
     private long _loadsStarted; // numbers each load in the order it was asked for
     private long _loadApplied; // the number of the load whose list is shown; older ones are dropped
@@ -49,13 +48,12 @@ public sealed class Inbox(ChatConnection connection, ChatApi api, Session sessio
     public string? OpenChatId { get; set; }
 
     /// <summary>
-    /// Joins the inbox room, then loads the chat list. The join comes first, so that nothing that happens while the
-    /// list is loading is missed. Calling it again starts over.
+    /// Listens to the user's channel, then loads the chat list. The handlers come first, so that nothing that happens
+    /// while the list is loading is missed. Calling it again starts over.
     /// </summary>
     public async Task StartAsync()
     {
-        // Starts and stops run one after the other. Two at once would share one join, and the older one's leave
-        // would close the room the newer one keeps.
+        // Starts and stops run one after the other, so that an older stop never takes away the handlers of a newer start.
         await _lifecycle.WaitAsync();
         try
         {
@@ -101,25 +99,24 @@ public sealed class Inbox(ChatConnection connection, ChatApi api, Session sessio
         try
         {
             GrainWireClient client = await connection.GetAsync();
-            Room<InboxView> room = await client.JoinAsync<InboxView>("inbox", me, new JoinOptions { Create = true });
+
+            // The channel is the client's, for as long as it is connected: nothing to join or leave. Reading it the
+            // first time joins it, and the client joins it again after every reconnect.
+            UserChannel channel = client.User ?? throw new InvalidOperationException("The chat server does not offer user channels.");
             lock (_gate)
             {
                 if (generation != _generation)
                 {
-                    // Stopped, or started again, while the join was under way.
-                    _ = LeaveQuietlyAsync(room);
+                    // Stopped, or started again, while the connection was opened.
                     return;
                 }
 
-                _room = room;
-
-                // A snapshot comes after joining and after every reconnect or catch-up, and events may have been missed
-                // before it, so the list is loaded again each time.
-                _subscriptions.Add(room.OnSnapshot((view, info) => { _ = ReloadAsync(); }));
-                _subscriptions.Add(room.On<InboxEvent>("activity", OnActivity));
-                _subscriptions.Add(room.On<InboxEvent>("added", added => { _ = ReloadAsync(); }));
-                _subscriptions.Add(room.On<InboxEvent>("removed", removed => { _ = ReloadAsync(); }));
-                _subscriptions.Add(room.OnClosed(closed => OnClosed(closed, generation)));
+                // The channel catches up after it is joined and after every reconnect, and notices may have been missed
+                // before that, so the list is loaded again each time.
+                _subscriptions.Add(channel.OnSnapshot(info => { _ = ReloadAsync(); }));
+                _subscriptions.Add(channel.On<InboxEvent>("activity", OnActivity));
+                _subscriptions.Add(channel.On<InboxEvent>("added", added => { _ = ReloadAsync(); }));
+                _subscriptions.Add(channel.On<InboxEvent>("removed", removed => { _ = ReloadAsync(); }));
             }
         }
         catch (Exception error) when (error is GrainWireClientException or ArgumentException or InvalidOperationException)
@@ -131,7 +128,7 @@ public sealed class Inbox(ChatConnection connection, ChatApi api, Session sessio
         await ReloadAsync();
     }
 
-    /// <summary>Leaves the inbox room and forgets the list. Call it when the user signs out.</summary>
+    /// <summary>Stops listening to the user's channel and forgets the list. Call it when the user signs out.</summary>
     public async Task StopAsync()
     {
         await _lifecycle.WaitAsync();
@@ -177,55 +174,17 @@ public sealed class Inbox(ChatConnection connection, ChatApi api, Session sessio
         Changed?.Invoke();
     }
 
-    private async Task<int> StopCoreAsync()
+    private Task<int> StopCoreAsync()
     {
-        Room<InboxView>? room;
-        int generation;
         lock (_gate)
         {
-            generation = ++_generation;
-            room = _room;
-            _room = null;
             foreach (IDisposable subscription in _subscriptions)
             {
                 subscription.Dispose();
             }
 
             _subscriptions.Clear();
-        }
-
-        if (room is not null)
-        {
-            await LeaveQuietlyAsync(room);
-        }
-
-        return generation;
-    }
-
-    private static async Task LeaveQuietlyAsync(Room room)
-    {
-        try
-        {
-            await room.LeaveAsync();
-        }
-        catch (GrainWireClientException)
-        {
-            // Offline, or the room is already closed: there is nothing left to leave.
-        }
-    }
-
-    private void OnClosed(ClosedInfo closed, int generation)
-    {
-        bool current;
-        lock (_gate)
-        {
-            current = generation == _generation;
-        }
-
-        // Only a room lost on the server is joined again. Left means this code left it on purpose.
-        if (current && closed.Reason == RoomClosedReason.Lost)
-        {
-            _ = StartAsync();
+            return Task.FromResult(++_generation);
         }
     }
 
