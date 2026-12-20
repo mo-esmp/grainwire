@@ -181,7 +181,9 @@ that has already ended, a subscription to another topic than the client's own in
 Not counted: a client that went away while it was being authenticated, and an authenticator that is still running
 when the connect deadline passes or the server stops. A sign-in service that hangs
 leaves the number flat; MqttWire's counter of refusals has those connections, as `authentication_timed_out`.
-The gateway-wide `MaxConnections` is not here either: MqttWire refuses those clients itself.
+An answer the authenticator gives after that, or after the client went, is not counted either, whatever it is.
+The gateway-wide `MaxConnections` is not here either: MqttWire refuses those clients itself, after the
+authenticator has let them in.
 [Refusals in both meters](#refusals-in-both-meters) puts the two counters side by side.
 
 ### Reading the durations together
@@ -230,11 +232,17 @@ reference. This section says what they mean in a GrainWire host.
 | `mqttwire.server.connection.refusals` | Counter, `{connection}` | `mqttwire.refusal.reason`, `mqttwire.reason_code` | Connections refused before they were let in: by the gateway's rules, by the authenticator, or by MqttWire itself |
 | `mqttwire.server.messages` | Observable counter, `{message}` | `network.io.direction` | `receive`: the requests of clients, each one PUBLISH, those the gateway then refuses included. `transmit`: everything sent to clients' inboxes: replies, snapshots, events and notices. |
 | `mqttwire.server.network.io` | Observable counter, `By` | `network.io.direction` | Bytes of MQTT received and sent, every packet included. WebSocket framing and TLS come on top. |
-| `mqttwire.server.queue.length` | Observable up-down counter, `{message}` | | Messages that wait to be written, all connections of the gateway together: what `MaxOutgoingQueue` bounds for each connection |
-| `mqttwire.server.queue.size` | Observable up-down counter, `By` | | The same in bytes: what `MaxOutgoingBytes` bounds for each connection and `MaxTotalOutgoingBytes` for the gateway |
+| `mqttwire.server.queue.length` | Observable up-down counter, `{message}` | | Messages that wait to be written, summed over all connections of the gateway. The message being written to a connection is not in it. |
+| `mqttwire.server.queue.size` | Observable up-down counter, `By` | | Bytes that wait to be written, summed over all connections of the gateway: the messages of `queue.length`, and the acknowledgements and other control packets that wait behind a write, which `queue.length` does not count. The message being written is not in it. |
 | `mqttwire.server.session.away` | Observable up-down counter, `{session}` | | Always 0: the gateway keeps no MQTT session. A room keeps a player's seat, and a client that comes back joins again. |
 
 No client id, player, room, topic or address is ever a tag.
+
+**The two queue gauges are sums for the gateway, not the room one connection has left.** `MaxOutgoingBytes` is held
+against everything a connection holds, the message being written included, and the gauges leave that message out. A
+large snapshot that is being written can therefore leave its connection little room while `queue.size` is near zero,
+and one connection at its limit does not show in a sum over thousands. The gauges answer whether the gateway as a
+whole falls behind its clients; the end of a single slow client shows in `connection.duration`, as below.
 
 ### Why connections end
 
@@ -252,8 +260,14 @@ operator of GrainWire meets:
 | `message_too_large_to_send` | MqttWire refused a message for it: a reply or a snapshot larger than `MaxOutgoingBytes`, or any message larger than the client accepts (the Maximum Packet Size it announced) |
 | `server_stopping` | The host stopped |
 
-The gateway logs an error, with the room and the size, for every message that was too large, whichever of the two
-reasons its connection ends with.
+**Messages that were too large have no series of their own.** `message_too_large_to_send` has only those MqttWire
+refused. An event over `MaxOutgoingBytes` ends its connection as `closed_by_host`, which it shares with the expired
+tokens, and nothing else in the gateway ends a connection with that reason. So over a window, `closed_by_host` less
+`grainwire.gateway.connections.expired` is the number of connections closed for an event that was too large.
+Compare the two over several collection intervals and not over one: the gateway counts an expiry a moment after the
+close, on another thread, so it can fall into the interval after the one that has the end. The log has each case
+exactly: the gateway logs an error with the room, the size and the client id for every message that was too large,
+whichever of the two reasons its connection ends with, and nothing for an expired token.
 
 A rise of `outgoing_limit_passed` together with a growing `queue.length` and `queue.size` means that clients read
 more slowly than rooms send to them. [Security](security.md#limits) describes the limits behind these reasons.
@@ -261,9 +275,19 @@ more slowly than rooms send to them. [Security](security.md#limits) describes th
 ### Refusals in both meters
 
 Every connection the gateway refuses is counted twice: by the gateway, which says which of its rules refused it, and
-by MqttWire, which says that the host refused it and with which MQTT reason code the client was told. So
-`mqttwire.server.connection.refusals` with `mqttwire.refusal.reason` = `refused_by_host` is the sum of
+by MqttWire, which says that the host refused it and with which MQTT reason code the client was told. So over time
+`mqttwire.server.connection.refusals` with `mqttwire.refusal.reason` = `refused_by_host` follows the sum of
 `grainwire.gateway.connection.refusals`. What MqttWire refuses itself is in its counter alone.
+
+The two are counted at different moments, so they are not equal in every collection:
+
+- The gateway counts `client_id_in_use` and `too_many_connections` a moment after the refusal, on another thread.
+  One collection can have MqttWire's count without the gateway's; the next has both. Compare sums over several
+  intervals.
+- A refusal and MqttWire's deadline can cross. Once MqttWire has stopped waiting for the authenticator, the gateway
+  counts nothing for its answer, and MqttWire counts `authentication_timed_out`. An answer that comes in the same
+  instant as the deadline can still be counted by the gateway while MqttWire counts the timeout: the two then
+  differ by that one connection for good.
 
 | What refused the connection | `grainwire.refusal.reason` | `mqttwire.refusal.reason` | `mqttwire.reason_code` |
 |---|---|---|---|
@@ -273,8 +297,8 @@ by MqttWire, which says that the host refused it and with which MQTT reason code
 | The token had already expired | `token_expired` | `refused_by_host` | `bad_user_name_or_password` |
 | The authenticator threw | `authenticator_error` | `refused_by_host` | `server_unavailable` |
 | The player is at `MaxConnectionsPerPlayer` | `too_many_connections` | `refused_by_host` | `quota_exceeded` |
-| The gateway is at `MaxConnections` | not counted | `connection_limit_reached` | `quota_exceeded` |
-| The authenticator did not answer before the connect deadline | not counted | `authentication_timed_out` | `server_unavailable` |
+| The gateway is at `MaxConnections`. MqttWire checks it after the authenticator has let the client in, so the authenticator has run and the gateway has refused nothing. | not counted | `connection_limit_reached` | `quota_exceeded` |
+| The authenticator did not answer within the 10 seconds MqttWire gives it. What it answers later is not counted. | not counted | `authentication_timed_out` | `server_unavailable` |
 | No complete CONNECT in time, a malformed first packet, a host that is stopping | not counted | MqttWire's own reasons | see MqttWire's page |
 
 ### What differs from GrainWire's meters
@@ -282,8 +306,11 @@ by MqttWire, which says that the host refused it and with which MQTT reason code
 - **A listener that throws when an instrument is created stops the host from starting.** GrainWire's meters catch
   such an exception; MqttWire lets it out when its server is created, with a stack that names the listener. A
   listener that throws while an end or a refusal is recorded does no harm.
-- **A listener must be fast.** An end and a refusal are recorded on MqttWire's own threads, in one case with its
-  admission lock held, so a slow listener delays other connections. OpenTelemetry's only adds to sums in memory.
+- **A listener must be fast.** MqttWire records an end inside the call that ends the connection, and a refusal
+  inside the one that refuses it, on whichever thread that is: its own, in one case with its admission lock held, or
+  one the gateway needs for other connections. A slow listener delays them. OpenTelemetry's only adds to sums in
+  memory. The gateway closes each connection whose token has expired on a work item of its own, so a slow listener
+  holds up only the connection it is measuring, whose client may then see its socket close without the `0xA0`.
 - **The queues are up to 2 seconds old.** MqttWire adds them up every 2 seconds. Until the first round after a
   listener came, they report nothing, not 0.
 - **Read rates, not totals.** Messages and bytes are counted only while somebody listens, so a total since the

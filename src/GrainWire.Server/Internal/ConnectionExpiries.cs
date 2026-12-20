@@ -13,13 +13,15 @@
 /// connection arrives or leaves; it never holds much more than twice the connections with an expiry that are open.
 /// </para>
 /// <para>
-/// The lock is held for one change to the queue and the timer, never across <c>close</c>, which calls into MqttWire.
+/// The lock is held for one change to the queue and the timer, never across <c>close</c>.
 /// </para>
 /// </summary>
 /// <param name="time">The clock, and the source of the timer.</param>
 /// <param name="close">
-/// Closes a connection whose time has come and that has not ended yet. It runs on the timer's thread, at most one
-/// call at a time, and must not throw: the timer's callback has nobody to throw to.
+/// Takes a connection whose time has come and that has not ended yet, to close it. It runs on the timer's thread, at
+/// most one call at a time, so it must return at once: the next connection waits for it. The gateway's hands the
+/// connection to the thread pool and closes it there, because the close calls into MqttWire, where a metrics listener
+/// can run. It must not throw: the timer's callback has nobody to throw to.
 /// </param>
 internal sealed class ConnectionExpiries(TimeProvider time, Action<GatewayConnection> close) : IDisposable
 {

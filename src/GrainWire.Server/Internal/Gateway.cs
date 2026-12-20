@@ -99,7 +99,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         _requests = new RequestPump(HandleAsync, CleanUpAsync, options.MaxPendingRequests, log);
         _time = time ?? TimeProvider.System;
         _expirySpread = options.ExpirySpread.Ticks;
-        _expiries = new ConnectionExpiries(_time, CloseExpired);
+        _expiries = new ConnectionExpiries(_time, QueueExpiredClose);
     }
 
     public GatewayId Id { get; } = new(Guid.NewGuid().ToString("N"));
@@ -141,7 +141,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         catch (Exception ex)
         {
             _log.LogError(ex, "The connection authenticator failed.");
-            _metrics.ConnectionRefused(RefusalReasons.AuthenticatorError);
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                _metrics.ConnectionRefused(RefusalReasons.AuthenticatorError);
+            }
+
             return MqttConnectResult.Refuse(MqttReasonCode.ServerUnavailable);
         }
         finally
@@ -149,6 +153,15 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             // The HTTP context is the request's own and is used again for another request once this one has
             // ended: an authenticator that kept the context must not be able to read it then.
             context.ReleaseHttpContext();
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            // An authenticator that did not take the token answers after MqttWire stopped waiting. MqttWire has
+            // decided by then (a timeout, which it counts; a client that went; a stop) and discards this answer: it is
+            // no decision of the gateway's, so nothing is counted for it and no connection is made from it. The same
+            // goes for an exception above.
+            return MqttConnectResult.Refuse(MqttReasonCode.ServerUnavailable);
         }
 
         if (!result.Succeeded || result.Player.Value is not { Length: > 0 and <= 256 })
@@ -376,11 +389,26 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     }
 
     /// <summary>
+    /// Hands a connection whose token has expired to the thread pool to be closed (<see cref="CloseExpired"/>). The
+    /// timer of <see cref="ConnectionExpiries"/> calls it for each connection of a round, one after the other.
+    /// <para>
+    /// The close itself is not made on the timer: MqttWire records the end of a connection in its meter inside
+    /// <c>Close</c>, and a listener runs inside the call that records. On the one timer that closes every connection,
+    /// a slow listener would hold up every expiry behind the first. On a work item of its own it holds up only the
+    /// connection it is measuring, as it does for any other end, which MqttWire records on the thread that ends the
+    /// connection. What waits is one work item for each connection that is due and still open, so never more than the
+    /// open connections.
+    /// </para>
+    /// </summary>
+    private void QueueExpiredClose(GatewayConnection connection) =>
+        ThreadPool.UnsafeQueueUserWorkItem(
+            static due => due.Gateway.CloseExpired(due.Connection), (Gateway: this, Connection: connection), preferLocal: false);
+
+    /// <summary>
     /// Closes a connection whose token has expired, with 0xA0 (maximum connect time), which tells the client to
     /// reconnect with a fresh token. <see cref="OnClosed"/> then detaches it from its rooms as for any other end, so
-    /// its seats are kept for the rooms' grace periods, and counts it as expired. The timer of
-    /// <see cref="ConnectionExpiries"/> calls it for each connection of a round, one after the other; the tests call it
-    /// to play one connection's turn.
+    /// its seats are kept for the rooms' grace periods, and counts it as expired. It runs on the thread pool, once for
+    /// each connection that came due (<see cref="QueueExpiredClose"/>); the tests call it to play one connection's turn.
     /// </summary>
     internal void CloseExpired(GatewayConnection connection)
     {
@@ -391,8 +419,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             return;
         }
 
-        // Counted in OnClosed, not here: this runs on the one timer that closes every connection, which a slow
-        // listener must not hold up, and this Close may change nothing if the connection is ending already.
+        // Counted in OnClosed, not here: this Close may change nothing if the connection is ending already.
         connection.ClosingForExpiry = true;
         try
         {
@@ -400,7 +427,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
         catch (Exception ex)
         {
-            // Called from the timer, which has nobody to throw to.
+            // Called from a work item of the thread pool, which has nobody to throw to.
             _log.LogError(ex, "Could not close {ClientId}, whose token has expired.", connection.ClientId);
         }
     }

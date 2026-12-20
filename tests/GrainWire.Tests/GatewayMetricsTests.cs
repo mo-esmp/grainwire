@@ -1,3 +1,4 @@
+﻿using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Text.Json;
 using GrainWire.Server;
@@ -16,21 +17,65 @@ public sealed class GatewayMetricsRoom : CounterRoomBase;
 
 /// <summary>
 /// An authenticator that refuses a player whose name starts with <c>deny-</c> and throws for one whose name starts
-/// with <c>throw-</c>.
+/// with <c>throw-</c>. A player a test holds (<see cref="Hold"/>) gets no answer until the test lets the call go,
+/// whatever happens to the call's token meanwhile, as with an authenticator that awaits work it cannot cancel.
 /// </summary>
 public sealed class MetricsTestAuthenticator : IConnectionAuthenticator
 {
+    private readonly ConcurrentDictionary<string, HeldAuthentication> _held = new(StringComparer.Ordinal);
+
+    /// <summary>Makes the authenticator hold the connect of this player until the test lets it go, and then answer as the name says.</summary>
+    public HeldAuthentication Hold(string player)
+    {
+        HeldAuthentication held = new();
+        _held[player] = held;
+        return held;
+    }
+
     public ValueTask<AuthenticationResult> AuthenticateAsync(ConnectionAuthContext context, CancellationToken cancellationToken)
     {
         string name = context.UserName ?? string.Empty;
-        if (name.StartsWith("throw-", StringComparison.Ordinal))
+        return _held.TryGetValue(name, out HeldAuthentication? held)
+            ? held.RunAsync(() => Answer(name), cancellationToken)
+            : ValueTask.FromResult(Answer(name));
+    }
+
+    private static AuthenticationResult Answer(string name)
+    {
+        if (name.Contains("throw-", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Simulated authenticator failure.");
         }
 
-        return ValueTask.FromResult(name.StartsWith("deny-", StringComparison.Ordinal)
+        return name.Contains("deny-", StringComparison.Ordinal)
             ? AuthenticationResult.Fail("denied")
-            : AuthenticationResult.Success(new PlayerId(name)));
+            : AuthenticationResult.Success(new PlayerId(name));
+    }
+}
+
+/// <summary>One call of the <see cref="MetricsTestAuthenticator"/> that waits for the test and not for its token.</summary>
+public sealed class HeldAuthentication
+{
+    private readonly TaskCompletionSource _cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _answered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes when the call's token is cancelled: MqttWire no longer waits for the answer.</summary>
+    public Task Cancelled => _cancelled.Task;
+
+    /// <summary>Completes when the authenticator has gone on after <see cref="Release"/> and is about to answer.</summary>
+    public Task Answered => _answered.Task;
+
+    /// <summary>Lets the authenticator go on.</summary>
+    public void Release() => _released.TrySetResult();
+
+    internal async ValueTask<AuthenticationResult> RunAsync(Func<AuthenticationResult> answer, CancellationToken cancellationToken)
+    {
+        // Not bounded here: the test that holds the call lets it go in a finally.
+        using CancellationTokenRegistration registration = cancellationToken.Register(() => _cancelled.TrySetResult());
+        await _released.Task;
+        _answered.TrySetResult();
+        return answer();
     }
 }
 
@@ -418,29 +463,55 @@ public sealed class GatewayMetricsTests(GatewayMetricsFixture fixture) : IClassF
 
     private static Action<MqttClientOptionsBuilder> WithToken(string player, string token) => options => options.WithCredentials(player, token);
 
-    [Fact]
-    public async Task A_listener_that_is_slow_with_one_expired_connection_does_not_hold_up_the_close_of_the_next()
+    /// <summary>
+    /// A listener runs inside the call that measures. The gateway's own count of expired connections is made after
+    /// the close, on another thread; MqttWire records the end of a connection inside the close itself, so the gateway
+    /// does not close on its one expiry timer.
+    /// </summary>
+    [Theory]
+    [InlineData(Meter, Expired)]
+    [InlineData("MqttWire.Server", "mqttwire.server.connection.duration")]
+    public async Task A_listener_that_is_slow_with_one_expired_connection_does_not_hold_up_the_close_of_the_next(string meter, string instrument)
     {
         TestNode node = fixture.Expiring;
         IMeterFactory factory = node.App.Services.GetRequiredService<IMeterFactory>();
         TaskCompletionSource reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using ManualResetEventSlim release = new();
-        using MeterListener listener = new();
-        listener.InstrumentPublished = (instrument, l) =>
+        int measurements = 0;
+        void Hold()
         {
-            if (instrument.Name == Expired && ReferenceEquals(instrument.Meter.Scope, factory))
+            // Only the first: the second connection's end is measured too, on a thread of its own.
+            if (Interlocked.Increment(ref measurements) == 1)
             {
-                l.EnableMeasurementEvents(instrument);
+                reached.TrySetResult();
+                release.Wait(s_limit * 2);
+            }
+        }
+
+        using MeterListener listener = new();
+        listener.InstrumentPublished = (published, l) =>
+        {
+            if (published.Meter.Name == meter && published.Name == instrument && ReferenceEquals(published.Meter.Scope, factory))
+            {
+                l.EnableMeasurementEvents(published);
             }
         };
-        listener.SetMeasurementEventCallback<long>((_, _, _, _) =>
+        listener.SetMeasurementEventCallback<long>((_, _, _, _) => Hold());
+        listener.SetMeasurementEventCallback<double>((_, _, tags, _) =>
         {
-            reached.TrySetResult();
-            release.Wait(s_limit * 2);
+            // MqttWire's histogram has every end: only those the gateway caused, not a client of an earlier test that
+            // is still leaving.
+            foreach (KeyValuePair<string, object?> tag in tags)
+            {
+                if (tag.Value is "closed_by_host")
+                {
+                    Hold();
+                }
+            }
         });
         listener.Start();
 
-        // One deadline for both, and no spread: the gateway's one timer closes them in the same round, one after the other.
+        // One deadline for both, and no spread: the gateway's one timer takes them in the same round, one after the other.
         string token = ExpiringAuthenticator.TokenUntil(DateTimeOffset.UtcNow.AddSeconds(1));
         string alicePlayer = NewPlayer();
         string bobPlayer = NewPlayer();
@@ -448,12 +519,18 @@ public sealed class GatewayMetricsTests(GatewayMetricsFixture fixture) : IClassF
         await using TestClient bob = await TestClient.ConnectAsync(node.MqttUrl, bobPlayer, configure: WithToken(bobPlayer, token));
         try
         {
-            // The listener holds the first count, and the second connection is closed all the same.
+            // The listener holds the first measurement, and a connection is closed for its expiry all the same: both,
+            // when the gateway's own count is held, which is made after the close; the other one, when MqttWire's
+            // measurement is held, which is made inside the close of the first.
             await reached.Task.WaitAsync(s_limit);
-            await Until(() => alice.DisconnectReason is not null && bob.DisconnectReason is not null, "both tokens expire");
+            await Until(() => alice.DisconnectReason is not null || bob.DisconnectReason is not null, "a connection is closed while the listener holds the first measurement");
             Assert.False(release.IsSet);
-            Assert.Equal(MqttClientDisconnectReason.MaximumConnectTime, alice.DisconnectReason);
-            Assert.Equal(MqttClientDisconnectReason.MaximumConnectTime, bob.DisconnectReason);
+            Assert.Equal(MqttClientDisconnectReason.MaximumConnectTime, alice.DisconnectReason ?? bob.DisconnectReason);
+
+            // The connection whose end is being measured is told once the listener returns, or its socket is closed
+            // without the reason if MqttWire stops waiting first: it ends either way.
+            release.Set();
+            await Until(() => alice.DisconnectReason is not null && bob.DisconnectReason is not null, "both connections end");
         }
         finally
         {

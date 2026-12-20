@@ -31,7 +31,12 @@ First preview.
     sent a message that was too large among the reasons), the connections refused by reason and MQTT reason code,
     the messages and bytes received and sent, and what waits to be written. Add it by name, beside `GrainWire*`:
     `AddMeter("MqttWire.Server")`. [Metrics](docs/metrics.md#connections-messages-and-bytes-mqttwires-meter) says
-    how its reasons read beside the gateway's. Nothing is counted while nobody listens.
+    how its reasons read beside the gateway's. Nothing is counted while nobody listens. MqttWire records the end of
+    a connection inside the call that closes it, where a listener runs: so the gateway now closes each connection
+    whose token has expired on a work item of the thread pool and not on its one expiry timer, and a slow listener
+    delays only the connection it is measuring. And `grainwire.gateway.connection.refusals` no longer counts what an
+    authenticator answers after MqttWire has stopped waiting for it (the client left, or 10 seconds passed), which
+    MqttWire counts as a timeout or not at all.
   - The gateway is built on [MqttWire](https://github.com/mo-esmp/mqttwire)'s server
     (`MqttWire.Server 0.1.0-preview.7`) instead of MQTTnet's. `AddGrainWireGateway()` and `MapGrainWire()`
     keep their signatures; `MapGrainWire()` now adds the WebSocket middleware itself.

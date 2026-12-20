@@ -43,17 +43,56 @@ changed one thing in GrainWire: `IMqttWireHandler.OnSubscribe` takes the client'
 `MqttSubscribeOptions` in place of the QoS it asked for. The gateway reads its QoS and ignores
 the other options, as it accepts only the client's own inbox. Nothing was measured again.
 
-The move to `0.1.0-preview.7` changed nothing in GrainWire's code. It brings MqttWire's metrics, which a
-gateway's host reports under MqttWire's own meter, `MqttWire.Server`
-([Metrics](../metrics.md#connections-messages-and-bytes-mqttwires-meter)); with them
-[issue 14](https://github.com/mo-esmp/grainwire/issues/14) is done. It was checked for a regression, with nobody
-listening to the meters, on a 4-core Linux container and not on the machine of the reports: `run --rooms 1000
---members 200 --seconds 15 --runs 3` with `DOTNET_GCDynamicAdaptationMode=0`, on `main` at `bc793e6`, on the branch,
-and on `main` again. No difference was found. In the small rooms the branch's medians lay between those of `main`'s
-two sets: a request-to-reply p50 of 1.5 ms against 1.5 and 1.6 ms, 39.3 MB allocated by the gateways against 39.2
-and 39.3 MB, and 8.9 s of their CPU time against 9.3 and 8.8 s. In the big room its p99 was 10.7 ms against 9.4 and
-9.5 ms, so that workload was run four more times by itself, `main` and the branch in turn: 34.5 and 50.6 ms for
-`main`, 51.1 and 46.0 ms for the branch. `main` differed more from itself than from the branch.
+The move to `0.1.0-preview.7` brings MqttWire's metrics, which a gateway's host reports under MqttWire's own meter,
+`MqttWire.Server` ([Metrics](../metrics.md#connections-messages-and-bytes-mqttwires-meter)); with them
+[issue 14](https://github.com/mo-esmp/grainwire/issues/14) is done. MqttWire records the end of a connection inside
+the call that closes it, and a refusal when it stops waiting for its handler, and a metrics listener runs inside the
+call that records. Two things changed in the gateway for that. A connection whose token has expired is closed on a
+work item of the thread pool and no longer on the one expiry timer, so a slow listener holds up only the connection
+it is measuring. And what an authenticator answers after MqttWire has stopped waiting for it is no longer counted
+among the gateway's refusals.
+
+It was checked for a regression, with nobody listening to the meters, on a 4-core Linux container and not on the
+machine of the reports, so these figures stand beside each other and not beside the reports': `run --rooms 1000
+--members 200 --seconds 15 --runs 3`, `main` at `bc793e6` against the branch, the medians of a set's three runs.
+
+- **Bytes allocated: no difference.** From sets run with `DOTNET_GCDynamicAdaptationMode=0`, three of `main` and two
+  of the branch (`main`, the branch before the two changes above, `main`; later `main` and the branch with them).
+  The gateways allocated 39.2, 39.3 and 39.5 MB on `main` and 39.3 and 39.1 MB on the branch while the small rooms'
+  commands ran, and 12.4, 12.6 and 12.4 MB against 12.4 and 12.4 MB while the big room's events ran. The silo:
+  128.7, 128.8 and 128.8 MB against 128.8 and 128.8 MB, and 59.6, 60.4 and 59.6 MB against 59.6 and 59.6 MB.
+- **Latency and CPU time: no difference that this container can show, and a small cost of CPU time is not ruled
+  out.** From six sets with the default collector, one at a time and in this order, within half an hour (the last two
+  allocation sets ran between branch B and `main` C):
+
+  | Median of three runs | `main` A | `main` B | Branch A | Branch B | `main` C | Branch C |
+  |---|---|---|---|---|---|---|
+  | Small rooms, request to reply p50 (ms) | 1.3 | 1.4 | 1.5 | 1.6 | 1.6 | 1.7 |
+  | Small rooms, request to reply p95 (ms) | 4.7 | 5.5 | 4.1 | 5.2 | 5.2 | 4.7 |
+  | Small rooms, request to reply p99 (ms) | 11.6 | 11.4 | 8.9 | 18.2 | 14.2 | 11.5 |
+  | Small rooms, gateways' CPU time (s) | 8.6 | 9.2 | 9.2 | 9.3 | 9.3 | 10.1 |
+  | Small rooms, silo's CPU time (s) | 5.3 | 5.8 | 5.8 | 6.3 | 6.1 | 5.9 |
+  | Big room, request to reply p50 (ms) | 4.7 | 4.9 | 4.6 | 4.8 | 4.5 | 4.7 |
+  | Big room, request to reply p95 (ms) | 7.5 | 7.2 | 8.3 | 7.8 | 8.8 | 8.4 |
+  | Big room, request to reply p99 (ms) | 26.6 | 15.2 | 23.1 | 18.3 | 13.6 | 10.6 |
+  | Big room, command to event p99 (ms) | 26.6 | 14.5 | 23.1 | 18.1 | 18.7 | 32.8 |
+  | Big room, gateways' CPU time, events (s) | 2.0 | 1.9 | 2.3 | 2.5 | 2.3 | 2.3 |
+  | Big room, silo's CPU time, events (s) | 0.8 | 0.8 | 0.9 | 0.9 | 0.8 | 0.8 |
+
+  No command failed, no delivery was missing and no connection ended in any set. `main` A and B are its spread
+  against itself, as [the method](../benchmarks.md) asks. Against those two alone, the branch's A and B are higher,
+  by that method's rule, in one figure and by the last digit in another: the gateways' CPU time while the big
+  room's events ran (2.3 and 2.5 s, both above 2.0 and 1.9 s and by more than those two differ) and the silo's
+  there (0.9 against 0.8 s). Every other figure is within `main`'s spread. So `main` was run a third time, after
+  the branch, and it gave 2.3 and 0.8 s there, and its own highest p50 and CPU times in the small rooms: the figures
+  rose over the half hour for both versions. Over the six sets the branch's latencies are within `main`'s range,
+  except the small rooms' p50 in the last set (1.7 ms, after 1.6 ms for `main` in the set before it) and one high
+  p99 in a set (18.2 ms in the small rooms, 32.8 ms in the big room). The branch's CPU times lie in `main`'s range
+  or above its highest set: by 0.2 s for the gateways while the big room's events ran, where `main` alone spans
+  0.4 s; by 0.2 s for the silo in the small rooms, where `main` spans 0.8 s; by 0.1 s for the silo in the big room;
+  and in the last set by 0.8 s for the gateways in the small rooms (10.1 against 9.3 s), where `main` spans 0.7 s.
+  A cost of a few tenths of a second of CPU time in 15 seconds is therefore neither shown nor excluded here; that
+  takes the reports' machine.
 
 `MQTTnet.Server` and `MQTTnet.AspNetCore` are gone from the repository. MQTTnet's client stays in
 the tests and the benchmark, so the gateway keeps being checked by an MQTT implementation that

@@ -1,4 +1,6 @@
-﻿using GrainWire.Tests.Support;
+﻿using GrainWire.Server;
+using GrainWire.Tests.Support;
+using Microsoft.Extensions.DependencyInjection;
 using MQTTnet;
 using static GrainWire.Tests.Support.Polling;
 
@@ -30,6 +32,9 @@ public sealed class MqttWireMetricsTests(GatewayMetricsFixture fixture) : IClass
     private const string GatewayRefusals = "grainwire.gateway.connection.refusals";
     private const string GatewayExpired = "grainwire.gateway.connections.expired";
     private const string GatewayReasonTag = "grainwire.refusal.reason";
+
+    // Longer than MqttWire gives an authentication: 10 seconds, and up to 2 more until its sweep finds it.
+    private static readonly TimeSpan s_deadline = TimeSpan.FromSeconds(40);
 
     private static string NewPlayer() => "p" + Guid.NewGuid().ToString("N");
 
@@ -145,6 +150,52 @@ public sealed class MqttWireMetricsTests(GatewayMetricsFixture fixture) : IClass
 
         // A refused connection was never open, and has no end.
         Assert.Empty(recorder.Of(Duration));
+    }
+
+    /// <summary>
+    /// An authenticator that does not take its token answers after MqttWire has stopped waiting: the client left, or
+    /// the 10 seconds MqttWire gives an authentication had passed. MqttWire has decided by then, a timeout it counts or
+    /// a client that went, which is in no metric, so the gateway counts nothing for the late answer, whatever it is:
+    /// the two meters would otherwise differ for good.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "deny-")]
+    [InlineData(true, "throw-")]
+    [InlineData(true, "accept-")]
+    [InlineData(false, "deny-")]
+    public async Task An_answer_the_authenticator_gives_after_MqttWire_stopped_waiting_is_not_a_refusal_of_the_gateways(bool clientLeaves, string answer)
+    {
+        TestNode node = fixture.Node;
+        MetricsTestAuthenticator authenticator = Assert.IsType<MetricsTestAuthenticator>(node.App.Services.GetRequiredService<IConnectionAuthenticator>());
+        using MetricRecorder recorder = await RecordOnceNoneOpen(node);
+        using MetricRecorder gateway = new(node.App.Services, GatewayMeter);
+        string player = answer + NewPlayer();
+        HeldAuthentication held = authenticator.Hold(player);
+        try
+        {
+            // The client gives up after a second, or waits for longer than MqttWire does.
+            TimeSpan patience = TimeSpan.FromSeconds(clientLeaves ? 1 : 40);
+            Task connect = Assert.ThrowsAnyAsync<Exception>(() => TestClient.ConnectAsync(node.MqttUrl, player, configure: options => options.WithTimeout(patience)));
+            await held.Cancelled.WaitAsync(s_deadline);
+            await connect.WaitAsync(s_deadline);
+            if (!clientLeaves)
+            {
+                await Until(() => recorder.Count(Refusals) >= 1, "MqttWire to count the authentication that timed out");
+            }
+        }
+        finally
+        {
+            held.Release();
+        }
+
+        // The late answer is handled as the authenticator returns: give a count of it the time to arrive. A right
+        // result does not depend on this wait.
+        await held.Answered.WaitAsync(s_deadline);
+        await Task.Delay(200);
+        Assert.Empty(gateway.Of(GatewayRefusals));
+        Assert.Equal(clientLeaves ? 0 : 1, recorder.Sum(Refusals, (RefusalReasonTag, "authentication_timed_out"), (ReasonCodeTag, "server_unavailable")));
+        Assert.Equal(clientLeaves ? 0 : 1, recorder.Sum(Refusals));
+        Assert.Equal(0, Now(recorder, Active));
     }
 
     [Fact]

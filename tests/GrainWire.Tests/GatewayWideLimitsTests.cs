@@ -46,8 +46,10 @@ public class GatewayWideLimitsTests
             GrainWireClient.ConnectAsync(new GrainWireClientOptions { Url = new Uri(node.MqttUrl), Username = "dave", AccessToken = "token" }));
         Assert.Equal(0x97, clientRefused.ReasonCode);
 
-        // MqttWire refuses these itself, before the gateway is asked: its meter counts both, with the limit as the
-        // reason, and the gateway's own counter of refusals has none.
+        // MqttWire refuses these itself. It checks the limit in its admission step, after the gateway's authenticator
+        // has let the client in and before the gateway's own admission: so the gateway has authenticated both and
+        // refused neither. MqttWire's meter counts both, with the limit as the reason, and the gateway's own counter
+        // of refusals has none.
         const string MqttWireRefusals = "mqttwire.server.connection.refusals";
         await WaitUntil(() => mqttWire.Sum(MqttWireRefusals) >= 2, "MqttWire counted the two refusals");
         Assert.Equal(2, mqttWire.Sum(MqttWireRefusals, ("mqttwire.refusal.reason", "connection_limit_reached"), ("mqttwire.reason_code", "quota_exceeded")));
