@@ -267,7 +267,7 @@ export class RoomsView {
 
   #changed() {
     clearTimeout(this.#pending);
-    const route = { view: "rooms", type: this.type.value, search: this.find.value.trim(), attention: this.attention.checked, sort: this.sort.value };
+    const route = { view: "rooms", type: this.type.value, search: this.find.value, attention: this.attention.checked, sort: this.sort.value };
     if (JSON.stringify(route) !== JSON.stringify(this.#route)) {
       this.#route = route;
       this.#context.change(route);
@@ -358,12 +358,6 @@ function updateRoomRow(row, room, now) {
 
 // ---------------------------------------------------------------- one room
 
-/**
- * A type or an id the page cannot ask for: a browser takes . and .. out of a path, so the request would be for
- * something else (".." would ask for the list of rooms), though a room may have such an id.
- */
-const unaskable = new Set([".", ".."]);
-
 /** One room: its summary, what came of looking in, its state, members, deadlines and problems. */
 export class RoomView {
   #context;
@@ -417,19 +411,15 @@ export class RoomView {
     );
     const back = h("p", { className: "back" }, h("a", { href: "#/rooms" }, "← Rooms"));
     this.element = h("article", { className: "place room-place" }, back, this.title, this.facts, this.look, this.panes);
-    const name = [route.type, route.id].find((part) => unaskable.has(part));
-    if (name !== undefined) {
-      this.#notThere(`The dashboard cannot open a room whose type or id is "${name}": a browser takes it out of the address it asks.`);
-    }
   }
 
-  /** The path of the room, or null for a type or an id that cannot be asked for. */
+  /**
+   * The question for the room. Its type and id go in the query string, where every character comes back as it was: in a
+   * path a browser takes out . and .., and the server leaves an encoded slash as it is, though a user channel's id is a
+   * player id, which can hold anything.
+   */
   question() {
-    if (unaskable.has(this.#route.type) || unaskable.has(this.#route.id)) {
-      return null;
-    }
-
-    return `api/v1/rooms/${encodeURIComponent(this.#route.type)}/${encodeURIComponent(this.#route.id)}`;
+    return `api/v1/room?${new URLSearchParams({ type: this.#route.type, id: this.#route.id })}`;
   }
 
   types() {}

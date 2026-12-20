@@ -230,10 +230,10 @@ internal static class RoomOrder
     }
 
     /// <summary>
-    /// Whether any room id could contain <paramref name="search"/>: an id is a valid segment, so a search that is none
-    /// matches nothing. No search matches every room.
+    /// Whether any room id could contain <paramref name="search"/>: none is longer than a user channel's, whose id is the
+    /// player id, whatever its characters. No search matches every room.
     /// </summary>
-    private static bool CanMatch(string? search) => string.IsNullOrEmpty(search) || RoomAddress.IsValidSegment(search);
+    private static bool CanMatch(string? search) => string.IsNullOrEmpty(search) || search.Length <= UserChannel.MaxPlayerLength;
 
     /// <summary>The filters of a question whose search <see cref="CanMatch"/>.</summary>
     private static bool MatchesFilters(RoomSummary summary, RoomQuery query, long nowTicks)
@@ -252,18 +252,51 @@ internal static class RoomOrder
         return !query.Attention || NeedsAttention(summary, nowTicks);
     }
 
-    /// <summary>Whether the ASCII bytes of <paramref name="key"/> contain <paramref name="search"/>, in any case.</summary>
+    /// <summary>
+    /// Whether the UTF-8 bytes of <paramref name="key"/> contain <paramref name="search"/>: ASCII letters in any case,
+    /// every other character as it is. A user channel's key can hold any character; an app room's is ASCII.
+    /// </summary>
     private static bool ContainsIgnoreCase(ReadOnlySpan<byte> key, string search)
     {
-        for (int i = 0; i + search.Length <= key.Length; i++)
+        // CanMatch keeps a search to MaxPlayerLength characters. Each is at most 3 bytes in UTF-8, a lone half of a pair
+        // too, so the buffer fits and stays small enough for the stack.
+        Span<byte> buffer = stackalloc byte[search.Length * 3];
+        if (!Encoding.UTF8.TryGetBytes(search, buffer, out int length))
         {
-            if (Ascii.EqualsIgnoreCase(key.Slice(i, search.Length), search))
+            return false;
+        }
+
+        ReadOnlySpan<byte> wanted = buffer[..length];
+        for (int i = 0; i + wanted.Length <= key.Length; i++)
+        {
+            if (EqualsIgnoreAsciiCase(key.Slice(i, wanted.Length), wanted))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>Whether two runs of UTF-8 bytes of the same length are equal, with ASCII letters in any case.</summary>
+    private static bool EqualsIgnoreAsciiCase(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
+    {
+        for (int i = 0; i < left.Length; i++)
+        {
+            if (left[i] == right[i])
+            {
+                continue;
+            }
+
+            // Only an ASCII letter differs from its other case in the 0x20 bit alone.
+            int lower = left[i] | 0x20;
+            if (lower != (right[i] | 0x20) || lower < 'a' || lower > 'z')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -348,9 +381,11 @@ internal readonly record struct RoomRank(int Group, long Value, GrainId Room) : 
 
 /// <summary>
 /// A row's place in an order, for the merge of the rows of several silos: as the <see cref="RoomRank"/> of the summary
-/// the row was made of. Ties are broken by the room type, then the id, compared ordinally. That orders them as their
-/// grain ids do: both are ASCII, and a grain id holds the type after the same prefix for every room, then the id. Made
-/// of the row's own strings, it allocates nothing.
+/// the row was made of. Ties are broken by the room type, then the id, compared by code point. That orders them as their
+/// grain ids do: a grain id holds the type after the same prefix for every room, then the id, in UTF-8, whose bytes
+/// sort as the code points do. A user channel's id can hold any character, and UTF-16 code units sort otherwise: a
+/// character above U+E000 would come after a pair of surrogates there, and before it in the grain id. Made of the
+/// row's own strings, it allocates nothing.
 /// </summary>
 /// <param name="Group">As in <see cref="RoomRank.Group"/>.</param>
 /// <param name="Value">As in <see cref="RoomRank.Value"/>.</param>
@@ -373,7 +408,30 @@ internal readonly record struct RowRank(int Group, long Value, string Type, stri
             return byValue;
         }
 
-        int byType = string.CompareOrdinal(Type, other.Type);
-        return byType != 0 ? byType : string.CompareOrdinal(Id, other.Id);
+        int byType = CompareByCodePoint(Type, other.Type);
+        return byType != 0 ? byType : CompareByCodePoint(Id, other.Id);
+    }
+
+    /// <summary>
+    /// Compares two strings as their UTF-8 bytes compare. They first differ in one UTF-16 code unit; below the
+    /// surrogates that is the order of the code points. From there, the code units above the surrogates are moved
+    /// below them, so that a pair of surrogates, which stands for a code point above U+FFFF, comes after them all.
+    /// </summary>
+    internal static int CompareByCodePoint(string left, string right)
+    {
+        int length = Math.Min(left.Length, right.Length);
+        for (int i = 0; i < length; i++)
+        {
+            char a = left[i];
+            char b = right[i];
+            if (a != b)
+            {
+                return a >= 0xD800 && b >= 0xD800 ? Fixup(a).CompareTo(Fixup(b)) : a.CompareTo(b);
+            }
+        }
+
+        return left.Length.CompareTo(right.Length);
+
+        static int Fixup(char c) => c >= 0xE000 ? c - 0x800 : c + 0x2000;
     }
 }

@@ -210,8 +210,8 @@ internal sealed record RoomRow
 /// <summary>A question for a silo's list of rooms.</summary>
 /// <param name="Type">Only the rooms of this type; null for all.</param>
 /// <param name="Search">
-/// Only the rooms whose id contains this, in any case; null or empty for all. A search that could be no part of a room
-/// id (<see cref="RoomAddress.IsValidSegment"/>) matches nothing.
+/// Only the rooms whose id contains this, in any case; null or empty for all. A search longer than any room id
+/// (<see cref="UserChannel.MaxPlayerLength"/>) matches nothing.
 /// </param>
 /// <param name="Attention">Only the rooms that need attention: those that are stuck and those with problems.</param>
 /// <param name="Sort">The order.</param>

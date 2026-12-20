@@ -86,7 +86,7 @@ internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache
 
         group.MapGet("/api/v1/overview", Guard(OverviewAsync)).WithDisplayName("GrainWire dashboard: overview");
         group.MapGet("/api/v1/rooms", Guard(RoomsAsync)).WithDisplayName("GrainWire dashboard: rooms");
-        group.MapGet("/api/v1/rooms/{type}/{id}", Guard(RoomAsync)).WithDisplayName("GrainWire dashboard: room");
+        group.MapGet("/api/v1/room", Guard(RoomAsync)).WithDisplayName("GrainWire dashboard: room");
         group.MapGet("/api/v1/problems", Guard(ProblemsAsync)).WithDisplayName("GrainWire dashboard: problems");
     }
 
@@ -151,15 +151,26 @@ internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache
     }
 
     /// <summary>
-    /// One room: <c>200</c> when a silo has it, whatever silos failed before it was found; <c>404</c> when every silo
-    /// answered and none has it; <c>503</c> when none of those that answered has it and a silo did not answer, or runs an
-    /// older version, since it may be there.
+    /// One room, named by <c>type</c> and <c>id</c> in the query string, where every character is decoded: in a path,
+    /// ASP.NET Core leaves an encoded slash as it is and decodes the rest, so two ids would read the same. A user
+    /// channel's id is a player id, and can hold a slash. <c>200</c> when a silo has it, whatever silos failed before it
+    /// was found; <c>404</c> when every silo answered and none has it; <c>503</c> when none of those that answered has it
+    /// and a silo did not answer, or runs an older version, since it may be there; <c>400</c> without a type and an id.
     /// </summary>
     private Task RoomAsync(HttpContext context)
     {
-        // Safe: the route has both values, and makes neither null.
-        string type = (string)context.Request.RouteValues["type"]!;
-        string id = (string)context.Request.RouteValues["id"]!;
+        IQueryCollection query = context.Request.Query;
+        if (!TryText(query, "type", out string? type, out DashboardAnswer? invalid)
+            || !TryText(query, "id", out string? id, out invalid))
+        {
+            return WriteAsync(context, invalid);
+        }
+
+        if (type is null || id is null)
+        {
+            return WriteAsync(context, Invalid("Both type and id are needed."));
+        }
+
         return AnswerAsync(context, Key("room", type, id), async cancellationToken =>
         {
             ClusterRoom room = await inspector.RoomAsync(type, id, cancellationToken).ConfigureAwait(false);

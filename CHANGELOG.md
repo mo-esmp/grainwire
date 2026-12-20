@@ -300,11 +300,14 @@ First preview.
   `app.MapGrainWireDashboard("/grainwire")` add it to any ASP.NET Core host that is a silo or an Orleans client of
   the cluster; the silos need only `AddGrainWire()`. It lists the rooms of every silo with the stuck and failing
   ones first, opens one room to show its state, members, deadlines and problems, and shows the latest problems of
-  all rooms. The API, under `api/v1/`, answers `overview`, `rooms`, `rooms/{type}/{id}` and `problems` in JSON, and
-  names the silos that did not answer. A room's state is what `GetInspectedState()` returns, the whole state by
+  all rooms. Its total of members online adds up each room's, so a person in two rooms counts twice. A user channel
+  is listed as `$user/<player id>`, and can be opened and found by any part of the player id: the search matches
+  ASCII letters in any case and other characters as they are. The API,
+  under `api/v1/`, answers `overview`, `rooms`, `room?type=&id=` and `problems` in JSON, and names the silos
+  that did not answer. A room's state is what `GetInspectedState()` returns, the whole state by
   default. Outside the Development environment every request is answered `403` until the endpoints require
   authorization (`RequireAuthorization(...)`), or `GrainWireDashboardOptions.AllowAnonymousAccess` is set for a page
-  protected in another way. The chess sample maps it at `/grainwire` in Development, with browser tests.
+  protected in another way. The chess and chat samples map it at `/grainwire` in Development, with browser tests.
 - A step that runs around every command of a room ([#50](https://github.com/mo-esmp/grainwire/issues/50)), in
   `GrainWire.Abstractions`:
   - New hook `RoomGrain.AroundCommand(CommandContext command, Func<CommandContext, Task<object?>> next)`, for

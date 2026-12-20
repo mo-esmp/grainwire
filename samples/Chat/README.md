@@ -61,6 +61,10 @@ second user.
 
 The server address is set in [`Chat.BlazorClient/wwwroot/appsettings.json`](Chat.BlazorClient/wwwroot/appsettings.json).
 
+Open <http://localhost:5300/grainwire/> to watch the rooms on the [dashboard](../../docs/dashboard.md): each chat
+someone has open (`chat/<id>`) and the user channel of each signed-in user (`$user/<username>`). The server maps it
+only in Development, where it needs no sign-in; see [`ChatServerHost.cs`](Chat.Server/ChatServerHost.cs).
+
 ## Things to try
 
 - **Chat live.** Sign up two users in two browsers. Find the other by name and start a private chat. Messages
@@ -74,6 +78,12 @@ The server address is set in [`Chat.BlazorClient/wwwroot/appsettings.json`](Chat
   back by themselves, the history is still there, and sending works.
 - **Go offline.** Turn off one browser's network (DevTools → Network → Offline). The others keep working. Turn
   it back on: the chat catches up by itself, with no reload.
+- **Watch the rooms.** Open the dashboard while two users chat. A chat is listed only while someone has it open,
+  with how many people have; its state is what the room loaded from the database: the kind, the title and every member.
+  Its members are only the people who have it open. Each signed-in user's channel is listed too, with no state. The
+  total of members online counts a user once in their channel and once more in the chat they have open. A member
+  whose last connection dropped stays in the room as reconnecting for its grace period (30 seconds by default), so a
+  chat can be listed with a member and none of them online; it leaves the list when the last member's grace runs out.
 
 ## What the sample leaves out
 
@@ -84,6 +94,10 @@ The server address is set in [`Chat.BlazorClient/wwwroot/appsettings.json`](Chat
   the client signs the user out. The gateway closes a connection when its token runs out; the client reconnects at
   once with the token it has, which the server then refuses, and keeps trying with it: nothing signs the user out
   until the next call to the API. A real app would renew the token before then.
+- **The dashboard outside Development.** It is not mapped there. The API's bearer tokens cannot open it, since a
+  browser that opens a page sends none: a real app adds a cookie scheme for its operators and maps the dashboard
+  with `RequireAuthorization(...)` ([Dashboard](../../docs/dashboard.md#a-cookie-next-to-bearer-tokens)). It shows
+  every open chat's title and members, and the usernames of everyone online.
 - **Sign-up limits and password reset.** Anyone can sign up as often as they like, and a forgotten password
   cannot be recovered.
 - **Message history for people who were out.** The server has no per-user copy. Someone who leaves a group and
@@ -99,7 +113,7 @@ The server is covered by tests in `tests/GrainWire.Tests`:
 [`ChatAuthTests.cs`](../../tests/GrainWire.Tests/ChatAuthTests.cs) and
 [`ChatServerTests.cs`](../../tests/GrainWire.Tests/ChatServerTests.cs).
 
-The client has a browser test, [`chat.spec.ts`](../../tests/blazor-e2e/e2e/chat.spec.ts): two users chat in two
-real browsers with Playwright, one reloads and one loses the connection. `npm run e2e` in `tests/blazor-e2e/`
-builds and starts the server and the client on ports of its own, with an empty database (run `npm ci` and
-`npx playwright install chromium` once first).
+The client has browser tests, [`chat.spec.ts`](../../tests/blazor-e2e/e2e/chat.spec.ts): two users chat in two
+real browsers with Playwright, one reloads and one loses the connection; and an operator finds an open chat and
+both users' channels on the dashboard. `npm run e2e` in `tests/blazor-e2e/` builds and starts the server and the
+client on ports of its own, with an empty database (run `npm ci` and `npx playwright install chromium` once first).

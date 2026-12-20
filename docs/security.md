@@ -242,7 +242,8 @@ and so more than any player may see.
   hand, and the private messages of a chat room that keeps them in its state. A room returns a
   copy without them, or `null`, from `GetInspectedState()`
   ([Private state](rooms.md#private-state)). The page also shows player ids, roles, command names,
-  and the message and stack trace of every exception a room threw.
+  and the message and stack trace of every exception a room threw. It lists the user channel of
+  every player who has it open, as `$user/<player id>`, so it shows who is online.
 - **It is closed by default.** Outside the `Development` environment every request is answered
   `403`, until its endpoints carry an authorization requirement (`RequireAuthorization(...)` or
   another `IAuthorizeData`, with no `AllowAnonymous` on them or around them), or
@@ -271,6 +272,7 @@ The dashboard's limits:
 | Rooms in a list | 100 by default, 500 at most, from each silo and in all |
 | Problems in a list | 50 by default, 200 at most |
 | A text in a list | 256 characters |
+| A search of the list | 256 characters, the longest player id; a longer one matches nothing |
 | Problems a silo keeps | the latest 1,000, at most 10 of one room |
 | A problem | 4,000 characters; its message 500 |
 | How long a look waits for the room's turn | 2 s; then the summary alone |
