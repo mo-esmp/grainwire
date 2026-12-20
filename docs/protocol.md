@@ -98,7 +98,7 @@ The payload is a JSON object. Every field is optional; an empty payload means `{
 | `options` | `join` | Room settings for creation (any JSON). |
 | `data` | `join` | App-defined join data, such as a requested role or an invite code. |
 | `se`, `seq` | `sync` | The stream epoch and position the client has processed. |
-| `h` | `join`, `sync` | The client's place in the room's history: the history position of the last kept event it gave its app (section 5.1). A whole number, 0 or more. |
+| `h` | `join`, `sync` | The client's place in the room's history: the history position of the last kept event it gave its app (section 5.1). A whole number, 0 or more. With an `ri` that is not the room's incarnation, or with none, it is ignored, except `0` without `ri`, which asks for a catch-up from the start of the history (section 8). |
 | `before` | `history` | The page holds kept events before this history position. A whole number, 1 or more. Without it the page ends at the newest kept event. |
 | `limit` | `history` | The most events in the page: 1 to 100, 50 when left out. |
 
@@ -159,8 +159,8 @@ A snapshot is a **baseline**: the state as this player may see it (`d`), the mem
 event after it has `seq = at + 1`.
 
 A snapshot of a room that keeps events also says where the room's history stands, and, when the
-request carried the client's place (`h`) for this incarnation, carries the kept events the
-client missed ([`snapshot-missed.json`](protocol-golden/snapshot-missed.json)):
+request carried the client's place (`h`) for this incarnation, or `h: 0` without `ri`, carries
+the kept events the client missed ([`snapshot-missed.json`](protocol-golden/snapshot-missed.json)):
 
 ```json
 {"t":"$snapshot","room":"chess/abc123","ri":"c1a0","se":"9b21","at":0,"h":1010,"after":1004,
@@ -171,7 +171,7 @@ client missed ([`snapshot-missed.json`](protocol-golden/snapshot-missed.json)):
 | Field | Meaning |
 |---|---|
 | `h` | The history position of the room's newest kept event when the snapshot was made. The next kept event has a higher one. Absent when the room has kept none. |
-| `after` | The place the catch-up was computed from: the `h` the client sent, or the room's newest position when the client named a higher one. Present whenever the request carried `h` for this incarnation and the room has kept an event. |
+| `after` | The place the catch-up was computed from: the `h` the client sent, or the room's newest position when the client named a higher one. Present whenever the request carried `h` for this incarnation, or `h: 0` without `ri`, and the room has kept an event. |
 | `missed` | The kept events sent to this player with `after < h <= snapshot.h`, oldest first: at most the newest 100 of them, and at most 32 KiB of payload (always at least one). Each has `t`, `h` and, when it has a payload, `d`. Absent when there are none. |
 | `gap` | `true` when kept events between `after` and the first of `missed` (or `h`, without `missed`) may exist and are not in this snapshot: more were missed than one catch-up carries, or the room no longer keeps them. |
 
@@ -372,15 +372,25 @@ A notice is an ordinary event ([`event-user.json`](protocol-golden/event-user.js
 Everything in sections 4 to 7 holds for the channel as for any room: `join`, `sync`, `history`,
 sequence numbers, kept notices (with `h`) and their catch-up. What differs:
 
-- **Join it on every connection.** The gateway creates the channel when it is joined, whether
-  `create` is set or not, and the join is not counted against the rooms a connection may be in or
-  the rooms a player may create in a minute. A client joins it again after every reconnect, like
-  any room, and also after a `$closed` or a `room-not-found`: the channel is never over for the
-  client, and joining it again creates it anew.
+- **Join it on every connection.** A client joins the channel as soon as its connection is up,
+  before it tells its app it is connected, so that a notice sent from then on reaches it. The
+  gateway creates the channel when it is joined, whether `create` is set or not, and the join is
+  not counted against the rooms a connection may be in or the rooms a player may create in a
+  minute. A client joins it again after every reconnect, like any room, and also after a
+  `$closed` or a `room-not-found`: the channel is never over for the client, and joining it again
+  creates it anew.
+- **Every join names a place.** Unlike rule 2 of section 5.1, a client sends `h` on every join
+  of the channel, 0 included: its place with `ri` when it has followed this incarnation, and
+  `h: 0` without `ri` when it has not (a new client, or one whose channel was taken away). The
+  channel takes `h: 0` without `ri`, and any place in another incarnation (a channel created anew
+  while the client was away), as the start of its history: the snapshot's catch-up carries what the
+  channel keeps for the player, at most the newest 100 notices and 32 KiB, with `gap` when there is
+  more. A client reads older ones with `sys/history`.
 - **Its snapshot has no view.** `d` is `null`, `members` and `you` name the player alone.
 - **Notices are not repeated to a player who was away** unless the server kept them. A notice
   that is not kept reaches only the connections that have joined the channel at that moment.
-  A kept one also waits in the channel's history: a client that comes back with its place (`h`)
-  gets it in the snapshot's catch-up, and a new client reads it with `sys/history`.
+  A kept one also waits in the channel's history, and the next join's catch-up carries it.
+- **A history page without `before`**, asked for before the channel's first snapshot, would not
+  know where the catch-up began. A client waits for that snapshot before it sends one.
 - **Not offered:** a gateway without user channels answers a join of `$user/me` with
   `unknown-room-type`.

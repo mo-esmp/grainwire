@@ -84,20 +84,32 @@ You read the kept events that were sent to you, including public ones kept befor
 
 When the gateway has `UserChannels` on, every player has a channel on which the server sends them
 notices: an invitation, a message in a chat they are not looking at. `client.user` is that channel,
-or `undefined` when the server has none. The first time you read it the client joins it, and it
-joins it again after every reconnect; you never join or leave it.
+or `undefined` while the server of the current connection has none. The client joins it as part of
+connecting (`connect()` resolves once it is joined) and again after every reconnect; you never join
+or leave it.
 
 ```ts
-const user = client.user;
-user?.on<Invite>("invite", (invite) => showInvite(invite.game));
-user?.onSnapshot(() => reloadNotifications()); // joined, or back after a reconnect
+const client = await connect({
+  url: "wss://example.com/mqtt",
+  // Called before the first connection: these handlers also get the notices kept while you were away.
+  onUserChannel: (user) => {
+    user.on<Invite>("invite", (invite, meta) => showInvite(invite.game, meta.replayed));
+    user.onSnapshot(() => reloadNotifications()); // joined, or back after a reconnect
+  },
+});
 
-const page = await user?.history<Invite>({ limit: 20 }); // notices the server kept, oldest first
+const page = await client.user?.history<Invite>({ limit: 20 }); // older notices the server kept, oldest first
 ```
 
 Only you get your notices. One the server did not keep reaches only the clients that have the
-channel open at that moment; a kept one is replayed to a client that comes back, like a room's kept
-events, and can be read with `history()`. Register your handlers right after reading `client.user`.
+channel open at that moment. A kept one is replayed, before anything live, to the next client that
+joins: a new one gets what the channel still keeps (up to 100 notices and 32 KB at a time, with
+`historyGap` when there is more), and one that comes back gets what it missed. `history()` reads
+older ones; it waits for the channel's first snapshot, so pages asked for at once continue from the
+catch-up.
+
+`join()` takes a room type and id of 1 to 128 characters of `A-Z a-z 0-9 _ . ~ -`, like the .NET
+client, and rejects anything else with `RangeError`; the user channel cannot be joined as a room.
 
 ## Errors from `request()`
 

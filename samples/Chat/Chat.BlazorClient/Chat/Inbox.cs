@@ -1,4 +1,4 @@
-using ChatSample.BlazorClient.Services;
+﻿using ChatSample.BlazorClient.Services;
 using GrainWire.Client;
 
 namespace ChatSample.BlazorClient.Chat;
@@ -100,8 +100,8 @@ public sealed class Inbox(ChatConnection connection, ChatApi api, Session sessio
         {
             GrainWireClient client = await connection.GetAsync();
 
-            // The channel is the client's, for as long as it is connected: nothing to join or leave. Reading it the
-            // first time joins it, and the client joins it again after every reconnect.
+            // The channel is the client's, for as long as it is connected: nothing to join or leave. The client joined
+            // it as part of connecting, and joins it again after every reconnect.
             UserChannel channel = client.User ?? throw new InvalidOperationException("The chat server does not offer user channels.");
             lock (_gate)
             {

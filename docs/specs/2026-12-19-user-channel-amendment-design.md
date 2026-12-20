@@ -14,8 +14,9 @@ Server code can tell one user something outside any room. A gateway with `GrainW
 on gives every player a channel: a room of the reserved type `$user`, keyed by the player id, that only that
 player can create or join, that holds no state and takes no commands. Server code sends on it with
 `IRoomCommands.SendToUserAsync` and `PostToUser`, which return `Sent`, `Kept` or `Dropped`. The clients have it
-as `client.User` (`client.user`) and join it the first time the app reads it, then again after every reconnect
-and whenever the server takes it away.
+as `client.User` (`client.user`) and join it as part of connecting, from the start of what it keeps, then again
+after every reconnect and whenever the server takes it away. A join with `h: 0` and no `ri` asks for a catch-up from
+the start of the history.
 
 ## 2. The GrainWire design
 

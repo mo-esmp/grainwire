@@ -137,6 +137,15 @@ public sealed class GrainWireClientOptions
     /// </summary>
     public Action<Exception>? OnHandlerError { get; set; }
 
+    /// <summary>
+    /// Adds the handlers of the user channel (<see cref="GrainWireClient.User"/>), before the client connects. It is
+    /// called once, with the channel, during <see cref="GrainWireClient.ConnectAsync"/> and before the first connection
+    /// is made. When the server offers the channel, the client joins it as part of every connection, so the notices of
+    /// that first join, the ones kept for the user while nothing was open among them, reach only handlers added here.
+    /// It is called whether or not the server offers the channel.
+    /// </summary>
+    public Action<UserChannel>? OnUserChannel { get; set; }
+
     /// <summary>Returns a checked copy, so later changes to these options do not affect a running client.</summary>
     internal GrainWireClientOptions Validated()
     {

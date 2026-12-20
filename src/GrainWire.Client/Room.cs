@@ -442,6 +442,9 @@ public abstract class Room
     /// </summary>
     internal bool IsUserChannel { get; init; }
 
+    // The user channel was taken away on the server: its place is no use in the channel that replaces it.
+    private bool _channelPlaceLost;
+
     /// <summary>True while a join that failed waits to be tried again on this connection.</summary>
     internal bool RejoinIsScheduledLocked => _nextRejoinAt is not null;
 
@@ -453,6 +456,7 @@ public abstract class Room
     internal void JoinedLocked(long now)
     {
         _attached = true;
+        _channelPlaceLost = false;
         _joinedOnce = true;
         _rejoinDelay = Client.Options.ReconnectDelay;
         _nextRejoinAt = null;
@@ -483,6 +487,37 @@ public abstract class Room
         {
             _readyWaiters.Add(new ReadyWaiter(deadline, commandId, done));
         }
+    }
+
+    /// <summary>
+    /// Completes once the first snapshot has been processed, so that a page of history asked for next continues from
+    /// it. Fails at once with <see cref="NotConnectedException"/> when there is no connection, and with
+    /// <see cref="OutcomeUnknownException"/> (command id "") when no snapshot arrives within the request timeout.
+    /// </summary>
+    internal Task WhenReadyAsync(CancellationToken cancellationToken)
+    {
+        TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (Client.Gate)
+        {
+            if (!_engine.Ready && !Client.IsConnectedLocked)
+            {
+                throw new NotConnectedException();
+            }
+
+            WhenReadyLocked(GrainWireClient.Now + (long)Client.Options.RequestTimeout.TotalMilliseconds, "", error =>
+            {
+                if (error is null)
+                {
+                    ready.TrySetResult();
+                }
+                else
+                {
+                    ready.TrySetException(error);
+                }
+            });
+        }
+
+        return ready.Task.WaitAsync(cancellationToken);
     }
 
     internal void ExpireWaitersLocked(long now)
@@ -554,8 +589,24 @@ public abstract class Room
         // The room is told where this client is in its history, so that the snapshot of the join carries the kept
         // events it missed. A client that has seen no kept event names no place.
         StreamPosition position = _engine.Current;
+        (string? incarnation, long? place) = (position.Incarnation, position.History);
+        if (IsUserChannel)
+        {
+            // The user channel always names a place, so that it gets every notice kept while it was away. Without one
+            // (a new client, or a channel that was taken away) it is 0: everything the channel still keeps.
+            if (_channelPlaceLost || incarnation is null)
+            {
+                incarnation = null;
+                place = 0;
+            }
+            else
+            {
+                place ??= 0;
+            }
+        }
+
         PendingRequest? pending = Client.RequestLocked(RequestKind.Join, Key, Wire.Join,
-            commandId => ClientPayload.Join(commandId, create: false, null, _joinData, position.Incarnation, position.History), null, (reply, error) =>
+            commandId => ClientPayload.Join(commandId, create: false, null, _joinData, incarnation, place), null, (reply, error) =>
             {
                 if (error is NotSentException)
                 {
@@ -694,8 +745,10 @@ public abstract class Room
         if (IsUserChannel)
         {
             // Every player has a channel, so one that is gone (lost with its silo, say) is joined again, which creates
-            // it anew. Its handlers and its place stay; the new channel's snapshot starts the place over.
+            // it anew. Its handlers stay. Its place belonged to the channel that is gone: the next join asks for the new
+            // one's kept notices from the start.
             _attached = false;
+            _channelPlaceLost = true;
             RetryRejoinLaterLocked();
             return;
         }

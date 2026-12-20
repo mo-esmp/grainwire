@@ -63,7 +63,15 @@ internal sealed class RoomCommands(IGrainFactory grains, IRoomSerializer seriali
         cancellationToken.ThrowIfCancellationRequested();
         UserNoticeRequest request = Notice(name, data, keep);
         cancellationToken.ThrowIfCancellationRequested();
-        return await Channel(player).Notify(request).WaitAsync(cancellationToken).ConfigureAwait(false);
+        UserNoticeResult result = await Channel(player).Notify(request).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return result switch
+        {
+            UserNoticeResult.Sent => UserNoticeOutcome.Sent,
+            UserNoticeResult.Kept => UserNoticeOutcome.Kept,
+            UserNoticeResult.Dropped => UserNoticeOutcome.Dropped,
+            UserNoticeResult.NotCommitted => throw new RoomNotCommittedException(),
+            _ => throw new RoomOutcomeUnknownException(),
+        };
     }
 
     /// <inheritdoc />

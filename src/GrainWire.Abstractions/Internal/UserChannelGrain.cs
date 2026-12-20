@@ -13,9 +13,8 @@ internal interface IUserChannelGrain : IRoomGrain
     /// when it is to be kept.
     /// </summary>
     /// <param name="request">The notice.</param>
-    /// <returns>What became of it.</returns>
-    /// <exception cref="RoomNotCommittedException">A kept notice could not be saved; nothing was kept or sent.</exception>
-    Task<UserNoticeOutcome> Notify(UserNoticeRequest request);
+    /// <returns>What became of it. A failed save is a result too, since an exception of the room's would not cross Orleans.</returns>
+    Task<UserNoticeResult> Notify(UserNoticeRequest request);
 
     /// <summary>Sends the channel's owner a notice, as <see cref="Notify"/> does, and answers nothing.</summary>
     /// <param name="request">The notice.</param>
@@ -38,6 +37,26 @@ internal sealed class UserNoticeRequest
     [Id(2)] public bool Keep { get; set; }
 }
 
+/// <summary>What became of a notice, as the channel answers it: an outcome, or a save that failed.</summary>
+[GenerateSerializer]
+internal enum UserNoticeResult
+{
+    /// <summary>See <see cref="UserNoticeOutcome.Sent"/>.</summary>
+    Sent,
+
+    /// <summary>See <see cref="UserNoticeOutcome.Kept"/>.</summary>
+    Kept,
+
+    /// <summary>See <see cref="UserNoticeOutcome.Dropped"/>.</summary>
+    Dropped,
+
+    /// <summary>The save failed, and storage was read back without the notice: nothing was kept or sent.</summary>
+    NotCommitted,
+
+    /// <summary>The save failed, and storage may hold the notice: it was not sent.</summary>
+    Unknown,
+}
+
 /// <summary>The user channel's state: it has none.</summary>
 [GenerateSerializer]
 internal sealed class UserChannelState;
@@ -51,21 +70,15 @@ internal sealed class UserChannelState;
 [RoomType(UserChannel.RoomType, reserved: true)]
 internal sealed class UserChannelGrain : RoomGrain<UserChannelState>, IUserChannelGrain
 {
-    /// <inheritdoc />
-    Task<UserNoticeOutcome> IUserChannelGrain.Notify(UserNoticeRequest request) => NotifyAsync(RoomId, request);
+    /// <summary>A client that comes back to a channel created anew while it was away gets the new one's notices.</summary>
+    private protected override bool CatchesUpFromAnotherIncarnation => true;
 
     /// <inheritdoc />
-    async Task IUserChannelGrain.PostNotify(UserNoticeRequest request)
-    {
-        try
-        {
-            await NotifyAsync(RoomId, request);
-        }
-        catch (RoomNotCommittedException)
-        {
-            // Nobody waits for the outcome, and the room has recorded the failed save as a problem already.
-        }
-    }
+    Task<UserNoticeResult> IUserChannelGrain.Notify(UserNoticeRequest request) => NotifyAsync(RoomId, request);
+
+    /// <inheritdoc />
+    // Nobody waits for the outcome, and the room has recorded a failed save as a problem already.
+    Task IUserChannelGrain.PostNotify(UserNoticeRequest request) => NotifyAsync(RoomId, request);
 
     /// <summary>Only the owner may create the channel.</summary>
     protected override Task<CreateResult> OnCreate(CreateContext context) =>

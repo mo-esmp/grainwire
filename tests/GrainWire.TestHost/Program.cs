@@ -30,6 +30,13 @@ builder.UseOrleans(silo =>
 {
     silo.UseLocalhostClustering(FreePort(), FreePort(), null, "gw-testhost-" + port, "gw-testhost-" + port);
     TestSilo.Configure(silo);
+
+    // Notices for users with nothing open are kept, with room for a few large ones. "$user" is the channel's room type.
+    silo.Services.Configure<RoomOptions>("$user", o =>
+    {
+        o.StorageProvider = TestSilo.Storage;
+        o.History.MaxBytes = 256 * 1024;
+    });
 });
 builder.Services.AddGrainWireGateway(options =>
 {
@@ -102,9 +109,10 @@ app.MapPost("/control/fail-writes", (string roomId, bool on) =>
     return Results.Ok();
 });
 
-// Send a notice to a player's user channel, as server code does: {"game": game}, kept when keep is true.
-app.MapPost("/control/notify", async (string player, string name, string game, bool keep, IRoomCommands rooms) =>
-    Results.Text((await rooms.SendToUserAsync(new PlayerId(player), name, new { game }, keep)).ToString()));
+// Send a notice to a player's user channel, as server code does: {"game": game, "pad": "xx…"} with pad characters, kept
+// when keep is true.
+app.MapPost("/control/notify", async (string player, string name, string game, bool keep, IRoomCommands rooms, int pad = 0) =>
+    Results.Text((await rooms.SendToUserAsync(new PlayerId(player), name, new { game, pad = new string('x', pad) }, keep)).ToString()));
 
 await app.RunAsync();
 

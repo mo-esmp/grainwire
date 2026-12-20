@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using System.Text;
+using GrainWire.Internal;
 using GrainWire.Server;
 using GrainWire.Server.Internal;
 using GrainWire.Tests.Support;
@@ -10,7 +11,8 @@ namespace GrainWire.Tests.Client;
 /// <summary>
 /// A real GrainWire server for the .NET client's integration tests: one silo with its gateway, in this process, with
 /// the same fault injection tests/GrainWire.TestHost offers the TypeScript client over HTTP, and the same tokens
-/// that expire (<see cref="ExpiringAuthenticator"/>), closed at most 200 ms after their expiry.
+/// that expire (<see cref="ExpiringAuthenticator"/>), closed at most 200 ms after their expiry. User channels are on,
+/// with storage.
 /// </summary>
 public sealed class ClientServerFixture : IAsyncLifetime
 {
@@ -30,7 +32,17 @@ public sealed class ClientServerFixture : IAsyncLifetime
             options.ExpirySpread = TimeSpan.FromMilliseconds(200);
             options.UserChannels = true;
         },
-        services => services.AddSingleton<IConnectionAuthenticator, ExpiringAuthenticator>());
+        services =>
+        {
+            services.AddSingleton<IConnectionAuthenticator, ExpiringAuthenticator>();
+
+            // Notices for users with nothing open are kept, as in the test host, with room for a few large ones.
+            services.Configure<RoomOptions>(UserChannel.RoomType, o =>
+            {
+                o.StorageProvider = TestSilo.Storage;
+                o.History.MaxBytes = 256 * 1024;
+            });
+        });
         Node.App.Services.GetRequiredService<Gateway>().OutboundFilter = Deliver;
     }
 

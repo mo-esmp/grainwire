@@ -49,12 +49,16 @@ package dependency.
    off, nothing changes for anyone and `$user/me` gets `unknown-room-type`. An app that does not use the channel pays
    nothing: no grain per user, no join, no bytes. Nothing to register on the silo: the grain ships in
    `GrainWire.Abstractions`, and `AddGrainWire` sets its defaults.
-4. **The client joins it, lazily, and never leaves it.** Both clients expose the channel as `client.user` /
-   `client.User`, a small `UserChannel` object (`on`, `onAny`, `onSnapshot`, `history`, `sync`), or
-   `undefined`/`null` when the server did not announce it. The first time the app reads it, the client joins
-   `$user/me`; from then on it joins again on every reconnect, with its place in the channel's history, like any room
-   it is in. Lazy, so that a client that never looks at the channel costs no grain, and so that its handlers are
-   registered before anything can arrive (a join takes a round trip; registering takes none). The channel is
+4. **The client joins it as part of connecting, and never leaves it.** (Changed in review: it was joined lazily, the
+   first time the app read it, and a connected client could miss notices until then.) Both clients expose the
+   channel as `client.user` / `client.User`, a small `UserChannel` object (`on`, `onAny`, `onSnapshot`, `history`,
+   `sync`), or `undefined`/`null` while the server of the current connection does not announce it; the object and
+   its handlers live as long as the client. When the server announces it, the client joins `$user/me` right after
+   subscribing, and `connect()` / `ConnectAsync` completes once that join is answered, so a notice sent from then on
+   reaches it. It joins again on every reconnect, with its place in the channel's history, like any room it is in.
+   The handlers that should see the first join's catch-up go in a new option, `onUserChannel` / `OnUserChannel`,
+   called with the channel before the first connection. The cost: every connection of a gateway with
+   `UserChannels` on activates its player's channel grain. The channel is
    permanent: a closure (`$closed`, `room-not-found`, `not-member`, `stale-room`) does not end it for the client; it
    joins again with its back-off. It has no `request`, `send` or `leave`. For a third-party client, the protocol says
    the same in a few lines: join `$user/me` after subscribing, on every connection, and treat it as any room.
@@ -72,7 +76,10 @@ package dependency.
      publish.
    * `UserNoticeOutcome`: `Sent` (the user has the channel open on a connection; the notice went to them, and was
      kept too when `keep` was set), `Kept` (nothing open; kept for them), `Dropped` (nothing open and not kept).
-     A save that fails throws `RoomNotCommittedException` (nothing was kept; safe to send again). An Orleans failure
+     A save that fails throws `RoomNotCommittedException` only when the channel read its storage back without the
+     notice (nothing was kept; safe to send again), and `RoomOutcomeUnknownException` when storage may hold it (the
+     provider wrote and then failed, or could not be read back). The grain answers a serializable result and
+     `RoomCommands` turns it into the exception: an exception of the room would not cross Orleans. An Orleans failure
      throws, as for `SendAsync`.
    * Checks (`ArgumentException`, nothing sent): the player id is 1 to 256 characters (the gateway's own limit) and
      not `PlayerId.Server`; the event name is not empty and does not start with `$` (the rule of `Broadcast`).
@@ -91,10 +98,12 @@ package dependency.
      are away never pile up activations.
 7. **Catch-up.** As kept events are today: a client that comes back (a reconnect, a lost event, a restart of the
    channel) names its place and gets what was kept meanwhile in the snapshot's `missed`, marked replayed, before
-   newer notices; `gap` when more was missed than one catch-up carries. A client that starts fresh (a new tab, the app
-   started again) has no place and reads kept notices with `history()` / `GetHistoryAsync()`, which pages backwards
-   from where its first snapshot starts. Dropping or replaying "unread" state is the app's business; each kept notice
-   has a history position it can remember.
+   newer notices; `gap` when more was missed than one catch-up carries. (Changed in review:) a client that starts
+   fresh (a new tab, the app started again) names `h: 0` without `ri`, which any room takes as the start of its
+   history, so the first join replays what the channel keeps (at most 100 notices and 32 KiB, `gap` beyond). The
+   channel also takes a place in another incarnation (one created anew while the client was away) as the start. `history()` / `GetHistoryAsync()` read older ones; a page without `before` waits for
+   the channel's first snapshot, so it continues from the catch-up. Dropping or replaying "unread" state is the
+   app's business; each kept notice has a history position it can remember.
 8. **Limits, per user.** The channel's `RoomOptions` are named `$user`, set with
    `gw.ConfigureUserChannels(options => ...)` (and by `ConfigureAllRooms`). `AddGrainWire` sets these defaults first,
    lower than a room's, since a user channel holds notices and not content: `History.MaxEvents` 100,
@@ -148,7 +157,8 @@ package dependency.
      and envelopes say `$user/me`; two connections of a player on two gateways both receive; `cmd` to `$user/me`
      refused; option off answers `unknown-room-type`; the channel does not count against `MaxRoomsPerConnection`.
    * `ClientTopic` parse tests; envelope tests for the room name.
-   * .NET client and TS client tests: `user` is absent without the property; reading it joins once; notices arrive;
+   * .NET client and TS client tests: `user` is absent without the property; joined during connect from `h: 0`;
+     handlers from `onUserChannel` get the catch-up; the offer is followed per connection; notices arrive;
      a reconnect rejoins with the place and replays what was kept; a closure rejoins instead of closing; no
      request/send/leave; golden file.
 6. Chat sample rewritten (decision 9).

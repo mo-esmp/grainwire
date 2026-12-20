@@ -125,7 +125,7 @@ public class UserChannelTests(ClusterFixture fixture)
     }
 
     [Fact]
-    public async Task A_kept_notice_to_a_user_who_is_there_is_sent_and_kept_and_a_new_client_reads_it_in_the_history()
+    public async Task A_kept_notice_to_a_user_who_is_there_is_sent_and_kept_and_a_new_client_catches_up_on_it()
     {
         FakeGateway gateway = NewGateway();
         string alice = NewPlayer();
@@ -136,12 +136,24 @@ public class UserChannelTests(ClusterFixture fixture)
         Delivered live = (await gateway.WaitFor("a1", e => e.Count == 1)).Single();
         Assert.Equal(("invite", 1L), (live.Type, live.History));
 
-        // Another tab starts fresh: it has no place, and pages back to the notice.
-        RoomReply fresh = await gateway.Join(channel, alice, "a2");
+        // Another tab starts fresh. It names the start of the history, as the clients do for the channel, with no
+        // incarnation: its catch-up carries the notice.
+        RoomReply fresh = await gateway.Join(channel, alice, "a2", history: 0);
         Assert.Equal(1, fresh.Snapshot!.History);
-        Assert.Null(fresh.Snapshot.Missed);
+        KeptEvent caughtUp = Assert.Single(fresh.Snapshot.Missed!);
+        Assert.Equal(("invite", 1L), (caughtUp.Type, caughtUp.History));
+
+        // Without a place there is no catch-up; the history still has the notice.
+        RoomReply placeless = await gateway.Join(channel, alice, "a3");
+        Assert.Null(placeless.Snapshot!.Missed);
         KeptEvent kept = Assert.Single((await gateway.History(channel, alice)).Page!.Events);
         Assert.Equal(("invite", 1L), (kept.Type, kept.History));
+
+        // A place in a channel that was replaced asks for this one's notices from the start: in another room it would
+        // mean nothing (RoomHistoryTests).
+        RoomReply replaced = await gateway.Join(channel, alice, "a4", incarnation: "gone", history: 5);
+        Assert.Equal(0, replaced.Snapshot!.After);
+        Assert.Single(replaced.Snapshot.Missed!);
     }
 
     [Fact]
@@ -272,10 +284,14 @@ public class StoredUserChannelTests(StoredUserChannelFixture fixture) : IClassFi
         Assert.Equal(UserNoticeOutcome.Kept, await commands.SendToUserAsync(new PlayerId(dave), "invite", new { game = "g1" }, keep: true));
         Assert.Equal(UserNoticeOutcome.Kept, await commands.SendToUserAsync(new PlayerId(dave), "invite", new { game = "g2" }, keep: true));
 
-        // The channel exists: Dave's first join is a join, and he pages back to both notices.
-        RoomReply joined = await gateway.Join(UserChannel.For(dave), dave, "d1");
+        // The channel exists: Dave's first join is a join, and its catch-up from the start carries both notices.
+        RoomReply joined = await gateway.Join(UserChannel.For(dave), dave, "d1", history: 0);
         Assert.Equal(Wire.Codes.Joined, joined.Code);
         Assert.Equal(2, joined.Snapshot!.History);
+        Assert.Equal([("invite", 1L), ("invite", 2L)], joined.Snapshot.Missed!.Select(e => (e.Type, e.History)));
+        Assert.False(joined.Snapshot.Gap);
+
+        // Paging reads them too.
         KeptPage page = (await gateway.History(UserChannel.For(dave), dave)).Page!;
         Assert.Equal([("invite", 1L), ("invite", 2L)], page.Events.Select(e => (e.Type, e.History)));
         Assert.Equal("g2", FakeGateway.ReadJson(page.Events[1].Data).GetProperty("game").GetString());
@@ -305,5 +321,54 @@ public class StoredUserChannelTests(StoredUserChannelFixture fixture) : IClassFi
         KeptEvent missed = Assert.Single(back.Snapshot!.Missed!);
         Assert.Equal(("invite", 2L), (missed.Type, missed.History));
         Assert.Equal("g2", FakeGateway.ReadJson(missed.Data).GetProperty("game").GetString());
+    }
+
+    [Fact]
+    public async Task A_kept_notice_whose_save_fails_is_reported_not_committed_across_orleans_and_is_not_kept()
+    {
+        FakeGateway gateway = NewGateway();
+        string erin = NewPlayer();
+        IRoomCommands commands = new RoomCommands(fixture.Cluster.Client, new JsonRoomSerializer());
+
+        // The save fails before anything is written: storage is read back without the notice.
+        SharedTestStorage.FailRecordWrites[erin] = true;
+        try
+        {
+            await Assert.ThrowsAsync<RoomNotCommittedException>(() => commands.SendToUserAsync(new PlayerId(erin), "invite", new { game = "g1" }, keep: true));
+        }
+        finally
+        {
+            SharedTestStorage.FailRecordWrites.TryRemove(erin, out _);
+        }
+
+        // Nothing was kept, and sending it again keeps it once.
+        Assert.Equal(UserNoticeOutcome.Kept, await commands.SendToUserAsync(new PlayerId(erin), "invite", new { game = "g1" }, keep: true));
+        RoomReply joined = await gateway.Join(UserChannel.For(erin), erin, "e1", history: 0);
+        KeptEvent kept = Assert.Single(joined.Snapshot!.Missed!);
+        Assert.Equal(1L, kept.History);
+    }
+
+    [Fact]
+    public async Task A_kept_notice_whose_save_may_have_been_written_is_reported_unknown_and_not_as_a_rollback()
+    {
+        FakeGateway gateway = NewGateway();
+        string frank = NewPlayer();
+        IRoomCommands commands = new RoomCommands(fixture.Cluster.Client, new JsonRoomSerializer());
+        Assert.Equal(UserNoticeOutcome.Kept, await commands.SendToUserAsync(new PlayerId(frank), "invite", new { game = "g1" }, keep: true));
+
+        // The write is saved and then reported as failed, as after a timeout: the outcome cannot be called a rollback.
+        SharedTestStorage.FailAfterRecordWrites[frank] = true;
+        try
+        {
+            await Assert.ThrowsAsync<RoomOutcomeUnknownException>(() => commands.SendToUserAsync(new PlayerId(frank), "invite", new { game = "g2" }, keep: true));
+        }
+        finally
+        {
+            SharedTestStorage.FailAfterRecordWrites.TryRemove(frank, out _);
+        }
+
+        // Storage has it after all: a caller that took the exception for a rollback and sent it again would keep it twice.
+        RoomReply joined = await gateway.Join(UserChannel.For(frank), frank, "f1", history: 0);
+        Assert.Equal(["g1", "g2"], joined.Snapshot!.Missed!.Select(e => FakeGateway.ReadJson(e.Data).GetProperty("game").GetString()));
     }
 }

@@ -589,33 +589,55 @@ describe("GrainWire client against a real server", () => {
     await expect(bobRoom.request("add", { amount: 1 })).rejects.toBeInstanceOf(RoomClosedError);
   });
 
-  it("gets notices from server code on every tab of its user, and a new tab reads the kept ones", async () => {
+  /** Sends a notice from server code, as the test host's control endpoint does; returns the outcome's name. */
+  async function notify(player: string, game: string, keep: boolean, pad = 0): Promise<string> {
+    const response = await fetch(`http://127.0.0.1:${port}/control/notify?player=${player}&name=invite&game=${game}&keep=${keep}&pad=${pad}`, { method: "POST" });
+    return response.text();
+  }
+
+  it("gets notices from server code on every tab of its user from the moment it is connected", async () => {
     const player = `user-${newId()}`;
-    const tab1 = await open(player);
-    const tab2 = await open(player);
     const seen1: string[] = [];
     const seen2: string[] = [];
-    const snapshots: string[] = [];
-    tab1.user!.on<{ game: string }>("invite", (data) => seen1.push(data.game));
-    tab1.user!.onSnapshot((info) => snapshots.push(info.you.player));
-    tab2.user!.on<{ game: string }>("invite", (data) => seen2.push(data.game));
-    tab2.user!.onSnapshot((info) => snapshots.push(info.you.player));
-    await until(() => snapshots.length === 2, "both tabs join their channel");
-    expect(snapshots).toEqual([player, player]);
+    const tab1 = await open(player, { onUserChannel: (user) => user.on<{ game: string }>("invite", (data) => seen1.push(data.game)) });
 
-    const notify = async (game: string, keep: boolean): Promise<string> => {
-      const response = await fetch(`http://127.0.0.1:${port}/control/notify?player=${player}&name=invite&game=${game}&keep=${keep}`, { method: "POST" });
-      return response.text();
-    };
-    expect(await notify("g1", true)).toBe("Sent");
-    await until(() => seen1.length === 1 && seen2.length === 1, "both tabs get the notice");
-    expect(seen1).toEqual(["g1"]);
+    // Right after connecting, without waiting for anything: the channel is joined, so the notice is sent.
+    expect(await notify(player, "g1", false)).toBe("Sent");
+    const tab2 = await open(player, { onUserChannel: (user) => user.on<{ game: string }>("invite", (data) => seen2.push(data.game)) });
+    expect(await notify(player, "g2", true)).toBe("Sent");
+    await until(() => seen1.length === 2 && seen2.length === 1, "both tabs get the notices");
+    expect(seen1).toEqual(["g1", "g2"]);
+    expect(seen2).toEqual(["g2"]);
+    expect(tab1.user).toBeDefined();
+    expect(tab2.user).toBeDefined();
+  });
 
-    // Both tabs close; the kept notice waits in the history for the next one.
-    await tab1.close();
-    await tab2.close();
+  it("gets, on a brand-new client, the notices kept while the user had nothing open, before live ones", async () => {
+    const player = `user-${newId()}`;
+
+    // The user has never connected: a notice to keep waits in the channel's storage, the other one is dropped.
+    expect(await notify(player, "g1", true)).toBe("Kept");
+    expect(await notify(player, "lost", false)).toBe("Dropped");
+
+    const seen: string[] = [];
+    await open(player, { onUserChannel: (user) => user.on<{ game: string }>("invite", (data, meta) => seen.push(meta.replayed ? `${data.game} (replayed)` : data.game)) });
+    await until(() => seen.length === 1, "the kept notice");
+    expect(await notify(player, "g2", false)).toBe("Sent");
+    await until(() => seen.length === 2, "the live notice");
+    expect(seen).toEqual(["g1 (replayed)", "g2"]);
+  });
+
+  it("pages the history of a new client on from its catch-up, however early the app asks", async () => {
+    const player = `user-${newId()}`;
+
+    // Three notices of 20 KB. One catch-up holds 32 KB, or one notice that is larger: it carries the newest alone.
+    for (const game of ["g1", "g2", "g3"]) expect(await notify(player, game, true, 20_000)).toBe("Kept");
+
     const later = await open(player);
-    const page = await later.user!.history<{ game: string }>();
-    expect(page.events.map((e) => e.data)).toEqual([{ game: "g1" }]);
+    const first = await later.user!.history<{ game: string }>({ limit: 1 });
+    const second = await later.user!.history<{ game: string }>({ limit: 1 });
+    expect(first.events.map((e) => e.h)).toEqual([2]);
+    expect(second.events.map((e) => e.h)).toEqual([1]);
+    expect(second.events[0]!.data.game).toBe("g1");
   });
 });

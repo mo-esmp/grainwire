@@ -53,6 +53,13 @@ public sealed class ScriptedGateway : IAsyncDisposable
     /// <summary>The address a client connects to.</summary>
     public Uri Url { get; }
 
+    /// <summary>Whether the CONNACK of the next connection offers a user channel. Changes nothing for one already made.</summary>
+    public bool OffersUserChannel
+    {
+        get => _script.OffersUserChannel;
+        set => _script.OffersUserChannel = value;
+    }
+
     /// <param name="port">The port to listen on; a free one by default.</param>
     /// <param name="maxQoS">The highest MQTT QoS the gateway announces and accepts: 1 or 2.</param>
     /// <param name="userChannel">Whether CONNACK tells the client it has a user channel, as a gateway with

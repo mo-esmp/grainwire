@@ -126,7 +126,14 @@ public interface IRoomCommands
     /// The player id is not 1 to 256 characters or is <see cref="PlayerId.Server"/>, or the name is empty or starts with
     /// a dollar sign. Nothing is sent.
     /// </exception>
-    /// <exception cref="RoomNotCommittedException">A kept notice could not be saved: nothing was kept or sent. Sending it again is safe.</exception>
+    /// <exception cref="RoomNotCommittedException">
+    /// A kept notice could not be saved, and the channel read its saved state back without it: nothing was kept or sent.
+    /// Sending it again is safe.
+    /// </exception>
+    /// <exception cref="RoomOutcomeUnknownException">
+    /// A kept notice could not be confirmed as saved, and storage may hold it all the same (a provider can write and
+    /// then fail). It was not sent. Sending it again may keep it twice.
+    /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     Task<UserNoticeOutcome> SendToUserAsync(
         PlayerId player, string name, object? data = null, bool keep = false, CancellationToken cancellationToken = default);

@@ -5,15 +5,17 @@ namespace GrainWire.Client;
 /// <summary>
 /// This user's channel: notices the server sends the user outside any room (<c>IRoomCommands.SendToUserAsync</c> on
 /// the server), such as an invite or a message in a chat the user does not have open. Every connection of the user
-/// that has the channel open gets them, in order, each once. Get it from <see cref="GrainWireClient.User"/>; there is
-/// nothing to join or leave.
+/// that has the channel open gets them, in order, each once. Get it from <see cref="GrainWireClient.User"/> or
+/// <see cref="GrainWireClientOptions.OnUserChannel"/>; there is nothing to join or leave.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The client joins the channel when the app first asks for it, and again after every reconnect, as it does a room.
-/// A client that comes back gets the notices the server kept for the user meanwhile, marked as replayed
-/// (<see cref="EventMeta.Replayed"/>), before newer ones. A client that starts fresh reads the kept notices with
-/// <see cref="GetHistoryAsync"/>.
+/// The client joins the channel as part of every connection to a server that offers it: <c>ConnectAsync</c> completes
+/// once it is joined. Every join catches up: a new client gets the notices the server still keeps for the user, and a
+/// client that comes back gets those kept since it left, marked as replayed (<see cref="EventMeta.Replayed"/>), before
+/// newer ones. One catch-up carries at most 100 notices; <see cref="SnapshotInfo.HistoryGap"/> then says so, and
+/// <see cref="GetHistoryAsync"/> reads older ones. Handlers added in <see cref="GrainWireClientOptions.OnUserChannel"/>
+/// see the catch-up of the first join; handlers added later see what arrives after them.
 /// </para>
 /// <para>
 /// The channel never closes for the client. If the server loses it, the client joins it again.
@@ -70,8 +72,13 @@ public sealed class UserChannel
     /// <exception cref="NotConnectedException">There is no connection.</exception>
     /// <exception cref="RoomException">The channel could not answer.</exception>
     /// <exception cref="OutcomeUnknownException">No reply arrived in time.</exception>
-    public Task<HistoryPage> GetHistoryAsync(int? limit = null, long? before = null, CancellationToken cancellationToken = default) =>
-        _room.GetHistoryAsync(limit, before, cancellationToken);
+    public async Task<HistoryPage> GetHistoryAsync(int? limit = null, long? before = null, CancellationToken cancellationToken = default)
+    {
+        // Pages without a position continue from where the channel's first snapshot starts, so the first one waits for
+        // it: asked for earlier, it would not know where that is.
+        await _room.WhenReadyAsync(cancellationToken).ConfigureAwait(false);
+        return await _room.GetHistoryAsync(limit, before, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>Checks the channel against the server now, instead of waiting for the next automatic check.</summary>
     /// <param name="cancellationToken">Stops waiting.</param>
