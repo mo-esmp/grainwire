@@ -88,7 +88,7 @@ Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 ## Documentation
 
 - [Getting started](docs/getting-started.md): a chat room in fifteen minutes
-- [Rooms](docs/rooms.md): commands, commands from the server, hooks, roles, private state, kept events, deadlines, saving
+- [Rooms](docs/rooms.md): commands, commands from the server, a step around every command, hooks, roles, private state, kept events, deadlines, saving
 - [API reference](docs/api-reference.md): every room and client API, with its purpose
 - [Guarantees](docs/guarantees.md): what is promised about ordering, delivery and commands
 - [Security](docs/security.md): authentication, limits, a checklist for going live

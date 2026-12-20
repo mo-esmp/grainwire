@@ -11,6 +11,9 @@ public sealed class ClusterFixture : IAsyncLifetime
     /// <summary>What the payload rooms log, for tests of what a room says about a request it refused.</summary>
     public static readonly LogCapture PayloadRoomLog = new("GrainWire.Tests.Support.Payload");
 
+    /// <summary>What the rooms with command filters log, for tests of what a room says about a late rejection.</summary>
+    public static readonly LogCapture FilteredRoomLog = new("GrainWire.Tests.Support.Filtered");
+
     public TestCluster Cluster { get; private set; } = null!;
 
     public async Task InitializeAsync()
@@ -27,8 +30,10 @@ public sealed class ClusterFixture : IAsyncLifetime
     {
         public void Configure(ISiloBuilder siloBuilder)
         {
-            TestSilo.Configure(siloBuilder);
+            // Filters for room types of their own only: every other room of this cluster runs with none, as before.
+            TestSilo.Configure(siloBuilder, FilterRooms.Configure);
             PayloadRoomLog.AddTo(siloBuilder.Services);
+            FilteredRoomLog.AddTo(siloBuilder.Services);
         }
     }
 }

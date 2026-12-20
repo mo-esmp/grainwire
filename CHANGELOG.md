@@ -305,6 +305,28 @@ First preview.
   default. Outside the Development environment every request is answered `403` until the endpoints require
   authorization (`RequireAuthorization(...)`), or `GrainWireDashboardOptions.AllowAnonymousAccess` is set for a page
   protected in another way. The chess sample maps it at `/grainwire` in Development, with browser tests.
+- A step that runs around every command of a room ([#50](https://github.com/mo-esmp/grainwire/issues/50)), in
+  `GrainWire.Abstractions`:
+  - New hook `RoomGrain.AroundCommand(CommandContext command, Func<CommandContext, Task<object?>> next)`, for
+    what every command of a room needs: a limit for each player, a check, an entry in a log. It runs inside the
+    command, around the handler, after the room's checks and de-duplication: its `Reject` is a handler's, what it
+    sends goes through the outbox and is sent only if the command commits, and what it changes in the state is
+    undone with the command.
+  - New interface `IRoomCommandFilter`, for the same step as a service that knows nothing of a room's state (an
+    audit log, tracing), added for every room type with `GrainWireSiloBuilder.AddCommandFilter<TFilter>()` or for
+    one with `AddCommandFilter<TFilter>(roomType)`. One instance serves the silo. Filters run in the order added,
+    then the room's own `AroundCommand`, then the handler. A filter whose services are missing stops the silo when
+    it starts.
+  - New type `CommandContext`: the command's `Room`, `Name`, `Sender`, `Member`, `Data`, `CommandId` and
+    `HasHandler`, with `Broadcast`, `SendTo` and `Reject`.
+  - Every command that runs goes through the step: a member's and one from server code, with a declared handler
+    or through `OnCommand`. Joins, the hooks, deadlines, `ExecuteAsync` and user channel notices do not. A room
+    with no filter and no `AroundCommand` runs its commands as before, at no cost.
+  - With `RollbackMode.None`, a rejection the step makes after the handler ran is not trusted to have changed
+    nothing: a room with storage reloads its saved state.
+  - The silo now builds the options of every room type when it starts, so a `ConfigureRoom` callback that throws
+    stops the silo then, and no longer the first room of its type.
+  See [A step around every command](docs/rooms.md#a-step-around-every-command).
 - A channel for each user ([#48](https://github.com/mo-esmp/grainwire/issues/48)):
   - `GrainWire.Abstractions`: new `IRoomCommands.SendToUserAsync(player, name, data, keep, cancellationToken)` and
     `PostToUser(player, name, data, keep)` send one user a notice outside any room. Every connection of that user

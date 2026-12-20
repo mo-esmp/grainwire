@@ -39,7 +39,7 @@ A room class has four kinds of API:
 |---|---|---|
 | [Attributes](#attributes) | Declare the room type and its commands. | `[RoomType]`, `[OnMessage]` |
 | [Properties](#properties) | Read the room's data. | `State`, `Members`, `Now` |
-| [Hooks](#hooks) | Methods GrainWire calls. You override them. | `OnJoin`, `OnDeadline`, `GetSnapshot`, `GetInspectedState` |
+| [Hooks](#hooks) | Methods GrainWire calls. You override them. | `OnJoin`, `OnDeadline`, `AroundCommand`, `GetSnapshot`, `GetInspectedState` |
 | [Actions](#actions) | Methods you call from a handler or a hook. | `Broadcast`, `Reject`, `Schedule` |
 
 ### Attributes
@@ -100,6 +100,7 @@ GrainWire calls these at set moments. Override the ones you need; each has a def
 | `Task OnPlayerLeft(PlayerId player, LeaveReason reason)` | A member's grace period ran out, just before they are removed. | Nothing | The absent player forfeits. |
 | `Task OnDeadline(string name)` | A deadline set with `Schedule` is due. | Nothing | The flag falls: the player to move loses on time. |
 | `Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)` | A member sent a command that has no `[OnMessage]` handler. It runs like a handler, but no `Roles` check applies. See [Commands without a handler](rooms.md#commands-without-a-handler). | No such command (`unknown-command`) | Not used. The [Python chess server](../samples/Chess/README.md#rules-in-python) passes every command on with it. |
+| `Task<object?> AroundCommand(CommandContext command, Func<CommandContext, Task<object?>> next)` | A command is about to run, after the room's checks and de-duplication. It runs around the handler: call `next(command)` to run it, or `Reject`. See [A step around every command](rooms.md#a-step-around-every-command). | Runs the handler | Not used. |
 | `object? GetSnapshot(PlayerId viewer)` | A player needs the current picture: after joining, reconnecting or catching up. Return only what this viewer may see. | The whole `State` | Returns a `GameView`, the same for every viewer. |
 | `object? GetInspectedState()` | An operator looks into the room in the live room view. It runs in the room's turn, between operations, and must not change the state. Return `null` to show none. An exception is shown in place of the state and does not affect the room. See [Private state](rooms.md#private-state). | The whole `State`, private content included | Not overridden: the operator sees the whole game. |
 
@@ -114,6 +115,8 @@ The hooks receive and return these types:
 | `CreateResult` | `Allow()`, `Deny(reason)` | Your answer from `OnCreate`. The reason is sent to the client. |
 | `JoinContext` | `Player`, `Claims`, `Data`, `IsCreator` | Who is joining, their claims, the join data they sent, and whether this join created the room. |
 | `JoinResult` | `Accept(role)`, `Reject(reason)` | Your answer from `OnJoin` and `OnRejoin`. The role is optional. |
+| `CommandContext` | `Room`, `Name`, `Sender`, `Member`, `Data`, `CommandId`, `HasHandler`, `Broadcast(...)`, `SendTo(...)`, `Reject(reason, code)` | One command, as `AroundCommand` and an `IRoomCommandFilter` see it. `Member` is `null` for a command from the server. `Broadcast` and `SendTo` go into the command's outbox. Once the command is over, `Member`, `Broadcast` and `SendTo` throw `InvalidOperationException`. |
+| `IRoomCommandFilter` | `InvokeAsync(command, next)` | A step around every command of one room type or of all, registered with `AddCommandFilter`. One instance serves the silo, so it must be thread-safe. |
 | `RoomPayload` | `IsEmpty`, `As<T>()`, `Raw` | Data the client sent with a create, a join, or a command to `OnCommand`. `As<T>()` reads it as your type, or returns `default` when it is empty; a payload it cannot read throws a `RoomRejectedException` with the code `bad-payload`, whose inner exception is the serializer's. `Raw` is the JSON exactly as sent (UTF-8), empty when there is none. |
 
 ```csharp
@@ -172,6 +175,8 @@ Any other exception from a handler undoes the command, and the client gets the c
 | `gw.ConfigureRoom("chess", options => ...)` | Sets the options of one room type. |
 | `gw.ConfigureAllRooms(options => ...)` | Sets options for every room type. A room type's own settings are applied after these. |
 | `gw.ConfigureUserChannels(options => ...)` | Sets the options of the user channel (room type `$user`): its grace period, its history and the storage provider that keeps notices for users who are away. See [A channel for each user](rooms.md#a-channel-for-each-user). |
+| `gw.AddCommandFilter<TFilter>()` | Adds an `IRoomCommandFilter` that runs around every command of every room type. It is registered as a singleton unless you registered `TFilter` yourself. Filters run in the order added. See [A step around every command](rooms.md#a-step-around-every-command). |
+| `gw.AddCommandFilter<TFilter>("chess")` | The same, for one room type. |
 | `gw.UseJson(jsonOptions)` | Uses your own `JsonSerializerOptions` for payloads. |
 | `gw.UseSerializer(serializer)` | Replaces the payload serializer with your own `IRoomSerializer`. It must still produce JSON. |
 

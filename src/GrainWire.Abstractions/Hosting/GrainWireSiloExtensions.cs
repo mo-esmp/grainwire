@@ -3,6 +3,7 @@ using System.Text.Json;
 using GrainWire.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using Orleans.Runtime.Hosting;
 
 namespace GrainWire;
@@ -109,6 +110,40 @@ public sealed class GrainWireSiloBuilder
     }
 
     /// <summary>
+    /// Adds a step that runs around every command of every room type: see <see cref="IRoomCommandFilter"/>.
+    /// </summary>
+    /// <remarks>
+    /// The filter is registered as a singleton, unless the app has registered <typeparamref name="TFilter"/> itself:
+    /// one instance serves every room of the silo. Filters run in the order they were added, whichever overload added
+    /// them, the first outermost; a room's own <c>AroundCommand</c> runs after them, next to the handler. A type added
+    /// twice runs once, where it was first added. A filter whose services are missing stops the silo when it starts.
+    /// </remarks>
+    /// <typeparam name="TFilter">The filter's type.</typeparam>
+    /// <returns>This builder, for chaining.</returns>
+    public GrainWireSiloBuilder AddCommandFilter<TFilter>() where TFilter : class, IRoomCommandFilter
+    {
+        RegisterCommandFilter<TFilter>();
+        Services.ConfigureAll<RoomOptions>(static options => options.AddCommandFilter(typeof(TFilter)));
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a step that runs around every command of one room type: see <see cref="IRoomCommandFilter"/> and
+    /// <see cref="AddCommandFilter{TFilter}()"/>.
+    /// </summary>
+    /// <typeparam name="TFilter">The filter's type.</typeparam>
+    /// <param name="roomType">The room type name (the name given to <see cref="RoomTypeAttribute"/>).</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentException"><paramref name="roomType"/> is empty.</exception>
+    public GrainWireSiloBuilder AddCommandFilter<TFilter>(string roomType) where TFilter : class, IRoomCommandFilter
+    {
+        ArgumentException.ThrowIfNullOrEmpty(roomType);
+        RegisterCommandFilter<TFilter>();
+        Services.Configure<RoomOptions>(roomType, static options => options.AddCommandFilter(typeof(TFilter)));
+        return this;
+    }
+
+    /// <summary>
     /// Replaces the payload serializer. v1 envelopes are JSON, so it must produce valid JSON.
     /// </summary>
     /// <param name="serializer">The serializer to use for app payloads.</param>
@@ -125,4 +160,12 @@ public sealed class GrainWireSiloBuilder
     /// <param name="options">The System.Text.Json options for app payloads.</param>
     /// <returns>This builder, for chaining.</returns>
     public GrainWireSiloBuilder UseJson(JsonSerializerOptions options) => UseSerializer(new JsonRoomSerializer(options));
+
+    private void RegisterCommandFilter<TFilter>() where TFilter : class, IRoomCommandFilter
+    {
+        Services.TryAddSingleton<TFilter>();
+
+        // The step that resolves and chains them, once for the silo however many filters there are.
+        Services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<RoomOptions>, CommandFilterSetup>());
+    }
 }

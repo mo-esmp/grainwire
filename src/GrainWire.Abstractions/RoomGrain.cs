@@ -60,7 +60,7 @@ namespace GrainWire;
 /// The type of the room's state. It must be a class with a parameterless constructor, and it must be serializable
 /// when the room type has a storage provider.
 /// </typeparam>
-public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom where TState : class, new()
+public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICommandRoom where TState : class, new()
 {
     private const string StateName = "grainwire-room";
     private static readonly IReadOnlyDictionary<string, string> s_noClaims = new Dictionary<string, string>();
@@ -304,6 +304,42 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
     /// <returns>The reply data for the sender, or <see langword="null"/> for none.</returns>
     /// <exception cref="RoomUnknownCommandException">The default: the room has no such command.</exception>
     protected virtual Task<object?> OnCommand(string name, PlayerId player, RoomPayload data) => throw new RoomUnknownCommandException(name);
+
+    /// <summary>
+    /// Runs around every command of the room: override it for what every command needs, such as a limit for each
+    /// player, a check, or an entry in a log. Call <paramref name="next"/> with <paramref name="command"/> to run the
+    /// handler. Default: runs the handler.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It runs inside the command, where the handler runs: after the room has checked the sender (membership, the
+    /// handler's <see cref="OnMessageAttribute.From"/> and <see cref="OnMessageAttribute.Roles"/>, the room's
+    /// incarnation) and found that the command is not a retry it has answered before, and before the room commits. So
+    /// <see cref="Reject"/> here is a handler's: nothing is kept or sent. What it sends is sent only if the command
+    /// commits, and what it changes in <see cref="State"/> is undone with the command. Fields of the room class are
+    /// not part of the state: they are not undone, and they are lost when the room is deactivated.
+    /// </para>
+    /// <para>
+    /// Every command that runs goes through it: a member's and one from server code (the sender is then
+    /// <see cref="PlayerId.Server"/>), with a declared handler or through <see cref="OnCommand"/>. Joins, the other
+    /// hooks, deadlines and <see cref="ExecuteAsync"/> do not. The command filters added with
+    /// <see cref="GrainWireSiloBuilder.AddCommandFilter{TFilter}()"/> run before it, around it. A room that does
+    /// not override it, of a type with no filter, runs its handlers as if there were no such step.
+    /// </para>
+    /// <para>
+    /// A step that does not call <paramref name="next"/> ends the command without its handler: the command succeeds
+    /// with what the step returned. Reject before calling <paramref name="next"/> where you can: a room with
+    /// <see cref="RollbackMode.None"/> trusts a rejection to have changed nothing, and does not trust one made after
+    /// the handler ran.
+    /// </para>
+    /// </remarks>
+    /// <param name="command">The command: its name, sender and data.</param>
+    /// <param name="next">
+    /// Runs the handler and returns what it returned. An exception of the handler comes out of it. Call it at most
+    /// once: a second call throws <see cref="InvalidOperationException"/>.
+    /// </param>
+    /// <returns>The reply data for the sender, or <see langword="null"/> for none: usually what <paramref name="next"/> returned.</returns>
+    protected virtual Task<object?> AroundCommand(CommandContext command, Func<CommandContext, Task<object?>> next) => next(command);
 
     /// <summary>
     /// What <paramref name="viewer"/> is allowed to see of the room. Default: the whole state.
@@ -919,9 +955,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
             byte[]? data = null;
             Exception? failure = await Guarded(async () =>
             {
-                object? result = handler is not null
-                    ? await handler.Invoke(this, request.Player, request.Data, _serializer)
-                    : await OnCommand(request.Name, request.Player, new RoomPayload(request.Data, _serializer));
+                object? result = await InvokeCommandAsync(request, handler);
 
                 // Read through the operation rather than captured, so that the closure every member's command
                 // allocates is no larger for it.
@@ -990,6 +1024,93 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
             End();
         }
     }
+
+    /// <summary>
+    /// Runs a command's handler (or <see cref="OnCommand"/>), through the step around every command when the room
+    /// has one. Not an async method, and no part of the caller's lambda: a room without such a step pays two reads
+    /// for it, and its lambda and state machine hold what they held before.
+    /// </summary>
+    /// <param name="request">The command.</param>
+    /// <param name="handler">The declared handler, or null for a command that goes to <see cref="OnCommand"/>.</param>
+    /// <returns>The reply data.</returns>
+    private Task<object?> InvokeCommandAsync(CommandRequest request, CommandHandler? handler)
+    {
+        Func<CommandContext, Task<object?>>? chain = _options.CommandChain;
+        if (chain is null && _info.OverridesAroundCommand)
+        {
+            chain = CommandFilterChain.Empty;
+        }
+
+        if (chain is null)
+        {
+            return handler is not null
+                ? handler.Invoke(this, request.Player, request.Data, _serializer)
+                : OnCommand(request.Name, request.Player, new RoomPayload(request.Data, _serializer));
+        }
+
+        // The context belongs to the scope the handler alone would run in, and is over when the room leaves it: one a
+        // filter has kept cannot write into a later command's outbox. So nothing here waits for the chain, and a
+        // command pays for the context and for no further await.
+        CommandContext command = new(this, request, handler, CurrentScope());
+        return _options.Rollback == RollbackMode.None ? RunUntrustedAsync(chain, command) : chain(command);
+    }
+
+    /// <summary>
+    /// Runs a command through its chain in a room with <see cref="RollbackMode.None"/>, which trusts a rejection to
+    /// have changed nothing. One that a step makes after the handler ran to its end is not such a rejection: it is
+    /// marked here, for <see cref="Guarded"/> to go back to what was last saved.
+    /// </summary>
+    private async Task<object?> RunUntrustedAsync(Func<CommandContext, Task<object?>> chain, CommandContext command)
+    {
+        try
+        {
+            return await chain(command);
+        }
+        catch
+        {
+            // The scope is the command's own: the chain runs in it, and nothing guarded runs inside a handler.
+            if (command.HandlerReturned)
+            {
+                CurrentScope().HandlerRan = true;
+            }
+
+            throw;
+        }
+    }
+
+    /// <inheritdoc />
+    IRoomSerializer ICommandRoom.Serializer => _serializer;
+
+    /// <inheritdoc />
+    string ICommandRoom.RoomType => RoomType;
+
+    /// <inheritdoc />
+    string ICommandRoom.RoomId => RoomId;
+
+    /// <inheritdoc />
+    RoomMember? ICommandRoom.FindMember(PlayerId player) => FindMember(player);
+
+    /// <inheritdoc />
+    void ICommandRoom.Broadcast(string name, object? data, PlayerId? except, bool keep) => Broadcast(name, data, except, keep);
+
+    /// <inheritdoc />
+    void ICommandRoom.SendTo(PlayerId player, string name, object? data, bool keep) => SendTo(player, name, data, keep);
+
+    /// <inheritdoc />
+    Task<object?> ICommandRoom.RunInnermostAsync(CommandContext command, Func<CommandContext, Task<object?>> handlerStep) =>
+        _info.OverridesAroundCommand ? AroundCommand(command, handlerStep) : handlerStep(command);
+
+    /// <inheritdoc />
+    Task<object?> ICommandRoom.RunHandlerAsync(CommandContext command)
+    {
+        CommandRequest request = command.Request;
+        return command.Handler is { } handler
+            ? handler.Invoke(this, request.Player, request.Data, _serializer)
+            : OnCommand(request.Name, request.Player, new RoomPayload(request.Data, _serializer));
+    }
+
+    /// <inheritdoc />
+    object? ICommandRoom.ActiveScope => _op?.Current;
 
     /// <summary>Counts a command that was refused before it ran.</summary>
     /// <param name="reply">The refusal.</param>
@@ -1321,11 +1442,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
             {
                 Record.State = backup;
             }
-            else if (ex is not (RoomUnknownCommandException or RoomRejectedException { MayHaveChangedState: false }))
+            else if (scope.HandlerRan || ex is not (RoomUnknownCommandException or RoomRejectedException { MayHaveChangedState: false }))
             {
                 // No copy to go back to. A rejection (or an unknown command, which is one) is trusted to have changed
                 // nothing (that is the RollbackMode.None contract), except the rejection of a payload that could not
-                // be read: the handler may have changed the state before it read the payload.
+                // be read: the handler may have changed the state before it read the payload. And except one that the
+                // step around the command made after its handler had run: the handler has changed what it changes.
                 // Anything else may have left the state half-changed, so go back to what was last saved.
                 if (_storage is not null)
                 {
@@ -1334,10 +1456,17 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
                     await ReloadAsync();
                     op.Poisoned = true;
                 }
-                else if (ex is RoomRejectedException unreadable)
+                else if (ex is RoomRejectedException { MayHaveChangedState: true } unreadable)
                 {
                     // A client can send such a payload whenever it likes, so it is no Error.
                     LogUnreadablePayload(LogLevel.Warning, unreadable, what: null);
+                }
+                else if (ex is RoomRejectedException or RoomUnknownCommandException)
+                {
+                    // Only after the handler ran (the test above): the room's own step refused the command too late.
+                    _log.LogWarning(
+                        "Room {RoomType}/{Room} uses RollbackMode.None and a command was rejected after its handler ran: its state may be inconsistent. Reject before calling next.",
+                        RoomType, RoomId);
                 }
                 else
                 {
@@ -2715,6 +2844,11 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
         public readonly List<(string Name, DateTimeOffset? Due)> DeadlineChanges = [];
         public bool Close;
         public string? CloseMessage;
+
+        // The command's handler ran to its end in this scope before the command failed, so a rejection is not one that
+        // changed nothing. Set only in a room with RollbackMode.None, for a command that goes through the step around
+        // every command.
+        public bool HandlerRan;
 
         public void MergeInto(Scope target)
         {

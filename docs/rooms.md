@@ -34,7 +34,8 @@ Every command runs like this:
 2. If the same command id was already processed, the recorded outcome is returned and nothing
    else happens.
 3. The state is copied.
-4. The handler runs. What it sends is held back.
+4. The handler runs, inside the [step around every command](#a-step-around-every-command) when
+   the room has one. What they send is held back.
 5. If the handler calls `Reject(...)` or throws, the copy is restored and nothing is sent.
 6. Otherwise the state is saved (for persistent rooms), and only then are the events and the
    reply released.
@@ -150,6 +151,122 @@ To tell one user something, whatever rooms they are in, send it on their
 - The payload is written with the `IRoomSerializer` of the caller's host. If you replace the
   serializer on the silos, register the same one as a singleton `IRoomSerializer` on your Orleans
   clients too.
+
+### A step around every command
+
+Some things have to happen for every command: an entry in an audit log, a limit for each player on a
+costly command, a trace, a check that applies to every handler. Write them once, in a step that runs
+around the handler, and no handler has to remember to call them. There are two places for it, and a
+room can use both.
+
+**In the room**, override `AroundCommand`. It has the room's state and everything a handler can do,
+so it is the place for anything that belongs to one room, such as a limit:
+
+```csharp
+// Not part of State: it is not saved, and a room that was deactivated starts with an empty one.
+private readonly Dictionary<PlayerId, DateTimeOffset> _lastAnalysis = [];
+
+protected override Task<object?> AroundCommand(CommandContext command, Func<CommandContext, Task<object?>> next)
+{
+    if (command.Name == "analyse")
+    {
+        if (_lastAnalysis.TryGetValue(command.Sender, out DateTimeOffset last) && Now - last < TimeSpan.FromSeconds(10))
+        {
+            Reject("One analysis every ten seconds.", "too-many");
+        }
+
+        _lastAnalysis[command.Sender] = Now;
+    }
+
+    return next(command);   // the handler
+}
+```
+
+A base class that several room types share gives them one such step.
+
+**For every room type, or for one**, register a filter on the silo. It knows nothing of a room's
+state, so it is the place for what applies across rooms, and a library can ship one:
+
+```csharp
+public sealed class AuditFilter(IAuditLog log) : IRoomCommandFilter
+{
+    public async Task<object?> InvokeAsync(CommandContext command, Func<CommandContext, Task<object?>> next)
+    {
+        object? result = await next(command);   // a Reject of the handler comes out of it as an exception
+        await log.WriteAsync(command.Room, command.Sender, command.Name, command.Data.Raw);
+        return result;
+    }
+}
+```
+
+```csharp
+silo.AddGrainWire(gw => gw
+    .AddCommandFilter<AuditFilter>()                 // every room type
+    .AddCommandFilter<SlowCommandCheck>("chess"));   // one room type
+```
+
+Both run in the same place, and the same rules hold for both:
+
+- **Inside the command, around the handler.** The step runs after the room's own checks (step 1) and
+  after de-duplication (step 2), so it never sees a command from someone who is not a member, a
+  command the handler's `Roles` or `From` refuse, an unknown command of a room without `OnCommand`,
+  or a retry that the room answers from its record. It runs in the room's turn: the room handles
+  nothing else while the step awaits something, exactly as for a handler.
+- **`Reject` is a handler's `Reject`.** In the room, call `Reject(...)`; in a filter,
+  `command.Reject(...)`. The sender gets the reason and the code, the state copy is restored, nothing
+  is sent, and the command id is not remembered. Any other exception fails the command with
+  `handler-error`, like one from a handler.
+- **What it sends is sent only if the command commits.** `Broadcast` and `SendTo` (on the
+  `CommandContext` in a filter) go into the command's outbox with the handler's events, in the order
+  they were called, and are dropped when the handler rejects or throws, or when the save fails.
+- **`next(command)` runs the rest** and returns what the handler returned. Return that, or something
+  else to replace the reply's data. A step that does not call `next` ends the command without its
+  handler: the command succeeds with what the step returned, commits, and is remembered for retries.
+  Calling `next` twice throws `InvalidOperationException`: a handler runs at most once.
+- **Every command that runs goes through it**: a member's and one from the server (the sender is then
+  `PlayerId.Server`, and `command.Member` is `null`), with a declared handler or through `OnCommand`
+  (`command.HasHandler` is then `false`, and the name is whatever the client sent: do not use it as
+  a metric's tag). Joins, the hooks, deadlines, `ExecuteAsync` and the notices of a
+  [user channel](#a-channel-for-each-user) are not commands and do not go through it.
+- **Order.** Filters run in the order they were added, whichever overload added them, the first
+  outermost. The room's own `AroundCommand` runs after them, next to the handler. A filter type
+  added twice runs once, at its first place.
+
+What differs:
+
+- **A filter is one instance for the whole silo**, registered as a singleton, and rooms run at the
+  same time: it must be thread-safe, and it holds nothing per room. `AroundCommand` runs in its
+  room alone and needs no locks.
+- **A filter has no `State`.** It gets the command: `Room`, `Name`, `Sender`, `Member` (with role
+  and presence), `Data`, `CommandId` and `HasHandler`.
+- **The `CommandContext` belongs to its command.** What it says about the command can still be read
+  afterwards, for a log. `Member`, `Broadcast` and `SendTo` throw once the command is over, and so
+  does a `next` that was kept.
+
+Things to know:
+
+- **The step learns how the handler ended, not whether the command committed.** In a room with
+  storage the save comes after the step, and can fail: the sender gets `not-committed`, and its retry
+  runs the command and the step again. So an audit entry a filter writes to its own store can stand
+  for a command that was not kept. What the step sends through the outbox is exact.
+- **A step that catches what `next` throws and returns normally owns the outcome.** The command then
+  succeeds and commits with whatever the handler had changed before it failed. Let the exception
+  pass, or throw again, unless that is what you mean.
+- **State and fields.** What `AroundCommand` changes in `State` is undone with the command. Fields
+  of the room class or of a filter are not: a limit that counts in a field also counts the commands
+  the handler rejected, which is usually what a limit wants.
+- **With `RollbackMode.None`, reject before `next`.** Such a room trusts a rejection to have changed
+  nothing. One made after `next` returned is not trusted, since the handler has run: a room with
+  storage reloads its saved state, and an in-memory room keeps what the handler changed and logs a
+  warning.
+- **Add the same filters on every silo.** A room runs the filters of the silo it is active on.
+- **A filter whose services are missing stops the silo when it starts**, not at the first command.
+- **A room with no filter and no `AroundCommand` pays nothing for this**: its commands take the path
+  they took before.
+
+An Orleans grain call filter (`IIncomingGrainCallFilter`) is something else: it wraps the call to
+the grain, before the room's checks and outside its operation, so it cannot send through the outbox
+and sees retries and refused commands. Use it for what belongs around the whole call.
 
 ## What a handler can do
 
