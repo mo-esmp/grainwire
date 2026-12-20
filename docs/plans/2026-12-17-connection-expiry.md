@@ -80,6 +80,11 @@ keeps every connection without an expiry at today's cost and keeps the cost of o
   its turn comes (checked again then, since it may have ended after the round took it), and arms the timer for the
   next close time. The reason string is a constant, so a close allocates nothing of its own. The due
   time is capped (1 day) so that very long expiries do not overflow the timer; the callback re-arms.
+  *Amended with MqttWire 0.1.0-preview.7 (#14):* the callback no longer calls `Close` itself. It queues one work item
+  of the thread pool for each due connection, and the work item sets the flag and calls `Close`. MqttWire records
+  the end of a connection in its meter inside `Close`, where a metrics listener runs, so on the one timer a slow
+  listener held up every expiry behind the first. A close now allocates that one work item, once in a connection's
+  life, and what waits is never more than the connections that are due and still open.
 - **Clock.** `TimeProvider` from the services, `TimeProvider.System` when none is registered, for both the time and
   the timer, so the queue is tested with a hand-written fake time provider, without real waits.
 - **Stopping.** The timer is disposed when the gateway stops.

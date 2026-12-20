@@ -111,6 +111,30 @@ unless the room overrides `GetInspectedState()`
 A silo keeps its rooms' problems in memory: when it stops, they are gone, and its rooms leave the list until they
 are active again on another silo.
 
+## Metrics
+
+Every host reports [metrics](metrics.md) for the parts it runs, with nothing to turn on. Add the meters of a host
+to whatever collects its metrics; a meter the host does not have reports nothing and does no harm.
+
+| Host | Meters |
+|---|---|
+| One process: a silo with the gateway | `GrainWire` (the rooms), `GrainWire.Server` (the gateway), `MqttWire.Server` (connections, messages and bytes) |
+| A silo without a gateway | `GrainWire` |
+| A gateway that is only an Orleans client | `GrainWire.Server`, `MqttWire.Server` |
+| A player's process on `GrainWire.Client` | `GrainWire.Client` |
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithMetrics(metrics => metrics
+        .AddMeter("GrainWire*")          // GrainWire, GrainWire.Server, GrainWire.Client
+        .AddMeter("MqttWire.Server")     // not matched by GrainWire*
+        .AddOtlpExporter());
+```
+
+With separate gateways, the rooms' numbers are per silo and the connections' are per gateway: sum each over its
+hosts. `MqttWire.Server` is the meter of [MqttWire](https://github.com/mo-esmp/mqttwire), which the gateway is built
+on; [Metrics](metrics.md#connections-messages-and-bytes-mqttwires-meter) says how to read it in a GrainWire host.
+
 ## What happens when a process stops
 
 | What stops | Effect |

@@ -32,6 +32,8 @@ public class GatewayWideLimitsTests
         TestClusterInfo info = new();
         LogCapture log = new("MqttWire");
         await using TestNode node = await TestNode.StartSiloWithGateway(info, primary: true, options => options.MaxConnections = 2, log.AddTo);
+        using MetricRecorder mqttWire = new(node.App.Services, "MqttWire.Server");
+        using MetricRecorder gateway = new(node.App.Services, "GrainWire.Server");
         await using TestClient alice = await TestClient.ConnectAsync(node.MqttUrl, "alice");
         TestClient bob = await TestClient.ConnectAsync(node.MqttUrl, "bob");
 
@@ -43,6 +45,16 @@ public class GatewayWideLimitsTests
         ConnectException clientRefused = await Assert.ThrowsAsync<ConnectException>(() =>
             GrainWireClient.ConnectAsync(new GrainWireClientOptions { Url = new Uri(node.MqttUrl), Username = "dave", AccessToken = "token" }));
         Assert.Equal(0x97, clientRefused.ReasonCode);
+
+        // MqttWire refuses these itself. It checks the limit in its admission step, after the gateway's authenticator
+        // has let the client in and before the gateway's own admission: so the gateway has authenticated both and
+        // refused neither. MqttWire's meter counts both, with the limit as the reason, and the gateway's own counter
+        // of refusals has none.
+        const string MqttWireRefusals = "mqttwire.server.connection.refusals";
+        await WaitUntil(() => mqttWire.Sum(MqttWireRefusals) >= 2, "MqttWire counted the two refusals");
+        Assert.Equal(2, mqttWire.Sum(MqttWireRefusals, ("mqttwire.refusal.reason", "connection_limit_reached"), ("mqttwire.reason_code", "quota_exceeded")));
+        Assert.Equal(2, mqttWire.Sum(MqttWireRefusals));
+        Assert.Empty(gateway.Of("grainwire.gateway.connection.refusals"));
 
         // A client that comes back with a client id the gateway holds takes that connection's place: the count does
         // not grow, so it is not refused.
@@ -119,6 +131,7 @@ public class GatewayWideLimitsTests
                 options.MaxTotalOutgoingBytes = options.MaxOutgoingBytes;
             },
             log.AddTo);
+        using MetricRecorder mqttWire = new(node.App.Services, "MqttWire.Server");
         string room = $"counter/{Guid.NewGuid():N}";
 
         // The readers count what they are sent as it arrives and drop the noise, so that the test that makes the load
@@ -151,6 +164,12 @@ public class GatewayWideLimitsTests
 
             Assert.True(disconnected, "neither client that stopped reading was disconnected");
             Assert.NotEmpty(log.Messages(ServerOutgoingLimitPassed));
+
+            // In MqttWire's meter the end of a client that could not keep up has this reason, for the gateway's
+            // total as for a connection's own limits; nothing else ended a connection here.
+            const string Ends = "mqttwire.server.connection.duration";
+            await WaitUntil(() => mqttWire.Count(Ends) >= 1, "MqttWire recorded the end of the disconnected client");
+            Assert.All(mqttWire.Of(Ends), end => Assert.Equal("outgoing_limit_passed", end.Tags["mqttwire.close.reason"]));
             Assert.True(alice.IsConnected);
             Assert.True(bob.IsConnected);
 

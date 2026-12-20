@@ -48,7 +48,7 @@ join its rooms again (section 5). The rooms keep the player's seat for their gra
 any other lost connection. A CONNECT whose credentials have already expired is refused with `0x86`
 (bad user name or password) and the same reason string.
 
-The close is guaranteed; the `0xA0` is not. MqttWire (0.1.0-preview.6) sends DISCONNECT only when
+The close is guaranteed; the `0xA0` is not. MqttWire (0.1.0-preview.7) sends DISCONNECT only when
 nothing is being written to the client at that moment; while a write is in progress it aborts the
 socket instead, so that a client that does not read is never waited for. A busy client may then see
 the connection end with no DISCONNECT at all, like a network failure. A client must therefore not
