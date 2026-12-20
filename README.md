@@ -1,5 +1,7 @@
 # GrainWire
 
+[![CI](https://github.com/mo-esmp/GrainWire/actions/workflows/ci.yml/badge.svg)](https://github.com/mo-esmp/GrainWire/actions/workflows/ci.yml)
+
 Real-time rooms for .NET. **MQTT** carries the connections; an **Orleans grain** owns each
 room's state.
 
