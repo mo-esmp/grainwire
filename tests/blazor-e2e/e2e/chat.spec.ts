@@ -44,7 +44,7 @@ test("two users chat both ways, one reloads and one drops, and both get the chat
   await send(alice.page, "Hello bob");
   await expect(alice.page.locator(".message.mine .text")).toHaveText(["Hello bob"]);
 
-  // Bob has no chat open, so the news reaches him through his inbox room: the chat appears with one unread message.
+  // Bob has no chat open, so the news reaches him on his user channel: the chat appears with one unread message.
   const row = bob.page.locator(".chat-row");
   await expect(row.locator(".title")).toHaveText(aliceName);
   await expect(row.locator(".badge")).toHaveText("1");
@@ -88,7 +88,7 @@ test("two users chat both ways, one reloads and one drops, and both get the chat
     ["Hello bob", "Hello alice", "Still there?", "Yes", "Are you gone?", "Back again"]);
 });
 
-test("the dashboard lists the open chat and the users' inboxes, and shows the chat's members", async ({ browser }) => {
+test("the dashboard lists the open chat and the users' channels, and shows the chat's members", async ({ browser }) => {
   const run = randomBytes(4).toString("hex");
   const aliceName = `alice-${run}`;
   const bobName = `bob-${run}`;
@@ -97,7 +97,7 @@ test("the dashboard lists the open chat and the users' inboxes, and shows the ch
   await signUp(alice.page, aliceName);
   await signUp(bob.page, bobName);
 
-  // Alice opens a chat with bob, which starts its room; bob has only his inbox open.
+  // Alice opens a chat with bob, which starts its room; bob has only his user channel open.
   await alice.page.getByRole("searchbox", { name: "Search users to chat with…" }).fill(bobName);
   await alice.page.locator(".results").getByRole("button", { name: bobName }).click();
   await expect(alice.page).toHaveURL(/\/c\/[0-9a-f]{32}$/);
@@ -108,8 +108,12 @@ test("the dashboard lists the open chat and the users' inboxes, and shows the ch
   const operator = await (await browser.newContext()).newPage();
   await operator.goto(`${chat.server}/grainwire/#/rooms?search=${run}`);
   const rooms = operator.locator("#rooms-list");
-  await expect(rooms.getByRole("link", { name: `inbox/${aliceName}`, exact: true })).toBeVisible();
-  await expect(rooms.getByRole("link", { name: `inbox/${bobName}`, exact: true })).toBeVisible();
+  // Each signed-in user's channel is a room of the framework's own, $user/<username>, with no state.
+  await expect(rooms.getByRole("link", { name: `$user/${aliceName}`, exact: true })).toBeVisible();
+  await rooms.getByRole("link", { name: `$user/${bobName}`, exact: true }).click();
+  await expect(operator.locator("#members")).toContainText(bobName);
+  await expect(operator.locator("#look")).toContainText("shows no state");
+  await expect(operator.locator("#state")).toHaveCount(0);
 
   // The chat's id has nothing of the run in it, so it is found by its own.
   await operator.goto(`${chat.server}/grainwire/#/rooms?type=chat&search=${chatId}`);

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "../src/client.js";
-import type { ConnectOptions, GrainWireClient, Room } from "../src/client.js";
-import { NotSentError, OutcomeUnknownError, RejectedError } from "../src/errors.js";
+import type { ConnectOptions, GrainWireClient, Room, UserChannel } from "../src/client.js";
+import { ConnectError, NotSentError, OutcomeUnknownError, RejectedError } from "../src/errors.js";
 import type { EventEnvelope, ReplyEnvelope, SnapshotEnvelope } from "../src/protocol.js";
 
 const key = "counter/r1";
@@ -866,5 +866,232 @@ describe("a rejoin the room cannot read", () => {
     // Several reconnect delays later, exactly one join was sent on the new connection: the one that was rejected.
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sent("sys/join").length).toBe(2);
+  });
+});
+
+describe("the user channel", () => {
+  const channel = "$user/me";
+  const you = { player: "alice", status: "online" } as const;
+  const offer = { properties: { userProperties: { "gw-player": "alice", "gw-user-channel": "1" } } };
+
+  function channelSnapshot(ri = "i1", se = "e1", h = 0, catchUp: { after?: number; missed?: [h: number, game: string][]; gap?: boolean } = {}): SnapshotEnvelope {
+    const envelope: SnapshotEnvelope = { t: "$snapshot", room: channel, ri, se, at: 0, h, d: null, members: [you], you };
+    if (catchUp.after !== undefined) envelope.after = catchUp.after;
+    if (catchUp.missed) envelope.missed = catchUp.missed.map(([position, game]) => ({ t: "invite", h: position, d: { game } }));
+    if (catchUp.gap) envelope.gap = true;
+    return envelope;
+  }
+
+  function invite(seq: number, game: string, extra: { h?: number; ri?: string; se?: string } = {}): EventEnvelope {
+    const event: EventEnvelope = { t: "invite", room: channel, ri: extra.ri ?? "i1", se: extra.se ?? "e1", seq, d: { game } };
+    if (extra.h !== undefined) event.h = extra.h;
+    return event;
+  }
+
+  /** Records what the channel shows the app: "g1#2" is a notice with sequence number 2, "g1r" a replayed one, "S!" a snapshot that tells of a gap. */
+  function watchChannel(user: UserChannel, seen: string[] = []): string[] {
+    user.onSnapshot((info) => seen.push(`S${info.historyGap ? "!" : ""}`));
+    user.on<{ game: string }>("invite", (data, meta) => seen.push(meta.replayed ? `${data.game}r` : `${data.game}#${meta.seq}`));
+    return seen;
+  }
+
+  function channelJoins(): Published[] {
+    return gateway.published.filter((p) => p.topic === "rooms/$user/me/sys/join");
+  }
+
+  async function untilChannelJoin(count: number): Promise<Published> {
+    for (let elapsed = 0; channelJoins().length < count; elapsed += 100) {
+      if (elapsed >= 10_000) throw new Error(`The client did not join its channel ${count} times within 10 s.`);
+      await vi.advanceTimersByTimeAsync(100);
+    }
+
+    return channelJoins()[count - 1]!;
+  }
+
+  /** Waits for join number `count` of the channel and answers it with a snapshot and a reply. */
+  async function answerJoin(count: number, first = channelSnapshot()): Promise<Published> {
+    const join = await untilChannelJoin(count);
+    await deliver(first);
+    await deliver({ t: "$reply", room: channel, cmd: join.cmd, status: "ok", code: count === 1 ? "created" : "joined", ri: first.ri });
+    return join;
+  }
+
+  /** A client whose gateway offers the channel, as CONNACK says when UserChannels is on, with its first join answered. */
+  async function offered(options: Partial<ConnectOptions> = {}, first = channelSnapshot()): Promise<GrainWireClient> {
+    const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1", ...options });
+    await vi.advanceTimersByTimeAsync(0);
+    gateway.handlers.get("connect")?.(offer);
+    await answerJoin(1, first);
+    client = await connecting;
+    return client;
+  }
+
+  async function reconnected(offers: boolean): Promise<void> {
+    gateway.handlers.get("close")?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    gateway.handlers.get("connect")?.(offers ? offer : { properties: { userProperties: { "gw-player": "alice" } } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it("is not there when the gateway offers none", async () => {
+    let given: UserChannel | undefined;
+    const plain = await connected({ onUserChannel: (user) => (given = user) });
+    expect(given).toBeDefined();
+    expect(plain.user).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(gateway.published.filter((p) => p.topic.startsWith("rooms/$user"))).toEqual([]);
+  });
+
+  it("is joined as part of connecting, from the start of what it keeps, and handlers added in onUserChannel get the catch-up", async () => {
+    let seen: string[] = [];
+    let given: UserChannel | undefined;
+    let connectedYet = false;
+    const connecting = connect({
+      url: "ws://gateway.test/mqtt",
+      clientId: "c1",
+      onUserChannel: (user) => {
+        given = user;
+        seen = watchChannel(user);
+      },
+    }).then((c) => {
+      connectedYet = true;
+      return c;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    gateway.handlers.get("connect")?.(offer);
+
+    // A new client names the start of the channel's history: every notice it still keeps.
+    const join = await untilChannelJoin(1);
+    expect(join.body).toEqual({ cmd: join.cmd, create: false, h: 0 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(connectedYet).toBe(false);
+
+    // Two invites were kept while the user had nothing open: they come with the snapshot, before anything live.
+    await deliver(channelSnapshot("i1", "e1", 2, { after: 0, missed: [[1, "g1"], [2, "g2"]] }));
+    await deliver({ t: "$reply", room: channel, cmd: join.cmd, status: "ok", code: "joined", ri: "i1" });
+    client = await connecting;
+    expect(client.user).toBe(given);
+    await deliver(invite(1, "g3", { h: 3 }));
+    expect(seen).toEqual(["g1r", "g2r", "S", "g3#1"]);
+    expect(channelJoins()).toHaveLength(1);
+  });
+
+  it("does not hold up connecting when its join is refused, and tries again", async () => {
+    const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1" });
+    await vi.advanceTimersByTimeAsync(0);
+    gateway.handlers.get("connect")?.(offer);
+    const join = await untilChannelJoin(1);
+    await deliver({ t: "$reply", room: channel, cmd: join.cmd, status: "error", code: "unavailable" });
+    client = await connecting;
+    expect(client.state).toBe("connected");
+    await answerJoin(2);
+  });
+
+  it("fails connecting when its join gets no answer in time", async () => {
+    const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1", connectTimeoutMs: 2_000 });
+    void connecting.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    gateway.handlers.get("connect")?.(offer);
+    await untilChannelJoin(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(connecting).rejects.toBeInstanceOf(ConnectError);
+  });
+
+  it("is joined again with its place after a reconnect", async () => {
+    const c = await offered();
+    const seen = watchChannel(c.user!);
+    await deliver(invite(1, "g1", { h: 1 }));
+    expect(seen).toEqual(["S", "g1#1"]);
+
+    await reconnected(true);
+    const rejoin = await answerJoin(2, channelSnapshot("i1", "e1", 1));
+    expect(rejoin.body).toEqual({ cmd: rejoin.cmd, create: false, ri: "i1", h: 1 });
+  });
+
+  it("names the start of its history after a reconnect when it has seen no kept notice", async () => {
+    await offered();
+    await reconnected(true);
+    const rejoin = await answerJoin(2);
+    expect(rejoin.body).toEqual({ cmd: rejoin.cmd, create: false, ri: "i1", h: 0 });
+  });
+
+  it("is joined again from the start of what it keeps when it is taken away, and keeps its handlers", async () => {
+    const c = await offered();
+    const seen = watchChannel(c.user!);
+    await deliver(invite(1, "g1", { h: 1 }));
+
+    // The channel is lost (with its silo, say): the client does not give it up. Its place was in the channel that is
+    // gone, so it asks the new one for everything it keeps.
+    await deliver({ t: "$closed", room: channel, ri: "i1", d: { reason: "removed", message: "gone" } });
+    const rejoin = await answerJoin(2, channelSnapshot("i2", "e2", 1, { after: 0, missed: [[1, "g2"]] }));
+    expect(rejoin.body).toEqual({ cmd: rejoin.cmd, create: false, h: 0 });
+    await deliver(invite(1, "g3", { ri: "i2", se: "e2", h: 2 }));
+    expect(seen).toEqual(["S", "g1#1", "g2r", "S", "g3#1"]);
+  });
+
+  it("pages its history from where its first snapshot starts, however early the app asks", async () => {
+    // The join's reply comes first; the snapshot is late.
+    const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1" });
+    await vi.advanceTimersByTimeAsync(0);
+    gateway.handlers.get("connect")?.(offer);
+    const join = await untilChannelJoin(1);
+    await deliver({ t: "$reply", room: channel, cmd: join.cmd, status: "ok", code: "joined", ri: "i1" });
+    client = await connecting;
+
+    const first = client.user!.history<{ game: string }>({ limit: 1 });
+    const second = client.user!.history<{ game: string }>({ limit: 1 });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sent("sys/history")).toEqual([]);
+
+    // Three invites are kept; the catch-up carries the newest alone.
+    await deliver(channelSnapshot("i1", "e1", 3, { after: 0, missed: [[3, "g3"]], gap: true }));
+    const page1 = await untilSent("sys/history", 1);
+    expect(page1.body).toEqual({ cmd: page1.cmd, ri: "i1", before: 3, limit: 1 });
+    await deliver({ t: "$reply", room: channel, cmd: page1.cmd, status: "ok", code: "history", ri: "i1", events: [{ t: "invite", h: 2, d: { game: "g2" } }], next: 2 });
+    expect((await first).events.map((e) => e.h)).toEqual([2]);
+
+    const page2 = await untilSent("sys/history", 2);
+    expect(page2.body).toEqual({ cmd: page2.cmd, ri: "i1", before: 2, limit: 1 });
+    await deliver({ t: "$reply", room: channel, cmd: page2.cmd, status: "ok", code: "history", ri: "i1", events: [{ t: "invite", h: 1, d: { game: "g1" } }] });
+    expect((await second).events.map((e) => e.h)).toEqual([1]);
+  });
+
+  it("follows the offer of the current connection, and keeps its handlers while it is not there", async () => {
+    const c = await offered();
+    const user = c.user!;
+    const seen = watchChannel(user);
+    await deliver(invite(1, "g1", { h: 1 }));
+
+    // The next gateway does not offer the channel: there is none, and nothing tries to join it.
+    await reconnected(false);
+    expect(c.user).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(channelJoins()).toHaveLength(1);
+
+    // The one after it does: the same channel is back, joined with its place, and its handlers get what follows.
+    await reconnected(true);
+    expect(c.user).toBe(user);
+    const rejoin = await answerJoin(2, channelSnapshot("i1", "e2", 2, { after: 1, missed: [[2, "g2"]] }));
+    expect(rejoin.body).toEqual({ cmd: rejoin.cmd, create: false, ri: "i1", h: 1 });
+    expect(seen).toEqual(["S", "g1#1", "g2r", "S"]);
+  });
+
+  it("cannot be joined as a room, whichever the app asks for first", async () => {
+    const c = await offered();
+    await expect(c.join("$user", "me")).rejects.toBeInstanceOf(RangeError);
+    const user = c.user!;
+    await expect(c.join("$user", "me")).rejects.toBeInstanceOf(RangeError);
+    expect(c.user).toBe(user);
+
+    // The same rule as the .NET client for any room.
+    await expect(c.join("", "r1")).rejects.toBeInstanceOf(RangeError);
+    await expect(c.join("counter", "a/b")).rejects.toBeInstanceOf(RangeError);
+    await expect(c.join("counter", "x".repeat(129))).rejects.toBeInstanceOf(RangeError);
+    expect(gateway.published.filter((p) => p.topic.endsWith("/sys/join"))).toEqual(channelJoins());
+
+    // The channel was not touched: it is still joined, and its notices still arrive.
+    const seen = watchChannel(user);
+    await deliver(invite(1, "g1"));
+    expect(seen).toEqual(["S", "g1#1"]);
   });
 });

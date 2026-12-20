@@ -120,13 +120,31 @@ public sealed class RoomOrderTests
         // The search looks at the id, not the type.
         Assert.Empty(Ids(rooms, Query(search: "chess"), 1));
 
-        // No room id could contain a search that is no valid segment.
+        // A search no id contains matches nothing.
         Assert.Equal(0, RoomOrder.Select(rooms, Query(search: "abc 1"), s_silo, 1).Matched);
         Assert.False(RoomOrder.Matches(rooms[0], Query(search: "ABC/1"), 1));
         Assert.Equal(0, RoomOrder.Select(rooms, Query(search: "ä"), s_silo, 1).Matched);
 
         Assert.Equal(4, RoomOrder.Select(rooms, Query(search: ""), s_silo, 1).Matched);
         Assert.Equal(4, RoomOrder.Select(rooms, Query(search: null), s_silo, 1).Matched);
+    }
+
+    [Fact]
+    public void Search_finds_a_user_channel_whose_player_id_has_any_characters()
+    {
+        // A user channel's id is the player id: it can hold characters an app's room id cannot, and be longer.
+        string longId = "bob@example.com/" + new string('x', 200);
+        RoomSummary[] rooms = [Summary("Älice@example.com", type: UserChannel.RoomType), Summary(longId, type: UserChannel.RoomType), Summary("alice")];
+
+        Assert.Equal(["Älice@example.com"], Ids(rooms, Query(search: "Älice@EXAMPLE.COM"), 1));
+        Assert.Equal([longId], Ids(rooms, Query(search: "COM/" + new string('X', 200)), 1));
+        Assert.Equal(["alice"], Ids(rooms, Query(search: "ALICE"), 1));
+
+        // ASCII letters match in any case; other characters only as they are.
+        Assert.Empty(Ids(rooms, Query(search: "älice@"), 1));
+
+        // No room id is longer than a player id may be.
+        Assert.Equal(0, RoomOrder.Select(rooms, Query(search: new string('x', UserChannel.MaxPlayerLength + 1)), s_silo, 1).Matched);
     }
 
     [Fact]

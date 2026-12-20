@@ -101,8 +101,11 @@ app.MapPost("/games/{id}/close", async (string id, IRoomCommands rooms, Cancella
     return result.Status == ReplyStatus.Ok ? Results.NoContent() : Results.Problem(result.Reason);
 });
 
-rooms.Post(new RoomAddress("inbox", username), "activity", notice); // one-way: nothing comes back
+rooms.Post(new RoomAddress("lobby", "main"), "refresh", notice); // one-way: nothing comes back
 ```
+
+To tell one user something, whatever rooms they are in, send it on their
+[user channel](#a-channel-for-each-user) instead.
 
 - Only a handler with `From = CommandSenders.Server` or `CommandSenders.Any` accepts a command
   from the server. Any other handler refuses it with `forbidden`, so no existing handler can be
@@ -348,6 +351,72 @@ public Task StartTournamentRound() => ExecuteAsync(() =>
 Do not mark a room grain `[Reentrant]`, and do not add `[AlwaysInterleave]` or `[ReadOnly]`
 methods to it. GrainWire refuses to start a silo that has one, because two operations could then
 run at once.
+
+## A channel for each user
+
+Some things are for one user, not for a room: an invitation, a new message in a chat they are not
+looking at, "your export is ready". A gateway with `UserChannels` on gives every player a channel
+for those, and server code sends on it with `IRoomCommands`. To keep notices for users who have
+nothing open, the channel needs a storage provider; without one they are dropped:
+
+```csharp
+builder.Services.AddGrainWireGateway(options => options.UserChannels = true);
+silo.AddGrainWire(gw => gw.ConfigureUserChannels(channel => channel.StorageProvider = "notices"));
+
+UserNoticeOutcome outcome = await rooms.SendToUserAsync(new PlayerId("bob"), "invite", new { game = "abc123" }, keep: true);
+rooms.PostToUser(new PlayerId("bob"), "message", new { chatId, text }, keep: true); // one-way
+```
+
+The handlers go in the client's options, so that they see the notices kept while the user was
+away, which arrive as the client connects:
+
+```csharp
+GrainWireClient client = await GrainWireClient.ConnectAsync(new GrainWireClientOptions
+{
+    Url = new Uri("wss://example.com/mqtt"),
+    OnUserChannel = user => user.On<Invite>("invite", invite => ShowInvite(invite.Game)),  // .NET
+});
+```
+
+```ts
+const client = await connect({
+  url: "wss://example.com/mqtt",
+  onUserChannel: (user) => user.on<Invite>("invite", (invite) => showInvite(invite.game)), // browser
+});
+```
+
+- **Every connection of the user gets it, and nobody else.** A client joins its channel as part of
+  connecting, and again on every reconnect: there is nothing to create, join or leave, and a
+  notice sent once `ConnectAsync` (`connect`) has returned reaches it. A client cannot join, read
+  or send to another player's channel, and sends no commands to its own.
+- **A notice for a user who has nothing open is dropped**, unless it is sent with `keep: true`.
+  `SendToUserAsync` says what became of it: `Sent` (to at least one connection), `Kept` (nobody had
+  it open, and it waits in the history) or `Dropped`. `PostToUser` does not wait to find out.
+- **Kept notices are caught up on every join.** A new client gets the notices the channel still
+  keeps, and a client that comes back gets what it missed, in order and marked as replayed, before
+  anything live. One catch-up carries at most 100 notices and 32 KB; older ones are read with
+  `GetHistoryAsync` (`history()`). A notice kept for a user who is reconnecting needs no storage.
+  One for a user who has not been there since the grace period ended needs a storage provider for
+  the channel; without one it is dropped, and `SendToUserAsync` says `Dropped`.
+- **It is a room**, of the reserved type `$user`, one per player, with the usual grace period and
+  history. It keeps less than a room does: the newest 100 notices, up to 64 KiB, for 7 days.
+  `ConfigureAllRooms` applies to it too; change it with `ConfigureUserChannels`:
+
+  ```csharp
+  silo.AddGrainWire(gw => gw.ConfigureUserChannels(channel =>
+  {
+      channel.StorageProvider = "notices";             // keep notices for users who are away
+      channel.History.MaxAge = TimeSpan.FromDays(30);
+  }));
+  ```
+- **A notice is not de-duplicated.** There is no command id: a retry after an exception (a
+  timeout, a lost silo) may deliver or keep it twice. A kept notice whose save fails throws
+  `RoomNotCommittedException` when the channel read its storage back without it: nothing was sent
+  or kept, and sending it again is safe. When storage may hold it all the same (the provider wrote
+  and then failed, or could not be read back), it throws `RoomOutcomeUnknownException`: it was not
+  sent, and sending it again may keep it twice.
+- The name is an event name: not empty, and not starting with `$`. The player id is 1 to 256
+  characters and not `PlayerId.Server`.
 
 ## Options
 

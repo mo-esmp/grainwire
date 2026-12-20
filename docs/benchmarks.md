@@ -277,7 +277,7 @@ the dumps without failing rooms to those with them, of the same kind:
   consistent with the design's own description of the bound, "about 8 MB on a silo" (section 6.1 of the design, where it
   bounds a problem to 4,000 characters).
 - **How the strings were counted, and a change from the rule.** The rule took each type's bytes from the lines of
-  `dotnet-gcdump report`, as the benchmark does. That report prints one size per line of a type and the count, and
+  `dotnet-gcdump report`, as the benchmark then did (since #58 it reads the dumps themselves). That report prints one size per line of a type and the count, and
   for strings the size is far from their average: the report's `System.String` lines give 4,460,866 bytes for a dump
   whose strings take 11,559,978, and its lines add up to 84 to 122% of the heap's total. So the figures above are
   taken from the dumps themselves: each object's own size, summed by type. They were read by a small program written

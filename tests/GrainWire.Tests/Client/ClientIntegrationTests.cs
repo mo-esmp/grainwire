@@ -1,6 +1,7 @@
 ﻿using System.Collections.Concurrent;
 using GrainWire.Client;
 using GrainWire.Tests.Support;
+using Microsoft.Extensions.DependencyInjection;
 using JoinOptions = GrainWire.Client.JoinOptions;
 
 namespace GrainWire.Tests.Client;
@@ -683,5 +684,68 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
         await aliceRoom.RequestAsync("add", new { Amount = 1 });
         await Until(() => bobSees.Values.LastOrDefault() == 14, "bob receives the next event");
         Assert.False(bobRoom.IsClosed);
+    }
+
+    private sealed record Invite(string Game);
+
+    [Fact]
+    public async Task Notices_from_server_code_reach_every_client_of_the_user_from_the_moment_it_is_connected()
+    {
+        string player = "user-" + NewId();
+        IRoomCommands commands = server.Node.App.Services.GetRequiredService<IRoomCommands>();
+        ConcurrentQueue<string> seen1 = new();
+        ConcurrentQueue<string> seen2 = new();
+        GrainWireClient tab1 = await Open(player, o => o.OnUserChannel = user => user.On<Invite>("invite", invite => seen1.Enqueue(invite.Game)));
+
+        // Right after connecting, without waiting for anything: the channel is joined, so the notice is sent.
+        Assert.Equal(UserNoticeOutcome.Sent, await commands.SendToUserAsync(new PlayerId(player), "invite", new { Game = "g1" }));
+        GrainWireClient tab2 = await Open(player, o => o.OnUserChannel = user => user.On<Invite>("invite", invite => seen2.Enqueue(invite.Game)));
+        Assert.Equal(UserNoticeOutcome.Sent, await commands.SendToUserAsync(new PlayerId(player), "invite", new { Game = "g2" }, keep: true));
+        await Until(() => seen1.Count == 2 && seen2.Count == 1, "both tabs get the notices");
+        Assert.Equal(["g1", "g2"], seen1);
+        Assert.Equal(["g2"], seen2);
+        Assert.NotNull(tab1.User);
+        Assert.NotNull(tab2.User);
+    }
+
+    [Fact]
+    public async Task A_new_client_gets_the_notices_kept_while_the_user_had_nothing_open_before_live_ones()
+    {
+        string player = "user-" + NewId();
+        IRoomCommands commands = server.Node.App.Services.GetRequiredService<IRoomCommands>();
+
+        // The user has never connected: a notice to keep waits in the channel's storage, the other one is dropped.
+        Assert.Equal(UserNoticeOutcome.Kept, await commands.SendToUserAsync(new PlayerId(player), "invite", new { Game = "g1" }, keep: true));
+        Assert.Equal(UserNoticeOutcome.Dropped, await commands.SendToUserAsync(new PlayerId(player), "invite", new { Game = "lost" }));
+
+        // A brand-new client with only an invite handler gets it, replayed, before anything live.
+        ConcurrentQueue<string> seen = new();
+        await Open(player, o => o.OnUserChannel = user =>
+            user.On<Invite>("invite", (invite, meta) => seen.Enqueue(meta.Replayed ? invite.Game + " (replayed)" : invite.Game)));
+        await Until(() => !seen.IsEmpty, "the kept notice");
+        Assert.Equal(UserNoticeOutcome.Sent, await commands.SendToUserAsync(new PlayerId(player), "invite", new { Game = "g2" }));
+        await Until(() => seen.Count == 2, "the live notice");
+        Assert.Equal(["g1 (replayed)", "g2"], seen);
+    }
+
+    [Fact]
+    public async Task History_pages_of_a_new_client_continue_from_its_catch_up()
+    {
+        string player = "user-" + NewId();
+        IRoomCommands commands = server.Node.App.Services.GetRequiredService<IRoomCommands>();
+
+        // Three notices of 20 KB. One catch-up holds 32 KB, or one notice that is larger: it carries the newest alone.
+        foreach (string game in new[] { "g1", "g2", "g3" })
+        {
+            Assert.Equal(UserNoticeOutcome.Kept, await commands.SendToUserAsync(new PlayerId(player), "invite", new { Game = game, Pad = new string('x', 20_000) }, keep: true));
+        }
+
+        // Asked for at once, the pages wait for the catch-up and continue from it, each where the one before ended.
+        GrainWireClient later = await Open(player);
+        HistoryPage first = await later.User!.GetHistoryAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+        HistoryPage second = await later.User.GetHistoryAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(2, Assert.Single(first.Events).Position);
+        Assert.Equal(1, Assert.Single(second.Events).Position);
+        Assert.Equal("g1", second.Events[0].Data.GetProperty("game").GetString());
     }
 }

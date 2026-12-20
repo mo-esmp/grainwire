@@ -147,9 +147,19 @@ floor to **11,884 bytes**, against 11,915.
 | Other (strings, arrays, runtime, tasks) | 24,859 |
 | **Total** | **34,283** |
 
-The benchmark itself prints this table from `dotnet-gcdump report`, whose text gives, for strings and arrays, the
-size of one object rather than the average; its rows for those are approximate (it printed 26,310 for "Other" and
-224 for GrainWire), and it now prints how far its rows miss the dumps' total.
+The benchmark itself then printed this table from `dotnet-gcdump report`, whose text gives, for strings and arrays,
+the size of one object rather than their own sizes; its rows for those were approximate (it printed 26,310 for
+"Other" and 224 for GrainWire).
+
+**Checked on 18 December 2026.** The benchmark now reads the `.gcdump` files itself, each object at its own size, so
+the table it prints is exact and adds up to the dumps' own total. A new run of this report's code (commit `f379805`,
+where the report was first written, with its own benchmark: `idle --gcdump`, on the same machine, by then on Windows
+10.0.26300 and .NET 10.0.16), read that way, gives MQTTnet 1,752, the Connections layer and pipes 2,176, Kestrel and
+ASP.NET Core 5,104, GrainWire 384, Orleans 16 and "Other" 24,915, of **34,346 bytes** per connection (34,087 by
+`/stats` in that run). That is within 0.3% of every row above, so **the table above stands**. What was wrong was only
+the benchmark's own reading, which this report did not use: by the report's text the new run gives 18,026 for
+"Other" and 224 for GrainWire, and its rows add up to 27,297 bytes, 79% of the total. The same reading gave
+[step 7](step-7-measure-again.md) its first table of who owns the bytes, corrected there in section 3.1.
 
 A type is counted under its own namespace, so the strings, arrays, tasks and collections that belong to a library's
 objects are under "Other". **A closer look at "Other"**, with the floor for comparison:
@@ -236,6 +246,9 @@ figure after churn.
   - the floor's heap dumps: `dotnet-gcdump collect` on the floor process during a third `floor-run`, about a second
     after all connections of each count were open
   - the exact sizes and holders in section 5: a one-off reader of the four `.gcdump` files
+  - the check of 18 December 2026 in section 5: `idle --gcdump` once more on a checkout of `f379805`, its two dumps
+    read with the benchmark's own reader (`HeapDump`), and also with dotnet-gcdump 10.0.750501's `GCHeapDump` and
+    `MemoryGraph`; both give every type the same objects and bytes, which add up to each dump's total
 - Agreement: the three gateway runs differ by 0.2% in state 2 and by 1% or less in every state's live managed bytes;
   the three floor runs by 0.05%. The rule was 10%; the third gateway run was made for the delivery check, not for it.
 - **Deliveries in the activity phase.** Every "say" goes to both players of its room, so each client should receive

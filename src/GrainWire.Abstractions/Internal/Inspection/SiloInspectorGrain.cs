@@ -110,11 +110,20 @@ internal sealed class SiloInspectorGrain(
         });
     }
 
+    /// <summary>
+    /// Whether <paramref name="type"/> and <paramref name="id"/> can name a room: an app's room has valid segments, and a
+    /// user channel's id is the player id, whatever its characters.
+    /// </summary>
+    private static bool CanName(string type, string id) =>
+        type == UserChannel.RoomType
+            ? id is { Length: > 0 and <= UserChannel.MaxPlayerLength }
+            : RoomAddress.IsValidSegment(type) && RoomAddress.IsValidSegment(id);
+
     /// <inheritdoc />
     public async Task<SiloRoom> Room(string type, string id)
     {
         RoomDetails? details = null;
-        if (RoomAddress.IsValidSegment(type) && RoomAddress.IsValidSegment(id)
+        if (CanName(type, id)
             && table.TryGet(new RoomAddress(type, id).ToGrainId(), out RoomSummary? summary))
         {
             // Safe: TryGet returned true.

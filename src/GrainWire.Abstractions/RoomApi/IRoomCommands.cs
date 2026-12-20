@@ -15,6 +15,10 @@ namespace GrainWire;
 /// <para>
 /// A command never creates a room: one that does not exist answers <c>room-not-found</c>.
 /// </para>
+/// <para>
+/// It also sends a user notices outside any room, on the user's own channel (<see cref="SendToUserAsync"/> and
+/// <see cref="PostToUser"/>).
+/// </para>
 /// </remarks>
 public interface IRoomCommands
 {
@@ -86,4 +90,66 @@ public interface IRoomCommands
     /// The room type, the room id or the command name is not 1 to 128 characters of <c>[A-Za-z0-9_.~-]</c>. Nothing is sent.
     /// </exception>
     void Post(RoomAddress room, string name, object? data = null);
+
+    /// <summary>
+    /// Sends a user a notice on their user channel and waits for what became of it. Every connection of the user that
+    /// has the channel open gets it as an event named <paramref name="name"/>, in order with the channel's other
+    /// notices. Nobody else can read it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The gateway offers the channel to clients only when <c>GrainWireGatewayOptions.UserChannels</c> is on. A client
+    /// has the channel open from the first time its app reads <c>client.User</c> (<c>client.user</c> in the browser)
+    /// until it disconnects, and again after every reconnect.
+    /// </para>
+    /// <para>
+    /// A notice for a user who has nothing open is dropped, unless <paramref name="keep"/> is set and the channel can keep
+    /// it: for a user who is not there at all, that takes a storage provider for the channel
+    /// (<c>ConfigureUserChannels</c>). Kept notices are caught up like a room's kept events: a client that comes back
+    /// gets what it missed, and any client can page back through them. How many are kept, and for how long, is set by
+    /// the channel's <see cref="RoomOptions.History"/>.
+    /// </para>
+    /// <para>
+    /// The notice is not recognized again if it is sent twice: a retry after an exception may deliver or keep it twice.
+    /// An exception from Orleans (a timeout, a lost silo) means the caller cannot know whether it was sent.
+    /// </para>
+    /// </remarks>
+    /// <param name="player">The user.</param>
+    /// <param name="name">The event name. It must not be empty or start with a dollar sign.</param>
+    /// <param name="data">The payload, or <see langword="null"/> for none. It is written once, with the caller's <see cref="IRoomSerializer"/>.</param>
+    /// <param name="keep">True to keep the notice in the user's channel, for a client that was away to catch up on.</param>
+    /// <param name="cancellationToken">
+    /// Stops the wait only. A token canceled before the call sends nothing; once sent, the notice may still be delivered.
+    /// </param>
+    /// <returns>Whether the notice was sent, kept or dropped.</returns>
+    /// <exception cref="ArgumentException">
+    /// The player id is not 1 to 256 characters or is <see cref="PlayerId.Server"/>, or the name is empty or starts with
+    /// a dollar sign. Nothing is sent.
+    /// </exception>
+    /// <exception cref="RoomNotCommittedException">
+    /// A kept notice could not be saved, and the channel read its saved state back without it: nothing was kept or sent.
+    /// Sending it again is safe.
+    /// </exception>
+    /// <exception cref="RoomOutcomeUnknownException">
+    /// A kept notice could not be confirmed as saved, and storage may hold it all the same (a provider can write and
+    /// then fail). It was not sent. Sending it again may keep it twice.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    Task<UserNoticeOutcome> SendToUserAsync(
+        PlayerId player, string name, object? data = null, bool keep = false, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sends a user a notice on their user channel without waiting for it: a one-way call, as <see cref="Post"/> is
+    /// for a room. It returns once the call is handed to Orleans; what became of the notice is not reported. See
+    /// <see cref="SendToUserAsync"/> for who gets it and when it is kept.
+    /// </summary>
+    /// <param name="player">The user.</param>
+    /// <param name="name">The event name. It must not be empty or start with a dollar sign.</param>
+    /// <param name="data">The payload, or <see langword="null"/> for none.</param>
+    /// <param name="keep">True to keep the notice in the user's channel, for a client that was away to catch up on.</param>
+    /// <exception cref="ArgumentException">
+    /// The player id is not 1 to 256 characters or is <see cref="PlayerId.Server"/>, or the name is empty or starts with
+    /// a dollar sign. Nothing is sent.
+    /// </exception>
+    void PostToUser(PlayerId player, string name, object? data = null, bool keep = false);
 }

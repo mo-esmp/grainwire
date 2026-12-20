@@ -53,9 +53,18 @@ public sealed class ScriptedGateway : IAsyncDisposable
     /// <summary>The address a client connects to.</summary>
     public Uri Url { get; }
 
+    /// <summary>Whether the CONNACK of the next connection offers a user channel. Changes nothing for one already made.</summary>
+    public bool OffersUserChannel
+    {
+        get => _script.OffersUserChannel;
+        set => _script.OffersUserChannel = value;
+    }
+
     /// <param name="port">The port to listen on; a free one by default.</param>
     /// <param name="maxQoS">The highest MQTT QoS the gateway announces and accepts: 1 or 2.</param>
-    public static async Task<ScriptedGateway> StartAsync(int? port = null, int maxQoS = 2)
+    /// <param name="userChannel">Whether CONNACK tells the client it has a user channel, as a gateway with
+    /// <c>UserChannels</c> on does.</param>
+    public static async Task<ScriptedGateway> StartAsync(int? port = null, int maxQoS = 2, bool userChannel = false)
     {
         port ??= Ports.Next();
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
@@ -65,6 +74,7 @@ public sealed class ScriptedGateway : IAsyncDisposable
         WebApplication app = builder.Build();
         app.UseWebSockets();
         app.MapMqttWire("/mqtt");
+        ((Script)app.Services.GetRequiredService<IMqttWireHandler>()).OffersUserChannel = userChannel;
         await app.StartAsync();
         return new ScriptedGateway(app, port.Value);
     }
@@ -236,8 +246,12 @@ public sealed class ScriptedGateway : IAsyncDisposable
 
         public List<Subscribed> Subscriptions { get; } = [];
 
+        public bool OffersUserChannel { get; set; }
+
         public ValueTask<MqttConnectResult> OnConnectAsync(MqttConnectRequest request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(MqttConnectResult.Accept(new Session()));
+            ValueTask.FromResult(OffersUserChannel
+                ? MqttConnectResult.Accept(new Session(), [new MqttWireUserProperty("gw-user-channel", "1")])
+                : MqttConnectResult.Accept(new Session()));
 
         // A client that reconnects with the client id of a connection the server has not noticed is gone takes it over.
         public MqttAdmitResult OnAdmit(MqttWireConnection connection, MqttWireConnection? replaces) => MqttAdmitResult.Accepted;

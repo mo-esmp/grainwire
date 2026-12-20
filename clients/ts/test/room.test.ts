@@ -4,7 +4,7 @@ import type { GrainWireClient } from "../src/client.js";
 import type { ReplyEnvelope, SnapshotEnvelope } from "../src/protocol.js";
 
 const key = "counter/r1";
-const settings = { gapWaitMs: 250, syncIntervalMs: 15_000, reconnectDelayMs: 500, maxReconnectDelayMs: 15_000 };
+const settings = { gapWaitMs: 250, syncIntervalMs: 15_000, reconnectDelayMs: 500, maxReconnectDelayMs: 15_000, requestTimeoutMs: 15_000 };
 
 const ok: ReplyEnvelope = { t: "$reply", room: key, status: "ok", code: "joined" };
 const unavailable: ReplyEnvelope = { t: "$reply", room: key, status: "error", code: "unavailable" };

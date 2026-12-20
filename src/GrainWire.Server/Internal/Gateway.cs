@@ -27,6 +27,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private static readonly MqttPublishResult s_badTopic = MqttPublishResult.Refuse(MqttReasonCode.NotAuthorized, "Clients may only publish to rooms/{type}/{id}/cmd/{name} or rooms/{type}/{id}/sys/{name}.");
     private static readonly MqttPublishResult s_rateLimited = MqttPublishResult.Refuse(MqttReasonCode.QuotaExceeded, Wire.Codes.RateLimited);
     private static readonly MqttPublishResult s_tooManyRequests = MqttPublishResult.Refuse(MqttReasonCode.QuotaExceeded, Wire.Codes.TooManyRequests);
+    // Tells a client, in CONNACK, that it may join its user channel.
+    private static readonly MqttWireUserProperty s_userChannelOffered = new("gw-user-channel", "1");
     private static readonly MqttSubscribeResult s_notOwnInbox = MqttSubscribeResult.Refuse(MqttReasonCode.NotAuthorized, "A connection may only subscribe to its own inbox.");
 
     // How long a room's own close notice may be behind a lease renewal, or the reply to a request, that shows the
@@ -180,7 +182,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
 
         GatewayConnection connection = new(request.ClientId, result.Player, result.Claims, _requests, _options.CommandBurst, closesAt);
-        return MqttConnectResult.Accept(connection, [new MqttWireUserProperty("gw-player", result.Player.Value)]);
+        return MqttConnectResult.Accept(connection, _options.UserChannels
+            ? [new MqttWireUserProperty("gw-player", result.Player.Value), s_userChannelOffered]
+            : [new MqttWireUserProperty("gw-player", result.Player.Value)]);
     }
 
     /// <summary>
@@ -447,6 +451,14 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         (inbound as TimedInboundRequest)?.Start();
         ClientTopic topic = inbound.Topic;
         RoomAddress room = topic.Room;
+        bool userChannel = topic.IsUserChannel;
+        if (userChannel)
+        {
+            // The client names "$user/me": its own channel, keyed by its player. Every message of the channel says
+            // "$user/me" again (Envelopes), so the player id never travels.
+            room = UserChannel.For(connection.Player.Value);
+        }
+
         string roomKey = room.ToString();
         if (!ClientMessage.TryParse(inbound.Payload, out ClientMessage message))
         {
@@ -462,7 +474,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         try
         {
             RoomReply reply;
-            bool typeExists = RoomTypeExists(room.Type);
+            bool typeExists = userChannel ? _options.UserChannels : RoomTypeExists(room.Type);
             if (typeExists && inbound is TimedInboundRequest named)
             {
                 named.RoomType = room.Type;
@@ -556,8 +568,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// </summary>
     private async Task<RoomReply> JoinAsync(GatewayConnection connection, RoomAddress room, string roomKey, ClientMessage message)
     {
+        // The user channel is the framework's: it counts against neither limit, and the join creates it whatever the
+        // client asked, since every player has one.
+        bool userChannel = room.Type is UserChannel.RoomType;
         bool alreadyIn = connection.IsIn(roomKey);
-        if (!alreadyIn && connection.RoomCount >= _options.MaxRoomsPerConnection)
+        if (!alreadyIn && !userChannel && connection.RoomCount >= _options.MaxRoomsPerConnection)
         {
             return Refused(RefusalReasons.TooManyRooms, RoomReply.Rejected(Wire.Codes.TooManyRooms, "This connection is in too many rooms."));
         }
@@ -565,7 +580,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         // A player who has used up their creation budget can still join rooms that exist. The slot is taken before
         // the room is asked, so requests that arrive together cannot all pass, and given back below if nothing was created.
         long creationTicket = 0;
-        bool mayCreate = message.Create && _creations.TryReserve(connection.Player.Value, out creationTicket);
+        bool reserved = !userChannel && message.Create && _creations.TryReserve(connection.Player.Value, out creationTicket);
+        bool mayCreate = userChannel || reserved;
 
         // A connection that is in the room already gets the room's events as they come, and goes on getting them.
         RoomAttachments? joining = alreadyIn ? null : Attach(connection, roomKey, room, joining: true);
@@ -588,7 +604,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
             // Keep the slot when the room was created, and also when the call failed without an answer: the room may
             // have been created all the same.
-            if (mayCreate && reply.Code is not (Wire.Codes.Created or Wire.Codes.Unavailable))
+            if (reserved && reply.Code is not (Wire.Codes.Created or Wire.Codes.Unavailable))
             {
                 _creations.Release(connection.Player.Value, creationTicket);
             }

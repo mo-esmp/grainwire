@@ -34,6 +34,13 @@ public sealed class GrainWireClient : IAsyncDisposable
     private Action<ConnectionState>? _stateChanged;
     private ConnectionState _state = ConnectionState.Disconnected;
     private string? _playerId;
+
+    // Whether the server of the current connection offers a user channel, and the channel. It exists from the start,
+    // so that the app can add its handlers before the first connection; it is in _rooms from the first connection
+    // whose server offers it.
+    private bool _userChannelOffered;
+    private readonly UserChannel _user;
+    private readonly Room<JsonElement> _userRoom;
     private TimeSpan _reconnectDelay;
     private long _connectedAt;
     private bool _reconnecting;
@@ -53,6 +60,8 @@ public sealed class GrainWireClient : IAsyncDisposable
         _onMessage = Receive;
         _commandQoS = (MqttQoS)(byte)Options.CommandQoS;
         _inboxQoS = (MqttQoS)(byte)Options.InboxQoS;
+        _userRoom = new Room<JsonElement>(this, Wire.UserChannelType, Wire.UserChannelId, null) { IsUserChannel = true };
+        _user = new UserChannel(_userRoom);
     }
 
     /// <summary>Called whenever <see cref="State"/> changes.</summary>
@@ -101,6 +110,25 @@ public sealed class GrainWireClient : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// This user's channel: notices the server sends the user outside any room. Null when the server of the current
+    /// connection does not offer one (<c>GrainWireGatewayOptions.UserChannels</c> is off there); the channel and its
+    /// handlers stay, and come back with a connection to a server that offers it. The client joins the channel as part
+    /// of every such connection: <see cref="ConnectAsync"/> completes once it is joined. Handlers added here miss the
+    /// notices of the first join, those kept while the user had nothing open; add them in
+    /// <see cref="GrainWireClientOptions.OnUserChannel"/> to get those too.
+    /// </summary>
+    public UserChannel? User
+    {
+        get
+        {
+            lock (Gate)
+            {
+                return _userChannelOffered ? _user : null;
+            }
+        }
+    }
+
     /// <summary>The client's clock: milliseconds that never go backwards.</summary>
     internal static long Now => Environment.TickCount64;
 
@@ -138,7 +166,10 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// </summary>
     internal Action? BeforeConnectionLost { get; set; }
 
-    /// <summary>Connects to a GrainWire gateway. Completes once the connection is up and the inbox is subscribed.</summary>
+    /// <summary>
+    /// Connects to a GrainWire gateway. Completes once the connection is up and the inbox is subscribed, and, when the
+    /// server offers a user channel, once the channel's join is answered.
+    /// </summary>
     /// <exception cref="ConnectException">The server refused the connection, could not be reached, or did not answer in time.</exception>
     public static async Task<GrainWireClient> ConnectAsync(GrainWireClientOptions options, CancellationToken cancellationToken = default)
     {
@@ -146,6 +177,8 @@ public sealed class GrainWireClient : IAsyncDisposable
         GrainWireClient client = new(options);
         try
         {
+            // Before anything can arrive: the handlers see the channel's first join.
+            client.Options.OnUserChannel?.Invoke(client._user);
             await client.StartAsync(cancellationToken).ConfigureAwait(false);
         }
         catch
@@ -428,6 +461,7 @@ public sealed class GrainWireClient : IAsyncDisposable
         try
         {
             await OpenConnectionAsync(attempt.Token).ConfigureAwait(false);
+            await UserChannelJoinedAsync(attempt.Token).ConfigureAwait(false);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -446,6 +480,27 @@ public sealed class GrainWireClient : IAsyncDisposable
         {
             _ticker = Task.Run(TickLoopAsync);
         }
+    }
+
+    /// <summary>
+    /// Waits for the first join of the user channel, when the server offers it, so that a notice sent once the client
+    /// is connected reaches it. A join the server refuses ends the wait: the channel tries again with its back-off, as
+    /// after any failed join.
+    /// </summary>
+    private Task UserChannelJoinedAsync(CancellationToken cancellationToken)
+    {
+        TaskCompletionSource joined = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (Gate)
+        {
+            if (!_userChannelOffered || _userRoom.IsAttachedLocked)
+            {
+                return Task.CompletedTask;
+            }
+
+            _userRoom.RejoinLocked(() => joined.TrySetResult());
+        }
+
+        return joined.Task.WaitAsync(cancellationToken);
     }
 
     /// <summary>One connection attempt: connect, subscribe to the inbox, then become the client's connection.</summary>
@@ -484,13 +539,17 @@ public sealed class GrainWireClient : IAsyncDisposable
             }
 
             string? player = null;
+            bool userChannel = false;
             IReadOnlyList<MqttWireUserProperty> properties = connected.UserProperties;
             for (int i = 0; i < properties.Count; i++)
             {
                 if (properties[i].Name == Wire.PlayerProperty)
                 {
-                    player = properties[i].Value;
-                    break;
+                    player ??= properties[i].Value;
+                }
+                else if (properties[i].Name == Wire.UserChannelProperty)
+                {
+                    userChannel = true;
                 }
             }
 
@@ -519,6 +578,13 @@ public sealed class GrainWireClient : IAsyncDisposable
                 previous = _mqtt;
                 _mqtt = mqtt;
                 _playerId = player;
+                _userChannelOffered = userChannel;
+                if (userChannel)
+                {
+                    // From the first connection that offers it, the channel is one of the rooms the client follows.
+                    _rooms.TryAdd(_userRoom.Key, _userRoom);
+                }
+
                 _connectedAt = Now;
                 _reconnecting = false;
                 SetStateLocked(ConnectionState.Connected);
@@ -699,7 +765,8 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// </summary>
     private void ResumeLocked()
     {
-        Room[] rooms = [.. _rooms.Values.Where(room => room.NeedsRejoinLocked)];
+        // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
+        Room[] rooms = [.. _rooms.Values.Where(room => room.NeedsRejoinLocked && (_userChannelOffered || !room.IsUserChannel))];
         int waiting = rooms.Length;
         if (waiting == 0)
         {

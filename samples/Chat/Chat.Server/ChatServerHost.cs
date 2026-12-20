@@ -1,4 +1,4 @@
-using ChatSample.Server.Api;
+﻿using ChatSample.Server.Api;
 using ChatSample.Server.Auth;
 using ChatSample.Server.Data;
 using ChatSample.Server.Rooms;
@@ -36,9 +36,14 @@ public static class ChatServerHost
             silo.AddGrainWire();
         });
 
-        // Opening a chat that nobody else has open creates its room, and so do the inbox join at sign-in and every
-        // rejoin after a room is lost, so a busy client needs more than the default 10 a minute.
-        builder.Services.AddGrainWireGateway(o => o.RoomCreationsPerMinute = 60);
+        // Opening a chat that nobody else has open creates its room, and so does every rejoin after a room is lost,
+        // so a busy client needs more than the default 10 a minute. Each user's chat list hears about chats they do not
+        // have open on their user channel.
+        builder.Services.AddGrainWireGateway(o =>
+        {
+            o.RoomCreationsPerMinute = 60;
+            o.UserChannels = true;
+        });
 
         string database = config["Chat:Database"] ?? "Data Source=chat.db";
         builder.Services.AddDbContextFactory<ChatDb>(o => o.UseSqlite(database));
@@ -60,7 +65,7 @@ public static class ChatServerHost
             });
         builder.Services.AddAuthorization();
 
-        // The live view of the open chats and the signed-in users' inboxes, at /grainwire. Only in Development: it has
+        // The live view of the open chats and the signed-in users' channels, at /grainwire. Only in Development: it has
         // no sign-in here, and shows every open chat's title and members. The bearer tokens of the API cannot open it,
         // since a browser that opens a page sends none; an app that keeps it in Production adds a cookie scheme for its
         // operators and maps it with RequireAuthorization(...) (docs/dashboard.md).

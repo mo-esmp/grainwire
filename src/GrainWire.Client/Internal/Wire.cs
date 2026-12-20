@@ -27,6 +27,15 @@ internal static partial class Wire
     /// <summary>The CONNACK user property that carries the player id the server derived from the credentials.</summary>
     public const string PlayerProperty = "gw-player";
 
+    /// <summary>The CONNACK user property that says the server offers this connection a user channel.</summary>
+    public const string UserChannelProperty = "gw-user-channel";
+
+    /// <summary>The user channel's room type and id, as a client names them: its own channel, <c>$user/me</c>.</summary>
+    public const string UserChannelType = "$user";
+
+    /// <inheritdoc cref="UserChannelType"/>
+    public const string UserChannelId = "me";
+
     public static string InboxTopic(string clientId) => $"clients/{clientId}/inbox";
 
     public static string RoomTopic(string roomKey, string path) => $"rooms/{roomKey}/{path}";

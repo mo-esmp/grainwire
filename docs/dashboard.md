@@ -163,10 +163,13 @@ ids, state and exception messages can hold what a player typed.
 
 ### The rooms
 
-The list can be filtered by room type, by a part of the room's id (in any case), and to the rooms that need
-attention, and sorted by attention, members, commands or the newest first. It shows at most 100 rooms, and how many
+The list can be filtered by room type, by a part of the room's id (ASCII letters in any case, other characters as
+they are), and to the rooms that need attention, and sorted by attention, members, commands or the newest first. It shows at most 100 rooms, and how many
 matched: "2 of 10,000 rooms". There are no further pages; with more rooms than that, filter. The problems place
 likewise shows the latest 50 problems of all silos, newest first, and how many the silos keep.
+
+Each user channel ([Rooms](rooms.md#a-channel-for-each-user)) is a room too, listed as `$user/<player id>` while the
+player has it open, with its members and no state. Its id is the player id, whatever its characters.
 
 A room is listed while it is active: from its activation, or from when a join starts to create it, until it closes,
 goes to sleep or its silo stops. A room that is asleep is not listed. A room listed by two silos for a moment, after
@@ -294,7 +297,7 @@ the path.
 | Parameter | Values |
 |---|---|
 | `type` | A room type: only its rooms or problems |
-| `search` | A part of the room's id, in any case |
+| `search` | A part of the room's id: ASCII letters in any case, other characters as they are |
 | `attention` | `true` or `false` (the default), in any case and with spaces around it allowed: only the rooms that need attention |
 | `sort` | `attention` (the default), `members`, `commands` or `newest` |
 | `limit` | A whole number. Rooms: 1 to 500, 100 by default. Problems: 1 to 200, 50 by default |

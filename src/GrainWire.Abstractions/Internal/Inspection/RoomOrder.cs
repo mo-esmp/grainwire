@@ -230,10 +230,10 @@ internal static class RoomOrder
     }
 
     /// <summary>
-    /// Whether any room id could contain <paramref name="search"/>: an id is a valid segment, so a search that is none
-    /// matches nothing. No search matches every room.
+    /// Whether any room id could contain <paramref name="search"/>: none is longer than a user channel's, whose id is the
+    /// player id, whatever its characters. No search matches every room.
     /// </summary>
-    private static bool CanMatch(string? search) => string.IsNullOrEmpty(search) || RoomAddress.IsValidSegment(search);
+    private static bool CanMatch(string? search) => string.IsNullOrEmpty(search) || search.Length <= UserChannel.MaxPlayerLength;
 
     /// <summary>The filters of a question whose search <see cref="CanMatch"/>.</summary>
     private static bool MatchesFilters(RoomSummary summary, RoomQuery query, long nowTicks)
@@ -252,18 +252,51 @@ internal static class RoomOrder
         return !query.Attention || NeedsAttention(summary, nowTicks);
     }
 
-    /// <summary>Whether the ASCII bytes of <paramref name="key"/> contain <paramref name="search"/>, in any case.</summary>
+    /// <summary>
+    /// Whether the UTF-8 bytes of <paramref name="key"/> contain <paramref name="search"/>: ASCII letters in any case,
+    /// every other character as it is. A user channel's key can hold any character; an app room's is ASCII.
+    /// </summary>
     private static bool ContainsIgnoreCase(ReadOnlySpan<byte> key, string search)
     {
-        for (int i = 0; i + search.Length <= key.Length; i++)
+        // CanMatch keeps a search to MaxPlayerLength characters. Each is at most 3 bytes in UTF-8, a lone half of a pair
+        // too, so the buffer fits and stays small enough for the stack.
+        Span<byte> buffer = stackalloc byte[search.Length * 3];
+        if (!Encoding.UTF8.TryGetBytes(search, buffer, out int length))
         {
-            if (Ascii.EqualsIgnoreCase(key.Slice(i, search.Length), search))
+            return false;
+        }
+
+        ReadOnlySpan<byte> wanted = buffer[..length];
+        for (int i = 0; i + wanted.Length <= key.Length; i++)
+        {
+            if (EqualsIgnoreAsciiCase(key.Slice(i, wanted.Length), wanted))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>Whether two runs of UTF-8 bytes of the same length are equal, with ASCII letters in any case.</summary>
+    private static bool EqualsIgnoreAsciiCase(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
+    {
+        for (int i = 0; i < left.Length; i++)
+        {
+            if (left[i] == right[i])
+            {
+                continue;
+            }
+
+            // Only an ASCII letter differs from its other case in the 0x20 bit alone.
+            int lower = left[i] | 0x20;
+            if (lower != (right[i] | 0x20) || lower < 'a' || lower > 'z')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>

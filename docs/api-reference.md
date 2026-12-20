@@ -171,6 +171,7 @@ Any other exception from a handler undoes the command, and the client gets the c
 | `client.AddGrainWireClient()` | For a host that is only an Orleans client (a standalone gateway, or an app that sends rooms commands): registers `IRoomCommands` and the default `IRoomSerializer`. |
 | `gw.ConfigureRoom("chess", options => ...)` | Sets the options of one room type. |
 | `gw.ConfigureAllRooms(options => ...)` | Sets options for every room type. A room type's own settings are applied after these. |
+| `gw.ConfigureUserChannels(options => ...)` | Sets the options of the user channel (room type `$user`): its grace period, its history and the storage provider that keeps notices for users who are away. See [A channel for each user](rooms.md#a-channel-for-each-user). |
 | `gw.UseJson(jsonOptions)` | Uses your own `JsonSerializerOptions` for payloads. |
 | `gw.UseSerializer(serializer)` | Replaces the payload serializer with your own `IRoomSerializer`. It must still produce JSON. |
 
@@ -227,9 +228,13 @@ from dependency injection.
 |---|---|
 | `SendAsync(room, name, data, commandId, incarnation, cancellationToken)` | Sends the command to the room at the `RoomAddress` and waits for a `RoomCommandResult`. `data`, `commandId`, `incarnation` and `cancellationToken` are optional. With a `commandId` (1 to 128 characters), a retry the room still remembers returns the first result and does not run again; see the limits below. With an `incarnation`, a room closed and created again since answers `stale-room` and runs nothing. The token only stops the wait; a token already canceled writes no payload and sends nothing. |
 | `Post(room, name, data)` | Sends the command one way: it returns once the call is handed to Orleans, and the outcome is not reported. The handler's return value is not written. |
+| `SendToUserAsync(player, name, data, keep, cancellationToken)` | Sends a user a notice on their user channel and returns a `UserNoticeOutcome`: `Sent` (to every connection that has the channel open), `Kept` (nobody had it open, and it waits in the channel's history) or `Dropped`. Without `keep` a notice for a user with nothing open is dropped. `data`, `keep` and `cancellationToken` are optional. Throws `RoomNotCommittedException` when a kept notice could not be saved (nothing was sent or kept). See [A channel for each user](rooms.md#a-channel-for-each-user). |
+| `PostToUser(player, name, data, keep)` | Sends the notice one way: it returns once the call is handed to Orleans, and what became of it is not reported. |
 
-Both throw `ArgumentException` for a room type, room id or command name that is not a valid name,
-a command id of the wrong length, or an empty incarnation, and send nothing then.
+`SendAsync` and `Post` throw `ArgumentException` for a room type, room id or command name that is
+not a valid name, a command id of the wrong length, or an empty incarnation, and send nothing then.
+`SendToUserAsync` and `PostToUser` throw it for a player id that is not 1 to 256 characters or is
+`PlayerId.Server`, and for a name that is empty or starts with `$`.
 
 A command id is remembered within the room's limits, shared with its members' commands. The room is
 sure to remember an id for `DedupWindow`, as long as fewer than `DedupCapacity` newer ids came after
@@ -291,12 +296,13 @@ await room.request("move", { from: "e2", to: "e4" });
 
 | .NET | TypeScript | Purpose |
 |---|---|---|
-| `GrainWireClient.ConnectAsync(options)` | `connect(options)` | Opens the connection. Completes once the client can receive messages. Fails with `ConnectException` / `ConnectError`. |
+| `GrainWireClient.ConnectAsync(options)` | `connect(options)` | Opens the connection. Completes once the client can receive messages, and once the user channel is joined when the gateway offers one. Fails with `ConnectException` / `ConnectError`. |
 | `client.State` | `client.state` | `Connected`, `Reconnecting` or `Disconnected`. |
 | `client.StateChanged` (event) | `client.onStateChange(listener)` | Tells you when the connection goes down or comes back, so the page can show it. |
 | `client.PlayerId` | `client.playerId` | The player id the server gave this connection. |
 | `client.ClientId` | `client.clientId` | The id of this connection. It stays the same across reconnects. |
-| `client.JoinAsync<TView>(type, id, options)` | `client.join<TView>(type, id, options)` | Joins a room. See [Joining a room](#joining-a-room). |
+| `client.JoinAsync<TView>(type, id, options)` | `client.join<TView>(type, id, options)` | Joins a room. The type and the id are 1 to 128 characters of `A-Z a-z 0-9 _ . ~ -`; anything else fails with `ArgumentException` / `RangeError` before anything is sent. See [Joining a room](#joining-a-room). |
+| `client.User` | `client.user` | The user channel, or `null` / `undefined` while the gateway of the current connection offers none. See [The user channel](#the-user-channel). |
 | `client.DisposeAsync()` | `client.close()` | Closes the connection. Requests still waiting fail. |
 
 The client reconnects by itself. After a reconnect it joins its rooms again and re-sends requests
@@ -401,6 +407,51 @@ methods that wait also take a `CancellationToken`.
 The chess clients use `OnSnapshot` to draw the board, `On` for the `started`, `moved` and
 `finished` events, `OnPresence` to show who is reconnecting, `OnClosed` to say the game is gone,
 and `RequestAsync` / `request` for `move` and `resign`.
+
+### The user channel
+
+When the gateway has `UserChannels` on, every player has a channel on which server code sends
+them notices (see [A channel for each user](rooms.md#a-channel-for-each-user)). `client.User`
+(`client.user`) is a `UserChannel`. The client joins the channel as part of connecting:
+`ConnectAsync` / `connect` completes once the join is answered, so a notice sent from then on
+reaches the client. It joins it again on every reconnect and whenever the server takes it away;
+the app never joins or leaves it. While the current connection's gateway offers no channel,
+`User` / `user` is `null` / `undefined`; the channel and its handlers come back with a gateway
+that offers it.
+
+Every join catches up. A new client gets the notices the server still keeps for the user, a
+client that comes back gets those kept since it left, all marked as replayed and before anything
+live. One catch-up carries at most 100 notices and 32 KB; `HistoryGap` / `historyGap` then says
+there are older ones, and `GetHistoryAsync` / `history()` reads them. The first join's catch-up
+arrives before `ConnectAsync` / `connect` returns, so register the handlers that should see it in
+`GrainWireClientOptions.OnUserChannel` / `onUserChannel`, which gets the channel before the first
+connection. Handlers added later see what arrives after them.
+
+| .NET | TypeScript | Purpose |
+|---|---|---|
+| `user.On<TData>(name, data => ...)` | `user.on<TData>(name, (data) => ...)` | A notice with this name arrives. A second parameter gives its `EventMeta`, as for a room's event. |
+| `user.OnAny((name, data, meta) => ...)` | `user.onAny((name, data, meta) => ...)` | Any notice arrives. |
+| `user.OnSnapshot(info => ...)` | `user.onSnapshot((info) => ...)` | The channel has caught up: after it is joined and after a reconnect. The channel has no view. Reload what the notices are about, if the app may have missed one. |
+| `user.GetHistoryAsync(limit, before)` | `user.history({ limit, before })` | Reads a page of the notices that were kept, backwards. |
+| `user.SyncAsync()` | `user.sync()` | Checks the channel against the server now. |
+
+```csharp
+GrainWireClient client = await GrainWireClient.ConnectAsync(new GrainWireClientOptions
+{
+    Url = new Uri("wss://example.com/mqtt"),
+    OnUserChannel = user => user.On<Invite>("invite", invite => ShowInvite(invite.Game)),
+});
+```
+
+```ts
+const client = await connect({
+  url: "wss://example.com/mqtt",
+  onUserChannel: (user) => user.on<Invite>("invite", (invite) => showInvite(invite.game)),
+});
+```
+
+`GetHistoryAsync` / `history()` on the channel waits for its first snapshot, so pages asked for
+right after connecting continue from the catch-up.
 
 ### Kept events
 

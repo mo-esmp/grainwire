@@ -90,6 +90,14 @@ public class ClientGoldenTests
             Assert.Equal(("said", 42L, (long?)1007L), (@event.Type, @event.Seq, @event.History));
             Assert.Equal("hi", @event.Data.GetProperty("text").GetString());
         },
+        ["event-user.json"] = envelope =>
+        {
+            // The user channel is named "$user/me" whoever the user is: the client files it under that key.
+            EventEnvelope @event = Assert.IsType<EventEnvelope>(envelope);
+            Assert.Equal(("invite", "$user/me", 3L, (long?)12L), (@event.Type, @event.Room, @event.Seq, @event.History));
+            Assert.Equal($"{Wire.UserChannelType}/{Wire.UserChannelId}", @event.Room);
+            Assert.Equal("abc123", @event.Data.GetProperty("game").GetString());
+        },
         ["snapshot-missed.json"] = envelope =>
         {
             SnapshotEnvelope snapshot = Assert.IsType<SnapshotEnvelope>(envelope);
