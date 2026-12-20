@@ -133,6 +133,53 @@ export interface EventMeta {
 }
 
 type Unsubscribe = () => void;
+
+/**
+ * What a room's contract declares: its view, its commands and its events. A contract is a type only, usually one the
+ * server's build wrote from the room's .NET contract (`GrainWireTypeScriptFile`), with a `RoomDefinition` beside it.
+ */
+export interface RoomContract {
+  /** What a snapshot of the room carries. */
+  view: unknown;
+  /** The commands by name: the payload a member sends, and what the room's handler returns. `void` stands for none. */
+  commands: { [name: string]: { data: unknown; result: unknown } };
+  /** The events by name: the data the room sends with each. `void` stands for none. */
+  events: { [name: string]: unknown };
+}
+
+/** A room type together with its contract. `client.join` takes it in place of the room type, and returns a `TypedRoom`. */
+export interface RoomDefinition<C extends RoomContract> {
+  /** The room type, as in `[RoomType("chess")]` on the server. */
+  readonly type: string;
+  /** Never set. It carries the contract's type to `join`. */
+  readonly contract?: C;
+}
+
+/** The arguments that follow a command's name: its payload, required when the contract declares one that is never null. */
+type CommandArguments<TData, TRest extends unknown[]> = [TData] extends [void]
+  ? [data?: undefined, ...rest: TRest]
+  : null extends TData
+    ? [data?: TData, ...rest: TRest]
+    : [data: TData, ...rest: TRest];
+
+/**
+ * A room whose commands and events are checked against its contract: `request`, `send` and `on` take only the names
+ * the contract declares, with its payload, result and event types. It is the same object as the `Room`, and behaves
+ * the same; only the types differ. A name the contract does not declare can still be sent through the untyped room:
+ * `room as unknown as Room`.
+ */
+export interface TypedRoom<C extends RoomContract> extends Omit<Room<C["view"]>, "on" | "request" | "send"> {
+  /** Called for every event with this name, in order. See `Room.on`. */
+  on<K extends keyof C["events"] & string>(name: K, handler: (data: C["events"][K], meta: EventMeta) => void): Unsubscribe;
+  /** Sends a command and waits for the outcome. See `Room.request`. */
+  request<K extends keyof C["commands"] & string>(
+    name: K,
+    ...args: CommandArguments<C["commands"][K]["data"], [options?: RequestOptions]>
+  ): Promise<C["commands"][K]["result"]>;
+  /** Sends a command without waiting for a reply. See `Room.send`. */
+  send<K extends keyof C["commands"] & string>(name: K, ...args: CommandArguments<C["commands"][K]["data"], []>): void;
+}
+
 /** "cleanup" is the leave that follows a join of unknown outcome; it is over once the room is joined anew. */
 type RequestKind = "join" | "sync" | "leave" | "cleanup" | "command";
 
@@ -282,8 +329,15 @@ export class GrainWireClient {
    * followed. The player may then be a member of the room; joining again is safe. Rejects with NotSentError when
    * the server does not take requests at the QoS of `commandQos`; nothing was sent. Rejects with RangeError when `type`
    * or `id` is not 1 to 128 characters of A-Z, a-z, 0-9, '_', '.', '~' or '-'.
+   *
+   * Called with a `RoomDefinition` in place of the room type, it joins that room type and returns the room typed by
+   * the definition's contract. It is the same room, and the same join.
    */
-  async join<TView = unknown>(type: string, id: string, options: JoinOptions = {}): Promise<Room<TView>> {
+  join<C extends RoomContract>(room: RoomDefinition<C>, id: string, options?: JoinOptions): Promise<TypedRoom<C>>;
+  join<TView = unknown>(type: string, id: string, options?: JoinOptions): Promise<Room<TView>>;
+  async join<TView = unknown>(typeOrRoom: string | RoomDefinition<RoomContract>, id: string, options: JoinOptions = {}): Promise<unknown> {
+    const type = typeof typeOrRoom === "string" ? typeOrRoom : typeOrRoom?.type;
+
     // Checked first, so that a name the server would refuse, such as the user channel's, never finds a room here.
     ensureName(type, "type");
     ensureName(id, "id");

@@ -1,0 +1,53 @@
+<Project>
+  <!--
+    Writes the room contracts a project declares as TypeScript types for @grainwire/client.
+
+    Set GrainWireTypeScriptFile in the project that declares the contracts, to the path of the .ts file to write
+    (relative to the project). Every build writes the file, and only when its text has changed.
+
+    A source generator may add C# sources and nothing else. So the generator adds the TypeScript as a source that
+    holds only comments, the compiler writes its generated sources to disk (EmitCompilerGeneratedFiles), and the
+    target below copies the text out.
+  -->
+  <ItemGroup>
+    <CompilerVisibleProperty Include="GrainWireTypeScriptFile" />
+  </ItemGroup>
+
+  <!--
+    Set inside a target, and not as the file is read: a package's targets are read after the compiler's own, which
+    by then have cleared the path because nothing had asked for the files yet.
+  -->
+  <Target Name="GrainWireKeepTypeScriptSource" BeforeTargets="CoreCompile"
+          Condition="'$(GrainWireTypeScriptFile)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+      <CompilerGeneratedFilesOutputPath Condition="'$(CompilerGeneratedFilesOutputPath)' == ''">$(IntermediateOutputPath)generated</CompilerGeneratedFilesOutputPath>
+    </PropertyGroup>
+    <MakeDir Directories="$(CompilerGeneratedFilesOutputPath)" />
+  </Target>
+
+  <Target Name="GrainWireWriteTypeScript" AfterTargets="CoreCompile"
+          Condition="'$(GrainWireTypeScriptFile)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_GrainWireTypeScriptSource>$(CompilerGeneratedFilesOutputPath)/GrainWire.Contracts.Generators/GrainWire.Contracts.Generators.RoomContractGenerator/RoomContracts.ts.cs</_GrainWireTypeScriptSource>
+    </PropertyGroup>
+    <PropertyGroup Condition="Exists('$(_GrainWireTypeScriptSource)')">
+      <!-- Every line of the source is a line of TypeScript behind the marker //| -->
+      <_GrainWireTypeScript>$([System.IO.File]::ReadAllText('$(_GrainWireTypeScriptSource)'))</_GrainWireTypeScript>
+      <_GrainWireHasTypeScript>$(_GrainWireTypeScript.StartsWith('//|'))</_GrainWireHasTypeScript>
+      <_GrainWireTypeScript>$([System.Text.RegularExpressions.Regex]::Replace($(_GrainWireTypeScript), '(?m)^//\|', ''))</_GrainWireTypeScript>
+    </PropertyGroup>
+    <Warning Condition="!Exists('$(_GrainWireTypeScriptSource)')"
+             Code="GW1002"
+             Text="GrainWireTypeScriptFile is set, but the contract generator did not run in this project, so no TypeScript was written. Reference the GrainWire.Contracts package in this project." />
+    <Warning Condition="'$(_GrainWireHasTypeScript)' == 'False'"
+             Code="GW1001"
+             Text="GrainWireTypeScriptFile is set, but this project declares no [RoomContract] interface, so no TypeScript was written." />
+    <!-- Escaped, so that MSBuild takes the text as one item and does not split it at its semicolons. -->
+    <WriteLinesToFile Condition="'$(_GrainWireHasTypeScript)' == 'True'"
+                      File="$(GrainWireTypeScriptFile)"
+                      Lines="$([MSBuild]::Escape($(_GrainWireTypeScript)))"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true" />
+  </Target>
+</Project>

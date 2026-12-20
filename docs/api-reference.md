@@ -6,6 +6,8 @@ Every API you use to build on GrainWire, with what each one is for.
   call. This is `RoomGrain<TState>`.
 - [The client API](#the-client-api): what the .NET client (`GrainWire.Client`) and the TypeScript
   client (`@grainwire/client`) offer. The two have the same shape, so they are listed side by side.
+- [Room contracts](#room-contracts): the attributes that declare a room's commands and events once
+  (`GrainWire.Contracts`), and what the build makes of them.
 - [The dashboard](#the-dashboard): how a host adds the live page of the active rooms
   (`GrainWire.Dashboard`).
 
@@ -50,6 +52,7 @@ A room class has four kinds of API:
 | `[OnMessage("move")]` | Marks a method as the handler of the command `move`. |
 | `[OnMessage("move", Roles = "white,black")]` | The same, but only members with one of these roles may send it. Others get the code `forbidden`. |
 | `[OnMessage("admin-close", From = CommandSenders.Server)]` | Who may send it: `CommandSenders.Members` (the default), `Server` (server code through `IRoomCommands`) or `Any`. A sender it does not allow gets the code `forbidden`. `Roles` applies to members only. See [Commands from the server](rooms.md#commands-from-the-server). |
+| `[ImplementsContract(typeof(IChessRoom))]` | On a `partial` room: the build checks the room's type, handlers and events against the [contract](contracts.md), and writes a `Broadcast…` and a `Send…To` method for each of its events. A silo does not start if the room misses a command of the contract. |
 
 Names of room types and commands may hold 1 to 128 characters from `A-Z`, `a-z`, `0-9`, `_`, `.`,
 `~` and `-`. They are case-sensitive. A room may have only one handler per command name.
@@ -408,6 +411,11 @@ The chess clients use `OnSnapshot` to draw the board, `On` for the `started`, `m
 `finished` events, `OnPresence` to show who is reconnecting, `OnClosed` to say the game is gone,
 and `RequestAsync` / `request` for `move` and `resign`.
 
+With a [room contract](contracts.md), the names and types come from the contract: a .NET client calls
+`chess.Move(request)` and `chess.OnMoved(...)` on a generated proxy, and a TypeScript client joins with
+`client.join(ChessRoom, id)` and gets a room whose `request`, `send` and `on` are checked. See
+[Room contracts](#room-contracts).
+
 ### The user channel
 
 When the gateway has `UserChannels` on, every player has a channel on which server code sends
@@ -584,6 +592,23 @@ catch (OutcomeUnknownException)
     await room.SyncAsync();         // look at the state to see what happened
 }
 ```
+
+## Room contracts
+
+A contract declares a room's commands and events once, for the room and its clients. The attributes are in the
+`GrainWire` namespace, in the `GrainWire.Contracts` package, which the other packages bring in.
+[Room contracts](contracts.md) has the rules, the checks and how .NET types are written as TypeScript.
+
+| API | Where | Purpose |
+|---|---|---|
+| `[RoomContract("chess", View = typeof(GameView))]` | An interface, in a project the server and the clients share | Declares the contract of a room type. `View` is the type of the room's snapshots. |
+| `[RoomCommand("move")]` | A method of the contract | A command. One optional parameter, the payload. Returns `Task` (wait for the outcome), `Task<T>` (wait for the result) or `void` (send without a reply). |
+| `[RoomEvent("moved")]` | A method of the contract | An event. Returns `void`; one optional parameter, the event's data. |
+| `[ImplementsContract(typeof(IChessRoom))]` | A `partial` room class (`GrainWire.Abstractions`) | Checks the room against the contract and writes `Broadcast{Event}(data, except, keep)` and `Send{Event}To(player, data, keep)`. |
+| `[RoomProxy(typeof(IChessRoom))]` | A `partial` class in a .NET client (`GrainWire.Client`) | Writes a typed proxy: `JoinAsync(client, id, options, cancellationToken)`, a constructor over a `Room<TView>`, `Room`, `RoomType`, a method for each command (with `timeout` and `cancellationToken`) and two `On{Event}` methods for each event. |
+| `<GrainWireTypeScriptFile>` | A property of the project that declares the contracts | The build writes the contracts as TypeScript types to that file. |
+| `client.join(ChessRoom, id, options)` | `@grainwire/client` | Joins with a room definition from the generated file and returns a `TypedRoom<ChessRoom>`: the same `Room`, with `request`, `send` and `on` checked against the contract. |
+| `RoomContract`, `RoomDefinition<C>`, `TypedRoom<C>` | `@grainwire/client` | The types the generated file and `join` use. |
 
 ## The dashboard
 

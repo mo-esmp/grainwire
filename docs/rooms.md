@@ -41,6 +41,10 @@ Every command runs like this:
 
 So clients never see a change that was not kept.
 
+The names of commands and events are strings here. A [room contract](contracts.md) declares them once, in an
+interface the room and its clients share: the build then checks the handlers against it, and the room sends its
+events with typed methods such as `BroadcastMoved(...)`.
+
 ### Commands without a handler
 
 Some rooms don't know their commands when the class is written, for example because the rules

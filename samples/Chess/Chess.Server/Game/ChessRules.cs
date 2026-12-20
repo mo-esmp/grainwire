@@ -1,4 +1,5 @@
 ﻿using Chess;
+using ChessFromScratch.Contracts;
 
 namespace ChessFromScratch.Server.Game;
 

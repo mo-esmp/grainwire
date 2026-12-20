@@ -17,7 +17,8 @@ namespace GrainWire.Internal;
 /// <para>
 /// Building an instance also validates the class: a missing <see cref="RoomTypeAttribute"/>, an invalid or
 /// duplicate command name, a malformed handler signature, a handler's <see cref="OnMessageAttribute.From"/> that names
-/// no known sender, or any interleaving attribute throws
+/// no known sender, a contract (<see cref="ImplementsContractAttribute"/>) for another room type or with a command the
+/// room has no handler for, or any interleaving attribute throws
 /// <see cref="InvalidOperationException"/>. <see cref="RoomGrainValidator"/> calls <see cref="For"/> for every
 /// room grain at silo startup so these mistakes fail the silo on start rather than on the first activation.
 /// </para>
@@ -85,6 +86,12 @@ internal sealed class RoomTypeInfo
 
         // OnCommand is looked up by its full signature: a room may well have a command method of the same name.
         OverridesOnCommand = IsOverridden(grainClass, "OnCommand", [typeof(string), typeof(PlayerId), typeof(RoomPayload)]);
+
+        // inherit: false, as for the room type: a subclass is another room type, and names its own contract.
+        if (grainClass.GetCustomAttribute<ImplementsContractAttribute>(inherit: false) is { } implements)
+        {
+            EnsureContract(grainClass, implements.Contract);
+        }
     }
 
     /// <summary>
@@ -151,6 +158,53 @@ internal sealed class RoomTypeInfo
                 {
                     throw new InvalidOperationException(
                         $"{contract.FullName}.{method.Name} is marked [AlwaysInterleave] or [ReadOnly], which {grainClass.FullName} (a room grain) does not allow: rooms process one operation at a time.");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Throws when the room does not do what the contract it names declares. The analyzer of
+    /// <c>GrainWire.Contracts</c> reports the same, and more, when the room is built; this is for a build that ran
+    /// without it.
+    /// </summary>
+    /// <param name="grainClass">The room grain class.</param>
+    /// <param name="contract">The type its <see cref="ImplementsContractAttribute"/> names.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The type is not a room contract, the contract is for another room type, or one of its commands has no handler
+    /// that members may send.
+    /// </exception>
+    private void EnsureContract(Type grainClass, Type contract)
+    {
+        RoomContractAttribute declared = contract.GetCustomAttribute<RoomContractAttribute>(inherit: false)
+                                         ?? throw new InvalidOperationException(
+                                             $"{grainClass.Name} names {contract.FullName} in [ImplementsContract], which is not a room contract: it has no [RoomContract] attribute.");
+        if (!string.Equals(declared.RoomType, RoomType, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"{grainClass.Name} is the room type '{RoomType}', but its contract {contract.Name} is for the room type '{declared.RoomType}'.");
+        }
+
+        // OnCommand takes any name; what it does with one cannot be checked.
+        if (OverridesOnCommand)
+        {
+            return;
+        }
+
+        // GetMethods on an interface does not return what the interface inherits.
+        foreach (Type declaring in (Type[])[contract, .. contract.GetInterfaces()])
+        {
+            foreach (MethodInfo method in declaring.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (method.GetCustomAttribute<RoomCommandAttribute>(inherit: false) is not { } command)
+                {
+                    continue;
+                }
+
+                if (!Handlers.TryGetValue(command.Name, out CommandHandler? handler) || (handler.Senders & CommandSenders.Members) == 0)
+                {
+                    throw new InvalidOperationException(
+                        $"{grainClass.Name} has no [OnMessage(\"{command.Name}\")] handler that members may send, but its contract {contract.Name} declares that command.");
                 }
             }
         }

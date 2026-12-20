@@ -62,6 +62,11 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
   Every tab of that user gets it on `client.User` (`client.user`), joined as the client connects,
   and nobody else can. A notice sent with `keep: true` waits for a user who is away (with a storage
   provider for the channel, when they have nothing open) and reaches their next client.
+- **Commands and events declared once.** A [room contract](docs/contracts.md) is a C# interface that names
+  a room's commands and events with their types. The room is checked against it, a .NET client gets a typed
+  proxy (`await chess.Move(request)`, `chess.OnMoved(...)`), and a TypeScript client gets types written by
+  the build, so a wrong name or payload fails the build and not the game. It is optional: strings keep
+  working, and nothing changes on the wire.
 - **Recovery from server failures.** A saved room carries on from another server without
   anyone reconnecting, and nobody loses their seat because a server failed.
 - **A live view of the rooms.** The dashboard lists the rooms active in a cluster, with the ones
@@ -79,6 +84,7 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
 | `GrainWire.Abstractions` (NuGet) | Projects that only contain room grains: `RoomGrain<TState>` and silo registration. |
 | `@grainwire/client` (npm) | Browsers. TypeScript, built on MQTT.js. |
 | `GrainWire.Client` (NuGet) | .NET apps: desktop, mobile, services, bots, tests. Built on [MqttWire](https://github.com/mo-esmp/mqttwire); no Orleans dependency. |
+| `GrainWire.Contracts` (NuGet) | A project that only declares [room contracts](docs/contracts.md), shared by a server and its clients. No dependencies. The packages above bring it, with the source generator and analyzer for contracts. |
 | `GrainWire.Dashboard` (NuGet) | A live page of the active rooms of a cluster, and its HTTP API, for operators. In any host that is a silo or an Orleans client of the cluster. |
 
 Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
@@ -89,6 +95,7 @@ Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 
 - [Getting started](docs/getting-started.md): a chat room in fifteen minutes
 - [Rooms](docs/rooms.md): commands, commands from the server, hooks, roles, private state, kept events, deadlines, saving
+- [Room contracts](docs/contracts.md): declare a room's commands and events once, for the room, .NET clients and TypeScript clients
 - [API reference](docs/api-reference.md): every room and client API, with its purpose
 - [Guarantees](docs/guarantees.md): what is promised about ordering, delivery and commands
 - [Security](docs/security.md): authentication, limits, a checklist for going live

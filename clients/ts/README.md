@@ -43,6 +43,28 @@ try {
 Events are not applied to `room.view` for you: `view` is the latest snapshot. Apply events to
 your own state in the `on(...)` handlers, and replace it in `onSnapshot`.
 
+## Typed rooms
+
+The names and types above (`"moved"`, `Move`) are yours to keep right. When the server declares a
+[room contract](https://github.com/mo-esmp/grainwire/blob/main/docs/contracts.md), its build writes them
+as a TypeScript file, and `join` takes the room definition from that file in place of the room type:
+
+```ts
+import { ChessRoom } from "./chess.contract"; // written by the build of the project that declares the contract
+
+const room = await client.join(ChessRoom, gameId, { create: true }); // a TypedRoom<ChessRoom>
+
+await room.request("move", { from: "e2", to: "e4" }); // the payload must be a MoveRequest
+room.on("moved", (moved) => applyMove(moved));        // moved is a MovedEvent
+room.view;                                             // the contract's view type
+
+await room.request("mvoe", { from: "e2", to: "e4" }); // error: "mvoe" is not a command of the contract
+```
+
+A `TypedRoom` is the same `Room` object, and behaves the same: only the types of `request`, `send` and `on`
+differ, and they are gone once TypeScript has compiled. Joining with a string keeps working, also for the
+same room. To send a name the contract does not declare, use the untyped room: `room as unknown as Room`.
+
 ## Kept events
 
 A room can keep events, for example the messages of a chat. After a reconnect, a lost message, a

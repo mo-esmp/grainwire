@@ -1,47 +1,21 @@
 import { connect, NotConnectedError, OutcomeUnknownError, RejectedError } from "@grainwire/client";
-import type { ConnectionState, GrainWireClient, Room } from "@grainwire/client";
+import type { ConnectionState, GrainWireClient, TypedRoom } from "@grainwire/client";
 import { parseFen, renderBoard } from "./board";
 import type { Color } from "./board";
+import { ChessRoom } from "./chess.contract";
+import type { GameView } from "./chess.contract";
 
 // The whole browser side of the chess sample. It keeps a copy of the game it gets from the server's snapshot,
 // applies the events that follow, and draws it. Everything about connections, ordering and catching up is
 // done by @grainwire/client.
-
-interface GameView {
-  fen: string;
-  turn: Color;
-  /** True when the side to move is in check. */
-  check: boolean;
-  status: "waiting" | "playing" | "finished";
-  white: string | null;
-  black: string | null;
-  moves: string[];
-  lastFrom: string | null;
-  lastTo: string | null;
-  whiteMs: number;
-  blackMs: number;
-  initialMs: number;
-  turnStartedAt: string | null;
-  result: Color | "draw" | null;
-  reason: string | null;
-  serverNow: string;
-}
-
-interface Moved {
-  from: string;
-  to: string;
-  san: string;
-  fen: string;
-  turn: Color;
-  check: boolean;
-  whiteMs: number;
-  blackMs: number;
-  at: string;
-}
+//
+// The commands, the events and their data are declared once, in Chess.Contracts/ChessContract.cs. Building that
+// project writes them as types into chess.contract.ts, so a wrong command name or a field that does not exist is
+// an error here, before the page runs.
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let client: GrainWireClient | undefined;
-let room: Room<GameView> | undefined;
+let room: TypedRoom<ChessRoom> | undefined;
 let game: GameView | undefined;
 let clockOffset = 0; // server time minus this computer's time
 let selected: string | undefined;
@@ -124,7 +98,7 @@ async function openGame(id: string, createWithMinutes: number | undefined): Prom
       client.onStateChange(() => render());
     }
 
-    room = await client.join<GameView>("chess", id, { create: createWithMinutes !== undefined, options: { minutes: createWithMinutes } });
+    room = await client.join(ChessRoom, id, { create: createWithMinutes !== undefined, options: { minutes: createWithMinutes } });
   } catch (error) {
     app.innerHTML = `<main class="game"><p class="status">${escapeHtml(describe(error, "This game does not exist."))}</p><p><a href="#/">Create a new game</a></p></main>`;
     return;
@@ -139,19 +113,19 @@ async function openGame(id: string, createWithMinutes: number | undefined): Prom
     selected = undefined;
     render();
   });
-  room.on<{ white: string; black: string; at: string }>("started", (started) => {
+  room.on("started", (started) => {
     if (!game) return;
     Object.assign(game, { status: "playing", white: started.white, black: started.black, turnStartedAt: started.at });
     render();
   });
-  room.on<Moved>("moved", (moved) => {
+  room.on("moved", (moved) => {
     if (!game) return;
     game.moves.push(moved.san);
     Object.assign(game, { fen: moved.fen, turn: moved.turn, check: moved.check, lastFrom: moved.from, lastTo: moved.to, whiteMs: moved.whiteMs, blackMs: moved.blackMs, turnStartedAt: moved.at });
     selected = undefined;
     render();
   });
-  room.on<{ result: GameView["result"]; reason: string; whiteMs: number; blackMs: number }>("finished", (finished) => {
+  room.on("finished", (finished) => {
     if (!game) return;
     Object.assign(game, { status: "finished", result: finished.result, reason: finished.reason, whiteMs: finished.whiteMs, blackMs: finished.blackMs, turnStartedAt: null });
     render();
@@ -311,7 +285,7 @@ function render(): void {
   app.querySelector("#copy")!.addEventListener("click", () => {
     void navigator.clipboard?.writeText(location.href).then(() => flash("Invite link copied."));
   });
-  app.querySelector("#resign")?.addEventListener("click", () => void command("resign"));
+  app.querySelector("#resign")?.addEventListener("click", () => void command((chess) => chess.request("resign")));
 }
 
 function flash(message: string): void {
@@ -349,7 +323,7 @@ async function playMove(from: string, to: string): Promise<void> {
   if (!game || !canMove()) return;
   const moving = parseFen(game.fen).get(from);
   const promotion = moving?.kind === "p" && (to.endsWith("8") || to.endsWith("1")) ? "q" : undefined;
-  await command("move", { from, to, promotion });
+  await command((chess) => chess.request("move", { from, to, promotion }));
 }
 
 // ---------------------------------------------------------------- dragging
@@ -436,10 +410,11 @@ function markDrag(): void {
   }
 }
 
-async function command(name: string, data?: unknown): Promise<void> {
+/** Sends a command of the room and tells the player when the room refuses it. */
+async function command(send: (chess: TypedRoom<ChessRoom>) => Promise<void>): Promise<void> {
   if (!room) return;
   try {
-    await room.request(name, data);
+    await send(room);
   } catch (error) {
     if (error instanceof OutcomeUnknownError) {
       // No answer in time: the move may or may not have been played. Ask the server for the current game.

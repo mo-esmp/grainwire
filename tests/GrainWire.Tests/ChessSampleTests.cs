@@ -1,4 +1,5 @@
-﻿using ChessFromScratch.Server.Game;
+﻿using ChessFromScratch.Contracts;
+using ChessFromScratch.Server.Game;
 
 namespace GrainWire.Tests;
 

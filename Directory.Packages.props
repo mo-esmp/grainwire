@@ -1,4 +1,4 @@
-<Project>
+﻿<Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <OrleansVersion>10.4.2</OrleansVersion>
@@ -14,6 +14,9 @@
     <PackageVersion Include="MQTTnet" Version="$(MqttNetVersion)" />
     <PackageVersion Include="MqttWire" Version="[$(MqttWireVersion)]" />
     <PackageVersion Include="MqttWire.Server" Version="[$(MqttWireVersion)]" />
+    <!-- The compiler of the .NET 10 SDK. A reference of GrainWire.Contracts.Generators at build time, and of the
+         tests that run the generator; nothing of it is in a package. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <PackageVersion Include="Gera.Chess" Version="1.2.0" />
     <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" />
     <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.16" />

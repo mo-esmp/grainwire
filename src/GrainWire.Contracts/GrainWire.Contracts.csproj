@@ -1,0 +1,19 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>GrainWire</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <Description>GrainWire room contracts: declare a room's commands and events once, in an interface the room and its clients share. The attributes, the source generator for typed room proxies and typed senders, the analyzer that checks a room against its contract, and the TypeScript types for @grainwire/client. No dependencies.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The generator and the analyzer travel in this package, so that one copy reaches a project however many
+         GrainWire packages it references. The reference only orders the build: nothing of the generator is
+         referenced, at build time or at run time. -->
+    <ProjectReference Include="../GrainWire.Contracts.Generators/GrainWire.Contracts.Generators.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="../GrainWire.Contracts.Generators/bin/$(Configuration)/netstandard2.0/GrainWire.Contracts.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <!-- build: for the project that references the package. buildTransitive: for one that gets it through
+         GrainWire.Abstractions or GrainWire.Client. -->
+    <None Include="build/GrainWire.Contracts.targets" Pack="true" PackagePath="build;buildTransitive" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

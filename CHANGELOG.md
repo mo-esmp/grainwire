@@ -344,3 +344,32 @@ First preview.
     it has.
   - Chat sample: the inbox room is gone. The server tells a user about chats they do not have open with
     `PostToUser`, and the Blazor client reads it from `client.User`. The gateway turns `UserChannels` on.
+- Room contracts: a room's commands and events declared once ([#49](https://github.com/mo-esmp/grainwire/issues/49)).
+  Optional: strings keep working everywhere, and nothing changes on the wire. See [Room contracts](docs/contracts.md).
+  - `GrainWire.Contracts`, a new package with no dependencies: `[RoomContract(roomType, View = ...)]` on an
+    interface, and `[RoomCommand(name)]` and `[RoomEvent(name)]` on its methods. A command returns `Task`,
+    `Task<T>` or `void` (send without a reply) and takes at most one parameter, the payload; an event returns
+    `void`. The package carries a source generator and an analyzer (checks `GW0001` to `GW0019`), and a build
+    target. `GrainWire.Abstractions` and `GrainWire.Client` now depend on it, so every project that references a
+    GrainWire package has them.
+  - `GrainWire.Abstractions`: new `[ImplementsContract(typeof(IContract))]` for a `partial` room. The build fails
+    when the room's `[RoomType]` is not the contract's, when a command of the contract has no `[OnMessage]` handler
+    that members may send (unless the room overrides `OnCommand`), and when a handler's payload or result type is
+    not the contract's. It warns about a handler members may send that the contract does not declare, and about
+    `Broadcast` or `SendTo` with a constant name or a data type the contract does not declare. For every event the
+    build writes `Broadcast{Event}(data, except, keep)` and `Send{Event}To(player, data, keep)`. A silo does not
+    start when a room's type differs from its contract's or a command of the contract has no handler.
+  - `GrainWire.Client`: new `[RoomProxy(typeof(IContract))]` for a `partial` class. The build writes a typed proxy
+    over `Room<TView>`: `JoinAsync(client, id, options, cancellationToken)`, a constructor, `Room`, `RoomType`, a
+    method for each command (`RequestAsync` or, for `void`, `Send`, with `timeout` and `cancellationToken`) and
+    `On{Event}` for each event, with and without `EventMeta`.
+  - `@grainwire/client`: `client.join(definition, id, options)` takes a room definition in place of the room type
+    and returns a `TypedRoom<C>`: the same `Room`, whose `request`, `send` and `on` take only the contract's names
+    with its payload, result and event types. New types `RoomContract`, `RoomDefinition<C>` and `TypedRoom<C>`.
+    The definitions and the payload types are written by the .NET build: set `GrainWireTypeScriptFile` in the
+    project that declares the contracts. Types are written as `System.Text.Json` writes them with the web
+    defaults.
+  - Chess sample: the new `Chess.Contracts` project declares `IChessRoom` and the data of its commands and events,
+    which the Blazor client had copied from the server and the browser client had written out a third time. The
+    server's room, the Blazor client (through a room proxy) and the browser client (through
+    `src/chess.contract.ts`) are built against it. `Chess.BridgeServer` and the chat sample stay on strings.

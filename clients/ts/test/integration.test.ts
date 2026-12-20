@@ -8,6 +8,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { connect, ConnectError, NotConnectedError, OutcomeUnknownError, RejectedError, RoomClosedError, RoomError } from "../src/index.js";
 import type { MqttClient, Packet } from "mqtt";
 import type { ConnectOptions, GrainWireClient, PresenceData, Room } from "../src/index.js";
+import { Medal, ScoreboardRoom } from "./generated/contracts.js";
+import type { Cheered, ScoreChange } from "./generated/contracts.js";
 
 // These tests run the real client against a real GrainWire server (tests/GrainWire.TestHost), which also offers
 // HTTP endpoints to lose messages and cut connections on purpose.
@@ -573,6 +575,57 @@ describe("GrainWire client against a real server", () => {
     await aliceRoom.request("add", { amount: 1 });
     await until(() => bobSees.values.at(-1) === 14, "bob receives the next event");
     expect(bobRoom.closed).toBe(false);
+  });
+
+  it("sends the commands and reads the events of a room's contract through a typed room", async () => {
+    // The scoreboard room is checked against its contract when the test host is built, and that build writes the
+    // types used here. Mirrors A_room_proxy_sends_the_commands_and_reads_the_events_of_its_contract in the .NET tests.
+    const id = newId();
+    const alice = await (await open("alice")).join(ScoreboardRoom, id, { create: true });
+    expect(alice.view).toEqual({ scores: {}, ranking: [], lastChange: null, viewer: "alice" });
+
+    // A command with a payload and a result.
+    const first = await alice.request("add-points", { points: 12, note: "first" });
+    expect(first.score).toEqual({ player: "alice", points: 12, medal: Medal.Bronze });
+    expect(first.added).toBe(12);
+    expect(first.note).toBe("first");
+    expect(Number.isNaN(Date.parse(first.at))).toBe(false);
+
+    // The view of a member who joins now.
+    const bob = await (await open("bob")).join(ScoreboardRoom, id);
+    expect(bob.view).toEqual({ scores: { alice: 12 }, ranking: [first.score], lastChange: first.at, viewer: "bob" });
+
+    const changes: ScoreChange[] = [];
+    const cheers: Cheered[] = [];
+    const resets: unknown[] = [];
+    bob.on("points-added", (change) => changes.push(change));
+    alice.on("cheered", (cheered) => cheers.push(cheered));
+    bob.on("reset", (data) => resets.push(data));
+
+    // The event a command causes, with the data of the command's result.
+    const second = await alice.request("add-points", { points: 9 });
+    expect(second.score).toEqual({ player: "alice", points: 21, medal: Medal.Silver });
+    expect(second.note).toBeNull();
+    await until(() => changes.length === 1, "bob to get the change");
+    expect(changes[0]).toEqual(second);
+
+    // A payload that is a plain value, and a result that may be absent.
+    expect(await bob.request("find", "alice")).toEqual(second.score);
+    expect(await bob.request("find", "nobody")).toBeUndefined();
+
+    // A command without a reply. An enum sent by name, and a member the contract renames.
+    bob.send("cheer", { mood: "Wild", times: 2 });
+    await until(() => cheers.length === 1, "alice to get the cheer");
+    expect(cheers[0]).toEqual({ from: "bob", mood: "Wild", times: 2 });
+
+    // A rejection is the room's, as with any command.
+    await expect(alice.request("add-points", { points: 0 })).rejects.toMatchObject({ code: "no-points" });
+
+    // A command and an event without data.
+    await alice.request("reset");
+    await until(() => resets.length === 1, "bob to get the reset");
+    expect(resets).toEqual([undefined]);
+    expect(await bob.request("find", "alice")).toBeUndefined();
   });
 
   it("stops following a room after leave()", async () => {
