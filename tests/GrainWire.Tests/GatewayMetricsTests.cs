@@ -534,7 +534,14 @@ public sealed class GatewayMetricsTests(GatewayMetricsFixture fixture) : IClassF
     private static int Events(TestClient client) =>
         client.Inbox().Count(m => m.Str("t") is not ("$reply" or "$snapshot"));
 
-    /// <summary>Waits until every copy the clients have received has been counted: nothing is still on its way.</summary>
+    /// <summary>Whether the client has been told that the player is online in the room.</summary>
+    private static bool IsOnline(TestClient client, string room, string player) =>
+        client.Of(room, "$presence").Any(m => m.GetProperty("d").Str("player") == player && m.GetProperty("d").Str("status") == "online");
+
+    /// <summary>
+    /// Waits until every copy the clients have received has been counted. That alone does not say that nothing is
+    /// still on its way: a batch the gateway has not had yet is neither received nor counted.
+    /// </summary>
     private static Task UntilCounted(MetricRecorder recorder, params TestClient[] clients) =>
         Until(() => recorder.Sum(Deliveries) == clients.Sum(Events), "every event the clients received to be counted");
 
@@ -549,6 +556,12 @@ public sealed class GatewayMetricsTests(GatewayMetricsFixture fixture) : IClassF
         await alice.Join(room);
         await bob.Join(room, create: false);
         await carol.Join(room, create: false);
+
+        // A join is answered before the room's notice of it reaches the other members. Carol's is the room's last
+        // batch: once alice and bob both have it, nothing of the joins is still on its way to be counted after
+        // "before" is read.
+        await alice.WaitFor(_ => IsOnline(alice, room, bob.Player) && IsOnline(alice, room, carol.Player));
+        await bob.WaitFor(_ => IsOnline(bob, room, carol.Player));
         await UntilCounted(recorder, alice, bob, carol);
         double before = recorder.Sum(Deliveries);
         int measurementsBefore = recorder.Count(Deliveries);
