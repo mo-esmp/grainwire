@@ -8,39 +8,43 @@ A listener that throws does no harm to a room, the gateway or the client: its ex
 line. When it throws while .NET tells it of a new instrument, that instrument stays without measurements for as long
 as the host runs, for every listener; only the two observable counters are still reported.
 
-This page describes three meters: the one of the rooms, `GrainWire`, the one of the gateway, `GrainWire.Server`,
-and the one of the .NET client, `GrainWire.Client`. Open connections and bytes are in
-[what is not here yet](#what-is-not-here-yet).
+This page describes GrainWire's three meters: the one of the rooms, `GrainWire`, the one of the gateway,
+`GrainWire.Server`, and the one of the .NET client, `GrainWire.Client`. A gateway's host has a fourth,
+`MqttWire.Server`: the open connections, why they end and why they are refused, and the messages and bytes come from
+[MqttWire](#connections-messages-and-bytes-mqttwires-meter), which the gateway is built on.
 
 ## Subscribing
 
-The meters are called `GrainWire`, `GrainWire.Server` and `GrainWire.Client`. With OpenTelemetry:
+The meters are called `GrainWire`, `GrainWire.Server` and `GrainWire.Client`, and MqttWire's is called
+`MqttWire.Server`. With OpenTelemetry:
 
 ```csharp
 builder.Services.AddOpenTelemetry()
     .WithMetrics(metrics => metrics
         .AddMeter("GrainWire*")
+        .AddMeter("MqttWire.Server")
         .AddOtlpExporter());
 ```
 
 `AddMeter("GrainWire*")` subscribes to all of GrainWire's meters, the ones of later versions too. It
-does not subscribe to MqttWire's, which has a name of its own (`MqttWire.Server`) and comes with a later
-version of MqttWire.
+does not subscribe to MqttWire's, which has a name of its own: add `MqttWire.Server` in every host that has a
+gateway, or its connections and bytes are missing. [Hosting](hosting.md#metrics) says which host has which meter.
 
 To look at it at once, without an exporter, use `dotnet-counters`:
 
 ```
-dotnet-counters monitor --name MyApp --counters GrainWire,GrainWire.Server,GrainWire.Client
+dotnet-counters monitor --name MyApp --counters GrainWire,GrainWire.Server,MqttWire.Server
 ```
 
 `--counters` takes a comma-separated list of meter names, and no wildcard. Name the meters of the process you
-look at: the rooms and the gateway are in the server, the client in the player's process.
+look at: the rooms, the gateway and MqttWire's server are in the server, and `GrainWire.Client` is in the player's
+process.
 
-**One host per process.** The meters of the rooms and the gateway come from the host's `IMeterFactory`, which
-keeps two hosts in one process apart for a listener that looks at `Meter.Scope`. OpenTelemetry does not: it takes
-every meter of a name in the process, so two hosts in one process are mixed there. One host per process, the usual
-case, is not affected. The client's meter is static, and a silo without `AddGrainWire()` has no factory to take
-it from: each shares one meter in the process.
+**One host per process.** The meters of the rooms, the gateway and MqttWire's server come from the host's
+`IMeterFactory`, which keeps two hosts in one process apart for a listener that looks at `Meter.Scope`.
+OpenTelemetry does not: it takes every meter of a name in the process, so two hosts in one process are mixed there.
+One host per process, the usual case, is not affected. The client's meter is static, and a silo without
+`AddGrainWire()` has no factory to take it from: each shares one meter in the process.
 
 ## What the rooms report
 
@@ -176,7 +180,9 @@ that has already ended, a subscription to another topic than the client's own in
 
 Not counted: a client that went away while it was being authenticated, and an authenticator that is still running
 when the connect deadline passes or the server stops. A sign-in service that hangs
-leaves the number flat.
+leaves the number flat; MqttWire's counter of refusals has those connections, as `authentication_timed_out`.
+The gateway-wide `MaxConnections` is not here either: MqttWire refuses those clients itself.
+[Refusals in both meters](#refusals-in-both-meters) puts the two counters side by side.
 
 ### Reading the durations together
 
@@ -208,9 +214,84 @@ did not arrive, so that the client has to catch up.
 
 The browser client `@grainwire/client` reports no metrics.
 
-## What is not here yet
+## Connections, messages and bytes: MqttWire's meter
 
-Open connections, refused connections by MQTT reason code, disconnects by reason, messages and bytes sent, and
-the depth of the outgoing queue belong to MqttWire, which sees every connection and every byte. They come with the
-MqttWire version that reports them, under MqttWire's meter names, and GrainWire does not repeat them.
-Until then they are missing.
+MqttWire's server carries every connection of the gateway and sees every byte, so it reports them, and GrainWire
+does not repeat them. A host with a gateway has MqttWire's meter, `MqttWire.Server`, from MqttWire
+`0.1.0-preview.7` on, with nothing to turn on. A silo without a gateway does not have it. The names, the tags and
+the tags' values are MqttWire's, which treats them as a contract;
+[its own page](https://github.com/mo-esmp/mqttwire/blob/main/docs/metrics.md) lists every value and is the
+reference. This section says what they mean in a GrainWire host.
+
+| Instrument | Kind, unit | Tags | In a GrainWire host |
+|---|---|---|---|
+| `mqttwire.server.connection.active` | Observable up-down counter, `{connection}` | | Connections open on this gateway |
+| `mqttwire.server.connection.duration` | Histogram, `s` | `mqttwire.close.reason` | How long each connection lasted, recorded when it ends. Its count is the number of connections that ended, by reason. |
+| `mqttwire.server.connection.refusals` | Counter, `{connection}` | `mqttwire.refusal.reason`, `mqttwire.reason_code` | Connections refused before they were let in: by the gateway's rules, by the authenticator, or by MqttWire itself |
+| `mqttwire.server.messages` | Observable counter, `{message}` | `network.io.direction` | `receive`: the requests of clients, each one PUBLISH, those the gateway then refuses included. `transmit`: everything sent to clients' inboxes: replies, snapshots, events and notices. |
+| `mqttwire.server.network.io` | Observable counter, `By` | `network.io.direction` | Bytes of MQTT received and sent, every packet included. WebSocket framing and TLS come on top. |
+| `mqttwire.server.queue.length` | Observable up-down counter, `{message}` | | Messages that wait to be written, all connections of the gateway together: what `MaxOutgoingQueue` bounds for each connection |
+| `mqttwire.server.queue.size` | Observable up-down counter, `By` | | The same in bytes: what `MaxOutgoingBytes` bounds for each connection and `MaxTotalOutgoingBytes` for the gateway |
+| `mqttwire.server.session.away` | Observable up-down counter, `{session}` | | Always 0: the gateway keeps no MQTT session. A room keeps a player's seat, and a client that comes back joins again. |
+
+No client id, player, room, topic or address is ever a tag.
+
+### Why connections end
+
+The count of `connection.duration` by `mqttwire.close.reason` is the number of disconnects by reason. The reasons an
+operator of GrainWire meets:
+
+| `mqttwire.close.reason` | In a GrainWire host |
+|---|---|
+| `client_disconnected` | The client sent DISCONNECT before it closed the connection |
+| `connection_lost`, `keep_alive_timed_out` | The connection ended without one, as when a tab is closed or a network is lost, or the client went silent |
+| `taken_over` | The client came back with its client id while its old connection was still open |
+| `outgoing_limit_passed` | The client read too slowly: more waited for it than `MaxOutgoingQueue` or `MaxOutgoingBytes` allow, or the gateway reached `MaxTotalOutgoingBytes` and this connection held the most |
+| `write_timed_out` | One write to the client did not complete in 15 s |
+| `closed_by_host` | The gateway closed it: its token expired (`grainwire.gateway.connections.expired` counts these alone), or an event for it was larger than `MaxOutgoingBytes` |
+| `message_too_large_to_send` | MqttWire refused a message for it: a reply or a snapshot larger than `MaxOutgoingBytes`, or any message larger than the client accepts (the Maximum Packet Size it announced) |
+| `server_stopping` | The host stopped |
+
+The gateway logs an error, with the room and the size, for every message that was too large, whichever of the two
+reasons its connection ends with.
+
+A rise of `outgoing_limit_passed` together with a growing `queue.length` and `queue.size` means that clients read
+more slowly than rooms send to them. [Security](security.md#limits) describes the limits behind these reasons.
+
+### Refusals in both meters
+
+Every connection the gateway refuses is counted twice: by the gateway, which says which of its rules refused it, and
+by MqttWire, which says that the host refused it and with which MQTT reason code the client was told. So
+`mqttwire.server.connection.refusals` with `mqttwire.refusal.reason` = `refused_by_host` is the sum of
+`grainwire.gateway.connection.refusals`. What MqttWire refuses itself is in its counter alone.
+
+| What refused the connection | `grainwire.refusal.reason` | `mqttwire.refusal.reason` | `mqttwire.reason_code` |
+|---|---|---|---|
+| The client id is not one the gateway accepts | `bad_client_id` | `refused_by_host` | `client_identifier_not_valid` |
+| The client id is open for another player | `client_id_in_use` | `refused_by_host` | `client_identifier_not_valid` |
+| The authenticator said no | `authentication_failed` | `refused_by_host` | `bad_user_name_or_password` |
+| The token had already expired | `token_expired` | `refused_by_host` | `bad_user_name_or_password` |
+| The authenticator threw | `authenticator_error` | `refused_by_host` | `server_unavailable` |
+| The player is at `MaxConnectionsPerPlayer` | `too_many_connections` | `refused_by_host` | `quota_exceeded` |
+| The gateway is at `MaxConnections` | not counted | `connection_limit_reached` | `quota_exceeded` |
+| The authenticator did not answer before the connect deadline | not counted | `authentication_timed_out` | `server_unavailable` |
+| No complete CONNECT in time, a malformed first packet, a host that is stopping | not counted | MqttWire's own reasons | see MqttWire's page |
+
+### What differs from GrainWire's meters
+
+- **A listener that throws when an instrument is created stops the host from starting.** GrainWire's meters catch
+  such an exception; MqttWire lets it out when its server is created, with a stack that names the listener. A
+  listener that throws while an end or a refusal is recorded does no harm.
+- **A listener must be fast.** An end and a refusal are recorded on MqttWire's own threads, in one case with its
+  admission lock held, so a slow listener delays other connections. OpenTelemetry's only adds to sums in memory.
+- **The queues are up to 2 seconds old.** MqttWire adds them up every 2 seconds. Until the first round after a
+  listener came, they report nothing, not 0.
+- **Read rates, not totals.** Messages and bytes are counted only while somebody listens, so a total since the
+  process started is not promised.
+- **Two hosts in one process** are mixed by OpenTelemetry, as GrainWire's meters are.
+  [MqttWire's page](https://github.com/mo-esmp/mqttwire/blob/main/docs/metrics.md#two-hosts-in-one-process) has a view
+  that keeps them apart.
+- **What they cost.** While nobody listens, nothing is counted and a message costs a check. MqttWire measured both
+  cases ([its page](https://github.com/mo-esmp/mqttwire/blob/main/docs/metrics.md#what-they-cost)).
+
+MqttWire's client reports no metrics, so `GrainWire.Client`'s three counters are all a player's process has.

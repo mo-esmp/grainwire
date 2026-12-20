@@ -34,14 +34,26 @@ found is under "What was measured" below.
 
 | Package | Version | Used by |
 |---|---|---|
-| `MqttWire.Server` | exactly `0.1.0-preview.6` | `GrainWire.Server` |
-| `MqttWire` | exactly `0.1.0-preview.6` | `GrainWire.Client`, and `MqttWire.Server` itself |
+| `MqttWire.Server` | exactly `0.1.0-preview.7` | `GrainWire.Server` |
+| `MqttWire` | exactly `0.1.0-preview.7` | `GrainWire.Client`, and `MqttWire.Server` itself |
 | `MQTTnet` (the client) | 5.2.0.1603 | the tests and the benchmark only |
 
 The gateway step and the measurement below used `0.1.0-preview.4`. The move to `0.1.0-preview.6`
 changed one thing in GrainWire: `IMqttWireHandler.OnSubscribe` takes the client's
 `MqttSubscribeOptions` in place of the QoS it asked for. The gateway reads its QoS and ignores
 the other options, as it accepts only the client's own inbox. Nothing was measured again.
+
+The move to `0.1.0-preview.7` changed nothing in GrainWire's code. It brings MqttWire's metrics, which a
+gateway's host reports under MqttWire's own meter, `MqttWire.Server`
+([Metrics](../metrics.md#connections-messages-and-bytes-mqttwires-meter)); with them
+[issue 14](https://github.com/mo-esmp/grainwire/issues/14) is done. It was checked for a regression, with nobody
+listening to the meters, on a 4-core Linux container and not on the machine of the reports: `run --rooms 1000
+--members 200 --seconds 15 --runs 3` with `DOTNET_GCDynamicAdaptationMode=0`, on `main` at `bc793e6`, on the branch,
+and on `main` again. No difference was found. In the small rooms the branch's medians lay between those of `main`'s
+two sets: a request-to-reply p50 of 1.5 ms against 1.5 and 1.6 ms, 39.3 MB allocated by the gateways against 39.2
+and 39.3 MB, and 8.9 s of their CPU time against 9.3 and 8.8 s. In the big room its p99 was 10.7 ms against 9.4 and
+9.5 ms, so that workload was run four more times by itself, `main` and the branch in turn: 34.5 and 50.6 ms for
+`main`, 51.1 and 46.0 ms for the branch. `main` differed more from itself than from the branch.
 
 `MQTTnet.Server` and `MQTTnet.AspNetCore` are gone from the repository. MQTTnet's client stays in
 the tests and the benchmark, so the gateway keeps being checked by an MQTT implementation that

@@ -26,8 +26,14 @@ First preview.
     connections its own rules refused, by reason; copies of events and notices handed to connections; and
     batches dropped because a room sent faster than they could be published. See [Metrics](docs/metrics.md).
     Nothing is reported or timed while nobody listens, and what the gateway does is the same.
+  - New: a gateway's host also reports MqttWire's meter, `MqttWire.Server`, which has what the gateway's own meter
+    leaves to it: the open connections, how long each lasted and why it ended (a client that read too slowly or was
+    sent a message that was too large among the reasons), the connections refused by reason and MQTT reason code,
+    the messages and bytes received and sent, and what waits to be written. Add it by name, beside `GrainWire*`:
+    `AddMeter("MqttWire.Server")`. [Metrics](docs/metrics.md#connections-messages-and-bytes-mqttwires-meter) says
+    how its reasons read beside the gateway's. Nothing is counted while nobody listens.
   - The gateway is built on [MqttWire](https://github.com/mo-esmp/mqttwire)'s server
-    (`MqttWire.Server 0.1.0-preview.6`) instead of MQTTnet's. `AddGrainWireGateway()` and `MapGrainWire()`
+    (`MqttWire.Server 0.1.0-preview.7`) instead of MQTTnet's. `AddGrainWireGateway()` and `MapGrainWire()`
     keep their signatures; `MapGrainWire()` now adds the WebSocket middleware itself.
     [ADR 0003](docs/adr/0003-mqttwire.md) lists every change below with its reason.
   - New options: `MaxOutgoingBytes` (default 1 MiB), a hard limit in bytes on what may wait for one
@@ -120,7 +126,7 @@ First preview.
     Before, it started again on every connect, so a client whose connections were accepted and ended again at
     once reconnected at the shortest delay for ever.
 - `GrainWire.Client`: the .NET client, with the same behaviour as the browser client. Built on
-  [MqttWire](https://github.com/mo-esmp/mqttwire)'s client (`MqttWire 0.1.0-preview.6`), with no Orleans
+  [MqttWire](https://github.com/mo-esmp/mqttwire)'s client (`MqttWire 0.1.0-preview.7`), with no Orleans
   dependency.
   - New: the meter `GrainWire.Client` reports what the client does in the player's process: connections made again
     after one was lost, commands sent again, and syncs sent, each as a counter without tags, for all clients in the
