@@ -229,35 +229,55 @@ when none is set.
   where `main` has 29: the reference to the running command's context, 8 bytes for each active room, which the
   review's first fix needs. So a room with no step pays per command what it paid: two reads to find that it has
   none, and in `Guarded` one read of that field, which is null.
-  *As built, the benchmark:* one 4-core Linux container (Ubuntu 24.04, .NET 10.0.16), not the machine of the
-  reports; `run --rooms 1000 --members 200 --seconds 15 --runs 3`; every figure is the median of three runs; `main`
-  is b2fc992. No command failed and no delivery was missing in any set.
+  *As built, the benchmark,* measured again after the review's fixes: one 4-core Linux container (Ubuntu 24.04,
+  .NET 10.0.16), not the machine of the reports; `run --rooms 1000 --members 200 --seconds 15 --runs 3`; every
+  figure is the median of three runs; `main` is abe1c5c and the branch is 5ca86fb, which holds that `main`. No
+  command failed and no delivery was missing in any set.
 
   | Allocated (MB), `DOTNET_GCDynamicAdaptationMode=0` | main | branch | main |
   |---|---|---|---|
-  | Small rooms: gateways | 39.3 | 39.3 | 39.5 |
-  | Small rooms: silo | 128.7 | 128.8 | 128.8 |
+  | Small rooms: gateways | 39.4 | 39.8 | 39.3 |
+  | Small rooms: silo | 128.8 | 128.8 | 128.9 |
   | Big room, events: gateways | 12.4 | 12.4 | 12.4 |
   | Big room, events: silo | 59.6 | 59.6 | 59.6 |
-  | Big room, joining: silo | 142.6 | 142.2 | 143.2 |
+  | Big room, joining: gateways | 66.0 | 66.4 | 66.4 |
+  | Big room, joining: silo | 143.0 | 142.7 | 142.4 |
 
   | Default collector, in the order run | main | main | branch | main | branch | main |
   |---|---|---|---|---|---|---|
-  | Small rooms: request to reply p50 (ms) | 1.0 | 1.0 | 1.1 | 1.0 | 1.1 | 1.2 |
-  | Small rooms: request to reply p95 (ms) | 2.9 | 3.6 | 3.2 | 3.0 | 3.2 | 3.9 |
-  | Small rooms: request to reply p99 (ms) | 7.3 | 8.0 | 8.1 | 8.9 | 6.9 | 9.0 |
-  | Small rooms: gateways CPU (s) | 7.5 | 7.4 | 7.8 | 7.7 | 7.4 | 8.3 |
-  | Small rooms: silo CPU (s) | 4.4 | 4.8 | 5.1 | 4.7 | 4.6 | 5.3 |
-  | Big room: request to reply p50 (ms) | 3.8 | 4.4 | 4.1 | 4.6 | 4.5 | 4.8 |
-  | Big room: request to reply p95 (ms) | 6.7 | 6.6 | 7.2 | 8.0 | 7.3 | 7.7 |
-  | Big room: request to reply p99 (ms) | 8.1 | 11.2 | 10.8 | 11.1 | 10.7 | 19.2 |
-  | Big room, events: gateways CPU (s) | 2.1 | 2.0 | 2.1 | 2.2 | 2.2 | 2.3 |
-  | Big room, events: silo CPU (s) | 0.6 | 0.7 | 0.7 | 0.7 | 0.8 | 0.7 |
+  | Small rooms: request to reply p50 (ms) | 1.1 | 1.0 | 1.1 | 1.2 | 1.3 | 1.3 |
+  | Small rooms: request to reply p95 (ms) | 3.7 | 4.4 | 5.6 | 3.8 | 3.2 | 4.0 |
+  | Small rooms: request to reply p99 (ms) | 14.4 | 9.2 | 13.1 | 11.0 | 9.4 | 8.5 |
+  | Small rooms: gateways CPU (s) | 8.0 | 8.2 | 8.1 | 7.9 | 8.2 | 8.7 |
+  | Small rooms: silo CPU (s) | 5.3 | 5.2 | 5.3 | 4.9 | 5.3 | 5.4 |
+  | Big room: request to reply p50 (ms) | 4.3 | 4.4 | 5.3 | 4.5 | 4.7 | 4.5 |
+  | Big room: request to reply p95 (ms) | 7.5 | 7.5 | 8.2 | 7.0 | 7.7 | 7.4 |
+  | Big room: request to reply p99 (ms) | 14.3 | 22.7 | 12.8 | 10.3 | 15.1 | 20.2 |
+  | Big room, events: gateways CPU (s) | 2.2 | 2.0 | 2.4 | 2.0 | 2.2 | 2.2 |
+  | Big room, events: silo CPU (s) | 0.7 | 0.7 | 0.8 | 0.7 | 0.8 | 0.8 |
 
-  Bytes allocated are the same. In every row of the second table the branch's two sets lie within what `main`'s
-  four sets span, so there is no difference in latency or CPU either. The first branch set's silo CPU for the small
-  rooms (5.1 s) was above the three `main` sets run until then (4.4 to 4.8 s), which is why a second pair was run:
-  the branch then gave 4.6 s and `main` 5.3 s. CPU drifts upward in this container over half an hour, for both.
+  Bytes allocated are the same: the gateways' 39.8 MB for the small rooms is 0.4 MB above `main`'s two sets, and
+  the gateways run no code of this change. For the small rooms the branch's latency and CPU lie within what `main`'s
+  four sets span, but for the 5.6 ms p95 of its first set, which its second set (3.2 ms) did not repeat. For the
+  big room the branch's p50 and p95 were above `main`'s four sets in both of its sets (p50 5.3 and 4.7 ms against
+  4.3 to 4.5 ms), which is more than `main` differs from itself, so the big room was run again alone
+  (`--only big`, whose figures are not those of the full run), three sets each, branch first, in turns:
+
+  | Big room alone, default collector, in the order run | branch | main | branch | main | branch | main |
+  |---|---|---|---|---|---|---|
+  | Request to reply p50 (ms) | 6.4 | 6.4 | 6.0 | 5.6 | 6.9 | 6.2 |
+  | Request to reply p95 (ms) | 15.5 | 13.8 | 16.4 | 15.6 | 13.8 | 16.9 |
+  | Request to reply p99 (ms) | 37.1 | 39.9 | 39.0 | 36.1 | 37.8 | 32.8 |
+  | Events: gateways CPU (s) | 4.4 | 4.7 | 4.5 | 4.6 | 4.4 | 4.2 |
+  | Events: silo CPU (s) | 2.8 | 2.8 | 2.8 | 2.9 | 2.9 | 2.9 |
+
+  There the two overlap in every row: p50 6.0 to 6.9 ms against 5.6 to 6.4 ms, p95 13.8 to 16.4 ms against 13.8 to
+  16.9 ms, and the same CPU. So no difference is shown for a room with no step, in bytes, latency or CPU. The big
+  room's latency is the noisiest figure in this container: it sends 75 commands in a run.
+
+  The pull request as first submitted (05e74dc against `main` at b2fc992) was measured the same way, with the same
+  result: the same bytes (silo, small rooms: 128.7, 128.8 and 128.8 MB), and the branch's latency and CPU within
+  the spread of four `main` sets.
 
 ## Steps
 
