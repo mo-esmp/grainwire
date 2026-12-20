@@ -336,6 +336,9 @@ test("a silo that is missing is named and the totals are marked as partial", asy
   await expect(page.locator("#partial")).toBeVisible();
   await expect(page.locator("#partial")).toContainText("partial");
   await expect(page.locator("#rooms-total")).toContainText("3");
+  // The total adds up each room's members online, so it is not called a count of people.
+  await expect(page.locator("#online")).toHaveText("5 members online");
+  await expect(page.locator("#online")).toHaveAttribute("title", /person in two rooms is counted twice/);
 
   // The same answer again leaves nothing to compare: the rate is not known.
   await expect(page.locator("#rate")).toContainText("–");

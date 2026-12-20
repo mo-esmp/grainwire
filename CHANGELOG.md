@@ -289,8 +289,9 @@ First preview.
   `app.MapGrainWireDashboard("/grainwire")` add it to any ASP.NET Core host that is a silo or an Orleans client of
   the cluster; the silos need only `AddGrainWire()`. It lists the rooms of every silo with the stuck and failing
   ones first, opens one room to show its state, members, deadlines and problems, and shows the latest problems of
-  all rooms. The API, under `api/v1/`, answers `overview`, `rooms`, `rooms/{type}/{id}` and `problems` in JSON, and
-  names the silos that did not answer. A room's state is what `GetInspectedState()` returns, the whole state by
+  all rooms. Its total of members online adds up each room's, so a person in two rooms counts twice. The API,
+  under `api/v1/`, answers `overview`, `rooms`, `rooms/{type}/{id}` and `problems` in JSON, and names the silos
+  that did not answer. A room's state is what `GetInspectedState()` returns, the whole state by
   default. Outside the Development environment every request is answered `403` until the endpoints require
   authorization (`RequireAuthorization(...)`), or `GrainWireDashboardOptions.AllowAnonymousAccess` is set for a page
   protected in another way. The chess and chat samples map it at `/grainwire` in Development, with browser tests.

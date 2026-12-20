@@ -153,8 +153,9 @@ colleague:
 | `/grainwire/#/problems?type=` | The latest problems |
 
 Above each is the cluster: its id, how many silos answered, the silos that did not and those on an older version by
-name, and the totals of rooms, members online, commands per second and rooms that need attention. While a silo is
-missing, the totals are marked as partial. The rate is worked out by the page for each silo, from two of its answers:
+name, and the totals of rooms, members online, commands per second and rooms that need attention. Members online is
+the sum of each room's, not a count of people: a person in two rooms, such as a chat and their inbox, is counted
+twice. While a silo is missing, the totals are marked as partial. The rate is worked out by the page for each silo, from two of its answers:
 a silo that is new, has restarted or was missing from the last answer is left out of it until the next one.
 
 The page loads nothing from another site. It writes what comes from a room as text, never as HTML: player ids, room
