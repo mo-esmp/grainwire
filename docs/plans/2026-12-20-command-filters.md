@@ -141,7 +141,15 @@ format change, so `docs/protocol.md`, `docs/protocol-golden`, the gateway, both 
      since it reads the room; and a kept `next` throws. Nothing ends the context: it holds the outbox scope its
      command began in, and is over as soon as the room is no longer in that scope. An explicit end would have
      needed a `try`/`finally` around the chain, which is an `await` more for every filtered command (measured
-     below).
+     below). *After the review of PR #63:* that left a hole. A step can return, or reject, while the `next` it called
+     still runs (`next(command).WaitAsync(token)` and a rejection when the wait is cancelled): the room ended the
+     command, and the handler ran on into whatever the room did next, with its changes kept and its events in the
+     next command's outbox. Now the room waits, inside the command, for everything the command started: the
+     handler, the room's `AroundCommand` and every filter after the first, whose tasks the context keeps. The wait
+     is in `Guarded` (`LeaveCommandAsync`), which has an `await` and a `try`/`catch` already, so it is still no
+     `await` more; the grain holds the running command's context in one field for it. `Guarded` also ends the
+     context there, before it commits or undoes, so nothing can begin a step afterwards. A step that left something
+     running is logged as a warning.
    * `RollbackMode.None` trusts a rejection to have changed nothing. A filter that rejects *after* `next` returned
      breaks that: the handler has changed the state. The room knows the handler ran (one flag on the operation,
      read only on the failure path), and then treats the rejection as it treats an unreadable payload today: not
@@ -150,6 +158,12 @@ format change, so `docs/protocol.md`, `docs/protocol-golden`, the gateway, both 
      cannot change what a rejection in a presence hook means later in the same operation. Only a room with
      `RollbackMode.None` sets it, in a wrapper around the chain (`RunUntrustedAsync`) that the other rooms do not
      go through. An in-memory room has nothing to reload: it keeps what the handler changed and logs a warning.
+     *After the review of PR #63:* "the handler ran to its end" missed two cases. The room's `AroundCommand` can
+     change the state and return without calling the handler, and a filter can catch another exception of the
+     handler and reject in its place. The rule is now about the room's own code, the handler and `AroundCommand`:
+     a rejection is trusted only if neither of them ran to its end or failed with anything but a rejection of its
+     own. The context keeps both tasks and decides it when the command ends (`MayHaveChangedState`), on the
+     failure path only, and the wrapper is gone.
 8. **Not in this change (say if you want it in):** a filter learns the handler's outcome, not the commit's. For an
    in-memory room they are the same. For a room with storage, a save can still fail after the filter returned, and
    the client's retry then runs the command, and the filter, again. An audit filter that writes to its own store can
@@ -181,21 +195,25 @@ when none is set.
   and no closure per command or per filter (decision 6). `Room` and `Member` are built only when a filter reads them
   (`Member` allocates a `RoomMember`, as `FindMember` does). The context is not pooled: a filter may keep it for its
   log, and a reused one would then show another command's data.
-  *As built:* the context is 64 bytes (it also holds its scope and the handler's task), and there is no
-  `RunFilteredAsync`: the chain's task goes straight to the pipeline's one `await`. The first version had two async
-  methods on this path (one to end the context, one to note that the handler ran), and each cost a handler that
-  awaits about 320 bytes in a grain. Measured on an in-process test cluster, 20,000 commands a set, medians of five
-  sets, as the difference to the same room with no step:
+  *As built:* the context is 80 bytes (it also holds its scope, the tasks of the handler and of the room's
+  `AroundCommand`, and a reference for the tasks of the filters after the first, which is null with one filter),
+  and there is no `RunFilteredAsync`: the chain's task goes straight to the pipeline's one `await`. The first
+  version had two async methods on this path (one to end the context, one to note that the handler ran), and each
+  cost a handler that awaits about 320 bytes in a grain. Measured on an in-process test cluster, 20,000 commands a
+  set, medians of five sets, as the difference to the same room with no step:
 
   | Step | Handler that returns at once | Handler that awaits |
   |---|---|---|
   | First version: a filter that passes the command on | +56 B | +656 B |
-  | As built: a filter that passes the command on | +70 B | +72 B |
-  | As built: the room's own `AroundCommand`, passing on | +63 B | +64 B |
-  | As built: a filter that is itself `async` and awaits `next` | +72 B | +359 B |
+  | As first submitted: a filter that passes the command on | +70 B | +72 B |
+  | As first submitted: the room's own `AroundCommand`, passing on | +63 B | +64 B |
+  | As built: a filter that passes the command on | +88 B | +88 B |
+  | As built: the room's own `AroundCommand`, passing on | +79 B | +80 B |
+  | As built: a filter that is itself `async` and awaits `next` | +160 B | +376 B |
 
-  The last row is the filter's own `await`, which no design can take away. A room with `RollbackMode.None` pays
-  one `await` more than these for a handler that awaits (`RunUntrustedAsync`).
+  The 16 bytes between "as first submitted" and "as built" are the two references the review's fixes added to the
+  context. The last row is the filter's own `async` method, which no design can take away. A room with
+  `RollbackMode.None` pays the same as any other: the wrapper it went through at first is gone.
 * **Per room type:** the chain, built once: one small object and one delegate per filter. **Per room activation:**
   nothing. **Per silo:** one instance of each filter.
 * **Nothing unbounded** is added: no queue, no set. What a filter keeps is the filter's.
@@ -205,10 +223,12 @@ when none is set.
   the branch's because CPU drifts in this container. The benchmark's rooms set no filter, so this measures the claim
   "nothing when none is set". The cost of one pass-through filter is measured too (bytes per command, with and
   without it) and reported, not claimed in advance.
-  *As built, by reflection on the Release build, `main` (b2fc992) and the branch:* the handler's closure has the same
-  four fields, its state machine is 32 bytes on both, `RunCommandAsync`'s is 136 bytes on both, `Guarded`'s 88 bytes
-  on both, `RoomGrain` has 29 fields on both, and `Scope` has one `bool` more beside the one it had, in the same
-  64 bytes.
+  *As built, by reflection on the Release build, `main` and the branch:* the handler's closure has the same four
+  fields, its state machine is 32 bytes on both, `RunCommandAsync`'s is 136 bytes on both, `Guarded`'s 88 bytes on
+  both, and `Scope` has one `bool` more beside the one it had, in the same 64 bytes. `RoomGrain` has 30 fields
+  where `main` has 29: the reference to the running command's context, 8 bytes for each active room, which the
+  review's first fix needs. So a room with no step pays per command what it paid: two reads to find that it has
+  none, and in `Guarded` one read of that field, which is null.
   *As built, the benchmark:* one 4-core Linux container (Ubuntu 24.04, .NET 10.0.16), not the machine of the
   reports; `run --rooms 1000 --members 200 --seconds 15 --runs 3`; every figure is the median of three runs; `main`
   is b2fc992. No command failed and no delivery was missing in any set.

@@ -325,8 +325,11 @@ First preview.
   - Every command that runs goes through the step: a member's and one from server code, with a declared handler
     or through `OnCommand`. Joins, the hooks, deadlines, `ExecuteAsync` and user channel notices do not. A room
     with no filter and no `AroundCommand` runs its commands as before, at no cost.
-  - With `RollbackMode.None`, a rejection the step makes after the handler ran is not trusted to have changed
-    nothing: a room with storage reloads its saved state.
+  - A command is not over while a `next` that a step called still runs: when a step returns or rejects without
+    waiting for it, the room waits, inside the command, before it commits or undoes anything, and logs a warning.
+  - With `RollbackMode.None`, a rejection the step makes after the handler or the room's `AroundCommand` ran, or
+    in place of another exception of theirs, is not trusted to have changed nothing: a room with storage reloads
+    its saved state.
   - The silo now builds the options of every room type when it starts, so a `ConfigureRoom` callback that throws
     stops the silo then, and no longer the first room of its type.
   See [A step around every command](docs/rooms.md#a-step-around-every-command).

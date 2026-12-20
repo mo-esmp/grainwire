@@ -11,7 +11,8 @@ namespace GrainWire;
 /// <remarks>
 /// It belongs to the command. Once the command is over, what it says about the command can still be read, for a log,
 /// but <see cref="Member"/>, <see cref="Broadcast"/> and <see cref="SendTo"/> throw: they reach into the room, which
-/// has gone on to something else. Use it only in the call it was passed to, not from another thread.
+/// has gone on to something else. Use it only in the call it was passed to, not from another thread. The command is
+/// not over while a <c>next</c> that a step called is still running: the room waits for it.
 /// </remarks>
 public sealed class CommandContext
 {
@@ -19,16 +20,25 @@ public sealed class CommandContext
     private readonly CommandRequest _request;
     private readonly CommandHandler? _handler;
 
-    // The room's outbox scope the command runs in. The command is over once the room has left it, and the context
-    // then no longer reaches into the room: nothing has to end the context, so nothing has to wait for the command.
-    private readonly object _scope;
+    // The room's outbox scope the command runs in, or null once the room has ended the command. The command is over
+    // then, and also whenever the room is in another scope: the context then no longer reaches into the room.
+    private object? _scope;
 
-    // What the handler returned, once it was called: whether it has run to its end tells a rejection the handler
-    // made from one that a step made after it.
+    // What the room's own code returned, once it was called: the room's AroundCommand (with the handler inside it) and
+    // the handler. A room without an AroundCommand has one task in both. They tell the room what it has to wait for
+    // before the command can end, and whether a rejection can be trusted to have changed nothing.
+    private Task<object?>? _roomTask;
     private Task<object?>? _handlerTask;
+
+    // What the filters after the first returned, where it was not finished yet: a filter before them may have left
+    // it running. Null as long as none did, which is every command of a room with one filter.
+    private Task<object?>[]? _filterTasks;
 
     // How many steps of the chain have begun: each step enters at its own place in it, once.
     private int _stage;
+
+    // The room's own code threw, before it returned a task, something other than a rejection.
+    private bool _threw;
 
     internal CommandContext(ICommandRoom room, CommandRequest request, CommandHandler? handler, object scope)
     {
@@ -91,13 +101,25 @@ public sealed class CommandContext
     internal CommandHandler? Handler => _handler;
 
     /// <summary>
-    /// True once the command's handler has run to its end without an exception: what fails the command after that is
-    /// not the handler's doing, and the handler has changed what it changes.
+    /// Whether the room's own code may have changed the state: its <c>AroundCommand</c> or its handler ran to its end,
+    /// or failed with something other than a rejection. A rejection of the room's own code is trusted to have changed
+    /// nothing, as <see cref="RollbackMode.None"/> says; a rejection that a step makes afterwards, or makes of another
+    /// failure, says nothing about the state. Read it once nothing of the command is running (<see cref="Unfinished"/>).
     /// </summary>
-    internal bool HandlerReturned => _handlerTask is { IsCompletedSuccessfully: true };
+    internal bool MayHaveChangedState =>
+        _threw || MayHaveChanged(_roomTask) || (!ReferenceEquals(_handlerTask, _roomTask) && MayHaveChanged(_handlerTask));
 
-    // The room is still in the scope the command began in.
-    private bool IsOver => !ReferenceEquals(_room.ActiveScope, _scope);
+    // The room has not ended the command, and is in the scope the command began in.
+    private bool IsOver => _scope is null || !ReferenceEquals(_room.ActiveScope, _scope);
+
+    /// <summary>
+    /// Whether a failure is one that <see cref="RollbackMode.None"/> trusts to have changed nothing: a rejection, or
+    /// an unknown command, but not the rejection of a payload that could not be read.
+    /// </summary>
+    /// <param name="failure">What was thrown.</param>
+    /// <returns>True when the state is trusted to be what it was.</returns>
+    internal static bool ChangesNothing(Exception? failure) =>
+        failure is RoomUnknownCommandException or RoomRejectedException { MayHaveChangedState: false };
 
     /// <summary>
     /// Sends an event to every member (optionally all but one) once the command has committed, like a handler's
@@ -134,8 +156,8 @@ public sealed class CommandContext
     /// </summary>
     /// <remarks>
     /// Reject before calling <c>next</c> where you can. A room with <see cref="RollbackMode.None"/> trusts a rejection
-    /// to have changed nothing; one made after the handler ran is not trusted, and costs a room with storage a reload
-    /// of its saved state.
+    /// to have changed nothing; one made after the room's own code ran, or in place of another failure of it, is not
+    /// trusted, and costs a room with storage a reload of its saved state.
     /// </remarks>
     /// <param name="reason">A message for the sender.</param>
     /// <param name="code">An optional machine-readable code the client can act on.</param>
@@ -170,11 +192,94 @@ public sealed class CommandContext
     /// <summary>Runs the room's own <c>AroundCommand</c> when it has one, and the handler.</summary>
     /// <param name="handlerStep">The step that runs the handler.</param>
     /// <returns>The data of the reply.</returns>
-    internal Task<object?> RunInnermostAsync(Func<CommandContext, Task<object?>> handlerStep) => _room.RunInnermostAsync(this, handlerStep);
+    internal Task<object?> RunInnermostAsync(Func<CommandContext, Task<object?>> handlerStep)
+    {
+        try
+        {
+            return _roomTask = _room.RunInnermostAsync(this, handlerStep);
+        }
+        catch (Exception failure)
+        {
+            NoteThrown(failure);
+            throw;
+        }
+    }
 
     /// <summary>Runs the command's handler, or the room's <c>OnCommand</c>.</summary>
     /// <returns>What the handler returned.</returns>
-    internal Task<object?> RunHandlerAsync() => _handlerTask = _room.RunHandlerAsync(this);
+    internal Task<object?> RunHandlerAsync()
+    {
+        try
+        {
+            return _handlerTask = _room.RunHandlerAsync(this);
+        }
+        catch (Exception failure)
+        {
+            NoteThrown(failure);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Notes what a filter after the first returned, when it is not finished: the filter before it may not wait.
+    /// </summary>
+    /// <param name="slot">The filter's place among those after the first, from 0.</param>
+    /// <param name="slots">How many filters come after the first.</param>
+    /// <param name="task">What the filter returned.</param>
+    internal void Track(int slot, int slots, Task<object?> task) => (_filterTasks ??= new Task<object?>[slots])[slot] = task;
+
+    /// <summary>Whether the command runs in a scope of the room.</summary>
+    /// <param name="scope">The scope.</param>
+    /// <returns>True when the command began in <paramref name="scope"/>.</returns>
+    internal bool RunsIn(object scope) => ReferenceEquals(_scope, scope);
+
+    /// <summary>
+    /// Something of the command that is still running although the chain has returned: a step called <c>next</c> and
+    /// did not wait for it. The innermost first.
+    /// </summary>
+    /// <returns>What is still running, or null when nothing is.</returns>
+    internal Task? Unfinished()
+    {
+        if (_handlerTask is { IsCompleted: false } handler)
+        {
+            return handler;
+        }
+
+        if (_roomTask is { IsCompleted: false } room)
+        {
+            return room;
+        }
+
+        if (_filterTasks is { } filters)
+        {
+            for (int i = filters.Length - 1; i >= 0; i--)
+            {
+                if (filters[i] is { IsCompleted: false } filter)
+                {
+                    return filter;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Ends the command: from here on the context reaches into the room no more, and no step can begin.</summary>
+    internal void End() => _scope = null;
+
+    // A rejection the room's own code threw is trusted like one its task carries; anything else may have come after
+    // a change.
+    private void NoteThrown(Exception failure)
+    {
+        if (!ChangesNothing(failure))
+        {
+            _threw = true;
+        }
+    }
+
+    // Reading the exception of a task also marks it as seen, for one that a step left behind.
+    private static bool MayHaveChanged(Task<object?>? task) =>
+        task is not null && !(task.IsFaulted && ChangesNothing(task.Exception?.InnerException));
 
     private void ThrowIfEnded()
     {

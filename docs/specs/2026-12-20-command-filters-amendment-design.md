@@ -26,17 +26,23 @@ No wire format changes, and neither do the gateway, the clients or the guarantee
   - `Reject` from the step is the handler's `Reject` of step 5, and any other exception is the handler's
     exception;
   - what the step sends is queued in the same outbox and released in step 6, only after the commit;
-  - the step adds no interleaving: it is awaited in the room's turn.
+  - the step adds no interleaving: it is awaited in the room's turn. That also holds for a step that does not
+    wait for the `next` it called (it returns, or rejects, while the handler still runs): the step decides the
+    outcome, but step 5 does not begin until every filter, the room's `AroundCommand` and the handler that were
+    started have ended. What they change and send until then is part of this command. The room logs a warning.
 
   The step is told how the handler ended, not whether the commit of step 5 succeeded.
 
-  Step 3's rule for `Rollback = None` gets one more exception, beside the payload that could not be read: a
-  rejection made by the step *after* the handler returned is not trusted to have changed nothing. A persistent room
-  reloads from storage; an in-memory room keeps what the handler changed and logs a warning.
+  Step 3's rule for `Rollback = None` gets one more exception, beside the payload that could not be read. A
+  rejection is trusted to have changed nothing when the room's own code made it, the handler or `AroundCommand`,
+  also when a filter replaces it with its own. A rejection is not trusted when the step makes it after the
+  room's own code has run: after the handler or `AroundCommand` returned (with or without the handler having
+  been called), or in place of another exception of theirs. A persistent room then reloads from storage; an
+  in-memory room keeps what was changed and logs a warning.
 
   A room type with no filter, whose class does not override `AroundCommand`, runs step 4 as before: the pipeline
-  reads two fields to find that out, allocates nothing for it, and its closure and state machines are the size
-  they were.
+  reads a few fields to find that out, allocates nothing for it, and its closure and state machines are the size
+  they were. A room activation holds one reference more.
 
   The step wraps commands only: a member's and one from server code (`ServerCommand`, `PostServerCommand`). The
   framework operations of 7.10, the hooks of 7.12, deadlines, `ExecuteAsync` and the user channel's notices are

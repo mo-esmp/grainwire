@@ -89,9 +89,10 @@ public class CommandFilterRegistrationTests
         StubRoom room = new();
         CommandContext command = new(room, new CommandRequest { Name = "move" }, handler: null, room.Scope);
 
-        Assert.False(command.HandlerReturned);
+        Assert.False(command.MayHaveChangedState);
         Assert.Equal("handled", await chain(command));
-        Assert.True(command.HandlerReturned);
+        Assert.True(command.MayHaveChangedState);
+        Assert.Null(command.Unfinished());
 
         // The same context cannot go through the chain again: every step has begun for it.
         InvalidOperationException twice = Assert.Throws<InvalidOperationException>(() => { _ = chain(command); });
@@ -104,6 +105,12 @@ public class CommandFilterRegistrationTests
         InvalidOperationException over = Assert.Throws<InvalidOperationException>(() => { _ = chain(late); });
         Assert.Contains("is over", over.Message, StringComparison.Ordinal);
         Assert.Throws<InvalidOperationException>(() => late.Broadcast("late"));
+
+        // And once the room has ended it, in whatever scope the room is.
+        CommandContext ended = new(room, new CommandRequest { Name = "move" }, handler: null, room.Scope);
+        ended.End();
+        Assert.Contains("is over", Assert.Throws<InvalidOperationException>(() => { _ = chain(ended); }).Message, StringComparison.Ordinal);
+        Assert.Throws<InvalidOperationException>(() => ended.Broadcast("late"));
         Assert.Equal(1, room.Handled);
     }
 

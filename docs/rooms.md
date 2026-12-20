@@ -163,6 +163,8 @@ room can use both.
 so it is the place for anything that belongs to one room, such as a limit:
 
 ```csharp
+private static readonly TimeSpan s_analysisWait = TimeSpan.FromSeconds(10);
+
 // Not part of State: it is not saved, and a room that was deactivated starts with an empty one.
 private readonly Dictionary<PlayerId, DateTimeOffset> _lastAnalysis = [];
 
@@ -170,17 +172,32 @@ protected override Task<object?> AroundCommand(CommandContext command, Func<Comm
 {
     if (command.Name == "analyse")
     {
-        if (_lastAnalysis.TryGetValue(command.Sender, out DateTimeOffset last) && Now - last < TimeSpan.FromSeconds(10))
+        DateTimeOffset now = Now;
+        if (_lastAnalysis.TryGetValue(command.Sender, out DateTimeOffset last) && now - last < s_analysisWait)
         {
             Reject("One analysis every ten seconds.", "too-many");
         }
 
-        _lastAnalysis[command.Sender] = Now;
+        // An entry older than the wait decides nothing any more. Dropping those here keeps the dictionary to
+        // the players who asked in the last ten seconds, however many come and go while the room is active.
+        // (A Dictionary allows Remove while it is enumerated.)
+        foreach ((PlayerId player, DateTimeOffset asked) in _lastAnalysis)
+        {
+            if (now - asked >= s_analysisWait)
+            {
+                _lastAnalysis.Remove(player);
+            }
+        }
+
+        _lastAnalysis[command.Sender] = now;
     }
 
     return next(command);   // the handler
 }
 ```
+
+What a step keeps in a field has to be bounded like this: a room can stay active for days while players
+come and go, and the member limit bounds who is in the room at one time, not who has ever been.
 
 A base class that several room types share gives them one such step.
 
@@ -223,6 +240,12 @@ Both run in the same place, and the same rules hold for both:
   else to replace the reply's data. A step that does not call `next` ends the command without its
   handler: the command succeeds with what the step returned, commits, and is remembered for retries.
   Calling `next` twice throws `InvalidOperationException`: a handler runs at most once.
+- **Await `next`.** The command is not over while a `next` that a step called still runs. A step that
+  returns or throws before that (it did not await `next`, or stopped waiting for it, as with
+  `WaitAsync` and a timeout) decides the reply, but the room stays in the command: it waits for what
+  was started, logs a warning, and only then commits or undoes. What the handler changes and sends in
+  that time belongs to this command and is kept or dropped with it. So a step cannot cut a handler
+  short or free the room for the next command; to bound a handler, bound what the handler awaits.
 - **Every command that runs goes through it**: a member's and one from the server (the sender is then
   `PlayerId.Server`, and `command.Member` is `null`), with a declared handler or through `OnCommand`
   (`command.HasHandler` is then `false`, and the name is whatever the client sent: do not use it as
@@ -256,9 +279,12 @@ Things to know:
   of the room class or of a filter are not: a limit that counts in a field also counts the commands
   the handler rejected, which is usually what a limit wants.
 - **With `RollbackMode.None`, reject before `next`.** Such a room trusts a rejection to have changed
-  nothing. One made after `next` returned is not trusted, since the handler has run: a room with
-  storage reloads its saved state, and an in-memory room keeps what the handler changed and logs a
-  warning.
+  nothing. That holds for a rejection of the room's own code, the handler or `AroundCommand`, also
+  when a filter puts a rejection of its own in its place. It does not hold for a rejection a step
+  makes once the room's code has run: after `next` returned, after `AroundCommand` returned without
+  calling the handler, or in place of another exception the handler or `AroundCommand` threw. The
+  rejection then says nothing about the state: a room with storage reloads its saved state, and an
+  in-memory room keeps what was changed and logs a warning.
 - **Add the same filters on every silo.** A room runs the filters of the silo it is active on.
 - **A filter whose services are missing stops the silo when it starts**, not at the first command.
 - **A room with no filter and no `AroundCommand` pays nothing for this**: its commands take the path

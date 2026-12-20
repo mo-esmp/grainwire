@@ -19,6 +19,9 @@ public class RoomCommandFilterTests(ClusterFixture fixture)
 
     private IRoomCommands Commands() => new RoomCommands(fixture.Cluster.Client, new JsonRoomSerializer());
 
+    // The bound of every wait of these tests for a gate or a reply. No outcome depends on it.
+    private static readonly TimeSpan s_bound = TimeSpan.FromSeconds(15);
+
     /// <summary>A room with alice (owner, connection "a1") and bob (guest, connection "b1"), at 0.</summary>
     private async Task<(FakeGateway Gateway, RoomAddress Room, string Incarnation)> TwoPlayers(string type = "filtered")
     {
@@ -36,6 +39,7 @@ public class RoomCommandFilterTests(ClusterFixture fixture)
     private static async Task<int> ValueOf(FakeGateway gateway, RoomAddress room)
     {
         FilterScript.Modes.TryRemove(room.Id, out _);
+        FilterScript.HookModes.TryRemove(room.Id, out _);
         RoomReply reply = await gateway.Command(room, "alice", "a1", "add", new AddRequest(0));
         Assert.Equal(ReplyStatus.Ok, reply.Status);
         return FakeGateway.Read<int>(reply.Data);
@@ -387,8 +391,171 @@ public class RoomCommandFilterTests(ClusterFixture fixture)
         // There is nothing to go back to: the room keeps what the handler changed, sends nothing, and says so.
         LogEntry warning = Assert.Single(ClusterFixture.FilteredRoomLog.Entries(), entry => entry.Message.Contains(room.Id, StringComparison.Ordinal));
         Assert.Equal(LogLevel.Warning, warning.Level);
-        Assert.Contains("rejected after its handler ran", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("rejected after its handler or the room's AroundCommand ran", warning.Message, StringComparison.Ordinal);
         Assert.Equal(5, await ValueOf(gateway, room));
         Assert.Equal([5], (await gateway.WaitFor("b1", e => e.Count > 0)).Select(x => x.Data.GetProperty("value").GetInt32()));
+    }
+
+    [Fact]
+    public async Task A_filter_that_rejects_while_the_handler_still_runs_keeps_the_room_in_the_command_until_the_handler_has_ended()
+    {
+        (FakeGateway gateway, RoomAddress room, _) = await TwoPlayers();
+        FilterScript.Modes[room.Id] = "give-up";
+
+        Task<RoomReply> first = gateway.Command(room, "alice", "a1", "add-when-released", new AddRequest(5));
+        await FilterScript.Gate(room.Id, "handler-waiting").Task.WaitAsync(s_bound);
+
+        // The filter stops waiting for the handler and rejects. The handler is still in the room.
+        FilterScript.Gate(room.Id, "give-up").TrySetResult();
+        await FilterScript.Gate(room.Id, "gave-up").Task.WaitAsync(s_bound);
+
+        // A second command has to wait for all of the first, although the first's outcome is decided.
+        FilterScript.Modes.TryRemove(room.Id, out _);
+        Task<RoomReply> second = gateway.Command(room, "bob", "b1", "add", new AddRequest(1));
+
+        FilterScript.Gate(room.Id, "handler").TrySetResult();
+        await FilterScript.Gate(room.Id, "handler-done").Task.WaitAsync(s_bound);
+        RoomReply rejected = await first.WaitAsync(s_bound);
+        RoomReply added = await second.WaitAsync(s_bound);
+
+        // What the handler changed and sent after the filter had given up belongs to the rejected command: it is
+        // undone and dropped, and no part of it reaches the second command.
+        Assert.Equal((ReplyStatus.Rejected, "gave-up"), (rejected.Status, rejected.Code));
+        Assert.Equal(ReplyStatus.Ok, added.Status);
+        Assert.Equal(1, FakeGateway.Read<int>(added.Data));
+        Assert.Equal(1, await ValueOf(gateway, room));
+        List<Delivered> bob = await gateway.WaitFor("b1", e => e.Count(x => x.Type == "changed") == 2);
+        Assert.Equal([1, 1], bob.Where(x => x.Type == "changed").Select(x => x.Data.GetProperty("value").GetInt32()));
+
+        string[] log = FilterScript.LogOf(room.Id);
+        Assert.True(
+            Array.IndexOf(log, "handler:done") < Array.FindIndex(log, entry => entry.StartsWith("A:before:add:bob", StringComparison.Ordinal)),
+            string.Join(" | ", log));
+        Assert.Contains(
+            ClusterFixture.FilteredRoomLog.Entries(),
+            entry => entry.Level == LogLevel.Warning
+                && entry.Message.Contains(room.Id, StringComparison.Ordinal)
+                && entry.Message.Contains("still running", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_filter_that_returns_without_waiting_for_next_ends_the_command_only_when_the_filter_after_it_the_rooms_step_and_the_handler_have()
+    {
+        (FakeGateway gateway, RoomAddress room, _) = await TwoPlayers();
+        FilterScript.Modes[room.Id] = "forget";
+
+        Task<RoomReply> first = gateway.Command(room, "alice", "a1", "add-when-released", new AddRequest(5));
+        await FilterScript.Gate(room.Id, "handler-waiting").Task.WaitAsync(s_bound);
+        FilterScript.Modes.TryRemove(room.Id, out _);
+        Task<RoomReply> second = gateway.Command(room, "bob", "b1", "add", new AddRequest(1));
+
+        FilterScript.Gate(room.Id, "handler").TrySetResult();
+        RoomReply forgot = await first.WaitAsync(s_bound);
+        RoomReply added = await second.WaitAsync(s_bound);
+
+        // The command succeeds with what the filter returned, and with everything its handler did: all of it ran
+        // inside the command, before the second began.
+        Assert.Equal(ReplyStatus.Ok, forgot.Status);
+        Assert.Equal("forgot", FakeGateway.Read<string>(forgot.Data));
+        Assert.Equal(6, FakeGateway.Read<int>(added.Data));
+        List<Delivered> bob = await gateway.WaitFor("b1", e => e.Count(x => x.Type == "changed") == 2);
+        Assert.Equal([5, 6], bob.Where(x => x.Type == "changed").Select(x => x.Data.GetProperty("value").GetInt32()));
+        Assert.Equal(
+            [
+                "A:before:add-when-released:alice:owner::True:{\"amount\":5}",
+                "B:before:add-when-released",
+                "H:before:add-when-released:0",
+                "handler:waiting",
+                "A:forgot",
+                "handler:done",
+                "H:after:5",
+                "B:after:5",
+                "A:before:add:bob:guest::True:{\"amount\":1}",
+            ],
+            FilterScript.LogOf(room.Id).Take(9));
+    }
+
+    [Fact]
+    public async Task With_no_rollback_a_rejection_made_while_the_handler_still_runs_reloads_a_stored_room_once_the_handler_has_ended()
+    {
+        (FakeGateway gateway, RoomAddress room, _) = await TwoPlayers("pfiltered-none");
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "add", new AddRequest(3))).Status);
+        FilterScript.Modes[room.Id] = "give-up";
+
+        Task<RoomReply> first = gateway.Command(room, "alice", "a1", "add-when-released", new AddRequest(5));
+        await FilterScript.Gate(room.Id, "handler-waiting").Task.WaitAsync(s_bound);
+        FilterScript.Gate(room.Id, "give-up").TrySetResult();
+        await FilterScript.Gate(room.Id, "gave-up").Task.WaitAsync(s_bound);
+        FilterScript.Gate(room.Id, "handler").TrySetResult();
+        RoomReply rejected = await first.WaitAsync(s_bound);
+        await FilterScript.Gate(room.Id, "handler-done").Task.WaitAsync(s_bound);
+
+        // The handler added 5 after the filter had rejected. The room waited for it, and then went back to what it
+        // last saved.
+        Assert.Equal((ReplyStatus.Rejected, "gave-up"), (rejected.Status, rejected.Code));
+        Assert.Equal(3, await ValueOf(gateway, room));
+    }
+
+    [Fact]
+    public async Task With_no_rollback_a_rejection_after_the_rooms_own_step_changed_the_state_without_its_handler_reloads_a_stored_room()
+    {
+        (FakeGateway gateway, RoomAddress room, _) = await TwoPlayers("phooked-none");
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "add", new AddRequest(3))).Status);
+
+        // The room's step adds 5 and returns in place of the handler; the filter then rejects. No handler ran, but
+        // the room's own code did.
+        FilterScript.HookModes[room.Id] = "hook-skip";
+        FilterScript.Modes[room.Id] = "reject-after";
+        using (SharedTestStorage.RecordReads reads = SharedTestStorage.CountRecordReads(room.Id))
+        {
+            RoomReply late = await gateway.Command(room, "alice", "a1", "add", new AddRequest(100));
+            Assert.Equal((ReplyStatus.Rejected, "late-code"), (late.Status, late.Code));
+            Assert.Equal(1, reads.Count);
+        }
+
+        Assert.Equal(3, await ValueOf(gateway, room));
+
+        // Left alone, such a step is the command: it succeeds with what the step returned and changed.
+        FilterScript.HookModes[room.Id] = "hook-skip";
+        RoomReply skipped = await gateway.Command(room, "alice", "a1", "add", new AddRequest(100));
+        Assert.Equal(ReplyStatus.Ok, skipped.Status);
+        Assert.Equal(42, FakeGateway.Read<int>(skipped.Data));
+        Assert.Equal(8, await ValueOf(gateway, room));
+    }
+
+    [Fact]
+    public async Task With_no_rollback_a_rejection_a_filter_makes_of_a_failure_reloads_a_stored_room_and_one_it_makes_of_a_rejection_is_trusted()
+    {
+        (FakeGateway gateway, RoomAddress room, _) = await TwoPlayers("phooked-none");
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "add", new AddRequest(3))).Status);
+        FilterScript.Modes[room.Id] = "reject-any";
+        using SharedTestStorage.RecordReads reads = SharedTestStorage.CountRecordReads(room.Id);
+
+        // The handler rejects before it changes anything, and so does the room's step: the room trusts that, also
+        // when the filter puts its own rejection in its place. Nothing is read back.
+        RoomReply refused = await gateway.Command(room, "alice", "a1", "add-then-reject", new AddRequest(0));
+        Assert.Equal((ReplyStatus.Rejected, "unavailable"), (refused.Status, refused.Code));
+        FilterScript.HookModes[room.Id] = "hook-reject";
+        RoomReply refusedByStep = await gateway.Command(room, "alice", "a1", "add", new AddRequest(5));
+        Assert.Equal((ReplyStatus.Rejected, "unavailable"), (refusedByStep.Status, refusedByStep.Code));
+        FilterScript.HookModes.TryRemove(room.Id, out _);
+        Assert.Equal(0, reads.Count);
+
+        // The handler adds 5 and throws. The filter makes a rejection of it, which says nothing about the state.
+        RoomReply failed = await gateway.Command(room, "alice", "a1", "add-then-throw", new AddRequest(5));
+        Assert.Equal((ReplyStatus.Rejected, "unavailable"), (failed.Status, failed.Code));
+        Assert.Equal(1, reads.Count);
+
+        // The same for the room's own step.
+        FilterScript.HookModes[room.Id] = "hook-add-then-throw";
+        RoomReply failedInStep = await gateway.Command(room, "alice", "a1", "add", new AddRequest(100));
+        Assert.Equal((ReplyStatus.Rejected, "unavailable"), (failedInStep.Status, failedInStep.Code));
+        Assert.Equal(2, reads.Count);
+
+        FilterScript.Modes[room.Id] = "none";
+        Assert.Equal(3, await ValueOf(gateway, room));
+        Assert.Equal(
+            ["A:rejected:custom-code", "A:rejected:hook-code", "A:failed:InvalidOperationException", "A:failed:InvalidOperationException"],
+            FilterScript.LogOf(room.Id).Where(entry => entry.StartsWith("A:rejected", StringComparison.Ordinal) || entry.StartsWith("A:failed", StringComparison.Ordinal)));
     }
 }

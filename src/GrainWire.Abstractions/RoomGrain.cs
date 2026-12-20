@@ -124,6 +124,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     // The operation currently running, or null between operations.
     private Operation? _op;
 
+    // The command that is running through the step around every command, from before its first step until the room
+    // has waited for all of it; null otherwise, and always in a room without such a step.
+    private CommandContext? _command;
+
     // The table of the rooms active on this silo and this activation's entry in it, and the silo's problems.
     private readonly RoomTable _table;
     private readonly RoomSummary _summary;
@@ -331,6 +335,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     /// with what the step returned. Reject before calling <paramref name="next"/> where you can: a room with
     /// <see cref="RollbackMode.None"/> trusts a rejection to have changed nothing, and does not trust one made after
     /// the handler ran.
+    /// </para>
+    /// <para>
+    /// Await what <paramref name="next"/> returns: the command is not over while the handler runs. When the step
+    /// returns or throws before that, the room still waits for the handler before it commits or undoes anything.
     /// </para>
     /// </remarks>
     /// <param name="command">The command: its name, sender and data.</param>
@@ -1048,33 +1056,75 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
                 : OnCommand(request.Name, request.Player, new RoomPayload(request.Data, _serializer));
         }
 
-        // The context belongs to the scope the handler alone would run in, and is over when the room leaves it: one a
-        // filter has kept cannot write into a later command's outbox. So nothing here waits for the chain, and a
-        // command pays for the context and for no further await.
+        // The context belongs to the scope the handler alone would run in. Guarded, which made that scope, ends the
+        // command when the chain has returned (LeaveCommandAsync): nothing here awaits the chain, so a command pays
+        // for the context and for no further await.
         CommandContext command = new(this, request, handler, CurrentScope());
-        return _options.Rollback == RollbackMode.None ? RunUntrustedAsync(chain, command) : chain(command);
+        _command = command;
+        return chain(command);
     }
 
     /// <summary>
-    /// Runs a command through its chain in a room with <see cref="RollbackMode.None"/>, which trusts a rejection to
-    /// have changed nothing. One that a step makes after the handler ran to its end is not such a rejection: it is
-    /// marked here, for <see cref="Guarded"/> to go back to what was last saved.
+    /// Ends the command that ran through the step around every command, once its chain has returned or thrown in
+    /// <paramref name="scope"/>. A step can return while a <c>next</c> it called still runs (it did not await it, or
+    /// gave up waiting): the room then waits here, inside the command, for everything the command started, so that
+    /// none of it runs on into the next operation. Not an async method: a command that left nothing running, which is
+    /// every command of a well-behaved step, pays a few reads.
     /// </summary>
-    private async Task<object?> RunUntrustedAsync(Func<CommandContext, Task<object?>> chain, CommandContext command)
+    /// <param name="scope">The scope of the guarded call that is ending.</param>
+    /// <param name="failed">Whether the guarded call failed.</param>
+    private Task LeaveCommandAsync(Scope scope, bool failed)
     {
-        try
+        // Checked by the caller. A guarded call inside the command (ExecuteAsync in its handler) ends in a scope of
+        // its own: the command goes on.
+        CommandContext command = _command!;
+        if (!command.RunsIn(scope))
         {
-            return await chain(command);
+            return Task.CompletedTask;
         }
-        catch
-        {
-            // The scope is the command's own: the chain runs in it, and nothing guarded runs inside a handler.
-            if (command.HandlerReturned)
-            {
-                CurrentScope().HandlerRan = true;
-            }
 
-            throw;
+        if (command.Unfinished() is not null)
+        {
+            return DrainCommandAsync(command, scope, failed);
+        }
+
+        EndCommand(command, scope, failed);
+        return Task.CompletedTask;
+    }
+
+    private async Task DrainCommandAsync(CommandContext command, Scope scope, bool failed)
+    {
+        _log.LogWarning(
+            "Room {RoomType}/{Room}: a step around a command returned while the 'next' it called was still running. The room waits for it before it ends the command: await 'next' in the step.",
+            RoomType, RoomId);
+
+        // What is left running can start more (a filter that calls its own next only now), so look again each time.
+        while (command.Unfinished() is { } task)
+        {
+            try
+            {
+                await task;
+            }
+            catch (Exception)
+            {
+                // The step that left it running has decided how the command ends. How this ended still counts for
+                // whether the state can be trusted (EndCommand).
+            }
+        }
+
+        EndCommand(command, scope, failed);
+    }
+
+    private void EndCommand(CommandContext command, Scope scope, bool failed)
+    {
+        _command = null;
+        command.End();
+
+        // RollbackMode.None trusts a rejection to have changed nothing. That holds for one the room's own code made,
+        // not for one a step made after that code ran, or made of another failure of it.
+        if (failed && _options.Rollback == RollbackMode.None && command.MayHaveChangedState)
+        {
+            scope.RoomCodeRan = true;
         }
     }
 
@@ -1433,21 +1483,35 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         try
         {
             await body();
+
+            // A command that went through the step around every command ends here, before its outbox is taken over.
+            if (_command is not null)
+            {
+                await LeaveCommandAsync(scope, failed: false);
+            }
+
             scope.MergeInto(outer);
             return null;
         }
         catch (Exception ex)
         {
+            // And here when it failed, before the state goes back: what it left running may still change the state.
+            if (_command is not null)
+            {
+                await LeaveCommandAsync(scope, failed: true);
+            }
+
             if (backup is not null)
             {
                 Record.State = backup;
             }
-            else if (scope.HandlerRan || ex is not (RoomUnknownCommandException or RoomRejectedException { MayHaveChangedState: false }))
+            else if (scope.RoomCodeRan || !CommandContext.ChangesNothing(ex))
             {
                 // No copy to go back to. A rejection (or an unknown command, which is one) is trusted to have changed
                 // nothing (that is the RollbackMode.None contract), except the rejection of a payload that could not
                 // be read: the handler may have changed the state before it read the payload. And except one that the
-                // step around the command made after its handler had run: the handler has changed what it changes.
+                // step around the command made after the room's own code had run, or made of another failure of that
+                // code: the state is then whatever that code left.
                 // Anything else may have left the state half-changed, so go back to what was last saved.
                 if (_storage is not null)
                 {
@@ -1463,9 +1527,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
                 }
                 else if (ex is RoomRejectedException or RoomUnknownCommandException)
                 {
-                    // Only after the handler ran (the test above): the room's own step refused the command too late.
+                    // Only after the room's own code ran (the test above): a step refused the command too late.
                     _log.LogWarning(
-                        "Room {RoomType}/{Room} uses RollbackMode.None and a command was rejected after its handler ran: its state may be inconsistent. Reject before calling next.",
+                        "Room {RoomType}/{Room} uses RollbackMode.None and a command was rejected after its handler or the room's AroundCommand ran: its state may be inconsistent. Reject before calling next.",
                         RoomType, RoomId);
                 }
                 else
@@ -2845,10 +2909,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         public bool Close;
         public string? CloseMessage;
 
-        // The command's handler ran to its end in this scope before the command failed, so a rejection is not one that
-        // changed nothing. Set only in a room with RollbackMode.None, for a command that goes through the step around
-        // every command.
-        public bool HandlerRan;
+        // The room's own code (the handler, or the room's AroundCommand) ran in this scope before the command failed
+        // with something else, so a rejection is not one that changed nothing. Set only in a room with
+        // RollbackMode.None, for a command that goes through the step around every command.
+        public bool RoomCodeRan;
 
         public void MergeInto(Scope target)
         {

@@ -12,6 +12,14 @@ public static class FilterScript
     /// <summary>What the steps do for a room id: see <see cref="OuterFilter"/> and <see cref="HookedRoomBase"/>.</summary>
     public static readonly ConcurrentDictionary<string, string> Modes = new();
 
+    /// <summary>
+    /// What the room's own step does for a room id, where a test steers it apart from the filter. Without an entry it
+    /// goes by <see cref="Modes"/>.
+    /// </summary>
+    public static readonly ConcurrentDictionary<string, string> HookModes = new();
+
+    private static readonly ConcurrentDictionary<(string Room, string Name), TaskCompletionSource> s_gates = new();
+
     /// <summary>The context of the last command of a room id whose mode was "keep".</summary>
     public static readonly ConcurrentDictionary<string, CommandContext> Kept = new();
 
@@ -28,12 +36,25 @@ public static class FilterScript
 
     /// <summary>The mode of a room id, or null.</summary>
     public static string? Mode(string room) => Modes.TryGetValue(room, out string? mode) ? mode : null;
+
+    /// <summary>The mode of the room's own step for a room id, or null.</summary>
+    public static string? HookMode(string room) => HookModes.TryGetValue(room, out string? mode) ? mode : Mode(room);
+
+    /// <summary>
+    /// A gate of a room id, by name: a step or a handler waits at it until the test opens it, or opens it to tell the
+    /// test how far it is.
+    /// </summary>
+    public static TaskCompletionSource Gate(string room, string name) =>
+        s_gates.GetOrAdd((room, name), static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
 }
 
 /// <summary>
 /// The outermost test filter, "A". It notes what it sees of each command and how the rest ended, and does what the
 /// room's mode says: "reject" and "throw" before the rest, "skip" in place of it, "send" (to the sender, and to
 /// everyone) before it, "keep" the context, and after the rest "replace" its result, call it "twice", or "reject-after".
+/// "give-up" starts the rest, waits for it only until the test opens the gate "give-up", and then rejects; "forget"
+/// starts the rest and returns without waiting for it. "reject-failure" rejects when the rest failed, and
+/// "reject-any" also when the rest rejected.
 /// </summary>
 public sealed class OuterFilter : IRoomCommandFilter
 {
@@ -61,6 +82,20 @@ public sealed class OuterFilter : IRoomCommandFilter
                 FilterScript.Kept[room] = command;
                 FilterScript.KeptNext[room] = next;
                 break;
+            case "give-up":
+                Task<object?> rest = next(command);
+                if (await Task.WhenAny(rest, FilterScript.Gate(room, "give-up").Task) != rest)
+                {
+                    FilterScript.Log(room, "A:gave-up");
+                    FilterScript.Gate(room, "gave-up").TrySetResult();
+                    command.Reject("it took too long", "gave-up");
+                }
+
+                return await rest;
+            case "forget":
+                _ = next(command);
+                FilterScript.Log(room, "A:forgot");
+                return "forgot";
         }
 
         object? result;
@@ -71,11 +106,21 @@ public sealed class OuterFilter : IRoomCommandFilter
         catch (RoomRejectedException rejected)
         {
             FilterScript.Log(room, $"A:rejected:{rejected.Code}");
+            if (mode == "reject-any")
+            {
+                command.Reject("not now", "unavailable");
+            }
+
             throw;
         }
         catch (Exception failure)
         {
             FilterScript.Log(room, $"A:failed:{failure.GetType().Name}");
+            if (mode is "reject-failure" or "reject-any")
+            {
+                command.Reject("not now", "unavailable");
+            }
+
             throw;
         }
 
@@ -121,17 +166,48 @@ public sealed class DependentFilter(MissingService missing) : IRoomCommandFilter
 }
 
 /// <summary>
+/// A counter room with "add-when-released": a handler that waits at the room's gate "handler" before it adds and
+/// sends, and opens the gates "handler-waiting" and "handler-done" to say how far it is.
+/// </summary>
+public abstract class GatedCounterRoomBase : CounterRoomBase
+{
+    [OnMessage("add-when-released")]
+    public async Task<int> AddWhenReleased(PlayerId player, AddRequest request)
+    {
+        FilterScript.Log(RoomId, "handler:waiting");
+        FilterScript.Gate(RoomId, "handler-waiting").TrySetResult();
+        await FilterScript.Gate(RoomId, "handler").Task;
+        try
+        {
+            return Add(player, request);
+        }
+        finally
+        {
+            FilterScript.Log(RoomId, "handler:done");
+            FilterScript.Gate(RoomId, "handler-done").TrySetResult();
+        }
+    }
+}
+
+/// <summary>
 /// A counter room with a step of its own around every command, "H": it notes the room's value before and after the
 /// handler, and does what the room's mode says: "hook-reject", or "hook-change-then-reject", which changes the state and
-/// sends before it rejects. "execute-later" runs work through ExecuteAsync from a timer, outside any command.
+/// sends before it rejects; "hook-skip" adds 5 and returns 42 in place of the handler, and "hook-add-then-throw" adds 5
+/// and throws. "execute-later" runs work through ExecuteAsync from a timer, outside any command.
 /// </summary>
-public abstract class HookedRoomBase : CounterRoomBase
+public abstract class HookedRoomBase : GatedCounterRoomBase
 {
     protected override async Task<object?> AroundCommand(CommandContext command, Func<CommandContext, Task<object?>> next)
     {
         FilterScript.Log(RoomId, $"H:before:{command.Name}:{State.Value}");
-        switch (FilterScript.Mode(RoomId))
+        switch (FilterScript.HookMode(RoomId))
         {
+            case "hook-skip":
+                State.Value += 5;
+                return 42;
+            case "hook-add-then-throw":
+                State.Value += 5;
+                throw new InvalidOperationException("hook boom");
             case "hook-reject":
                 Reject("the room says no", "hook-code");
                 break;
@@ -169,11 +245,15 @@ public sealed class FilteredPersistentRoom : HookedRoomBase;
 
 /// <summary>In memory, RollbackMode.None, with the filter A.</summary>
 [RoomType("filtered-none")]
-public sealed class FilteredTrustingRoom : CounterRoomBase;
+public sealed class FilteredTrustingRoom : GatedCounterRoomBase;
 
 /// <summary>Saved to the shared test storage, RollbackMode.None, with the filter A.</summary>
 [RoomType("pfiltered-none")]
-public sealed class FilteredPersistentTrustingRoom : CounterRoomBase;
+public sealed class FilteredPersistentTrustingRoom : GatedCounterRoomBase;
+
+/// <summary>Saved to the shared test storage, RollbackMode.None, with the filter A and the room's own step.</summary>
+[RoomType("phooked-none")]
+public sealed class HookedPersistentTrustingRoom : HookedRoomBase;
 
 /// <summary>In memory, with the room's own step and no registered filter.</summary>
 [RoomType("hook-only")]
@@ -204,10 +284,16 @@ public static class FilterRooms
         .AddCommandFilter<OuterFilter>("pfiltered")
         .AddCommandFilter<OuterFilter>("filtered-none")
         .AddCommandFilter<OuterFilter>("pfiltered-none")
+        .AddCommandFilter<OuterFilter>("phooked-none")
         .AddCommandFilter<OuterFilter>("filtered-open")
         .ConfigureRoom("pfiltered", o => o.StorageProvider = TestSilo.Storage)
         .ConfigureRoom("filtered-none", o => o.Rollback = RollbackMode.None)
         .ConfigureRoom("pfiltered-none", o =>
+        {
+            o.StorageProvider = TestSilo.Storage;
+            o.Rollback = RollbackMode.None;
+        })
+        .ConfigureRoom("phooked-none", o =>
         {
             o.StorageProvider = TestSilo.Storage;
             o.Rollback = RollbackMode.None;

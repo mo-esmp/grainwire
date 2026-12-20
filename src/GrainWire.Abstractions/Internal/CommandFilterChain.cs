@@ -72,18 +72,27 @@ internal static class CommandFilterChain
         Func<CommandContext, Task<object?>> next = new Innermost(filters.Length).Invoke;
         for (int i = filters.Length - 1; i >= 0; i--)
         {
-            next = new Link(filters[i], i, next).Invoke;
+            next = new Link(filters[i], i, filters.Length, next).Invoke;
         }
 
         return next;
     }
 
-    private sealed class Link(IRoomCommandFilter filter, int place, Func<CommandContext, Task<object?>> next)
+    private sealed class Link(IRoomCommandFilter filter, int place, int count, Func<CommandContext, Task<object?>> next)
     {
         public Task<object?> Invoke(CommandContext command)
         {
             command.Enter(place);
-            return filter.InvokeAsync(command, next);
+            Task<object?> task = filter.InvokeAsync(command, next);
+
+            // The room waits for the first filter itself. One after it was called by a filter that may not wait, so
+            // the command keeps what it returned for the room to wait for, unless it is finished already.
+            if (place > 0 && !task.IsCompleted)
+            {
+                command.Track(place - 1, count - 1, task);
+            }
+
+            return task;
         }
     }
 
