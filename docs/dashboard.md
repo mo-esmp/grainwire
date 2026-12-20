@@ -242,8 +242,9 @@ The rest of the answer is bounded too. It lists the first 500 members and the 10
 there are; a text over 256 characters is cut, and the texts of the members and deadlines together take at most
 256 KB, the deadlines first. The page says when something was left out.
 
-A room whose type or id is `.` or `..` cannot be opened from the dashboard, though both are valid room names: a
-browser takes such a part out of the address it asks for.
+The page asks for a room by its type and id in the query string, not the path, so any id comes back as it was: `.`
+and `..`, which a browser would take out of a path, and a player id with a slash, which a server would leave encoded
+there.
 
 ### When the page cannot answer
 
@@ -291,12 +292,13 @@ the path.
 |---|---|
 | `api/v1/overview` | `cluster`; `silos`, each with `silo`, `at` (when it answered), `attention`, `commands`, `rejections`, `problems` and `types` (each with `type`, `rooms` and `online`); `missing` |
 | `api/v1/rooms?type=&search=&attention=&sort=&limit=` | `matched`, how many rooms matched; `rooms`, the best of them; `missing` |
-| `api/v1/rooms/{type}/{id}` | `room`; `look`; `state`, `stateBytes`, `stateError`; `members` and `memberCount`; `deadlines` and `deadlineCount`; `truncated`; `keptEvents`; `problems`; `missing` |
+| `api/v1/room?type=&id=` | `room`; `look`; `state`, `stateBytes`, `stateError`; `members` and `memberCount`; `deadlines` and `deadlineCount`; `truncated`; `keptEvents`; `problems`; `missing` |
 | `api/v1/problems?type=&limit=` | `matched`; `problems`, newest first; `missing` |
 
 | Parameter | Values |
 |---|---|
-| `type` | A room type: only its rooms or problems |
+| `type` | A room type: only its rooms or problems; for `room`, the room's type, needed |
+| `id` | For `room`, the room's id, needed. It is in the query string, not the path, since in a path ASP.NET Core leaves an encoded slash as it is and decodes the rest, and a user channel's id, the player id, can hold anything |
 | `search` | A part of the room's id: ASCII letters in any case, other characters as they are |
 | `attention` | `true` or `false` (the default), in any case and with spaces around it allowed: only the rooms that need attention |
 | `sort` | `attention` (the default), `members`, `commands` or `newest` |

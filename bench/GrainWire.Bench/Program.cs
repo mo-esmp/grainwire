@@ -29,8 +29,8 @@ using GrainWire.Server;
 // QoS every client subscribes to its inbox with. The two --max-outgoing options set the gateways' limits of that name.
 // --look has someone look at the rooms: the first gateway maps the dashboard (AllowAnonymousAccess), and while the
 // commands run the benchmark asks it two questions, GET /grainwire/api/v1/rooms (the list, in the API's default order
-// and limit) and GET /grainwire/api/v1/rooms/bench/<id> (one room), one of each at a time, each 2 s after its last was
-// answered or failed. It does not ask for the overview or the problems, nor load the page. The room is the first of
+// and limit) and GET /grainwire/api/v1/room?type=bench&id=<id> (one room), one of each at a time, each 2 s after its
+// last was answered or failed. It does not ask for the overview or the problems, nor load the page. The room is the first of
 // "many small rooms" (its two players send commands like every other's), and the big room itself. It needs a build
 // with the dashboard (src/GrainWire.Dashboard); older versions refuse it.
 // --failing has every room's first player also send the command "fail" every 2 s while the commands run; the room's

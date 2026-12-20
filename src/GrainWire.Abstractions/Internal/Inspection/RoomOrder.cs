@@ -381,9 +381,11 @@ internal readonly record struct RoomRank(int Group, long Value, GrainId Room) : 
 
 /// <summary>
 /// A row's place in an order, for the merge of the rows of several silos: as the <see cref="RoomRank"/> of the summary
-/// the row was made of. Ties are broken by the room type, then the id, compared ordinally. That orders them as their
-/// grain ids do: both are ASCII, and a grain id holds the type after the same prefix for every room, then the id. Made
-/// of the row's own strings, it allocates nothing.
+/// the row was made of. Ties are broken by the room type, then the id, compared by code point. That orders them as their
+/// grain ids do: a grain id holds the type after the same prefix for every room, then the id, in UTF-8, whose bytes
+/// sort as the code points do. A user channel's id can hold any character, and UTF-16 code units sort otherwise: a
+/// character above U+E000 would come after a pair of surrogates there, and before it in the grain id. Made of the
+/// row's own strings, it allocates nothing.
 /// </summary>
 /// <param name="Group">As in <see cref="RoomRank.Group"/>.</param>
 /// <param name="Value">As in <see cref="RoomRank.Value"/>.</param>
@@ -406,7 +408,30 @@ internal readonly record struct RowRank(int Group, long Value, string Type, stri
             return byValue;
         }
 
-        int byType = string.CompareOrdinal(Type, other.Type);
-        return byType != 0 ? byType : string.CompareOrdinal(Id, other.Id);
+        int byType = CompareByCodePoint(Type, other.Type);
+        return byType != 0 ? byType : CompareByCodePoint(Id, other.Id);
+    }
+
+    /// <summary>
+    /// Compares two strings as their UTF-8 bytes compare. They first differ in one UTF-16 code unit; below the
+    /// surrogates that is the order of the code points. From there, the code units above the surrogates are moved
+    /// below them, so that a pair of surrogates, which stands for a code point above U+FFFF, comes after them all.
+    /// </summary>
+    internal static int CompareByCodePoint(string left, string right)
+    {
+        int length = Math.Min(left.Length, right.Length);
+        for (int i = 0; i < length; i++)
+        {
+            char a = left[i];
+            char b = right[i];
+            if (a != b)
+            {
+                return a >= 0xD800 && b >= 0xD800 ? Fixup(a).CompareTo(Fixup(b)) : a.CompareTo(b);
+            }
+        }
+
+        return left.Length.CompareTo(right.Length);
+
+        static int Fixup(char c) => c >= 0xE000 ? c - 0x800 : c + 0x2000;
     }
 }

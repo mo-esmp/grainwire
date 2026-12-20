@@ -81,7 +81,9 @@ only in Development, where it needs no sign-in; see [`ChatServerHost.cs`](Chat.S
 - **Watch the rooms.** Open the dashboard while two users chat. A chat is listed only while someone has it open,
   with how many people have; its state is what the room loaded from the database: the kind, the title and every member.
   Its members are only the people who have it open. Each signed-in user's channel is listed too, with no state. The
-  total of members online counts a user once in their channel and once more in the chat they have open.
+  total of members online counts a user once in their channel and once more in the chat they have open. A member
+  whose last connection dropped stays in the room as reconnecting for its grace period (30 seconds by default), so a
+  chat can be listed with a member and none of them online; it leaves the list when the last member's grace runs out.
 
 ## What the sample leaves out
 

@@ -27,7 +27,7 @@ public sealed class DashboardAccessTests
         .. PageFiles.Embedded.Files.Select(file => (prefix + "/grainwire/" + file.Name, HttpStatusCode.OK)),
         (prefix + "/grainwire/api/v1/overview", HttpStatusCode.OK),
         (prefix + "/grainwire/api/v1/rooms", HttpStatusCode.OK),
-        (prefix + "/grainwire/api/v1/rooms/chess/game", HttpStatusCode.OK),
+        (prefix + "/grainwire/api/v1/room?type=chess&id=game", HttpStatusCode.OK),
         (prefix + "/grainwire/api/v1/problems", HttpStatusCode.OK),
     ];
 
