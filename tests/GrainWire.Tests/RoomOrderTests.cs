@@ -120,13 +120,31 @@ public sealed class RoomOrderTests
         // The search looks at the id, not the type.
         Assert.Empty(Ids(rooms, Query(search: "chess"), 1));
 
-        // No room id could contain a search that is no valid segment.
+        // A search no id contains matches nothing.
         Assert.Equal(0, RoomOrder.Select(rooms, Query(search: "abc 1"), s_silo, 1).Matched);
         Assert.False(RoomOrder.Matches(rooms[0], Query(search: "ABC/1"), 1));
         Assert.Equal(0, RoomOrder.Select(rooms, Query(search: "ä"), s_silo, 1).Matched);
 
         Assert.Equal(4, RoomOrder.Select(rooms, Query(search: ""), s_silo, 1).Matched);
         Assert.Equal(4, RoomOrder.Select(rooms, Query(search: null), s_silo, 1).Matched);
+    }
+
+    [Fact]
+    public void Search_finds_a_user_channel_whose_player_id_has_any_characters()
+    {
+        // A user channel's id is the player id: it can hold characters an app's room id cannot, and be longer.
+        string longId = "bob@example.com/" + new string('x', 200);
+        RoomSummary[] rooms = [Summary("Älice@example.com", type: UserChannel.RoomType), Summary(longId, type: UserChannel.RoomType), Summary("alice")];
+
+        Assert.Equal(["Älice@example.com"], Ids(rooms, Query(search: "Älice@EXAMPLE.COM"), 1));
+        Assert.Equal([longId], Ids(rooms, Query(search: "COM/" + new string('X', 200)), 1));
+        Assert.Equal(["alice"], Ids(rooms, Query(search: "ALICE"), 1));
+
+        // ASCII letters match in any case; other characters only as they are.
+        Assert.Empty(Ids(rooms, Query(search: "älice@"), 1));
+
+        // No room id is longer than a player id may be.
+        Assert.Equal(0, RoomOrder.Select(rooms, Query(search: new string('x', UserChannel.MaxPlayerLength + 1)), s_silo, 1).Matched);
     }
 
     [Fact]
@@ -196,6 +214,10 @@ public sealed class RoomOrderTests
         [
             ("go", "b"), ("go", "a"), ("chess", "b"), ("chess", "c"), ("chess", "a"), ("Chess", "a"), ("chess", "A"),
             ("chess", "ab"), ("chess", "a-b"), ("chess", "a.b"), ("chess", "a_b"), ("chess", "a9"), ("chess", "aa"), ("go-x", "a"),
+
+            // A user channel's id is a player id, of any characters: UTF-16 would put the pair of surrogates first.
+            (UserChannel.RoomType, "user-\uF900"), (UserChannel.RoomType, "user-😀"), (UserChannel.RoomType, "user-é"),
+            (UserChannel.RoomType, "user-\uFFFD"), (UserChannel.RoomType, "user-\uD7FF"), (UserChannel.RoomType, "user-z"),
         ];
         RoomSummary[] rooms = [.. names.Select(name => Summary(name.Id, name.Type))];
         foreach (RoomSort sort in Enum.GetValues<RoomSort>())
@@ -208,6 +230,26 @@ public sealed class RoomOrderTests
             (IReadOnlyList<RoomRow> merged, _) = RoomOrder.Merge([odd, even], Query(sort));
 
             Assert.Equal(fromSummaries.Select(row => $"{row.Type}/{row.Id}"), merged.Select(row => $"{row.Type}/{row.Id}"));
+        }
+    }
+
+    [Fact]
+    public void The_best_of_tied_user_channels_is_the_same_whether_they_share_a_silo_or_not()
+    {
+        RoomSummary bmp = Summary("user-\uF900", type: UserChannel.RoomType);
+        RoomSummary pair = Summary("user-😀", type: UserChannel.RoomType);
+        foreach (RoomSort sort in Enum.GetValues<RoomSort>())
+        {
+            RoomQuery query = Query(sort, search: "user-", limit: 1);
+            string together = Assert.Single(RoomOrder.Select([bmp, pair], query, s_silo, 1).Rooms).Id;
+
+            SiloRooms one = new() { Silo = s_silo, Rooms = RoomOrder.Select([pair], query, s_silo, 1).Rooms, Matched = 1 };
+            SiloRooms other = new() { Silo = s_silo, Rooms = RoomOrder.Select([bmp], query, s_silo, 1).Rooms, Matched = 1 };
+            (IReadOnlyList<RoomRow> merged, int matched) = RoomOrder.Merge([one, other], query);
+
+            Assert.Equal(2, matched);
+            Assert.Equal(together, Assert.Single(merged).Id);
+            Assert.Equal("user-\uF900", together);
         }
     }
 

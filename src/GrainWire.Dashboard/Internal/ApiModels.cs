@@ -55,7 +55,7 @@ internal static class ApiModels
         new(problems.Matched, [.. problems.Problems.Select(Problem)], Missing(problems.Missing));
 
     /// <summary>
-    /// The answer of <c>rooms/{type}/{id}</c> for a room that was found. Its state is parsed here, so that only JSON is
+    /// The answer of <c>room?type=&amp;id=</c> for a room that was found. Its state is parsed here, so that only JSON is
     /// written into the answer: a state that is not JSON, as one of a serializer of another format, is
     /// <see cref="LookOutcome.StateFailed"/>, with why.
     /// </summary>

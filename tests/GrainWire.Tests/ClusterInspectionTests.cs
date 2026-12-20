@@ -66,6 +66,25 @@ public sealed class ClusterInspectionTests(InspectorClusterFixture fixture) : IC
     }
 
     [Fact]
+    public async Task A_user_channel_is_found_by_its_type_and_the_player_id_whatever_its_characters()
+    {
+        // A player id is the authenticator's, so it can hold what no room id of an app may, and be longer.
+        string mark = Guid.NewGuid().ToString("N");
+        string player = $"Älice {mark}@example.com/" + new string('x', 140);
+        RoomAddress channel = UserChannel.For(player);
+        Assert.Equal(ReplyStatus.Ok, (await new FakeGateway(fixture.Client.Grains).Join(channel, player, "a1").WaitAsync(s_wait)).Status);
+        ClusterInspector inspector = InspectorOn(fixture.Client);
+
+        ClusterRoom room = await inspector.RoomAsync(UserChannel.RoomType, player, CancellationToken.None).WaitAsync(s_wait);
+        Assert.Equal((player, LookOutcome.StateHidden), (room.Details?.Room.Id, room.Details?.Outcome));
+        Assert.Equal([player], room.Details?.Members.Select(member => member.Player));
+
+        ClusterRooms found = await inspector.RoomsAsync(new RoomQuery(UserChannel.RoomType, $"Älice {mark.ToUpperInvariant()}@EXAMPLE.com/", false, RoomSort.Attention, 100), CancellationToken.None)
+            .WaitAsync(s_wait);
+        Assert.Equal([player], found.Rooms.Select(row => row.Id));
+    }
+
+    [Fact]
     public async Task A_client_of_two_healthy_silos_reports_two_and_a_complete_answer()
     {
         ClusterOverview overview = await InspectorOn(fixture.Client).OverviewAsync(CancellationToken.None).WaitAsync(s_wait);

@@ -150,6 +150,11 @@ function details(room: ReturnType<typeof roomRow>, extra: Record<string, unknown
   };
 }
 
+/** Whether a request asks for one room: by its type and id in the query string, where every character comes back. */
+function isRoom(url: URL, id: string, type = "chess"): boolean {
+  return url.pathname === `${api}room` && url.searchParams.get("type") === type && url.searchParams.get("id") === id;
+}
+
 function json(route: Route, body: unknown, status = 200, contentType = "application/json; charset=utf-8"): Promise<void> {
   return route.fulfill({ status, contentType, body: JSON.stringify(body), headers: { "cache-control": "no-store" } });
 }
@@ -164,7 +169,7 @@ async function answerRooms(page: Page, rooms: unknown[], matched = rooms.length)
 
 async function answerRoom(page: Page, id: string, status: number, body: unknown): Promise<void> {
   await page.route(
-    (url) => url.pathname === `${api}rooms/chess/${id}`,
+    (url) => isRoom(url, id),
     (route) => json(route, body, status, status === 200 ? "application/json; charset=utf-8" : "application/problem+json; charset=utf-8"),
   );
 }
@@ -336,6 +341,9 @@ test("a silo that is missing is named and the totals are marked as partial", asy
   await expect(page.locator("#partial")).toBeVisible();
   await expect(page.locator("#partial")).toContainText("partial");
   await expect(page.locator("#rooms-total")).toContainText("3");
+  // The total adds up each room's members online, so it is not called a count of people.
+  await expect(page.locator("#online")).toHaveText("5 members online");
+  await expect(page.locator("#online")).toHaveAttribute("title", /person in two rooms is counted twice/);
 
   // The same answer again leaves nothing to compare: the rate is not known.
   await expect(page.locator("#rate")).toContainText("–");
@@ -365,7 +373,7 @@ test("what came of a look is said in words", async ({ page }) => {
     ["state-hidden", { state: null }, "shows no state"],
   ];
   for (const [look, extra, words] of looks) {
-    await page.unroute((url) => url.pathname === `${api}rooms/chess/looked-at`);
+    await page.unroute((url) => isRoom(url, "looked-at"));
     await answerRoom(page, "looked-at", 200, details(room, { look, ...extra }));
     await page.goto(`${dashboard}#/rooms/chess/looked-at`);
     await page.reload();
@@ -377,7 +385,7 @@ test("what came of a look is said in words", async ({ page }) => {
 async function answerRoomWithState(page: Page, id: string, state: string): Promise<void> {
   const body = JSON.stringify(details(roomRow(id), { state: "(state)" })).replace('"(state)"', state);
   await page.route(
-    (url) => url.pathname === `${api}rooms/chess/${id}`,
+    (url) => isRoom(url, id),
     (route) => route.fulfill({ status: 200, contentType: "application/json; charset=utf-8", body, headers: { "cache-control": "no-store" } }),
   );
 }
@@ -579,23 +587,44 @@ test("an answer the page cannot show marks the numbers as old, and the page asks
   await page.goto(`${dashboard}#/rooms/chess/broken`);
 
   await expect(page.locator("#old")).toContainText("could not be shown");
-  const asked = () => questions.urls.filter((url) => new URL(url).pathname === `${api}rooms/chess/broken`).length;
+  const asked = () => questions.urls.filter((url) => isRoom(new URL(url), "broken")).length;
   await expect.poll(asked, { timeout: 6_000 }).toBeGreaterThanOrEqual(3);
 });
 
-test("a room named . or .. is not asked for, and the rest of the page goes on", async ({ page }) => {
+test("a room whose id a path would change is asked for by its own id, and opened", async ({ page }) => {
+  // A browser takes . and .. out of a path, and a server leaves an encoded slash as it is and decodes the rest; a user
+  // channel's id is a player id, which can hold any of them. In the query string each comes back as it was.
   const questions = countQuestions(page);
-  const overviews = () => questions.urls.filter((url) => new URL(url).pathname === `${api}overview`).length;
-  for (const id of ["..", "."]) {
-    await page.goto(`${dashboard}#/rooms/chess/${id}`);
-    await expect(page.locator("#look"), id).toContainText("cannot open a room");
-    await expect(page.locator("#signed-out"), id).toBeHidden();
-    const asked = overviews();
-    await expect.poll(overviews, { message: id, timeout: 6_000 }).toBeGreaterThan(asked);
+  const ids = ["..", ".", "alice/team", "alice%2Fteam", "a+b &c=d#é?"];
+  for (const id of ids) {
+    await answerRoom(page, id, 200, details(roomRow(id), { state: { name: id } }));
   }
 
-  // A browser takes . and .. out of a path: asking for them would ask for something else.
-  expect(questions.urls.filter((url) => new URL(url).pathname.startsWith(`${api}rooms`))).toEqual([]);
+  for (const id of ids) {
+    await page.goto(`${dashboard}#/rooms/chess/${encodeURIComponent(id)}`);
+    await expect(page.locator("h1"), id).toHaveText(`chess/${id}`);
+    await expect(page.locator("#state"), id).toContainText(JSON.stringify(id));
+  }
+
+  const asked = questions.urls.map((url) => new URL(url)).filter((url) => url.pathname === `${api}room`);
+  expect(new Set(asked.map((url) => url.searchParams.get("id")))).toEqual(new Set(ids));
+});
+
+test("Find asks for the text as it is typed, spaces and all", async ({ page }) => {
+  // A player id can hold spaces: "ann " finds "ann b" and not "anne", and a space alone finds every id with one.
+  const questions = countQuestions(page);
+  const searches = () =>
+    questions.urls.map((url) => new URL(url)).filter((url) => url.pathname === `${api}rooms`).map((url) => url.searchParams.get("search"));
+  await page.goto(dashboard);
+
+  await page.getByLabel("Find").fill("ann ");
+  await expect.poll(searches).toContain("ann ");
+  await page.getByLabel("Find").fill(" ");
+  await expect.poll(searches).toContain(" ");
+
+  // The address keeps it, so a reload asks the same.
+  await page.reload();
+  await expect(page.getByLabel("Find")).toHaveValue(" ");
 });
 
 test("typing in Find and leaving at once does not bring the list back", async ({ page }) => {

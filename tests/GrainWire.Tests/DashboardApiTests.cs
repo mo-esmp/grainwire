@@ -60,7 +60,7 @@ public sealed class DashboardApiTests
 
         string[] answers =
         [
-            "/grainwire/api/v1/overview", "/grainwire/api/v1/rooms", "/grainwire/api/v1/rooms/chess/game", "/grainwire/api/v1/rooms/chess/absent",
+            "/grainwire/api/v1/overview", "/grainwire/api/v1/rooms", "/grainwire/api/v1/room?type=chess&id=game", "/grainwire/api/v1/room?type=chess&id=absent",
             "/grainwire/api/v1/problems", "/grainwire/api/v1/rooms?sort=oldest",
         ];
         foreach (string path in answers)
@@ -164,7 +164,7 @@ public sealed class DashboardApiTests
         AssertProblem(Assert.Single(problems.RootElement.GetProperty("problems").EnumerateArray()), problem);
         Assert.True(problems.RootElement.TryGetProperty("missing", out _));
 
-        using JsonDocument room = await GetJsonAsync(host, "/grainwire/api/v1/rooms/chess/stuck", HttpStatusCode.OK);
+        using JsonDocument room = await GetJsonAsync(host, "/grainwire/api/v1/room?type=chess&id=stuck", HttpStatusCode.OK);
         JsonElement details = room.RootElement;
         AssertStuckRoom(details.GetProperty("room"), inspector.Silo);
         Assert.Equal("no-answer", details.GetProperty("look").GetString());
@@ -216,7 +216,7 @@ public sealed class DashboardApiTests
         other.Throws = situation is Situation.FoundAfterAFailure or Situation.NotAnswered;
         await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos);
 
-        using JsonDocument answer = await GetJsonAsync(host, "/grainwire/api/v1/rooms/chess/game", status);
+        using JsonDocument answer = await GetJsonAsync(host, "/grainwire/api/v1/room?type=chess&id=game", status);
 
         JsonElement missing = answer.RootElement.GetProperty("missing");
         if (look is not null)
@@ -255,6 +255,7 @@ public sealed class DashboardApiTests
         [
             "rooms?sort=oldest", "rooms?sort=Members", "rooms?limit=0", "rooms?limit=501", "rooms?limit=-1", "rooms?limit=ten", "rooms?limit=1.5",
             "rooms?attention=maybe", "rooms?sort=members&sort=newest", "problems?limit=0", "problems?limit=201", "problems?limit=x",
+            "room", "room?type=chess", "room?id=game", "room?type=chess&id=", "room?type=chess&id=game&id=other",
         ];
         foreach (string question in invalid)
         {
@@ -292,7 +293,7 @@ public sealed class DashboardApiTests
         inspector.Details = inspector.Details! with { State = state, StateBytes = state.Length };
         await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos);
 
-        using JsonDocument answer = await GetJsonAsync(host, "/grainwire/api/v1/rooms/chess/game", HttpStatusCode.OK);
+        using JsonDocument answer = await GetJsonAsync(host, "/grainwire/api/v1/room?type=chess&id=game", HttpStatusCode.OK);
 
         Assert.Equal("state-failed", answer.RootElement.GetProperty("look").GetString());
         Assert.Equal(JsonValueKind.Null, answer.RootElement.GetProperty("state").ValueKind);
@@ -324,7 +325,7 @@ public sealed class DashboardApiTests
         foreach (TestNode host in new[] { silo, client })
         {
             using HttpClient http = new() { BaseAddress = new Uri($"http://127.0.0.1:{host.HttpPort}"), Timeout = s_wait };
-            using HttpResponseMessage response = await http.GetAsync($"/grainwire/api/v1/rooms/{room.Type}/{room.Id}");
+            using HttpResponseMessage response = await http.GetAsync($"/grainwire/api/v1/room?type={Uri.EscapeDataString(room.Type)}&id={Uri.EscapeDataString(room.Id)}");
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             using JsonDocument answer = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
 
@@ -341,6 +342,36 @@ public sealed class DashboardApiTests
             using JsonDocument overviewAnswer = JsonDocument.Parse(await overview.Content.ReadAsByteArrayAsync());
             Assert.Equal(cluster.ClusterId, overviewAnswer.RootElement.GetProperty("cluster").GetString());
             Assert.Equal(siloAddress, Assert.Single(overviewAnswer.RootElement.GetProperty("silos").EnumerateArray()).GetProperty("silo").GetString());
+        }
+    }
+
+    /// <summary>
+    /// A user channel's id is the player id, which can hold anything. In a path, ASP.NET Core leaves an encoded slash
+    /// as it is and decodes the rest, so alice/team and alice%2Fteam would read the same; in the query string each
+    /// comes back as it was. All are active at once, so a mix-up would show another player's channel.
+    /// </summary>
+    [Fact]
+    public async Task Each_user_channel_is_opened_by_its_own_player_id_whatever_its_characters()
+    {
+        TestClusterInfo cluster = new();
+        await using TestNode silo = await TestNode.StartSiloWithGateway(cluster, primary: true,
+            services: static services => services.AddGrainWireDashboard(), app: static app => app.MapGrainWireDashboard());
+        string[] players = ["alice/team", "alice%2Fteam", "..", "a+b &c=d#é"];
+        FakeGateway gateway = new(silo.Grains);
+        foreach (string player in players)
+        {
+            Assert.Equal(ReplyStatus.Ok, (await gateway.Join(UserChannel.For(player), player, "c-" + player).WaitAsync(s_wait)).Status);
+        }
+
+        using HttpClient http = new() { BaseAddress = new Uri($"http://127.0.0.1:{silo.HttpPort}"), Timeout = s_wait };
+        foreach (string player in players)
+        {
+            using JsonDocument answer = await GetJsonAsync(http,
+                $"/grainwire/api/v1/room?type={Uri.EscapeDataString(UserChannel.RoomType)}&id={Uri.EscapeDataString(player)}", HttpStatusCode.OK);
+            JsonElement details = answer.RootElement;
+            Assert.Equal((UserChannel.RoomType, player),
+                (details.GetProperty("room").GetProperty("type").GetString(), details.GetProperty("room").GetProperty("id").GetString()));
+            Assert.Equal(player, Assert.Single(details.GetProperty("members").EnumerateArray()).GetProperty("player").GetString());
         }
     }
 
@@ -427,9 +458,9 @@ public sealed class DashboardApiTests
             using HttpClient leaving = new() { BaseAddress = host.Client.BaseAddress, Timeout = s_wait };
             using CancellationTokenSource leave = new();
 
-            Task<HttpResponseMessage> first = leaving.GetAsync("/grainwire/api/v1/rooms/chess/game", leave.Token);
+            Task<HttpResponseMessage> first = leaving.GetAsync("/grainwire/api/v1/room?type=chess&id=game", leave.Token);
             await inspector.Asked.Task.WaitAsync(s_wait);
-            Task<HttpResponseMessage> second = host.Client.GetAsync("/grainwire/api/v1/rooms/chess/game");
+            Task<HttpResponseMessage> second = host.Client.GetAsync("/grainwire/api/v1/room?type=chess&id=game");
             await Polling.Until(() => Volatile.Read(ref arrivals) == 2, "the second viewer's request");
             await leave.CancelAsync();
             await firstLeft.Task.WaitAsync(s_wait);
@@ -458,10 +489,10 @@ public sealed class DashboardApiTests
         {
             await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos, services: StoppedClock);
             Task<HttpResponseMessage>[] running =
-                [.. Enumerable.Range(0, AnswerCache.MaxAnswers).Select(i => host.Client.GetAsync($"/grainwire/api/v1/rooms/chess/r{i}"))];
+                [.. Enumerable.Range(0, AnswerCache.MaxAnswers).Select(i => host.Client.GetAsync($"/grainwire/api/v1/room?type=chess&id=r{i}"))];
             await Polling.Until(() => inspector.Calls == AnswerCache.MaxAnswers, "100 questions being asked");
 
-            using (JsonDocument refused = await GetJsonAsync(host, "/grainwire/api/v1/rooms/chess/r100", HttpStatusCode.ServiceUnavailable))
+            using (JsonDocument refused = await GetJsonAsync(host, "/grainwire/api/v1/room?type=chess&id=r100", HttpStatusCode.ServiceUnavailable))
             {
                 Assert.Equal(503, refused.RootElement.GetProperty("status").GetInt32());
             }
@@ -476,7 +507,7 @@ public sealed class DashboardApiTests
                 Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
             }
 
-            (await GetJsonAsync(host, "/grainwire/api/v1/rooms/chess/r100", HttpStatusCode.NotFound)).Dispose();
+            (await GetJsonAsync(host, "/grainwire/api/v1/room?type=chess&id=r100", HttpStatusCode.NotFound)).Dispose();
             Assert.Equal(AnswerCache.MaxAnswers + 1, inspector.Calls);
         }
         finally
@@ -524,7 +555,7 @@ public sealed class DashboardApiTests
         try
         {
             await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos, services: StoppedClock);
-            Task<HttpResponseMessage> asking = host.Client.GetAsync("/grainwire/api/v1/rooms/chess/game");
+            Task<HttpResponseMessage> asking = host.Client.GetAsync("/grainwire/api/v1/room?type=chess&id=game");
             await inspector.Asked.Task.WaitAsync(s_wait);
 
             host.App.Services.GetRequiredService<AnswerCache>().Dispose();
@@ -556,7 +587,7 @@ public sealed class DashboardApiTests
         inspector.Details = inspector.Details! with { State = state, StateBytes = state.Length };
         await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos);
 
-        using HttpResponseMessage response = await host.Client.GetAsync("/grainwire/api/v1/rooms/chess/game");
+        using HttpResponseMessage response = await host.Client.GetAsync("/grainwire/api/v1/room?type=chess&id=game");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         string answer = Encoding.UTF8.GetString(await response.Content.ReadAsByteArrayAsync());
@@ -609,9 +640,11 @@ public sealed class DashboardApiTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
-    private static async Task<JsonDocument> GetJsonAsync(DashboardHost host, string path, HttpStatusCode status)
+    private static Task<JsonDocument> GetJsonAsync(DashboardHost host, string path, HttpStatusCode status) => GetJsonAsync(host.Client, path, status);
+
+    private static async Task<JsonDocument> GetJsonAsync(HttpClient http, string path, HttpStatusCode status)
     {
-        using HttpResponseMessage response = await host.Client.GetAsync(path);
+        using HttpResponseMessage response = await http.GetAsync(path);
         Assert.Equal((path, status), (path, response.StatusCode));
         return JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
     }

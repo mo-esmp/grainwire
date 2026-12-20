@@ -42,7 +42,7 @@ public sealed class DashboardLook(string dashboard, string roomType, string room
         using HttpClient http = new() { Timeout = answerTimeout ?? TimeSpan.FromSeconds(10) };
         await Task.WhenAll(
             AskAsync("api/v1/rooms", Lists),
-            AskAsync($"api/v1/rooms/{Uri.EscapeDataString(roomType)}/{Uri.EscapeDataString(roomId)}", Rooms));
+            AskAsync($"api/v1/room?type={Uri.EscapeDataString(roomType)}&id={Uri.EscapeDataString(roomId)}", Rooms));
 
         async Task AskAsync(string question, Stats answers)
         {
