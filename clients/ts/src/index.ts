@@ -1,4 +1,4 @@
-export { connect, GrainWireClient, Room } from "./client.js";
+export { connect, GrainWireClient, Room, UserChannel } from "./client.js";
 export type { ClosedInfo, ConnectionState, ConnectOptions, EventMeta, HistoryEvent, HistoryOptions, HistoryPage, JoinOptions, RequestOptions, SnapshotInfo } from "./client.js";
 export { ConnectError, NotConnectedError, NotSentError, OutcomeUnknownError, RejectedError, RoomClosedError, RoomError } from "./errors.js";
 export { defaultOrderingOptions, OrderingEngine } from "./ordering.js";

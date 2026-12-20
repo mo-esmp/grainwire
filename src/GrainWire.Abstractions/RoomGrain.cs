@@ -118,6 +118,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
     // Seals and looks up the commands the room remembers for retries. Created when the room first needs it.
     private CommandDedupLog? _commands;
 
+    // Whether the last failed commit put the record back as storage has it: false when it could not be read back.
+    private bool _rolledBack;
+
     // The operation currently running, or null between operations.
     private Operation? _op;
 
@@ -659,7 +662,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
             RoomReply reply = RoomReply.Ok(created ? Wire.Codes.Created : Wire.Codes.Joined);
             reply.Incarnation = Record.Incarnation;
             reply.Snapshot = await BuildSnapshotAsync(player,
-                request.Incarnation == Record.Incarnation ? request.History : null);
+                CatchUpPlace(request.Incarnation, request.History));
 
             // A close notice from before this join, a kick for example, can still be on its way to the gateway and
             // reach it after this reply. Its batch is at or below this mark, and the gateway does not deliver it.
@@ -698,6 +701,89 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
         // Nobody waits for the reply, so nobody can retry with a command id: none is remembered. An incarnation is
         // still honored, so that a delayed notice never changes a later room at the same address.
         return RunCommandAsync(ToCommand(request, commandId: null, request.Incarnation), CommandOrigin.ServerPost);
+    }
+
+    /// <summary>
+    /// Sends a member a notice from server code, as one operation: the user channel's way to reach its owner. The
+    /// payload is sent as the caller wrote it; no handler runs and the state is not copied. A notice nobody would get,
+    /// and that is not to be kept or has nowhere to be kept, changes nothing.
+    /// </summary>
+    /// <remarks>
+    /// A notice for a player who is online goes to their connections (and into the history too when it is kept). One
+    /// for a member in the grace period is kept or dropped. One for a player who is not a member is kept only when the
+    /// room has storage, which creates the room when it does not exist: an in-memory room with no member ends at once.
+    /// A room left with no member deactivates when the operation is over, so that notices to players who are away
+    /// leave no activation behind.
+    /// </remarks>
+    /// <param name="player">Who gets the notice.</param>
+    /// <param name="request">The notice.</param>
+    /// <returns>
+    /// What became of it. A kept notice whose save failed is <see cref="UserNoticeResult.NotCommitted"/> when storage was
+    /// read back without it, and <see cref="UserNoticeResult.Unknown"/> when storage may hold it: a provider can write
+    /// and then fail, and a room that cannot read its state back cannot tell.
+    /// </returns>
+    private protected async Task<UserNoticeResult> NotifyAsync(string player, UserNoticeRequest request)
+    {
+        RoomRecord<TState> record = Record;
+        bool member = record.Exists && record.Members.ContainsKey(player);
+        bool online = member && _runtime.TryGetValue(player, out MemberRuntime? runtime) && runtime.Status == PresenceStatus.Online;
+        if (!online && (!request.Keep || (!member && _storage is null)))
+        {
+            if (record.Members.Count == 0)
+            {
+                DeactivateOnIdle();
+            }
+
+            return UserNoticeResult.Dropped;
+        }
+
+        long headBefore = record.History?.Head ?? 0;
+        Operation op = Begin(record.Exists ? TurnKind.Command : TurnKind.Create, request.Name);
+        try
+        {
+            bool created = false;
+            if (!record.Exists)
+            {
+                // Only a notice to keep gets here for a room that does not exist, and only with storage: the room is
+                // created to keep it, with a new incarnation, and is saved with it.
+                record.Exists = true;
+                record.Incarnation = NewId();
+                record.CreatedAt = Now;
+                created = true;
+            }
+
+            // Not through Broadcast or SendTo: the name was checked by the caller, and the payload is already bytes.
+            string? incarnation = record.Incarnation;
+            op.Current.Events.Add(new OutEvent { Type = request.Name, Data = request.Data, Only = player, Keep = request.Keep });
+            op.NeedsSave = request.Keep;
+            bool committed = await CommitAsync(op);
+
+            // A failed save has reloaded the record, which no longer exists if this notice created it.
+            if (Record.Members.Count == 0)
+            {
+                DeactivateOnIdle();
+            }
+
+            if (!committed)
+            {
+                // The record read back says whether storage has the notice: its position is the one after the head
+                // the room had. A room that could not read it back cannot tell.
+                bool saved = Record is { Exists: true } reloaded && reloaded.Incarnation == incarnation
+                    && (reloaded.History?.Head ?? 0) > headBefore;
+                return _rolledBack && !saved ? UserNoticeResult.NotCommitted : UserNoticeResult.Unknown;
+            }
+
+            if (created)
+            {
+                _metrics.Created(RoomType);
+            }
+
+            return online ? UserNoticeResult.Sent : UserNoticeResult.Kept;
+        }
+        finally
+        {
+            End();
+        }
     }
 
     /// <summary>
@@ -962,7 +1048,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
             RoomReply reply = RoomReply.Ok(Wire.Codes.Resynced);
             reply.Incarnation = Record.Incarnation;
             reply.Snapshot = await BuildSnapshotAsync(player,
-                request.Incarnation == Record.Incarnation ? request.History : null);
+                CatchUpPlace(request.Incarnation, request.History));
             return reply;
         }
         finally
@@ -1612,10 +1698,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
         if (_storage is null)
         {
             // Nothing of an in-memory room can fail between a seal and a save.
+            _rolledBack = true;
             return;
         }
 
         bool reloaded = await ReloadAsync();
+        _rolledBack = reloaded;
         if (_history is not null)
         {
             if (reloaded)
@@ -2422,6 +2510,28 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom wher
         };
         return snapshot;
     }
+
+    /// <summary>
+    /// Where a client's catch-up starts: the place it names in this incarnation's history. Place 0 without an
+    /// incarnation says the client has seen none of the history: a new client asks for every kept event it may read
+    /// that way. A place in another incarnation means nothing here, except in a room that
+    /// <see cref="CatchesUpFromAnotherIncarnation"/>, which reads it as 0. Null asks for no catch-up.
+    /// </summary>
+    private long? CatchUpPlace(string? incarnation, long? place)
+    {
+        if (place is null || incarnation == Record.Incarnation)
+        {
+            return place;
+        }
+
+        return (incarnation is null && place == 0) || CatchesUpFromAnotherIncarnation ? 0 : null;
+    }
+
+    /// <summary>
+    /// True for a room whose every kept event a returning client is to get, even when the room was replaced while it
+    /// was away (the user channel): a place in another incarnation then asks for this one's history from the start.
+    /// </summary>
+    private protected virtual bool CatchesUpFromAnotherIncarnation => false;
 
     /// <summary>
     /// Turns app-code failure into a reply. A deliberate rejection passes its message to the client; any other

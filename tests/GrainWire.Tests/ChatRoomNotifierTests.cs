@@ -61,5 +61,12 @@ public sealed class ChatRoomNotifierTests
         }
 
         public void Post(RoomAddress room, string name, object? data = null) => throw new NotSupportedException();
+
+        public Task<UserNoticeOutcome> SendToUserAsync(
+            PlayerId player, string name, object? data = null, bool keep = false,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public void PostToUser(PlayerId player, string name, object? data = null, bool keep = false) =>
+            throw new NotSupportedException();
     }
 }

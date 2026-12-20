@@ -44,7 +44,7 @@ test("two users chat both ways, one reloads and one drops, and both get the chat
   await send(alice.page, "Hello bob");
   await expect(alice.page.locator(".message.mine .text")).toHaveText(["Hello bob"]);
 
-  // Bob has no chat open, so the news reaches him through his inbox room: the chat appears with one unread message.
+  // Bob has no chat open, so the news reaches him on his user channel: the chat appears with one unread message.
   const row = bob.page.locator(".chat-row");
   await expect(row.locator(".title")).toHaveText(aliceName);
   await expect(row.locator(".badge")).toHaveText("1");

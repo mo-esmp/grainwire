@@ -1,5 +1,6 @@
 ﻿using System.Buffers;
 using System.Text.Json;
+using GrainWire.Internal;
 using GrainWire.Protocol;
 
 namespace GrainWire.Server.Internal;
@@ -39,7 +40,7 @@ internal static class Envelopes
         {
             writer.WriteStartObject();
             writer.WriteString("t", Wire.Types.Reply);
-            writer.WriteString("room", room);
+            writer.WriteString("room", UserChannel.WireName(room));
             if (commandId is not null)
             {
                 writer.WriteString("cmd", commandId);
@@ -135,7 +136,7 @@ internal static class Envelopes
         {
             writer.WriteStartObject();
             writer.WriteString("t", Wire.Types.Snapshot);
-            writer.WriteString("room", room);
+            writer.WriteString("room", UserChannel.WireName(room));
             writer.WriteString("ri", snapshot.Incarnation);
             writer.WriteString("se", snapshot.Epoch);
             writer.WriteNumber("at", snapshot.At);
@@ -194,7 +195,7 @@ internal static class Envelopes
         {
             writer.WriteStartObject();
             writer.WriteString("t", Wire.Types.Closed);
-            writer.WriteString("room", room);
+            writer.WriteString("room", UserChannel.WireName(room));
             if (!string.IsNullOrEmpty(incarnation))
             {
                 writer.WriteString("ri", incarnation);
@@ -222,7 +223,7 @@ internal static class Envelopes
         {
             writer.WriteStartObject();
             writer.WriteString("t", item.Type);
-            writer.WriteString("room", batch.Room);
+            writer.WriteString("room", UserChannel.WireName(batch.Room));
             if (!string.IsNullOrEmpty(batch.Incarnation))
             {
                 writer.WriteString("ri", batch.Incarnation);

@@ -10,12 +10,13 @@ The database holds the data. GrainWire rooms carry only what happens live.
   messages, who sees which messages, unread counts.
 - [`Chat.Server/Rooms/ChatRoom.cs`](Chat.Server/Rooms/ChatRoom.cs): one room per open chat. It checks the
   database before anyone joins, and its `send` command saves a message and then broadcasts it.
-- [`Chat.Server/Rooms/InboxRoom.cs`](Chat.Server/Rooms/InboxRoom.cs): one room per user. It tells the user about
-  things that happen in chats they do not have open.
 - [`Chat.Server/Rooms/RoomNotifier.cs`](Chat.Server/Rooms/RoomNotifier.cs): how the API and the chat rooms tell
-  rooms about changes, with `IRoomCommands`: the inbox's `notify` and the open chat's `members-changed`. Both
-  handlers are marked `From = CommandSenders.Server`, so no client can send them, and a room nobody has open is
-  not started for them.
+  users and rooms about changes, with `IRoomCommands`. A user hears of things that happen in chats they do not
+  have open on their user channel (`PostToUser`); nothing is sent to a user who has nothing open. An open chat
+  gets `members-changed`, whose handler is marked `From = CommandSenders.Server`, so no client can send it, and a
+  room nobody has open is not started for it.
+- [`Chat.BlazorClient/Chat/Inbox.cs`](Chat.BlazorClient/Chat/Inbox.cs): the client's side of that: the
+  notices on `client.User`, and a reload of the chat list whenever the channel has caught up.
 - [`Chat.Server/Api/ChatEndpoints.cs`](Chat.Server/Api/ChatEndpoints.cs): the Web API for everything that does
   not need a live connection: search, start a chat, add a member, leave, list chats, load history, mark read.
 - [`Chat.BlazorClient/Chat/ChatSession.cs`](Chat.BlazorClient/Chat/ChatSession.cs): the open chat in the Blazor
@@ -26,10 +27,10 @@ Why the data is not in the rooms:
 - **Membership is presence.** A room member is removed when its grace period runs out after the last
   connection drops. Being in a group has to last for days, so membership lives in the database. A room's
   member list only means "has this chat open right now".
-- **A connection can be in 20 rooms at most.** The client joins only its inbox and the chat on screen, not all
-  its chats.
-- **The inbox.** Because the client is in only a few rooms, each user has an inbox room. A new message in a
-  chat that is not open, or being added to a group, arrives there.
+- **A connection can be in 20 rooms at most.** The client joins only the chat on screen, not all its chats.
+- **The inbox.** Because the client is in only a few rooms, a new message in a chat that is not open, or being
+  added to or removed from a group, arrives on the user's own channel: the server sends it with
+  `IRoomCommands.PostToUser`, and the client reads it from `client.User`. The gateway has `UserChannels` on.
 
 Everything else (connections, ordering, reconnecting, command retries) is GrainWire. The sign-in is a JWT that
 both the API and the GrainWire connection accept.
@@ -83,9 +84,6 @@ The server address is set in [`Chat.BlazorClient/wwwroot/appsettings.json`](Chat
   the client signs the user out. The gateway closes a connection when its token runs out; the client reconnects at
   once with the token it has, which the server then refuses, and keeps trying with it: nothing signs the user out
   until the next call to the API. A real app would renew the token before then.
-- **Private inboxes.** Whether a room exists, such as whether a user's inbox room is running (so whether they
-  were online recently), can be seen by anyone who can name the room, and inbox ids are usernames. A real app
-  would use unguessable inbox ids.
 - **Sign-up limits and password reset.** Anyone can sign up as often as they like, and a forgotten password
   cannot be recovered.
 - **Message history for people who were out.** The server has no per-user copy. Someone who leaves a group and

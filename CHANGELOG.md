@@ -294,3 +294,39 @@ First preview.
   default. Outside the Development environment every request is answered `403` until the endpoints require
   authorization (`RequireAuthorization(...)`), or `GrainWireDashboardOptions.AllowAnonymousAccess` is set for a page
   protected in another way. The chess sample maps it at `/grainwire` in Development, with browser tests.
+- A channel for each user ([#48](https://github.com/mo-esmp/grainwire/issues/48)):
+  - `GrainWire.Abstractions`: new `IRoomCommands.SendToUserAsync(player, name, data, keep, cancellationToken)` and
+    `PostToUser(player, name, data, keep)` send one user a notice outside any room. Every connection of that user
+    that has its channel open gets it, and nobody else. `SendToUserAsync` returns a `UserNoticeOutcome`: `Sent`,
+    `Kept` (nobody had it open, and it waits in the channel's history) or `Dropped` (nobody had it open, and it was
+    not kept, or could not be). A kept notice that cannot be saved throws `RoomNotCommittedException` when the
+    channel read its storage back without it, so sending it again is safe, and the new `RoomOutcomeUnknownException`
+    when storage may hold it all the same. The payload is written once, on the caller's side. Keeping a notice for a
+    user who has nothing open needs a storage provider for the channel; without one it is `Dropped`.
+  - `GrainWire.Abstractions`: the channel is a room of the reserved type `$user`, one per player, that only its
+    player can create or join and that takes no commands. It keeps the newest 100 notices, 64 KiB, for 7 days;
+    new `GrainWireSiloBuilder.ConfigureUserChannels(...)` changes that and sets the storage provider that keeps
+    notices for users who are away. `ConfigureAllRooms` applies to it too.
+  - `GrainWire.Server`: new option `UserChannels` (off by default). When it is on, CONNACK carries the user
+    property `gw-user-channel: 1`, and a client joins its channel as `$user/me` (`rooms/$user/me/sys/...`), which
+    the gateway maps to the connection's own player. The gateway creates the channel on join, and does not count it
+    against `MaxRoomsPerConnection` or `RoomCreationsPerMinute`. A command to the channel is refused in the PUBACK.
+    Everything sent about the channel names it `$user/me`. The wire format adds the `$user/me` topic and room name
+    and the CONNACK property ([protocol](docs/protocol.md), section 8, and `protocol-golden/event-user.json`).
+  - `GrainWire.Abstractions`: a `join` or `sync` of any room with `h: 0` and no `ri` now gets a catch-up from the
+    start of the history; before, a place without `ri` was ignored. In the user channel a place in another
+    incarnation does the same, so a client whose channel was created anew while it was away gets the new one's
+    notices.
+  - `GrainWire.Client`: new `GrainWireClient.User`, a `UserChannel` (`On`, `OnAny`, `OnSnapshot`,
+    `GetHistoryAsync`, `SyncAsync`), or `null` while the gateway of the current connection has no user channels.
+    The client joins the channel as part of `ConnectAsync`, which completes once the join is answered, and again
+    after every reconnect and whenever the server takes it away. Every join names a place, `h: 0` for a new client,
+    so the notices kept for the user are replayed before anything live. New option
+    `GrainWireClientOptions.OnUserChannel` adds the channel's handlers before the first connection. A page of the
+    channel's history waits for its first snapshot.
+  - `@grainwire/client`: the same as `client.user`, a `UserChannel` (`on`, `onAny`, `onSnapshot`, `history`,
+    `sync`), and the option `onUserChannel`. `join()` now rejects a room type or id that is not 1 to 128 characters
+    of `A-Z a-z 0-9 _ . ~ -` with `RangeError`, as the .NET client does, before it looks for the room among those
+    it has.
+  - Chat sample: the inbox room is gone. The server tells a user about chats they do not have open with
+    `PostToUser`, and the Blazor client reads it from `client.User`. The gateway turns `UserChannels` on.

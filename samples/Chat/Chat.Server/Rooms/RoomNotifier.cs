@@ -1,23 +1,26 @@
+﻿using ChatSample.Server.Data;
 using GrainWire;
 using GrainWire.Protocol;
 
 namespace ChatSample.Server.Rooms;
 
 /// <summary>
-/// Tells rooms about changes made elsewhere: inboxes about new messages and memberships, open chat rooms about
-/// members who came or went. It sends them commands from the server, which only the rooms' handlers marked
-/// <c>From = CommandSenders.Server</c> accept. A failed call is logged and never fails the caller, because the
-/// database change it reports is already saved and the rooms catch up from the database on their own.
+/// Tells users and rooms about changes made elsewhere: users about new messages and memberships, on their user
+/// channel; open chat rooms about members who came or went, with a command from the server, which only the room's
+/// handler marked <c>From = CommandSenders.Server</c> accepts. A failed call is logged and never fails the caller,
+/// because the database change it reports is already saved and the clients and rooms catch up from the database on
+/// their own.
 /// </summary>
 public sealed class RoomNotifier(IRoomCommands rooms, ILogger<RoomNotifier> log)
 {
-    /// <summary>Sends a notice to the user's inbox without waiting for it. Never throws.</summary>
+    /// <summary>Sends a notice to the user's channel without waiting for it. Never throws.</summary>
     public void Inbox(string username, InboxNotice notice)
     {
         try
         {
-            // One-way: the call returns as soon as it is sent. An inbox nobody has open drops it.
-            rooms.Post(new RoomAddress("inbox", username), "notify", notice);
+            // One-way: the call returns as soon as it is sent. A user who has nothing open misses it, and their chat
+            // list is loaded from the database when they come back.
+            rooms.PostToUser(new PlayerId(username), notice.Event, new { chatId = notice.ChatId, message = notice.Message });
         }
         catch (Exception e)
         {
@@ -68,3 +71,10 @@ public sealed class RoomNotifier(IRoomCommands rooms, ILogger<RoomNotifier> log)
         }
     }
 }
+
+/// <summary>
+/// Something a user should hear about in a chat they may not have open. <paramref name="Event"/> is
+/// <c>activity</c> (a new message), <c>added</c> or <c>removed</c>, and is the name of the notice on the user's channel.
+/// <paramref name="Message"/> is set only for <c>activity</c>.
+/// </summary>
+public sealed record InboxNotice(string Event, string ChatId, MessageDto? Message);

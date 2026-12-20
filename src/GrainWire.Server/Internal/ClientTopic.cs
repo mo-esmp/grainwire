@@ -1,12 +1,22 @@
 ﻿using System.Text;
+using GrainWire.Internal;
 using GrainWire.Protocol;
 
 namespace GrainWire.Server.Internal;
 
-/// <summary>A parsed client-to-server topic: <c>rooms/{type}/{id}/cmd|sys/{name}</c>.</summary>
+/// <summary>
+/// A parsed client-to-server topic: <c>rooms/{type}/{id}/cmd|sys/{name}</c>, or <c>rooms/$user/me/sys/{name}</c> for
+/// the connection's user channel, which takes no commands.
+/// </summary>
 internal readonly record struct ClientTopic(RoomAddress Room, TopicKind Kind, string Name)
 {
     private const int MaxSegmentLength = 128;
+
+    // The user channel as a client names it. The gateway maps it to the connection's own channel.
+    private static readonly RoomAddress s_userChannel = new(UserChannel.RoomType, UserChannel.WireId);
+
+    /// <summary>True when the topic names the connection's user channel (<c>$user/me</c>).</summary>
+    public bool IsUserChannel => Room.Type is UserChannel.RoomType;
 
     /// <summary>
     /// Parses a topic from its UTF-8 bytes, as they arrive in a PUBLISH. A topic that is refused allocates nothing;
@@ -41,9 +51,22 @@ internal readonly record struct ClientTopic(RoomAddress Room, TopicKind Kind, st
             return false;
         }
 
-        if (!IsValidSegment(type) || !IsValidSegment(id) || !IsValidSegment(name))
+        if (!IsValidSegment(name))
         {
             return false;
+        }
+
+        if (!IsValidSegment(type) || !IsValidSegment(id))
+        {
+            // Looked at only here, so that a room's topic takes the same path as before there was a user channel. The
+            // channel takes framework requests only.
+            if (kind != TopicKind.System || !type.SequenceEqual("$user"u8) || !id.SequenceEqual("me"u8))
+            {
+                return false;
+            }
+
+            result = new ClientTopic(s_userChannel, kind, NameOf(kind, name));
+            return true;
         }
 
         // The segments are ASCII (IsValidSegment), so one byte is one character.

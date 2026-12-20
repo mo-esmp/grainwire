@@ -55,6 +55,12 @@
   room sends is for one connection, which the room names by its generation as well as its client
   id. An event that was on its way to the connection that ended, a private one included, is not
   delivered to the connection that has the client id now.
+- **A user channel is its player's alone.** With `UserChannels` on, a client names its channel
+  `$user/me`, and the gateway maps that to the connection's own player: no topic can name another
+  player's channel, and none carries a player id. The channel takes framework requests only; a
+  command to it is refused in the PUBACK. The room behind it (type `$user`, reserved: no app room
+  type can start with `$`) lets only its player create or join it, and nothing but server code
+  (`IRoomCommands.SendToUserAsync`) sends on it.
 - **Every connection is bounded** in messages, in bytes and in time, including one that has
   stopped reading. See the limits below.
 
@@ -282,14 +288,15 @@ up in the [benchmarks](benchmarks.md).
 | `MaxPayloadBytes` | 64 KB | The publish is refused. A packet of more than 16 times the limit closes the connection. |
 | `MaxConnectionsPerPlayer` | 5 | The new connection is refused. A connection that reconnects with a client id its player still has open takes that connection's place and needs no second slot. |
 | `MaxConnections` | none | The gateway holds this many connections, for all players together. A new client is refused with `0x97` (quota exceeded), after it has been authenticated, so the refusal tells a client that has not signed in nothing. A connection that reconnects with a client id the gateway still holds takes that connection's place and is never refused for it. A client refused when it reconnects tries again with its back-off; a refused first connect is not tried again (see below). |
-| `MaxRoomsPerConnection` | 20 | The join is rejected (`too-many-rooms`). |
+| `MaxRoomsPerConnection` | 20 | The join is rejected (`too-many-rooms`). The user channel is not counted. |
 | `CommandsPerSecond` / `CommandBurst` | 20 / 40 | The command is rejected (`rate-limited`). |
 | `MaxPendingRequests` | 32 | The request is rejected (`too-many-requests`). |
 | `MaxOutgoingQueue` | 1000 messages | The slow connection is disconnected. It reconnects and gets a snapshot. Only messages that are waiting count: a connection that reads what it is sent is not affected by a burst. |
 | `MaxOutgoingBytes` | 1 MiB | The same, in bytes. It is a hard bound: a single message larger than this is never sent, the connection it was meant for is closed, and an error is logged with the room and the size. |
 | `MaxTotalOutgoingBytes` | none | The bytes waiting for all connections of the gateway together; at least `MaxOutgoingBytes`. The connection with the most waiting is disconnected with `0x97`, and the next, until the message fits. Each reconnects and gets a snapshot. Only a connection with nothing waiting is never disconnected for it. It is a budget for queues, not for the process (see below). |
 | `MaxQoS` | 2 | A client that publishes above it is disconnected. An inbox subscribed above it is granted this level. |
-| `RoomCreationsPerMinute` | 10 per player | Creation is rejected (`rate-limited`). Joining existing rooms still works. |
+| `RoomCreationsPerMinute` | 10 per player | Creation is rejected (`rate-limited`). Joining existing rooms still works. The user channel is not counted: there is one per player, and a client can create only its own. |
+| `UserChannels` | off | Not a limit: whether clients get a user channel. Off, a join of `$user/me` is answered `unknown-room-type`. |
 | `ExpirySpread` | 5 s | Not a limit: how long after its `expiresAt` a connection may stay open, from zero to 5 minutes. The connection is closed with `0xA0` at a random moment in that span (see [Authentication](#authentication)). |
 | `RoomOptions.MaxMembers` | 1000 | The join is rejected (`room-full`). |
 
@@ -420,6 +427,11 @@ bounded history. Three limits are set per room type, on `RoomOptions.History`:
 
 Setting `MaxEvents` or `MaxBytes` below 1, or `MaxAge` to zero or less, throws
 `ArgumentOutOfRangeException`. The limits hold with and without a storage provider.
+
+The user channel keeps less by default: 100 notices, 64 KiB of payload, for 7 days. Change it with
+`ConfigureUserChannels`. Without a storage provider for it, a kept notice for a user who is not a
+member (nobody has been connected within the grace period) is dropped, so the channel of a player
+who never comes back holds nothing.
 
 These bounds are fixed:
 

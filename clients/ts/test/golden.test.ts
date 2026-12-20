@@ -61,6 +61,12 @@ describe("the protocol's example messages", () => {
     expect(keptEvents(page.events)).toEqual([{ t: "said", h: 998, d: { text: "a" } }, { t: "cleared", h: 1001 }]);
   });
 
+  it("name the user channel $user/me, whoever the user is", () => {
+    const event = golden<EventEnvelope>("event-user.json");
+    expect(event).toMatchObject({ t: "invite", room: "$user/me", seq: 3, h: 12, d: { game: "abc123" } });
+    expect(isSnapshot(event)).toBe(false);
+  });
+
   it("show what the client sends when it joins again with a place, and when it asks for history", () => {
     expect(golden<Record<string, unknown>>("client-rejoin.json")).toEqual({ cmd: "0b6e", create: false, data: { role: "player" }, ri: "c1a0", h: 1004 });
     expect(golden<Record<string, unknown>>("client-history.json")).toEqual({ cmd: "0b6e", ri: "c1a0", before: 1005, limit: 50 });

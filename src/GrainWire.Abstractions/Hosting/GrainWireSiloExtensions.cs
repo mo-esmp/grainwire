@@ -35,6 +35,15 @@ public static class GrainWireSiloExtensions
         // The inspector of each silo: placed on the silo its key names, and found without asking another silo.
         builder.Services.AddPlacementDirector<SiloKeyedPlacement, SiloKeyedPlacementDirector>();
         builder.Services.AddGrainDirectory(InspectorDirectory.Name, static (_, _) => new InspectorDirectory());
+
+        // The user channel holds notices, not a room's content: it keeps fewer, for less long. Set before the app's
+        // own settings, so ConfigureAllRooms and ConfigureUserChannels change them.
+        builder.Services.Configure<RoomOptions>(UserChannel.RoomType, static options =>
+        {
+            options.History.MaxEvents = GrainWireSiloBuilder.UserChannelMaxEvents;
+            options.History.MaxBytes = GrainWireSiloBuilder.UserChannelMaxBytes;
+            options.History.MaxAge = GrainWireSiloBuilder.UserChannelMaxAge;
+        });
         configure?.Invoke(new GrainWireSiloBuilder(builder.Services));
         return builder;
     }
@@ -45,6 +54,15 @@ public static class GrainWireSiloExtensions
 /// </summary>
 public sealed class GrainWireSiloBuilder
 {
+    /// <summary>The user channel's <see cref="RoomHistoryOptions.MaxEvents"/> unless the app sets it.</summary>
+    internal const int UserChannelMaxEvents = 100;
+
+    /// <summary>The user channel's <see cref="RoomHistoryOptions.MaxBytes"/> unless the app sets it.</summary>
+    internal const long UserChannelMaxBytes = 64 * 1024;
+
+    /// <summary>The user channel's <see cref="RoomHistoryOptions.MaxAge"/> unless the app sets it.</summary>
+    internal static readonly TimeSpan UserChannelMaxAge = TimeSpan.FromDays(7);
+
     internal GrainWireSiloBuilder(IServiceCollection services) => Services = services;
 
     /// <summary>
@@ -61,6 +79,21 @@ public sealed class GrainWireSiloBuilder
     public GrainWireSiloBuilder ConfigureRoom(string roomType, Action<RoomOptions> configure)
     {
         Services.Configure(roomType, configure);
+        return this;
+    }
+
+    /// <summary>
+    /// Settings of the user channel, the room every player has for notices from server code
+    /// (<see cref="IRoomCommands.SendToUserAsync"/>). Its room type is <c>$user</c>. Its defaults are a room's, with a
+    /// smaller history: <see cref="RoomHistoryOptions.MaxEvents"/> 100, <see cref="RoomHistoryOptions.MaxBytes"/>
+    /// 64 KiB and <see cref="RoomHistoryOptions.MaxAge"/> 7 days. <see cref="ConfigureAllRooms"/> changes it too. Set a
+    /// <see cref="RoomOptions.StorageProvider"/> to keep notices for users who have nothing open.
+    /// </summary>
+    /// <param name="configure">Callback that changes the options of the user channel.</param>
+    /// <returns>This builder, for chaining.</returns>
+    public GrainWireSiloBuilder ConfigureUserChannels(Action<RoomOptions> configure)
+    {
+        Services.Configure(UserChannel.RoomType, configure);
         return this;
     }
 
