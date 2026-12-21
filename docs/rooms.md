@@ -593,7 +593,8 @@ silo.AddGrainWire(gw => gw
 
 **Without a storage provider** (the default) a room lives in memory. It stays alive while it
 has members. If its server fails, the room is lost and clients are told (`onClosed`, reason
-`lost`). When the last member is gone, the room ceases to exist, and its kept events with it.
+`lost`). When the last member is gone, the room ceases to exist, and its kept events with it. (A
+[rules room](rules-services.md#departures) first tells its service who left.)
 
 **With a storage provider**, the room is saved after every successful operation: the state, the
 members and their roles, the newest remembered command ids, the deadlines, and the newest kept

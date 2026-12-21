@@ -128,6 +128,28 @@ public sealed class RulesScript
         }
     }
 
+    /// <summary>
+    /// Makes the service fail every <c>left</c> input with status 503, and answer everything else, until the returned
+    /// action is called.
+    /// </summary>
+    public Action FailDepartures()
+    {
+        Func<RulesCall, CancellationToken, Task<HttpResponseMessage>> normal = Responder;
+        bool failing = true;
+        Responder = (call, cancellationToken) => call.Kind == "left" && Volatile.Read(ref failing)
+            ? Task.FromResult(Answer("{}", HttpStatusCode.ServiceUnavailable))
+            : normal(call, cancellationToken);
+        return () => Volatile.Write(ref failing, false);
+    }
+
     public static HttpResponseMessage Answer(string json, HttpStatusCode status = HttpStatusCode.OK) =>
         new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    /// <summary>
+    /// An answer with a byte that is not UTF-8 (0xFF) in the place of each <c>?</c> of <paramref name="json"/>.
+    /// </summary>
+    public static HttpResponseMessage AnswerNotUtf8(string json) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(NotUtf8(json)) };
+
+    /// <summary>The bytes of <paramref name="json"/>, with 0xFF in the place of each <c>?</c>.</summary>
+    public static byte[] NotUtf8(string json) => [.. Encoding.UTF8.GetBytes(json).Select(b => b == (byte)'?' ? (byte)0xFF : b)];
 }

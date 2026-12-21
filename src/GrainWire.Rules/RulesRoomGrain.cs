@@ -2,6 +2,7 @@
 using GrainWire.Rules.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace GrainWire.Rules;
 
@@ -18,14 +19,16 @@ namespace GrainWire.Rules;
 /// <para>
 /// A decision is checked whole before anything changes. A call that fails, times out or brings back an invalid
 /// decision throws <see cref="RulesServiceException"/>: the operation is undone, nothing is sent, and the state is as
-/// it was. The default <see cref="RollbackMode.Copy"/> is the right mode for a rules room: the state is kept in arrays
-/// that the copy shares, so it costs a few references.
+/// it was. The default <see cref="RollbackMode.Copy"/> is the right mode for a rules room: the state is never changed
+/// in place, so the copy is the same object and costs nothing.
 /// </para>
 /// <para>
 /// Every command a member sends goes to the service, which decides who may send what, and answers a name it does not
 /// have with the code <c>unknown-command</c>. A departure is recorded when the member leaves and delivered by a
-/// deadline of the bridge, one per operation, until the service has answered it. Snapshots are the views of the last
-/// decision that set them: the service cannot be asked while a snapshot is built.
+/// deadline of the bridge, one per operation, until the service has answered it; an in-memory room with no member stays
+/// until then. A departure keeps its place in the room meanwhile, so members and departures together are never more
+/// than <see cref="RoomOptions.MaxMembers"/>. Snapshots are the views of the last decision that set them: the service
+/// cannot be asked while a snapshot is built.
 /// </para>
 /// <para>
 /// Event data and replies are passed to the room's serializer as raw JSON, so the room type needs a serializer built
@@ -40,8 +43,15 @@ public abstract class RulesRoomGrain : RoomGrain<RulesRoomState>
     // The reason given when a client's payload cannot be passed on to the service.
     private const string InvalidPayload = "The payload is not valid JSON.";
 
+    // The reason given to a player who joins while the service has not been told yet that they left.
+    private const string OwnDeparturePending = "Your departure from the room is still being delivered. Try again in a moment.";
+
+    // The reason given to a player whose place is still taken by a departure.
+    private const string FullUntilDelivered = "The room is full while a departure is still being delivered.";
+
     private readonly RulesClient _rules;
     private readonly ILogger _log;
+    private readonly int _maxMembers;
     private bool _warnedOfState;
 
     /// <summary>
@@ -54,6 +64,7 @@ public abstract class RulesRoomGrain : RoomGrain<RulesRoomState>
         RulesClients clients = services.GetService<RulesClients>() ?? throw RulesClients.NotRegistered(RoomType);
         _rules = clients.Get(RoomType);
         _log = services.GetRequiredService<ILoggerFactory>().CreateLogger(GetType());
+        _maxMembers = (services.GetService<IOptionsMonitor<RoomOptions>>()?.Get(RoomType) ?? new RoomOptions()).MaxMembers;
     }
 
     /// <summary>Asks the service whether the room may be created. A rejection denies the creation with its reason.</summary>
@@ -76,10 +87,34 @@ public abstract class RulesRoomGrain : RoomGrain<RulesRoomState>
         return CreateResult.Allow();
     }
 
-    /// <summary>Asks the service whether the player may join, and with which role.</summary>
+    /// <summary>
+    /// Asks the service whether the player may join, and with which role. Refused without asking while the members and
+    /// the departures not delivered yet fill the room: a service that accepts joins and fails departures would
+    /// otherwise let the departures grow without end.
+    /// </summary>
     /// <inheritdoc />
     protected sealed override async Task<JoinResult> OnJoin(JoinContext context)
     {
+        if (State.Departures is { Length: > 0 } waiting)
+        {
+            // The service must hear that a player left before it hears that they are back: told the other way round,
+            // it would take the player who has just joined for gone.
+            foreach (RulesDeparture departure in waiting)
+            {
+                if (string.Equals(departure.Player, context.Player.Value, StringComparison.Ordinal))
+                {
+                    return JoinResult.Reject(OwnDeparturePending);
+                }
+            }
+
+            // The player who joins is not a member yet, the creator neither. With no departure waiting, the room has
+            // checked its members already.
+            if (Members.Count + waiting.Length >= _maxMembers)
+            {
+                return JoinResult.Reject(FullUntilDelivered);
+            }
+        }
+
         RulesInput input = new("join") { Player = context.Player.Value, Data = context.Data.Raw, IsCreator = context.IsCreator };
         using RulesDecision? decision = await TryDecideAsync(input);
         if (decision is null)
@@ -155,11 +190,22 @@ public abstract class RulesRoomGrain : RoomGrain<RulesRoomState>
     /// <inheritdoc />
     protected sealed override Task OnPlayerLeft(PlayerId player, LeaveReason reason)
     {
-        PendingDeparture departure = new(player.Value, reason == LeaveReason.GraceExpired ? "grace-expired" : "removed");
+        RulesDeparture departure = new()
+        {
+            Player = player.Value,
+            Reason = reason == LeaveReason.GraceExpired ? "grace-expired" : "removed",
+        };
         Schedule(DeliverDepartures, Now);
-        State.Departures = State.Departures is { } waiting ? [.. waiting, departure] : [departure];
+        RulesRoomState state = State;
+        State = state with { Departures = [.. state.Departures ?? [], departure] };
         return Task.CompletedTask;
     }
+
+    /// <summary>
+    /// True while departures wait: an in-memory room whose last member left stays until the service has been told, and
+    /// ends with the operation that delivers the last departure.
+    /// </summary>
+    private protected sealed override bool HoldsEmptyRoom => State.Departures is { Length: > 0 };
 
     /// <summary>
     /// Tells the service a deadline it set is due, or delivers the oldest departure. A rejection changes nothing, and
@@ -190,12 +236,12 @@ public abstract class RulesRoomGrain : RoomGrain<RulesRoomState>
     protected sealed override object? GetSnapshot(PlayerId viewer)
     {
         RulesRoomState state = State;
-        if (state.Views is not { } views || views.For(viewer.Value, state.State) is not { } view)
+        if (state.ViewOf(viewer.Value) is not { } view)
         {
             return null;
         }
 
-        return new RawJson(views.ClockField is { } field ? RulesViews.WithClock(view, field, Now) : view);
+        return new RawJson(state.ClockField is { } field ? RulesViews.WithClock(view, field, Now) : view);
     }
 
     /// <summary>The state and the views as JSON, and the departures not delivered yet.</summary>
@@ -226,25 +272,30 @@ public abstract class RulesRoomGrain : RoomGrain<RulesRoomState>
     }
 
     /// <summary>
-    /// Applies a decision that is not a rejection: the effects first, into the outbox, and the state fields last, so
-    /// that an exception on the way (an event name that <c>Broadcast</c> refuses, say) leaves the state untouched.
+    /// Applies a decision that is not a rejection: the effects first, into the outbox, and the state last, as one new
+    /// object, so that an exception on the way (an event name that <c>Broadcast</c> refuses, say) leaves the state
+    /// untouched.
     /// </summary>
     /// <param name="decision">The decision.</param>
     private protected void Apply(RulesDecision decision) => Apply(decision, State.Departures);
 
-    private void Apply(RulesDecision decision, PendingDeparture[]? departures)
+    private void Apply(RulesDecision decision, RulesDeparture[]? departures)
     {
         foreach (RulesEffect effect in decision.Effects)
         {
             ApplyEffect(effect);
         }
 
-        // Copied before the first field is assigned, so that the fields change together.
-        byte[] state = RulesDecision.Copy(decision.State);
-        RulesViews? views = decision.SetsViews ? RulesViews.From(decision) : State.Views;
-        State.State = state;
-        State.Views = views;
-        State.Departures = departures;
+        RulesRoomState state = State;
+        bool setsViews = decision.SetsViews;
+        State = state with
+        {
+            State = RulesDecision.Copy(decision.State),
+            Views = setsViews ? RulesViews.CopyOf(decision) : state.Views,
+            StateIsPublicView = setsViews ? decision.StateIsPublicView : state.StateIsPublicView,
+            ClockField = setsViews ? decision.ClockField : state.ClockField,
+            Departures = departures,
+        };
     }
 
     private void ApplyEffect(RulesEffect effect)
@@ -288,14 +339,16 @@ public abstract class RulesRoomGrain : RoomGrain<RulesRoomState>
     /// </summary>
     private async Task DeliverDepartureAsync()
     {
-        if (State.Departures is not [PendingDeparture oldest, .. PendingDeparture[] rest])
+        if (State.Departures is not [RulesDeparture oldest, ..] waiting)
         {
             return;
         }
 
         // No role: the member was removed when they left.
         using RulesDecision decision = await DecideAsync(new RulesInput("left") { Player = oldest.Player, Reason = oldest.Reason });
-        PendingDeparture[]? remaining = rest.Length == 0 ? null : rest;
+
+        // Only now that the service has answered: a call that fails, and is tried again, leaves the array as it is.
+        RulesDeparture[]? remaining = waiting.Length == 1 ? null : waiting[1..];
         if (remaining is not null)
         {
             // A hook may set its own deadline again; that change comes after the removal of the one that fired.
@@ -305,7 +358,7 @@ public abstract class RulesRoomGrain : RoomGrain<RulesRoomState>
         if (decision.IsRejection)
         {
             // The service has answered: the departure is delivered, and the rejection changes nothing else.
-            State.Departures = remaining;
+            State = State with { Departures = remaining };
             return;
         }
 

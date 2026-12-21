@@ -302,9 +302,9 @@ decide for any room, and whoever can answer in its place decides for the room.
 - **The service is the authority for the rules.** The room declares no commands, so every command a member sends
   reaches the service with no role check: the service decides who may send what, from `input.role`. The room still
   checks membership and room identity, as for any room.
-- **The room checks every decision whole** before it applies any of it: a field or an effect it does not know, a
-  state that is missing or over its limit, or a deadline name of its own (`$...`) fails the call and undoes the
-  operation.
+- **The room checks every decision whole** before it applies any of it: bytes that are not UTF-8, a field or an
+  effect it does not know, a field given twice, a state that is missing or over its limit, a deadline name of its own
+  (`$...`) or a time without an offset fails the call and undoes the operation.
 
 Set per room type on `AddRules(roomType, rules => ...)`:
 
@@ -318,7 +318,10 @@ Set per room type on `AddRules(roomType, rules => ...)`:
 
 Each must be at least 1, and `Timeout` positive; a silo with an invalid value does not start. The answer to a
 failed status is read up to 1,024 bytes, for the log. A client payload passed to the service is bounded by the
-gateway's `MaxPayloadBytes`.
+gateway's `MaxPayloadBytes`, and is refused without a call when it is not JSON in valid UTF-8. Departures waiting
+for a service that fails keep their place in the room, so they and the members together are never more than
+`RoomOptions.MaxMembers`: a new player who would be one more is turned away (`join-rejected`). An in-memory room with
+no member is kept until its departures are delivered, so while a service is down such rooms stay in memory.
 
 ## Limits
 

@@ -24,7 +24,7 @@ silo.AddGrainWire(gw => gw
 
 **Base branch:** `main`. **Tech stack:** .NET 10, C# 14, Orleans 10, xUnit. No new package dependency: `HttpMessageInvoker`
 over `SocketsHttpHandler`, `System.Text.Json` and `System.Security.Cryptography` are in the framework. No change to
-`RoomGrain`, the gateway, the wire format or either client.
+the gateway, the wire format or either client, and one to `RoomGrain`: the internal hook `HoldsEmptyRoom` (decision 1).
 
 ## Decisions
 
@@ -33,8 +33,10 @@ over `SocketsHttpHandler`, `System.Text.Json` and `System.Security.Cryptography`
    * Not `GrainWire.Server`: a rules room is silo code, and the gateway can run as a standalone Orleans client with
      no room in it. `GrainWire.Server` would also bring ASP.NET Core and MqttWire to a silo that needs neither.
    * Not `GrainWire.Abstractions`: every room app references it, and most have no rules service.
-   * It uses only the public and protected API of `RoomGrain<TState>`, as the sample does. No `InternalsVisibleTo`
-     from `GrainWire.Abstractions`. This keeps the proof that an app could have written the bridge itself.
+   * It uses the public and protected API of `RoomGrain<TState>`, as the sample does, and one internal hook through
+     `InternalsVisibleTo`: `HoldsEmptyRoom`. The plan had none, to prove that an app could have written the bridge
+     itself. That was not so for departures: an in-memory room ends in the commit that removes its last member, and
+     the deadline that was to deliver the departure ended with it.
    * `Microsoft.Extensions.Http` (`IHttpClientFactory`) is **not** among what Orleans brings in (checked in
      `project.assets.json`), so the bridge owns its handler: one `SocketsHttpHandler` per room type, with
      `PooledConnectionLifetime` of 2 minutes so that a DNS change is picked up, which is the main thing the factory
@@ -47,7 +49,8 @@ over `SocketsHttpHandler`, `System.Text.Json` and `System.Security.Cryptography`
    |---|---|
    | `RulesRoomGrain` | `abstract`, derives from `RoomGrain<RulesRoomState>`, parameterless constructor (services come from the activation, as in `RoomGrain`). The app's class adds only `[RoomType]`. |
    | `PresenceRulesRoomGrain` | The same, and it forwards `online` and `reconnecting`. A class of its own, as in the sample: GrainWire runs the presence hook, with a copy and a save, only for rooms that override it. |
-   | `RulesRoomState` | The stored state. Public because it is the type argument; its members are `internal`. |
+   | `RulesRoomState` | The stored state. Public because it is the type argument, and so are its properties, for the storage serializers (see [As built](#as-built)). |
+   | `RulesView`, `RulesDeparture` | One view in it (the player and the JSON), and one departure (the player and the reason). |
    | `RulesOptions` | The options of one room type (below). |
    | `RulesServiceException` | The service failed, was too slow, or sent an invalid or oversized decision. |
    | `gw.AddRules(roomType, configure)` | Extension on `GrainWireSiloBuilder`. Registers the named options and a startup check. |
@@ -110,11 +113,12 @@ over `SocketsHttpHandler`, `System.Text.Json` and `System.Security.Cryptography`
    deadline that is due at once, since GrainWire removes the member even when the hook fails. The deadline now
    delivers the oldest departure, removes it, and sets itself again when more wait (`DeadlineFired` documents that a
    hook may schedule its own name). The sample delivered all in one operation: one failure undid the ones before it,
-   and the room's turn was held for up to the timeout times their number. The list is bounded by `MaxMembers`: a
-   join needs the service too, so nobody joins while it is down.
+   and the room's turn was held for up to the timeout times their number. Members and waiting
+   departures together are never more than `MaxMembers`: a join that would be one more is refused without a call. The
+   plan relied on nobody joining while the service is down, which a service that fails only `left` disproves.
 
 7. **A decision is checked whole, then applied, state last.** Every field and effect is validated before anything
-   changes. The effects then go to the outbox, and the state fields are assigned last. An exception at any point
+   changes. The effects then go to the outbox, and the state is assigned last, as one new object. An exception at any point
    (an invalid event name that `Broadcast` refuses, say) leaves `State` untouched in every `RollbackMode`.
 
 ## Performance and memory
@@ -128,7 +132,7 @@ bridge controls is everything that grows with the state, and the sample paid for
 | Building a request | Parses the state into a `JsonNode` tree, then serializes it into a new array | Writes the stored bytes into a pooled buffer with `WriteRawValue`: no parse, no array |
 | Reading a decision | A `JsonNode` tree for all of it, then `ToJsonString` into a new string for the state and each view | Read into a pooled buffer, parsed once with `JsonDocument` (pooled), and one exact array copied out for the state and each view (`JsonMarshal.GetRawUtf8Value`) |
 | Event payloads | `JsonNode` through the serializer | A raw-JSON value through the serializer: one copy, the array the outbox needs anyway |
-| The copy before every operation (`RollbackMode.Copy`) | Copies the string and the dictionary | The arrays and the views are `[Immutable]` and replaced whole, so the copy is a few references |
+| The copy before every operation (`RollbackMode.Copy`) | Copies the string and the dictionary | The state object is `[Immutable]` and replaced whole, so the copy is the same object |
 | A snapshot | Parses the view into a tree and serializes it | Writes the stored bytes raw. With `clockField`, one pass of `Utf8JsonReader` finds the field and the bytes are spliced |
 | Many rooms calling at once | Every waiting call holds its serialized request | A call takes its slot before it builds the request, so at most `MaxConcurrentCalls` request buffers exist |
 
@@ -190,7 +194,9 @@ keyed by room id so that tests share the cluster):
   end at the bound and the next call still works.
 * A buffer is not returned to the pool while a request write is still running after a timeout.
 * Startup: a rules room without `AddRules`, a missing `Url`, a short secret and a limit below 1 each stop the silo.
-* The rollback copy shares the state array (`[Immutable]` is honoured), and the two allocation tests.
+* The rollback copy is the state object itself (`[Immutable]` is honoured), and the two allocation tests.
+* The stored record round-trips through Orleans' binary serializer, its JSON storage serializer (Newtonsoft.Json) and
+  System.Text.Json.
 * Python: `server.py` accepts the golden signature and refuses a changed body, an old timestamp and a missing header.
 
 ## Not in this change
@@ -219,15 +225,32 @@ sample, the docs, the checks). Where the code differs from the plan above:
   `The room type '...' is a rules room, but it has no rules service: add one with AddRules("...", ...) in AddGrainWire.`
 * **`role` is accepted only in a decision for a `join`.** A non-null `role` in any other decision is invalid, as
   `reply` is outside a `command`.
-* **A field given twice is invalid,** at the top level of a decision, so that which one counts is not left to the
-  parser.
+* **A field given twice is invalid,** at the top level of a decision, in `reject` and in an effect, and so is a
+  player given twice in `views`, so that which one counts is not left to the parser.
+* **An answer must be valid UTF-8, whole.** `JsonDocument.Parse` does not look inside strings, and the room stores and
+  sends back the bytes as they came, so `Utf8.IsValid` runs over the answer first. The same check runs over a client's
+  payload: the JSON writer's validation does not find such a byte either.
+* **A deadline time needs `Z` or an offset.** Without one, .NET reads it with the machine's own offset.
+* **An in-memory room with no member stays until its departures are delivered.** `RoomGrain` asks the internal hook
+  `HoldsEmptyRoom` before it ends such a room; the bridge answers true while departures wait. The commit that delivers
+  the last one ends the room.
+* **Departures count against `MaxMembers`.** Members and waiting departures together never pass it, so it bounds the
+  array. The join that would be one more is refused by the room, without a call.
+* **A player whose own departure waits is not let in again** until it is delivered. Otherwise the service would get
+  their `join` first and the `left` after it, and take the player who is back for gone.
+* **`RulesRoomState` is an immutable record with public properties** of plain types (`State`, `Views` as an array of
+  `RulesView`, `StateIsPublicView`, `ClockField`, and `Departures` as an array of `RulesDeparture`). Its members were
+  internal at first, and the JSON serializers that most storage providers use wrote it as `{}`. Every change makes a
+  new object. The views are an array and not a dictionary by player id: Orleans' JSON storage serializer
+  (Newtonsoft) reads property names such as `$type` and `$id` as its own, and a record with a view under such a
+  player id could not be read back.
 * **The three view fields are one set.** A decision with any of `views`, `stateIsPublicView` and `clockField`
   replaces all three; one with none keeps the previous set. The plan kept `clockField` "with the views" without
   saying what a decision with only some of them means.
 * **A rejected `left` counts as delivered.** The departure is removed and nothing else changes, as for a rejected
   `deadline`.
-* **A client payload that is not valid JSON makes no call.** The request writer validates the payload it copies
-  in; a payload that fails is refused by the room with the reason "The payload is not valid JSON." (`bad-payload`
+* **A client payload that is not valid JSON in UTF-8 makes no call.** The request writer validates the payload it
+  copies in; a payload that fails is refused by the room with the reason "The payload is not valid JSON." (`bad-payload`
   for a command, `create-denied` or `join-rejected` for the hooks).
 * **The hook overrides are sealed** in `RulesRoomGrain` and `PresenceRulesRoomGrain`. `GetInspectedState` is not, so
   that an app can hide part of the state from the dashboard.

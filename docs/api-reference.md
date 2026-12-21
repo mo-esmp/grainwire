@@ -661,7 +661,9 @@ silo.AddGrainWire(gw => gw.AddRules("chess", rules => rules.Url = new Uri("https
 |---|---|
 | `RulesRoomGrain` | The base class of a rules room: a `RoomGrain<RulesRoomState>` whose hooks and `OnCommand` each make one call to the service and apply its decision. Add `[RoomType]`; its hooks are sealed. |
 | `PresenceRulesRoomGrain` | The same, and it tells the service when a member goes online or starts reconnecting (the input `presence`). A class of its own because GrainWire runs the presence hook, with a copy and a save, only for rooms that override it. |
-| `RulesRoomState` | The stored state: the service's state, the views, and the departures not delivered yet. Public because it is the type argument; its members are internal. |
+| `RulesRoomState` | The stored state: the service's state, the views, and the departures not delivered yet. The bridge's own data: public because it is the type argument, with public properties so that any storage serializer can write and read it. |
+| `RulesView` | One view in `RulesRoomState`: the player (or `*`) and the view's JSON. |
+| `RulesDeparture` | One departure in `RulesRoomState`: the player and the reason. |
 | `gw.AddRules(roomType, configure)` | Sets the rules service of a room type (an extension of `GrainWireSiloBuilder`). Once it has been called, the silo does not start when a rules room class has no `AddRules` for its room type, or when an option is invalid. Calling it again for the same room type adds to its options. Throws `ArgumentException` for an empty room type. |
 | `RulesServiceException` | The service could not be reached, answered with an error status, was slower than `Timeout`, had too many calls waiting, or sent an answer that is too large or not a valid decision. The operation is undone. The room logs it, and the client gets `handler-error`. |
 

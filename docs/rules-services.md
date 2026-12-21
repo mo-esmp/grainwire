@@ -145,8 +145,20 @@ When a member's grace period runs out, GrainWire removes them even if the hook f
 the service from that hook: it records the departure and delivers it with a deadline of its own (`$departures`),
 which is due at once. The deadline delivers the oldest departure, one per operation, and is tried again until the
 service has answered, so no departure is lost to a failed call, and a failure undoes only its own departure.
-Departures waiting to be delivered are stored with the room. They are bounded by `MaxMembers`: a join needs the
-service too, so nobody joins while it is down.
+Departures waiting to be delivered are stored with the room. An in-memory room with no member, which would
+otherwise end at once, stays with its state until they are delivered, and then ends. While the service keeps
+failing them it stays, and tries again at least once a minute. A room that is closed (the effect `close`) is gone
+at once, and departures still waiting go with it.
+
+A player whose own departure is still waiting cannot join again until it is delivered: the service must hear that
+they left before it hears that they are back, or it would take the player who has just joined for gone. Their join
+is turned away without a call, with `join-rejected` and the reason "Your departure from the room is still being
+delivered. Try again in a moment." With a healthy service that is a matter of milliseconds.
+
+A departure keeps its place in the room until it is delivered: members and waiting departures together are never
+more than `MaxMembers`, so `MaxMembers` bounds the departures too. A new player who would be one more is turned away
+without a call, with `join-rejected` and the reason "The room is full while a departure is still being delivered." A
+member who comes back is not affected.
 
 ## When the service fails
 
@@ -168,8 +180,9 @@ went wrong:
 | `The rules service of room type 'chess' answered 500 Internal Server Error: <body>` | A status other than `2xx`, with up to 1,024 bytes of its body. `401` is what a service answers to a request it finds unsigned or wrongly signed. |
 | `The rules service of room type 'chess' has 1000 calls waiting already (RulesOptions.MaxWaitingCalls).` | More calls than the service can take. |
 | `The rules service of room type 'chess' sent an answer of <n> bytes, over MaxDecisionBytes (1048576).` | The answer is too large. |
+| `The rules service sent an answer that is not valid UTF-8.` | The body has a byte that is not UTF-8, for example text in another encoding. |
 | `The rules service sent an answer that is not JSON: <why>` | The body is not JSON. |
-| `The rules service sent an invalid decision: <why>.` | The decision breaks [the contract](rules-protocol.md#42-what-makes-a-decision-invalid): an unknown field, no state, a state over `MaxStateBytes`, an unknown effect, a reserved deadline name. |
+| `The rules service sent an invalid decision: <why>.` | The decision breaks [the contract](rules-protocol.md#42-what-makes-a-decision-invalid): an unknown field, a field given twice, no state, a state over `MaxStateBytes`, an unknown effect, a reserved deadline name, a time without an offset. |
 
 ### Timeouts and the clients
 
@@ -225,8 +238,14 @@ A rules room stores what any room stores, with the state type `RulesRoomState`: 
 last decision, and the departures not delivered yet. Give the room type a storage provider with
 `ConfigureRoom(..., room => room.StorageProvider = "...")` to keep them across restarts.
 
-Keep the default `RollbackMode.Copy`. The state is kept in arrays that the copy before each operation shares, so
-it costs a few references. With `RollbackMode.None`, a room with storage reloads its state from storage after
+`RulesRoomState` has public properties of plain types, and holds the views as a list and not under their player
+ids, so that no player id is ever a property name in storage. So any storage serializer can write and read it: Orleans' own
+binary one, Newtonsoft.Json (what Orleans' storage providers use unless told otherwise) and System.Text.Json. In JSON
+storage the state and each view appear as base64, a third larger than the JSON they hold. It is the room's own
+data: do not change it.
+
+Keep the default `RollbackMode.Copy`. The state is never changed in place, so the copy before each operation is the
+same object and costs nothing. With `RollbackMode.None`, a room with storage reloads its state from storage after
 every failed call.
 
 ## The dashboard
@@ -258,6 +277,6 @@ using Rules = MyApp.Data.Rules;
 * **Commands from server code** (`IRoomCommands`, see [Commands from the server](rooms.md#commands-from-the-server))
   never reach `OnCommand`, so the service is not told about them. A rules room class can still have handlers of
   its own: add `[OnMessage("close", From = CommandSenders.Server)]` to a method of it, which can send, set roles,
-  kick and close the room, but cannot change the service's state.
+  kick and close the room. It must not change `State`, which holds what the service decided.
 * **No retry in the room.** A failed call undoes the operation; the player, a deadline or a departure tries again.
 * No meter of the calls, no partial states or patches, and no HTTP/2 by default.

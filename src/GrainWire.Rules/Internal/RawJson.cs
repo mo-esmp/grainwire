@@ -41,6 +41,6 @@ internal sealed class RawJsonConverter : JsonConverter<RawJson>
 
     /// <inheritdoc />
     public override void Write(Utf8JsonWriter writer, RawJson value, JsonSerializerOptions options) =>
-        // Checked when it was read from the service, so not again.
+        // Checked when it was read from the service, its UTF-8 included, so not again.
         writer.WriteRawValue(value.Utf8Json, skipInputValidation: true);
 }

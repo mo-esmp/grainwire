@@ -77,8 +77,8 @@ The fields come in this order. A field with no value is left out, never sent as 
 
 * `role` is the player's role, left out when they have none.
 * `data` is the JSON the client sent, passed on unchanged: an object, an array, a string, a number. It is left out
-  when the client sent nothing. A client payload that is not valid JSON never reaches the service: the room
-  refuses the request itself, with the reason "The payload is not valid JSON." and the code `bad-payload` for a
+  when the client sent nothing. A client payload that is not valid JSON, or not valid UTF-8, never reaches the
+  service: the room refuses the request itself, with the reason "The payload is not valid JSON." and the code `bad-payload` for a
   command, `create-denied` for a creation and `join-rejected` for a join or a rejoin.
 * The room declares no commands. Every command a member sends reaches the service, with no role check: the
   service decides who may send what, going by `role`, and answers a name it does not have with the code
@@ -88,6 +88,12 @@ The fields come in this order. A field with no value is left out, never sent as 
 * A `left` is sent after the operation in which the member was removed, by the room's own deadline, and is sent
   again until the service has answered it, so a failed call does not lose a departure. Two departures are sent
   one after the other, the older first, one per operation.
+* The service hears that a player left before it hears that they are back. While a player's own `left` is waiting,
+  the room turns their `join` away itself, with `join-rejected` and the reason "Your departure from the room is
+  still being delivered. Try again in a moment." No `join` is sent.
+* A `join` is not sent while departures are waiting and they and the members together already fill the room
+  (`RoomOptions.MaxMembers`). The room turns the player away itself, with `join-rejected` and the reason "The room is
+  full while a departure is still being delivered."
 
 ## 4. The decision
 
@@ -153,14 +159,19 @@ Nothing of a rejection is applied: the state stays as it was, and nothing is sen
 The room checks a decision whole before it applies anything. Each of these is invalid, and an invalid decision
 fails the call (section 8):
 
-* An answer that is not one JSON object.
-* A field this version does not have, at the top level, in `reject` or in an effect. A field given twice.
+* An answer that is not valid UTF-8, anywhere in it, or that is not one JSON object.
+* A field this version does not have, at the top level, in `reject` or in an effect.
+* A field given twice, at the top level, in `reject` or in an effect. A player id given twice in `views`. What is
+  inside a state, a view, a `reply` or an event's `data` is the app's own and is not checked for this.
 * A decision that is not a rejection, with no `state` or with `"state": null`.
 * A `reject` with no `reason`.
 * A `role` (not `null`) in a decision for anything but a `join`. A `reply` (not `null`) in a decision for
   anything but a `command`.
 * A value of the wrong type: `views` that is not an object, `stateIsPublicView` that is not `true` or `false`, a
   name, player, role or reason that is not a string, an empty `clockField`.
+* A field name, a player id or any other text the room reads that has half of a surrogate pair as an escape
+  (`"\ud800"`), which is no character.
+* An `at` that is not a date and a time with `Z` or a numeric offset (section 5).
 * An effect of a kind this version does not have, or without a field it requires (section 5).
 * A deadline name, in `schedule` or `cancelSchedule`, that starts with `$`: those are the room's own.
 * A `state` larger than `MaxStateBytes` (256 KiB by default), counted in bytes of UTF-8 JSON as sent.
@@ -181,7 +192,7 @@ Effects run in order, after the operation commits. Each is one method of the roo
 | `setRole` | `player` | `role` | Changes a member's role; no `role` clears it. Everyone is told. |
 | `kick` | `player` | `reason` | Removes a member and tells their connections why. |
 | `removeMember` | `player` | | Removes a member, without calling it a kick. |
-| `schedule` | `name`, `at` | | Sets the deadline `name` to `at`, an ISO 8601 time with an offset (`2026-12-21T10:05:00Z`). Setting a name again moves it. A time in the past is due at once. |
+| `schedule` | `name`, `at` | | Sets the deadline `name` to `at`, an ISO 8601 date and time with `Z` or a numeric offset (`2026-12-21T10:05:00Z`, `2026-12-21T12:05:00+02:00`). A time without one is invalid: it would be another instant on a silo in another time zone. Setting a name again moves it. A time in the past is due at once. |
 | `cancelSchedule` | `name` | | Removes the deadline `name`; nothing if there is none. |
 | `close` | | `reason` | Tells every member, then deletes the room. |
 

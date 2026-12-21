@@ -1,5 +1,6 @@
 ﻿using System.Buffers;
 using System.Text.Json;
+using System.Text.Unicode;
 
 namespace GrainWire.Rules.Internal;
 
@@ -69,8 +70,15 @@ internal readonly record struct RulesRequest(
     /// <exception cref="RulesPayloadException">The client's payload is not valid JSON.</exception>
     public void WriteTo(IBufferWriter<byte> output)
     {
-        // Validation stays on (the default): it is what catches a client payload that is not JSON. The stored state
-        // was checked when it was stored, so it is written unchecked.
+        // The writer's validation below catches a client payload that is not JSON, but not a byte that is not UTF-8
+        // inside a string of it: it leaves the contents of strings to whoever decodes them.
+        if (!Utf8.IsValid(Input.Data.Span))
+        {
+            throw new RulesPayloadException();
+        }
+
+        // Validation stays on (the default) for the client payload. The stored state was checked when it was stored,
+        // so it is written unchecked.
         using Utf8JsonWriter writer = new(output);
         writer.WriteStartObject();
         writer.WriteNumber("version"u8, Version);
@@ -148,7 +156,8 @@ internal readonly record struct RulesRequest(
 }
 
 /// <summary>
-/// The payload a client sent with a request is not valid JSON, so it cannot be passed on. The room rejects the request.
+/// The payload a client sent with a request is not valid JSON in UTF-8, so it cannot be passed on. The room rejects the
+/// request.
 /// </summary>
-/// <param name="inner">What the JSON writer said.</param>
-internal sealed class RulesPayloadException(Exception inner) : Exception("The payload is not valid JSON.", inner);
+/// <param name="inner">What the JSON writer said, or null for a payload that is not UTF-8.</param>
+internal sealed class RulesPayloadException(Exception? inner = null) : Exception("The payload is not valid JSON.", inner);

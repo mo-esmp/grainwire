@@ -3,35 +3,22 @@
 namespace GrainWire.Rules.Internal;
 
 /// <summary>
-/// The views of one decision: what each player sees in a snapshot. Never changed once made; a decision that sets
-/// views replaces the whole object.
+/// The views in a <see cref="RulesRoomState"/>: what each player sees in a snapshot. A decision that sets views
+/// replaces them all.
 /// </summary>
-[GenerateSerializer, Immutable]
-internal sealed class RulesViews
+internal static class RulesViews
 {
     /// <summary>The key of the view of everyone without one of their own.</summary>
     public const string EveryoneElse = "*";
-
-    /// <summary>The views by player id (UTF-8 JSON), with <see cref="EveryoneElse"/> for everyone else.</summary>
-    [Id(0)]
-    public required Dictionary<string, byte[]> ByViewer { get; init; }
-
-    /// <summary>True: a player without a view of their own sees the state itself, and <see cref="EveryoneElse"/> is not kept.</summary>
-    [Id(1)]
-    public bool StateIsPublicView { get; init; }
-
-    /// <summary>The top-level field of a view that is set to the room's clock when a snapshot is sent, or null.</summary>
-    [Id(2)]
-    public string? ClockField { get; init; }
 
     /// <summary>
     /// Copies the views out of a decision that sets them.
     /// </summary>
     /// <param name="decision">A checked decision with <see cref="RulesDecision.SetsViews"/>.</param>
-    /// <returns>The views, each an exact copy of the decision's bytes.</returns>
-    public static RulesViews From(RulesDecision decision)
+    /// <returns>The views, each an exact copy of the decision's bytes, in the decision's order; empty when it has none.</returns>
+    public static RulesView[] CopyOf(RulesDecision decision)
     {
-        Dictionary<string, byte[]> byViewer = new(StringComparer.Ordinal);
+        List<RulesView> views = [];
         if (decision.Views.ValueKind == JsonValueKind.Object)
         {
             foreach (JsonProperty view in decision.Views.EnumerateObject())
@@ -42,23 +29,41 @@ internal sealed class RulesViews
                     continue;
                 }
 
-                byViewer[view.Name] = RulesDecision.Copy(view.Value);
+                views.Add(new RulesView { Player = view.Name, Json = RulesDecision.Copy(view.Value) });
             }
         }
 
-        return new RulesViews { ByViewer = byViewer, StateIsPublicView = decision.StateIsPublicView, ClockField = decision.ClockField };
+        return [.. views];
     }
 
     /// <summary>
     /// The view of one player: their own, else the state when it is the public view, else everyone else's.
     /// </summary>
+    /// <param name="state">The room's state.</param>
     /// <param name="viewer">The player.</param>
-    /// <param name="state">The stored state.</param>
     /// <returns>The view (UTF-8 JSON), or null for none.</returns>
-    public byte[]? For(string viewer, byte[]? state) =>
-        ByViewer.TryGetValue(viewer, out byte[]? own) ? own
-        : StateIsPublicView ? state
-        : ByViewer.GetValueOrDefault(EveryoneElse);
+    public static byte[]? ViewOf(this RulesRoomState state, string viewer) =>
+        Find(state.Views, viewer) ?? (state.StateIsPublicView ? state.State : Find(state.Views, EveryoneElse));
+
+    // A scan: a snapshot is rare next to a command, and the views are at most one for each member. The decision was
+    // refused if it named a player twice, so the first match is the only one.
+    private static byte[]? Find(RulesView[]? views, string player)
+    {
+        if (views is null)
+        {
+            return null;
+        }
+
+        foreach (RulesView view in views)
+        {
+            if (string.Equals(view.Player, player, StringComparison.Ordinal))
+            {
+                return view.Json;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// Sets the top-level field <paramref name="field"/> of a view to <paramref name="now"/>, if the view is an object
@@ -78,7 +83,7 @@ internal sealed class RulesViews
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
-            bool match = reader.ValueTextEquals(field);
+            bool match = IsField(ref reader, field);
             reader.Read();
             long start = reader.TokenStartIndex;
             reader.Skip();
@@ -98,12 +103,17 @@ internal sealed class RulesViews
 
         return view;
     }
-}
 
-/// <summary>
-/// A departure waiting to be sent to the rules service as a <c>left</c> input.
-/// </summary>
-/// <param name="Player">The player who left.</param>
-/// <param name="Reason"><c>grace-expired</c> or <c>removed</c>.</param>
-[GenerateSerializer, Immutable]
-internal sealed record PendingDeparture([property: Id(0)] string Player, [property: Id(1)] string Reason);
+    private static bool IsField(ref Utf8JsonReader reader, string field)
+    {
+        try
+        {
+            return reader.ValueTextEquals(field);
+        }
+        catch (InvalidOperationException)
+        {
+            // The name has an escape that is half of a surrogate pair, which is valid JSON and no text: another field.
+            return false;
+        }
+    }
+}

@@ -187,8 +187,15 @@ First preview.
   - Limits, each checked when the silo starts: `Timeout` (3 s, the whole exchange), `MaxConcurrentCalls` (16),
     `MaxWaitingCalls` (1,000), `MaxStateBytes` (256 KiB) and `MaxDecisionBytes` (1 MiB). `HandlerFactory` sets
     the HTTP handler, for client certificates, a proxy or `IHttpClientFactory`.
+  - An answer that is not valid UTF-8, a field given twice (in `reject` and effects too), a player given twice in
+    `views` and a deadline time without an offset are invalid.
+  - No departure is lost to a failed call: it is sent until the service has answered, and an in-memory room with no
+    member stays until then. Members and waiting departures together are never more than `MaxMembers`; a new player
+    who would be one more is turned away without a call, and so is a player whose own departure is still waiting,
+    so that the service hears that they left before it hears that they are back.
   - `PresenceRulesRoomGrain` also passes presence changes on. The state and views are kept as UTF-8 bytes that the
-    room's copy before each operation shares, and the dashboard shows them as JSON.
+    room's copy before each operation shares, in a shape that any storage serializer can write and read, and the
+    dashboard shows them as JSON.
 - `RoomGrain<TState>.OnCommand`: an optional fallback for commands with no `[OnMessage]` handler, for rooms whose
   commands are not known when the class is written. It runs through the same pipeline as a handler. With
   `UnknownCommand(name)` and `RoomPayload.Raw`.

@@ -20,6 +20,9 @@ public sealed class MembersRulesRoom : RulesRoomGrain;
 [RoomType("rules-grace")]
 public sealed class ShortGraceRulesRoom : RulesRoomGrain;
 
+[RoomType("rules-pair")]
+public sealed class PairRulesRoom : RulesRoomGrain;
+
 [RoomType("rules-quick")]
 public sealed class QuickRulesRoom : RulesRoomGrain;
 
@@ -52,6 +55,11 @@ public static class RulesRooms
         gw.ConfigureRoom("rules-none", o => o.Rollback = RollbackMode.None)
             .ConfigureRoom("rules-presence", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
             .ConfigureRoom("rules-grace", o => o.GracePeriod = TimeSpan.FromMilliseconds(300))
+            .ConfigureRoom("rules-pair", o =>
+            {
+                o.MaxMembers = 2;
+                o.GracePeriod = TimeSpan.FromMilliseconds(300);
+            })
             .ConfigureRoom("prules", o =>
             {
                 o.StorageProvider = TestSilo.Storage;
@@ -68,6 +76,7 @@ public static class RulesRooms
         Add(gw, "rules-presence");
         Add(gw, "rules-members", o => o.SendMembers = true);
         Add(gw, "rules-grace");
+        Add(gw, "rules-pair");
         Add(gw, "rules-quick", o =>
         {
             o.Timeout = QuickTimeout;

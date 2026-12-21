@@ -349,8 +349,10 @@ public sealed class RulesRoomTests(ClusterFixture fixture)
         Assert.Equal("""{"n":1}""", script.CallsOf("command").Last().State);
     }
 
-    [Fact]
-    public async Task A_payload_that_is_not_JSON_is_rejected_without_a_call()
+    [Theory]
+    [InlineData("{\"from\":")]
+    [InlineData("{\"from\":\"?\"}")]
+    public async Task A_payload_that_is_not_JSON_is_rejected_without_a_call(string payload)
     {
         (FakeGateway gateway, RoomAddress room, RulesScript script) = await AliceAndBob();
         RoomReply reply = await gateway.Room(room).Command(new CommandRequest
@@ -359,7 +361,7 @@ public sealed class RulesRoomTests(ClusterFixture fixture)
             Connection = new ConnectionId("a1", 1),
             Player = new PlayerId("alice"),
             Name = "move",
-            Data = "{\"from\":"u8.ToArray(),
+            Data = RulesScript.NotUtf8(payload),
         });
         Assert.Equal((ReplyStatus.Rejected, Wire.Codes.BadPayload), (reply.Status, reply.Code));
         Assert.Empty(script.CallsOf("command"));
@@ -371,7 +373,8 @@ public sealed class RulesRoomTests(ClusterFixture fixture)
     [
         "error-status", "unreachable", "slow", "stalled-body", "not-json", "no-state", "null-state", "unknown-field",
         "unknown-effect", "missing-effect-field", "reserved-deadline", "state-over-limit", "body-over-limit-with-length",
-        "body-over-limit-without-length", "event-name-refused",
+        "body-over-limit-without-length", "event-name-refused", "not-utf8-state", "not-utf8-view", "not-utf8-event-data",
+        "not-utf8-reply", "duplicate-effect-field", "duplicate-reject-field", "duplicate-view", "time-without-offset",
     ];
 
     private static Task<HttpResponseMessage> Fail(string how, CancellationToken cancellationToken)
@@ -398,8 +401,18 @@ public sealed class RulesRoomTests(ClusterFixture fixture)
                 Content = new StreamContent(new MemoryStream(Encoding.UTF8.GetBytes("""{"state":{"n":2},"effects":[""" + Sends + "],\"x\":\"" + new string('x', 3000) + "\"}"))),
             }),
             "event-name-refused" => Answer("""{"state":{"n":2},"effects":[""" + Sends + """,{"kind":"broadcast","name":"$fake"}]}"""),
+            "not-utf8-state" => NotUtf8("""{"state":"?","effects":[""" + Sends + "]}"),
+            "not-utf8-view" => NotUtf8("""{"state":{"n":2},"views":{"*":"?"},"effects":[""" + Sends + "]}"),
+            "not-utf8-event-data" => NotUtf8("""{"state":{"n":2},"effects":[""" + Sends + """,{"kind":"broadcast","name":"moved","data":"?"}]}"""),
+            "not-utf8-reply" => NotUtf8("""{"state":{"n":2},"reply":"?","effects":[""" + Sends + "]}"),
+            "duplicate-effect-field" => Answer("""{"state":{"n":2},"effects":[{"kind":"broadcast","name":"before","name":"moved"}]}"""),
+            "duplicate-reject-field" => Answer("""{"reject":{"reason":"No.","reason":"Yes."}}"""),
+            "duplicate-view" => Answer("""{"state":{"n":2},"views":{"bob":1,"bob":2},"effects":[""" + Sends + "]}"),
+            "time-without-offset" => Answer("""{"state":{"n":2},"effects":[""" + Sends + """,{"kind":"schedule","name":"flag","at":"2035-01-01T00:00:00"}]}"""),
             _ => throw new ArgumentOutOfRangeException(nameof(how)),
         };
+
+        static Task<HttpResponseMessage> NotUtf8(string json) => Task.FromResult(RulesScript.AnswerNotUtf8(json));
 
         static Task<HttpResponseMessage> Answer(string json) => Task.FromResult(RulesScript.Answer(json));
 
@@ -524,6 +537,200 @@ public sealed class RulesRoomTests(ClusterFixture fixture)
         Assert.Equal("""{"n":1,"gone":["bob"]}""", lefts[3].State);
         await gateway.Command(room, "alice", "a1", "look");
         Assert.Equal("""{"n":1,"gone":["bob","carol"]}""", script.CallsOf("command").Last().State);
+    }
+
+    /// <summary>
+    /// Whether the room exists, asked with a command of a player who is no member: it changes nothing and makes no call.
+    /// </summary>
+    private static async Task<bool> Exists(FakeGateway gateway, RoomAddress room)
+    {
+        RoomReply reply = await gateway.Command(room, "nobody", "n1", "look");
+        Assert.Contains(reply.Code, new[] { Wire.Codes.NotMember, Wire.Codes.RoomNotFound });
+        return reply.Code == Wire.Codes.NotMember;
+    }
+
+    private static async Task WaitUntilGone(FakeGateway gateway, RoomAddress room)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+        while (await Exists(gateway, room))
+        {
+            Assert.True(DateTime.UtcNow < deadline, "Timed out waiting for the room to end.");
+            await Task.Delay(20);
+        }
+    }
+
+    [Fact]
+    public async Task The_last_members_departure_is_delivered_before_an_in_memory_room_ends()
+    {
+        FakeGateway gateway = NewGateway();
+        (RoomAddress room, RulesScript script) = NewRoom("rules-grace");
+        await gateway.Join(room, "alice", "a1");
+
+        await gateway.Detach(room, "a1");
+        RulesCall left = Assert.Single(await script.WaitFor("left"));
+        Assert.Equal(("alice", "grace-expired"), (left.Player, left.Input.GetProperty("reason").GetString()));
+        await WaitUntilGone(gateway, room);
+        Assert.Single(script.CallsOf("left"));
+    }
+
+    [Fact]
+    public async Task An_in_memory_room_with_no_member_stays_until_a_failed_departure_is_delivered()
+    {
+        FakeGateway gateway = NewGateway();
+        (RoomAddress room, RulesScript script) = NewRoom("rules-grace");
+        script.Decide = call => call.Kind == "create" ? """{"state":{"n":1}}""" : Keep(call);
+        await gateway.Join(room, "alice", "a1");
+        Action recover = script.FailDepartures();
+
+        await gateway.Detach(room, "a1");
+        await script.WaitFor("left");
+        Assert.True(await Exists(gateway, room));
+
+        recover();
+        await script.WaitFor("left", 2);
+        await WaitUntilGone(gateway, room);
+        Assert.All(script.CallsOf("left"), call => Assert.Equal(("alice", """{"n":1}"""), (call.Player, call.State)));
+    }
+
+    [Fact]
+    public async Task A_player_who_joins_an_in_memory_room_kept_for_a_departure_finds_its_state_and_the_room_goes_on()
+    {
+        FakeGateway gateway = NewGateway();
+        (RoomAddress room, RulesScript script) = NewRoom("rules-grace");
+        script.Decide = call => call.Kind == "create" ? """{"state":{"n":1}}""" : Keep(call);
+        await gateway.Join(room, "alice", "a1");
+        Action recover = script.FailDepartures();
+        await gateway.Detach(room, "a1");
+        await script.WaitFor("left");
+
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Join(room, "bob", "b1", create: false)).Status);
+        Assert.Equal("""{"n":1}""", script.CallsOf("join").Last().State);
+
+        recover();
+        await script.WaitFor("left", 2);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "bob", "b1", "look")).Status);
+        Assert.All(script.CallsOf("left"), call => Assert.Equal("alice", call.Player));
+    }
+
+    [Fact]
+    public async Task An_in_memory_room_whose_last_member_the_service_removes_still_delivers_an_earlier_departure()
+    {
+        (FakeGateway gateway, RoomAddress room, RulesScript script) = await AliceAndBob("rules-grace");
+        script.Decide = call => call.Name == "resign"
+            ? """{"state":{"n":2},"effects":[{"kind":"removeMember","player":"alice"}]}"""
+            : Keep(call);
+        Action recover = script.FailDepartures();
+        await gateway.Detach(room, "b1");
+        await script.WaitFor("left");
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "resign")).Status);
+
+        recover();
+        List<RulesCall> lefts = await script.WaitFor("left", 2);
+        await WaitUntilGone(gateway, room);
+        Assert.All(lefts, call => Assert.Equal("bob", call.Player));
+        Assert.Equal("""{"n":2}""", lefts[^1].State);
+    }
+
+    [Fact]
+    public async Task Departures_that_fill_an_in_memory_room_with_no_member_arrive_in_order_once_the_service_recovers()
+    {
+        (FakeGateway gateway, RoomAddress room, RulesScript script) = await AliceAndBob("rules-pair");
+        Action recover = script.FailDepartures();
+        await gateway.Detach(room, "b1");
+        await script.WaitFor("left");
+        int before = script.CallsOf("left").Count;
+        await gateway.Detach(room, "a1");
+
+        // Alice's departure sets the deadline again, so the oldest departure is tried at once.
+        await script.WaitFor("left", before + 1);
+        Assert.All(script.CallsOf("left"), call => Assert.Equal("bob", call.Player));
+
+        // Both places are taken by departures: nobody joins, not even somebody who would create the room.
+        RoomReply refused = await gateway.Join(room, "carol", "c1");
+        Assert.Equal((ReplyStatus.Rejected, Wire.Codes.JoinRejected), (refused.Status, refused.Code));
+        Assert.DoesNotContain(script.Calls, call => call.Player == "carol");
+
+        recover();
+        await WaitUntilGone(gateway, room);
+        List<string?> players = [.. script.CallsOf("left").Select(c => c.Player)];
+        Assert.Equal("alice", players[^1]);
+        Assert.All(players[..^1], player => Assert.Equal("bob", player));
+        Assert.Equal(Wire.Codes.Created, (await gateway.Join(room, "carol", "c1")).Code);
+    }
+
+    [Fact]
+    public async Task A_join_is_refused_without_a_call_while_departures_and_members_fill_the_room()
+    {
+        // The service goes on accepting joins and fails every departure: members come and go for ever otherwise.
+        (FakeGateway gateway, RoomAddress room, RulesScript script) = await AliceAndBob("rules-pair");
+        Action recover = script.FailDepartures();
+        await gateway.Detach(room, "b1");
+        await script.WaitFor("left");
+
+        foreach (string player in new[] { "carol", "dan", "carol" })
+        {
+            RoomReply refused = await gateway.Join(room, player, player, create: false);
+            Assert.Equal((ReplyStatus.Rejected, Wire.Codes.JoinRejected, "The room is full while a departure is still being delivered."),
+                (refused.Status, refused.Code, refused.Reason));
+        }
+
+        Assert.Equal(["alice", "bob"], script.CallsOf("join").Select(c => c.Player));
+
+        // A member still comes back: a rejoin takes no new place.
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Join(room, "alice", "a2", create: false)).Status);
+
+        recover();
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+        while ((await gateway.Join(room, "carol", "c1", create: false)).Status != ReplyStatus.Ok)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "Timed out waiting for a join to be accepted again.");
+            await Task.Delay(50);
+        }
+
+        Assert.All(script.CallsOf("left"), call => Assert.Equal("bob", call.Player));
+        Assert.Equal("left", script.Calls[^2].Kind);
+        Assert.Equal("carol", script.Calls[^1].Player);
+    }
+
+    [Fact]
+    public async Task A_player_whose_departure_waits_cannot_join_before_the_service_has_heard_that_they_left()
+    {
+        // Told of the join first and of the departure after it, the service would take the player who is back for gone.
+        (FakeGateway gateway, RoomAddress room, RulesScript script) = await AliceAndBob("rules-grace");
+        Action recover = script.FailDepartures();
+        await gateway.Detach(room, "b1");
+        await script.WaitFor("left");
+
+        RoomReply early = await gateway.Join(room, "bob", "b2", create: false);
+        Assert.Equal(
+            (ReplyStatus.Rejected, Wire.Codes.JoinRejected, "Your departure from the room is still being delivered. Try again in a moment."),
+            (early.Status, early.Code, early.Reason));
+
+        // Another player is not held up: the room has places left, and their own departure does not wait.
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Join(room, "carol", "c1", create: false)).Status);
+        Assert.Equal(["alice", "bob", "carol"], script.CallsOf("join").Select(c => c.Player));
+
+        recover();
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+        while ((await gateway.Join(room, "bob", "b2", create: false)).Status != ReplyStatus.Ok)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "Timed out waiting for the player to be let in again.");
+            await Task.Delay(50);
+        }
+
+        // The departure reached the service before the join that followed it.
+        List<RulesCall> bobs = [.. script.Calls.Where(c => c.Player == "bob" && c.Kind is "left" or "join")];
+        Assert.Equal("left", bobs[^2].Kind);
+        Assert.Equal("join", bobs[^1].Kind);
+    }
+
+    [Fact]
+    public async Task A_room_with_no_departure_waiting_holds_exactly_its_maximum_of_members()
+    {
+        (FakeGateway gateway, RoomAddress room, RulesScript _) = await AliceAndBob("rules-pair");
+        RoomReply full = await gateway.Join(room, "carol", "c1", create: false);
+        Assert.Equal((ReplyStatus.Rejected, Wire.Codes.RoomFull), (full.Status, full.Code));
+        Assert.Equal(2, (await gateway.Join(room, "alice", "a2", create: false)).Snapshot!.Members.Count);
     }
 
     [Fact]

@@ -19,7 +19,7 @@ internal sealed class RulesInspection
     public string? ClockField { get; init; }
 
     /// <summary>The departures the service has not been told about yet, oldest first.</summary>
-    public IReadOnlyList<PendingDeparture> PendingDepartures { get; init; } = [];
+    public IReadOnlyList<RulesDeparture> PendingDepartures { get; init; } = [];
 
     /// <summary>Shows a room's state. The arrays are the stored ones, which are never changed in place.</summary>
     /// <param name="state">The room's state.</param>
@@ -29,10 +29,10 @@ internal sealed class RulesInspection
         Dictionary<string, RawJson>? views = null;
         if (state.Views is { } stored)
         {
-            views = new(stored.ByViewer.Count, StringComparer.Ordinal);
-            foreach ((string viewer, byte[] view) in stored.ByViewer)
+            views = new(stored.Length, StringComparer.Ordinal);
+            foreach (RulesView view in stored)
             {
-                views[viewer] = new RawJson(view);
+                views[view.Player] = new RawJson(view.Json);
             }
         }
 
@@ -40,8 +40,8 @@ internal sealed class RulesInspection
         {
             State = state.State is { } bytes ? new RawJson(bytes) : null,
             Views = views,
-            StateIsPublicView = state.Views?.StateIsPublicView ?? false,
-            ClockField = state.Views?.ClockField,
+            StateIsPublicView = state.StateIsPublicView,
+            ClockField = state.ClockField,
             PendingDepartures = state.Departures ?? [],
         };
     }

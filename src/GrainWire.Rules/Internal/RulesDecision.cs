@@ -1,6 +1,7 @@
 ﻿using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Unicode;
 
 namespace GrainWire.Rules.Internal;
 
@@ -62,6 +63,10 @@ internal sealed class RulesDecision : IDisposable
 
     private static readonly string[] s_fields = ["reject", "state", "role", "views", "stateIsPublicView", "clockField", "reply", "effects"];
 
+    private static readonly string[] s_rejectFields = ["reason", "code"];
+
+    private static readonly string[] s_effectFields = ["kind", "name", "player", "except", "role", "reason", "at", "keep", "data"];
+
     private readonly ArrayPool<byte> _pool;
     private byte[]? _buffer;
     private JsonDocument? _document;
@@ -119,9 +124,17 @@ internal sealed class RulesDecision : IDisposable
     /// <param name="inputKind">The kind of input the decision answers: <c>role</c> is for <c>join</c> only, <c>reply</c> for <c>command</c> only.</param>
     /// <param name="maxStateBytes">The largest state accepted.</param>
     /// <returns>The decision.</returns>
-    /// <exception cref="RulesServiceException">The answer is not JSON or not a valid decision.</exception>
+    /// <exception cref="RulesServiceException">The answer is not UTF-8, not JSON or not a valid decision.</exception>
     public static RulesDecision Read(ArrayPool<byte> pool, byte[] buffer, int length, string inputKind, int maxStateBytes)
     {
+        // Parse does not look inside strings: it leaves their contents to whoever decodes them. Values are stored, sent
+        // back and passed on as the bytes they came as, so the whole answer is checked here, once.
+        if (!Utf8.IsValid(buffer.AsSpan(0, length)))
+        {
+            pool.Return(buffer);
+            throw new RulesServiceException("The rules service sent an answer that is not valid UTF-8.");
+        }
+
         JsonDocument document;
         try
         {
@@ -138,6 +151,12 @@ internal sealed class RulesDecision : IDisposable
         {
             decision.Check(document.RootElement, inputKind, maxStateBytes);
             return decision;
+        }
+        catch (InvalidOperationException ex)
+        {
+            // A name or a string whose escapes are half of a surrogate pair: valid JSON, but no text.
+            decision.Dispose();
+            throw Invalid("it has text that is not valid Unicode", ex);
         }
         catch
         {
@@ -178,16 +197,9 @@ internal sealed class RulesDecision : IDisposable
         int seen = 0;
         foreach (JsonProperty property in root.EnumerateObject())
         {
-            // A field given twice would leave it to the reader which one counts.
-            int field = Array.IndexOf(s_fields, property.Name);
-            if (field >= 0)
+            if (IsRepeated(s_fields, property.Name, ref seen))
             {
-                if ((seen & (1 << field)) != 0)
-                {
-                    throw Invalid($"the field '{property.Name}' appears twice");
-                }
-
-                seen |= 1 << field;
+                throw Invalid($"the field '{property.Name}' appears twice");
             }
 
             JsonElement value = property.Value;
@@ -218,6 +230,7 @@ internal sealed class RulesDecision : IDisposable
                         throw Invalid($"views is {Describe(value.ValueKind)}, not an object");
                     }
 
+                    CheckViewers(value);
                     Views = value;
                     SetsViews = true;
                     break;
@@ -296,6 +309,38 @@ internal sealed class RulesDecision : IDisposable
         }
     }
 
+    /// <summary>
+    /// Whether an object has had this field before: a field given twice would leave it to the reader which one counts.
+    /// </summary>
+    /// <param name="fields">The fields the object can have, 32 at most. One it cannot have is refused by its own check.</param>
+    /// <param name="name">The field.</param>
+    /// <param name="seen">The fields the object has had, one bit for each of <paramref name="fields"/>.</param>
+    private static bool IsRepeated(string[] fields, string name, ref int seen)
+    {
+        int field = Array.IndexOf(fields, name);
+        if (field < 0)
+        {
+            return false;
+        }
+
+        int bit = 1 << field;
+        bool repeated = (seen & bit) != 0;
+        seen |= bit;
+        return repeated;
+    }
+
+    private static void CheckViewers(JsonElement views)
+    {
+        HashSet<string> viewers = new(StringComparer.Ordinal);
+        foreach (JsonProperty view in views.EnumerateObject())
+        {
+            if (!viewers.Add(view.Name))
+            {
+                throw Invalid($"views has the player '{view.Name}' twice");
+            }
+        }
+    }
+
     private void CheckRejection(JsonElement reject)
     {
         if (reject.ValueKind != JsonValueKind.Object)
@@ -304,8 +349,14 @@ internal sealed class RulesDecision : IDisposable
         }
 
         string? reason = null;
+        int seen = 0;
         foreach (JsonProperty property in reject.EnumerateObject())
         {
+            if (IsRepeated(s_rejectFields, property.Name, ref seen))
+            {
+                throw Invalid($"reject has the field '{property.Name}' twice");
+            }
+
             switch (property.Name)
             {
                 case "reason":
@@ -377,10 +428,16 @@ internal sealed class RulesDecision : IDisposable
         DateTimeOffset? due = null;
         bool keep = false;
         JsonElement data = default;
+        int seen = 0;
         foreach (JsonProperty property in effect.EnumerateObject())
         {
             string field = property.Name;
             JsonElement value = property.Value;
+            if (IsRepeated(s_effectFields, field, ref seen))
+            {
+                throw Invalid($"{at} has the field '{field}' twice");
+            }
+
             if (field == "kind")
             {
                 continue;
@@ -425,12 +482,7 @@ internal sealed class RulesDecision : IDisposable
                         break;
                     }
 
-                    if (value.ValueKind != JsonValueKind.String || !value.TryGetDateTimeOffset(out DateTimeOffset when))
-                    {
-                        throw Invalid($"{at}.at is not an ISO 8601 date and time");
-                    }
-
-                    due = when;
+                    due = Instant(value) ?? throw Invalid($"{at}.at is not an ISO 8601 date and time with an offset");
                     break;
                 case "data":
                     if (value.ValueKind != JsonValueKind.Null)
@@ -513,6 +565,25 @@ internal sealed class RulesDecision : IDisposable
         }
     }
 
+    /// <summary>
+    /// Reads a date and time that names one instant: with <c>Z</c> or a numeric offset. Without one, it would be read
+    /// with the machine's own offset, and be another instant on another silo.
+    /// </summary>
+    /// <returns>The instant, or null when the value is anything else.</returns>
+    private static DateTimeOffset? Instant(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.String || !value.TryGetDateTimeOffset(out DateTimeOffset instant))
+        {
+            return null;
+        }
+
+        // Not null: the value is a string. It parsed, so what follows the T is a time and at most one offset; the
+        // dashes of the date come before it.
+        string text = value.GetString()!;
+        int time = text.IndexOf('T', StringComparison.Ordinal);
+        return time >= 0 && text.AsSpan(time).ContainsAny('Z', '+', '-') ? instant : null;
+    }
+
     private static string? OptionalString(JsonElement value, string what) => value.ValueKind switch
     {
         JsonValueKind.Null => null,
@@ -530,5 +601,6 @@ internal sealed class RulesDecision : IDisposable
         _ => "null",
     };
 
-    private static RulesServiceException Invalid(string why) => new($"The rules service sent an invalid decision: {why}.");
+    private static RulesServiceException Invalid(string why, Exception? inner = null) =>
+        new($"The rules service sent an invalid decision: {why}.", inner);
 }

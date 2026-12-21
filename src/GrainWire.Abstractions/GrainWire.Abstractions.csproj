@@ -16,6 +16,7 @@
     <ProjectReference Include="../GrainWire.Contracts/GrainWire.Contracts.csproj" PrivateAssets="none" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="GrainWire.Dashboard" />
+    <InternalsVisibleTo Include="GrainWire.Rules" />
     <InternalsVisibleTo Include="GrainWire.Server" />
     <InternalsVisibleTo Include="GrainWire.Tests" />
   </ItemGroup>

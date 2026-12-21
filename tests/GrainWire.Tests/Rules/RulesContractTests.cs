@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using GrainWire.Rules;
 using GrainWire.Rules.Internal;
+using GrainWire.Tests.Support;
 
 namespace GrainWire.Tests.RulesBridge;
 
@@ -30,9 +31,11 @@ public sealed class RulesContractTests
     private static RulesRequest Request(byte[]? state, RulesInput input, IReadOnlyList<RoomMember>? members = null) =>
         new("chess", RoomId, s_now, state, members, input);
 
-    private static RulesDecision Read(string json, string inputKind = "command", int maxStateBytes = RulesOptions.DefaultMaxStateBytes)
+    private static RulesDecision Read(string json, string inputKind = "command", int maxStateBytes = RulesOptions.DefaultMaxStateBytes) =>
+        Read(Encoding.UTF8.GetBytes(json), inputKind, maxStateBytes);
+
+    private static RulesDecision Read(byte[] bytes, string inputKind = "command", int maxStateBytes = RulesOptions.DefaultMaxStateBytes)
     {
-        byte[] bytes = Encoding.UTF8.GetBytes(json);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(bytes.Length);
         bytes.CopyTo(buffer, 0);
         return RulesDecision.Read(ArrayPool<byte>.Shared, buffer, bytes.Length, inputKind, maxStateBytes);
@@ -81,6 +84,10 @@ public sealed class RulesContractTests
         RulesRequest bad = Request(null, new RulesInput("command") { Player = "alice", Name = "move", Data = "{\"from\":"u8.ToArray() });
         Assert.Throws<RulesPayloadException>(() => Write(bad));
 
+        // A byte that is not UTF-8 inside a string, which the JSON writer's own check lets through.
+        RulesRequest notUtf8 = Request(null, new RulesInput("command") { Player = "alice", Name = "move", Data = RulesScript.NotUtf8("""{"from":"?"}""") });
+        Assert.Throws<RulesPayloadException>(() => Write(notUtf8));
+
         // Spaces and all: a payload is passed on unchanged.
         RulesRequest spaced = Request(null, new RulesInput("command") { Player = "alice", Name = "move", Data = "{ \"from\" : \"e2\" }"u8.ToArray() });
         Assert.Contains("\"data\":{ \"from\" : \"e2\" }", Write(spaced), StringComparison.Ordinal);
@@ -121,9 +128,9 @@ public sealed class RulesContractTests
         Assert.Equal("""{"san":"e4"}""", decision.Reply.GetRawText());
         Assert.Null(decision.Role);
 
-        RulesViews views = RulesViews.From(decision);
-        Assert.Equal(["*", "alice"], views.ByViewer.Keys.Order(StringComparer.Ordinal));
-        Assert.Equal("""{"moves":["e4"],"notes":"mine","serverNow":null}""", Encoding.UTF8.GetString(views.ByViewer["alice"]));
+        RulesView[] views = RulesViews.CopyOf(decision);
+        Assert.Equal(["*", "alice"], views.Select(v => v.Player));
+        Assert.Equal("""{"moves":["e4"],"notes":"mine","serverNow":null}""", Encoding.UTF8.GetString(views[1].Json));
 
         RulesEffect[] effects = decision.Effects;
         Assert.Equal(
@@ -201,11 +208,60 @@ public sealed class RulesContractTests
     [InlineData("""{"state":{},"effects":{}}""", "effects is an object, not an array")]
     [InlineData("""{"state":{},"views":[]}""", "views is an array, not an object")]
     [InlineData("""{"state":{},"role":"white"}""", "it has a role, which only a decision for a join can have")]
+    [InlineData("""{"state":{},"effects":[{"kind":"broadcast","name":"before","name":"after"}]}""", "effects[0] (broadcast) has the field 'name' twice")]
+    [InlineData("""{"state":{},"effects":[{"kind":"close"},{"kind":"kick","kind":"broadcast","name":"x"}]}""", "effects[1] (broadcast) has the field 'kind' twice")]
+    [InlineData("""{"state":{},"effects":[{"kind":"broadcast","name":"x","data":null,"d\u0061ta":1}]}""", "effects[0] (broadcast) has the field 'data' twice")]
+    [InlineData("""{"reject":{"reason":"no","code":"a","code":"b"}}""", "reject has the field 'code' twice")]
+    [InlineData("""{"state":{},"views":{"alice":1,"*":2,"alice":null}}""", "views has the player 'alice' twice")]
+    [InlineData("""{"state":{},"effects":[{"kind":"broadcast","name":"\ud800"}]}""", "it has text that is not valid Unicode")]
+    [InlineData("""{"state":{},"views":{"\ud800":1}}""", "it has text that is not valid Unicode")]
     [InlineData("""{"reject":{"code":"x"}}""", "reject has no reason")]
     [InlineData("""{"reject":{"reason":"no","why":"x"}}""", "reject has the field 'why'")]
     public void A_decision_that_breaks_the_contract_is_refused_whole(string json, string why)
     {
         Assert.Contains(why, Invalid(json), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""{"state":"?"}""")]
+    [InlineData("""{"state":1,"views":{"alice":{"hand":"?"}}}""")]
+    [InlineData("""{"state":1,"views":{"?":1}}""")]
+    [InlineData("""{"state":1,"effects":[{"kind":"broadcast","name":"x","data":["?"]}]}""")]
+    [InlineData("""{"state":1,"reply":"?"}""")]
+    [InlineData("""{"reject":{"reason":"?"}}""")]
+    public void An_answer_with_a_byte_that_is_not_UTF_8_is_refused_whole(string json)
+    {
+        string why = Assert.Throws<RulesServiceException>(() => Read(RulesScript.NotUtf8(json))).Message;
+        Assert.Equal("The rules service sent an answer that is not valid UTF-8.", why);
+    }
+
+    [Theory]
+    [InlineData("2035-01-01T00:00:00")]
+    [InlineData("2035-01-01T00:00:00.5")]
+    [InlineData("2035-01-01T00:00")]
+    [InlineData("2035-01-01")]
+    [InlineData("2035-01-01Z")]
+    [InlineData("2035-01-01T00:00:00 Z")]
+    [InlineData("")]
+    public void A_time_without_an_offset_is_refused(string at)
+    {
+        // Read with the machine's own offset, it would be another instant on another silo.
+        Assert.Contains("effects[0] (schedule).at is not an ISO 8601 date and time with an offset",
+            Invalid($$"""{"state":{},"effects":[{"kind":"schedule","name":"flag","at":"{{at}}"}]}"""), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("2035-01-01T00:00:00Z", "2035-01-01T00:00:00.0000000Z")]
+    [InlineData("2035-01-01T00:00:00+00:00", "2035-01-01T00:00:00.0000000Z")]
+    [InlineData("2035-01-01T00:00:00-05:30", "2035-01-01T05:30:00.0000000Z")]
+    [InlineData("2035-01-01T00:00:00+02:00", "2034-12-31T22:00:00.0000000Z")]
+    [InlineData("2035-01-01T00:00:00.1234567Z", "2035-01-01T00:00:00.1234567Z")]
+    [InlineData("2035-01-01T00:00:00.25-05:30", "2035-01-01T05:30:00.2500000Z")]
+    [InlineData("2035-01-01T00:00:00\\u002B02:00", "2034-12-31T22:00:00.0000000Z")]
+    public void A_time_with_an_offset_is_the_instant_it_names(string at, string instant)
+    {
+        using RulesDecision decision = Read($$"""{"state":{},"effects":[{"kind":"schedule","name":"flag","at":"{{at}}"}]}""");
+        Assert.Equal(instant, decision.Effects[0].At.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
     }
 
     [Fact]
@@ -233,6 +289,10 @@ public sealed class RulesContractTests
         Assert.Same(nested, RulesViews.WithClock(nested, "serverNow", now));
         byte[] array = "[1]"u8.ToArray();
         Assert.Same(array, RulesViews.WithClock(array, "serverNow", now));
+        // A name that is not valid Unicode, long enough to be compared, matches nothing and does not fail the snapshot.
+        byte[] surrogate = """{"\ud800aaaaaaa":1,"serverNow":1}"""u8.ToArray();
+        Assert.Equal("""{"\ud800aaaaaaa":1,"serverNow":"2026-12-21T10:00:00.5+00:00"}""",
+            Encoding.UTF8.GetString(RulesViews.WithClock(surrogate, "serverNow", now)));
         byte[] last = """{"a":{"b":[1,{"c":2}]},"serverNow":"old"}"""u8.ToArray();
         Assert.Equal("""{"a":{"b":[1,{"c":2}]},"serverNow":"2026-12-21T10:00:00.5+00:00"}""",
             Encoding.UTF8.GetString(RulesViews.WithClock(last, "serverNow", now)));
@@ -258,6 +318,11 @@ public sealed class RulesContractTests
         byte[] notJson = pool.Rent(64);
         Assert.Throws<RulesServiceException>(() => RulesDecision.Read(pool, notJson, 3, "command", 100));
         Assert.Contains(notJson, pool.Returned);
+
+        byte[] notUtf8 = pool.Rent(64);
+        RulesScript.NotUtf8("""{"state":"?"}""").CopyTo(notUtf8, 0);
+        Assert.Throws<RulesServiceException>(() => RulesDecision.Read(pool, notUtf8, 13, "command", 100));
+        Assert.Contains(notUtf8, pool.Returned);
     }
 }
 
