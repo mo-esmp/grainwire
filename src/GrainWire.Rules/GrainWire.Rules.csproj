@@ -1,0 +1,16 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>GrainWire.Rules</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <Description>GrainWire rules rooms: a room grain whose rules run as an HTTP service in any language. The grain keeps the room (one operation at a time, commit then publish, storage, recovery); the service decides.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- PrivateAssets="none" lets Orleans' code generator, which GrainWire.Abstractions brings, reach projects that
+         reference this package, so a silo project needs nothing else to compile its rules rooms. -->
+    <ProjectReference Include="../GrainWire.Abstractions/GrainWire.Abstractions.csproj" PrivateAssets="none" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <InternalsVisibleTo Include="GrainWire.Tests" />
+  </ItemGroup>
+</Project>

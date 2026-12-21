@@ -17,6 +17,7 @@
     <ProjectReference Include="../../src/GrainWire.Client/GrainWire.Client.csproj" />
     <ProjectReference Include="../../src/GrainWire.Dashboard/GrainWire.Dashboard.csproj" />
     <ProjectReference Include="../../src/GrainWire.Server/GrainWire.Server.csproj" />
+    <ProjectReference Include="../../src/GrainWire.Rules/GrainWire.Rules.csproj" />
     <!-- Twice: as the analyzer that generates for the test rooms and proxies, and as a reference, for the tests that
          run the generator and the analyzer themselves. A project that references the GrainWire packages gets the
          analyzer with them; a project reference does not carry it. -->
@@ -27,6 +28,7 @@
     <ProjectReference Include="../../samples/Chat/Chat.Server/Chat.Server.csproj" />
     <Using Include="Xunit" />
     <None Include="../../docs/protocol-golden/**/*.json" Link="golden/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../docs/rules-golden/**/*.json" Link="rules-golden/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <!-- What RoomContractTypeScriptTests compares: the test rooms' contract, and the TypeScript the test host's build wrote from it. -->
     <None Include="Support/ContractRooms.cs" Link="contracts/ContractRooms.cs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../clients/ts/test/generated/contracts.ts" Link="contracts/contracts.ts" CopyToOutputDirectory="PreserveNewest" />

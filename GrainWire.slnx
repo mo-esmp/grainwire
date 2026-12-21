@@ -19,6 +19,7 @@
     <Project Path="src/GrainWire.Contracts.Generators/GrainWire.Contracts.Generators.csproj" />
     <Project Path="src/GrainWire.Contracts/GrainWire.Contracts.csproj" />
     <Project Path="src/GrainWire.Dashboard/GrainWire.Dashboard.csproj" />
+    <Project Path="src/GrainWire.Rules/GrainWire.Rules.csproj" />
     <Project Path="src/GrainWire.Server/GrainWire.Server.csproj" />
   </Folder>
   <Folder Name="/assets/">
