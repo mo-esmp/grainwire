@@ -15,6 +15,8 @@
 - [ ] **If you map the dashboard, require authorization for it,** and decide what it shows. It
       shows every room's state, private messages in a chat room included, unless the room
       overrides `GetInspectedState()`. See [The dashboard](#the-dashboard).
+- [ ] **If a room's rules run as a service, sign its requests and serve it over TLS** (`https`), unless it
+      runs on the same machine. See [Rules services](#rules-services).
 - [ ] **Check the limits** below against your app.
 - [ ] **Validate payloads in your handlers.** GrainWire checks who is sending; what they send
       is your app's business. A client that sends a payload the room cannot read gets the first 500
@@ -279,6 +281,44 @@ The dashboard's limits:
 | A room's state in a look | 256 KB; after a state over it, not serialized again for 1 minute |
 | Members and deadlines in a look | the first 500 members and the 100 deadlines due first, 256 KB of text together |
 | A look waiting in one room | 1, shared by everyone who asks meanwhile |
+
+## Rules services
+
+A [rules room](rules-services.md) (`GrainWire.Rules`) sends its whole state and every player's input to an HTTP
+service, and stores and sends what the service answers. So whoever can send the service requests can ask it to
+decide for any room, and whoever can answer in its place decides for the room.
+
+- **Sign the requests.** With `RulesOptions.SigningSecret` (at least 32 characters) every request carries
+  `GrainWire-Timestamp` and `GrainWire-Signature`, an HMAC-SHA256 over the timestamp and the body. The service
+  checks it over the bytes it received, refuses a timestamp more than five minutes off, and answers anything else
+  with `401` ([the signature](rules-protocol.md#7-the-signature)). The room type and the room id are in the body,
+  so they are signed too. A silo that calls a service with no secret at an address that is not loopback logs a
+  warning when it starts.
+- **The answer is not signed.** TLS is what proves to the room that it talks to the service, and keeps the state
+  private on the way: use `https` for a service on another machine. For mutual TLS or a bearer token, set your own
+  handler with `RulesOptions.HandlerFactory`.
+- **Keep the secret out of committed files.** Read it from a secret store or the environment, on both sides. To
+  change it, make the service accept the old and the new one, change the room's, then drop the old one.
+- **The service is the authority for the rules.** The room declares no commands, so every command a member sends
+  reaches the service with no role check: the service decides who may send what, from `input.role`. The room still
+  checks membership and room identity, as for any room.
+- **The room checks every decision whole** before it applies any of it: a field or an effect it does not know, a
+  state that is missing or over its limit, or a deadline name of its own (`$...`) fails the call and undoes the
+  operation.
+
+Set per room type on `AddRules(roomType, rules => ...)`:
+
+| Option | Default | When it is exceeded |
+|---|---|---|
+| `Timeout` | 3 s | The call fails and the operation is undone. It covers the whole exchange: the wait for a free connection, connecting, sending and reading the answer. |
+| `MaxConcurrentCalls` | 16 | Calls wait for a connection, holding no buffer. It is also the most connections the room type opens to the service, per silo. |
+| `MaxWaitingCalls` | 1,000 | The call fails at once, and its operation is undone. |
+| `MaxStateBytes` | 256 KiB | The decision is refused and its operation undone, so the stored state never passes it. A state stored before the limit was lowered is still sent, with a warning once per activation. |
+| `MaxDecisionBytes` | 1 MiB | The room stops reading, drops the connection, and undoes the operation. A larger `Content-Length` is refused before the body is read. |
+
+Each must be at least 1, and `Timeout` positive; a silo with an invalid value does not start. The answer to a
+failed status is read up to 1,024 bytes, for the log. A client payload passed to the service is bounded by the
+gateway's `MaxPayloadBytes`.
 
 ## Limits
 

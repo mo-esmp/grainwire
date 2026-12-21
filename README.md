@@ -86,6 +86,7 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
 | `GrainWire.Client` (NuGet) | .NET apps: desktop, mobile, services, bots, tests. Built on [MqttWire](https://github.com/mo-esmp/mqttwire); no Orleans dependency. |
 | `GrainWire.Contracts` (NuGet) | A project that only declares [room contracts](docs/contracts.md), shared by a server and its clients. No dependencies. The packages above bring it, with the source generator and analyzer for contracts. |
 | `GrainWire.Dashboard` (NuGet) | A live page of the active rooms of a cluster, and its HTTP API, for operators. In any host that is a silo or an Orleans client of the cluster. |
+| `GrainWire.Rules` (NuGet) | [Rules rooms](docs/rules-services.md): a room whose rules run as an HTTP service in any language. One line of C# per room type. |
 
 Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server over WebSockets; the
@@ -102,7 +103,9 @@ Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 - [Hosting](docs/hosting.md): one process, a cluster, or separate gateways
 - [Metrics](docs/metrics.md): what a server reports, and how to read it
 - [Dashboard](docs/dashboard.md): the live page of the active rooms, who may open it, and its API
+- [Rules services](docs/rules-services.md): a room whose rules run as an HTTP service, in any language
 - [Wire protocol](docs/protocol.md): for building other clients
+- [Rules protocol](docs/rules-protocol.md): for building a rules service
 - [Benchmarks](docs/benchmarks.md)
 - [Chess sample](samples/Chess/README.md): a complete small game with a browser client
 - [Chat sample](samples/Chat/README.md): private and group chat with a database, a Web API and a Blazor client

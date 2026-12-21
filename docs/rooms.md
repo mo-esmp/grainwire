@@ -49,7 +49,7 @@ events with typed methods such as `BroadcastMoved(...)`.
 ### Commands without a handler
 
 Some rooms don't know their commands when the class is written, for example because the rules
-live in another process (see the [Python chess sample](../samples/Chess/README.md#rules-in-python)).
+live in another process (a [rules room](rules-services.md) is built this way).
 Such a room overrides `OnCommand`, which gets every command that has no `[OnMessage]` handler:
 
 ```csharp
