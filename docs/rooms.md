@@ -49,7 +49,7 @@ events with typed methods such as `BroadcastMoved(...)`.
 ### Commands without a handler
 
 Some rooms don't know their commands when the class is written, for example because the rules
-live in another process (see the [Python chess sample](../samples/Chess/README.md#rules-in-python)).
+live in another process (a [rules room](rules-services.md) is built this way).
 Such a room overrides `OnCommand`, which gets every command that has no `[OnMessage]` handler:
 
 ```csharp
@@ -593,7 +593,8 @@ silo.AddGrainWire(gw => gw
 
 **Without a storage provider** (the default) a room lives in memory. It stays alive while it
 has members. If its server fails, the room is lost and clients are told (`onClosed`, reason
-`lost`). When the last member is gone, the room ceases to exist, and its kept events with it.
+`lost`). When the last member is gone, the room ceases to exist, and its kept events with it. (A
+[rules room](rules-services.md#departures) first tells its service who left.)
 
 **With a storage provider**, the room is saved after every successful operation: the state, the
 members and their roles, the newest remembered command ids, the deadlines, and the newest kept

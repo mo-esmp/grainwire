@@ -163,6 +163,39 @@ First preview.
 - The chess sample, the wire protocol, benchmarks and documentation.
 - A second chess server whose rules are written in Python: a bridge grain hands every room operation to an
   external rules service over HTTP and applies its decision.
+  - It now uses `GrainWire.Rules` (below): `ChessRoom : RulesRoomGrain` and `AddRules("chess", ...)`, and its own
+    bridge (`Bridge/`) is removed. `Rules:Url` is now the full address (`http://localhost:5310/decide`),
+    `Rules:MaxConnections` is now `Rules:MaxConcurrentCalls`, and `Rules:Secret` signs the requests. `server.py`
+    refuses unsigned requests with `401` when `RULES_SECRET` is set, and `npm run e2e:bridge` runs signed.
+    `chess_rules.py` asks for `serverNow` with `"clockField": "serverNow"`.
+- `GrainWire.Rules`, a new package ([#52](https://github.com/mo-esmp/grainwire/issues/52)): a room whose rules run as
+  an HTTP service in any language ([Rules services](docs/rules-services.md)). A room class is one line,
+  `[RoomType("chess")] public sealed class ChessRoom : RulesRoomGrain;`, and `gw.AddRules("chess", rules => ...)`
+  sets its service. Every hook and command becomes one `POST` with the room's state; the decision is checked whole
+  and applied with the room's own methods, so it is sent only after the commit. A call that fails, is too slow or
+  brings back an invalid decision undoes the operation.
+  - The contract has a version and its own document, [the rules protocol](docs/rules-protocol.md), with example
+    messages in `docs/rules-golden/` that the tests compare byte for byte. A service ignores request fields it does
+    not know; the room refuses a decision with a field or an effect it does not know.
+  - Against the sample's bridge: the request carries `version`; `broadcast` and `sendTo` take `keep`; a decision
+    for a command can carry `reply`, what the sender gets back; `clockField` names the view field set to the
+    room's clock in a snapshot, in place of the unspoken rewriting of `serverNow`; deadline names that start with
+    `$` are reserved (was `bridge.`); a rejection of a `deadline`, `left` or `presence` changes nothing and is not
+    tried again; `Url` is the full address; and departures are delivered one per operation.
+  - Requests can be signed: `RulesOptions.SigningSecret` adds `GrainWire-Timestamp` and `GrainWire-Signature`
+    (`v1=`, HMAC-SHA256 over the timestamp, a dot and the body). See [Security](docs/security.md#rules-services).
+  - Limits, each checked when the silo starts: `Timeout` (3 s, the whole exchange), `MaxConcurrentCalls` (16),
+    `MaxWaitingCalls` (1,000), `MaxStateBytes` (256 KiB) and `MaxDecisionBytes` (1 MiB). `HandlerFactory` sets
+    the HTTP handler, for client certificates, a proxy or `IHttpClientFactory`.
+  - An answer that is not valid UTF-8, a field given twice (in `reject` and effects too), a player given twice in
+    `views` and a deadline time without an offset are invalid.
+  - No departure is lost to a failed call: it is sent until the service has answered, and an in-memory room with no
+    member stays until then. Members and waiting departures together are never more than `MaxMembers`; a new player
+    who would be one more is turned away without a call, and so is a player whose own departure is still waiting,
+    so that the service hears that they left before it hears that they are back.
+  - `PresenceRulesRoomGrain` also passes presence changes on. The state and views are kept as UTF-8 bytes that the
+    room's copy before each operation shares, in a shape that any storage serializer can write and read, and the
+    dashboard shows them as JSON.
 - `RoomGrain<TState>.OnCommand`: an optional fallback for commands with no `[OnMessage]` handler, for rooms whose
   commands are not known when the class is written. It runs through the same pipeline as a handler. With
   `UnknownCommand(name)` and `RoomPayload.Raw`.

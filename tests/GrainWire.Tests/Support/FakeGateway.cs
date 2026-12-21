@@ -31,7 +31,11 @@ public sealed class ClusterFixture : IAsyncLifetime
         public void Configure(ISiloBuilder siloBuilder)
         {
             // Filters for room types of their own only: every other room of this cluster runs with none, as before.
-            TestSilo.Configure(siloBuilder, FilterRooms.Configure);
+            TestSilo.Configure(siloBuilder, gw =>
+            {
+                FilterRooms.Configure(gw);
+                RulesRooms.Configure(gw);
+            });
             PayloadRoomLog.AddTo(siloBuilder.Services);
             FilteredRoomLog.AddTo(siloBuilder.Services);
         }

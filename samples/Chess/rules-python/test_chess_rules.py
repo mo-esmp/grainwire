@@ -12,26 +12,42 @@ from chess_rules import decide, iso, parse_time
 
 START = datetime(2026, 11, 19, 10, 0, 0, tzinfo=timezone.utc)
 
+# What version 1 of the contract allows in a decision (docs/rules-protocol.md); the room refuses anything else.
+DECISION_FIELDS = {"reject", "state", "role", "views", "stateIsPublicView", "clockField", "reply", "effects"}
+EFFECT_FIELDS = {
+    "broadcast": {"name", "data", "except", "keep"},
+    "sendTo": {"player", "name", "data", "keep"},
+    "setRole": {"player", "role"},
+    "kick": {"player", "reason"},
+    "removeMember": {"player"},
+    "schedule": {"name", "at"},
+    "cancelSchedule": {"name"},
+    "close": {"reason"},
+}
+
 
 class Room:
-    """A stand-in for the bridge grain: it stores the state and applies a decision only when it is not a rejection."""
+    """A stand-in for the rules room: it stores the state and applies a decision only when it is not a rejection."""
 
     def __init__(self) -> None:
         self.state = None
         self.now = START
         self.last = {}
         self.roles = {}
+        self.decisions: list[tuple[str, dict]] = []
 
     def send(self, kind: str, **fields) -> dict:
-        # Like the grain: no roster, but the sender's role in the input.
+        # Like the room: no roster, but the sender's role in the input.
         role = self.roles.get(fields.get("player"))
         decision = decide({
+            "version": 1,
             "roomType": "chess",
             "roomId": "g1",
             "now": iso(self.now),
             "state": self.state,
             "input": {"kind": kind, **fields, **({"role": role} if role else {})},
         })
+        self.decisions.append((kind, decision))
         if "reject" not in decision:
             self.state = decision["state"]
             self.last = decision
@@ -193,6 +209,40 @@ class ContractTests(unittest.TestCase):
         self.assertTrue(decision["stateIsPublicView"])
         self.assertEqual(decision["views"], {})
         self.assertEqual(parse_time(room.state["serverNow"]), room.now)
+        # The room sets serverNow to its own clock in every snapshot it sends.
+        self.assertEqual(decision["clockField"], "serverNow")
+
+    def test_decisions_have_only_the_fields_of_the_contract(self):
+        room = started_room()
+        room.send("join", player="carol", isCreator=False)
+        room.send("rejoin", player="alice")
+        room.send("presence", player="bob", status="reconnecting")
+        room.move("alice", "e2", "e4")
+        room.move("alice", "e7", "e5")
+        room.send("command", name="castle-everything", player="alice")
+        room.send("deadline", name="flag")
+        room.send("left", player="bob", reason="grace-expired")
+        room.send("command", name="resign", player="alice")
+
+        self.assertGreater(len(room.decisions), 10)
+        for kind, decision in room.decisions:
+            with self.subTest(kind=kind, decision=decision):
+                self.assertLessEqual(set(decision), DECISION_FIELDS)
+                if "reject" in decision:
+                    self.assertEqual(set(decision), {"reject"})
+                    self.assertLessEqual(set(decision["reject"]), {"reason", "code"})
+                    self.assertIsInstance(decision["reject"]["reason"], str)
+                    continue
+                self.assertIsNotNone(decision.get("state"))
+                if kind != "join":
+                    self.assertIsNone(decision.get("role"))
+                if kind != "command":
+                    self.assertIsNone(decision.get("reply"))
+                for effect in decision.get("effects") or []:
+                    self.assertIn(effect["kind"], EFFECT_FIELDS)
+                    self.assertLessEqual(set(effect) - {"kind"}, EFFECT_FIELDS[effect["kind"]])
+                    if effect["kind"] in ("schedule", "cancelSchedule"):
+                        self.assertFalse(effect["name"].startswith("$"))
 
     def test_an_unknown_command_is_rejected(self):
         room = started_room()

@@ -4,6 +4,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GrainWire.Tests;
 
+// Inside the namespace: GrainWire.Rules, the package's namespace, would hide the sample's Rules class otherwise.
+using Rules = ChatSample.Server.Data.Rules;
+
 public sealed class ChatStoreTests : IDisposable
 {
     private static readonly DateTimeOffset T0 = new(2026, 11, 19, 12, 0, 0, TimeSpan.Zero);

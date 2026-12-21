@@ -10,6 +10,8 @@ Every API you use to build on GrainWire, with what each one is for.
   (`GrainWire.Contracts`), and what the build makes of them.
 - [The dashboard](#the-dashboard): how a host adds the live page of the active rooms
   (`GrainWire.Dashboard`).
+- [Rules rooms](#rules-rooms): a room whose rules run as an HTTP service in any language
+  (`GrainWire.Rules`).
 
 The examples come from the [chess sample](../samples/Chess/README.md):
 [`ChessGameGrain.cs`](../samples/Chess/Chess.Server/Game/ChessGameGrain.cs) on the server,
@@ -102,7 +104,7 @@ GrainWire calls these at set moments. Override the ones you need; each has a def
 | `Task OnPresenceChanged(PlayerId player, PresenceStatus status)` | A member went online or started reconnecting. Other members are told without your help. | Nothing | Not used. |
 | `Task OnPlayerLeft(PlayerId player, LeaveReason reason)` | A member's grace period ran out, just before they are removed. | Nothing | The absent player forfeits. |
 | `Task OnDeadline(string name)` | A deadline set with `Schedule` is due. | Nothing | The flag falls: the player to move loses on time. |
-| `Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)` | A member sent a command that has no `[OnMessage]` handler. It runs like a handler, but no `Roles` check applies. See [Commands without a handler](rooms.md#commands-without-a-handler). | No such command (`unknown-command`) | Not used. The [Python chess server](../samples/Chess/README.md#rules-in-python) passes every command on with it. |
+| `Task<object?> OnCommand(string name, PlayerId player, RoomPayload data)` | A member sent a command that has no `[OnMessage]` handler. It runs like a handler, but no `Roles` check applies. See [Commands without a handler](rooms.md#commands-without-a-handler). | No such command (`unknown-command`) | Not used. A [rules room](rules-services.md) passes every command on to its service with it. |
 | `Task<object?> AroundCommand(CommandContext command, Func<CommandContext, Task<object?>> next)` | A command is about to run, after the room's checks and de-duplication. It runs around the handler: call and await `next(command)` to run it, or `Reject`. See [A step around every command](rooms.md#a-step-around-every-command). | Runs the handler | Not used. |
 | `object? GetSnapshot(PlayerId viewer)` | A player needs the current picture: after joining, reconnecting or catching up. Return only what this viewer may see. | The whole `State` | Returns a `GameView`, the same for every viewer. |
 | `object? GetInspectedState()` | An operator looks into the room in the live room view. It runs in the room's turn, between operations, and must not change the state. Return `null` to show none. An exception is shown in place of the state and does not affect the room. See [Private state](rooms.md#private-state). | The whole `State`, private content included | Not overridden: the operator sees the whole game. |
@@ -641,3 +643,42 @@ app.MapGrainWireDashboard("/grainwire").RequireAuthorization("staff");
 The dashboard shows all of a room's state, private messages included, unless the room overrides the hook
 `GetInspectedState()` (see [Hooks](#hooks) and
 [It shows all of a room's state](dashboard.md#it-shows-all-of-a-rooms-state)).
+
+## Rules rooms
+
+The package `GrainWire.Rules`, namespace `GrainWire.Rules`, has a room whose rules run as an HTTP service, in any
+language. It references `GrainWire.Abstractions` only. [Rules services](rules-services.md) says how to set one up,
+and [the rules protocol](rules-protocol.md) is the contract the service implements.
+
+```csharp
+[RoomType("chess")]
+public sealed class ChessRoom : RulesRoomGrain;
+
+silo.AddGrainWire(gw => gw.AddRules("chess", rules => rules.Url = new Uri("https://rules.internal/chess/decide")));
+```
+
+| API | Purpose |
+|---|---|
+| `RulesRoomGrain` | The base class of a rules room: a `RoomGrain<RulesRoomState>` whose hooks and `OnCommand` each make one call to the service and apply its decision. Add `[RoomType]`; its hooks are sealed. |
+| `PresenceRulesRoomGrain` | The same, and it tells the service when a member goes online or starts reconnecting (the input `presence`). A class of its own because GrainWire runs the presence hook, with a copy and a save, only for rooms that override it. |
+| `RulesRoomState` | The stored state: the service's state, the views, and the departures not delivered yet. The bridge's own data: public because it is the type argument, with public properties so that any storage serializer can write and read it. |
+| `RulesView` | One view in `RulesRoomState`: the player (or `*`) and the view's JSON. |
+| `RulesDeparture` | One departure in `RulesRoomState`: the player and the reason. |
+| `gw.AddRules(roomType, configure)` | Sets the rules service of a room type (an extension of `GrainWireSiloBuilder`). Once it has been called, the silo does not start when a rules room class has no `AddRules` for its room type, or when an option is invalid. Calling it again for the same room type adds to its options. Throws `ArgumentException` for an empty room type. |
+| `RulesServiceException` | The service could not be reached, answered with an error status, was slower than `Timeout`, had too many calls waiting, or sent an answer that is too large or not a valid decision. The operation is undone. The room logs it, and the client gets `handler-error`. |
+
+The options (`RulesOptions`), one set per room type:
+
+| Option | Default | Purpose |
+|---|---|---|
+| `Url` | required | The full address the room posts every request to. Absolute, `http` or `https`. |
+| `SigningSecret` | none | Signs every request with HMAC-SHA256. At least 32 characters (`MinSigningSecretLength`). |
+| `Timeout` | 3 s | How long one call may take, all of it. |
+| `MaxConcurrentCalls` | 16 | Calls on the wire at once, and connections to the service, per silo. |
+| `MaxWaitingCalls` | 1,000 | Calls that may wait for a free connection. One more fails at once. |
+| `MaxStateBytes` | 256 KiB | The largest state a decision may carry. |
+| `MaxDecisionBytes` | 1 MiB | The largest answer read. |
+| `SendMembers` | `false` | Sends the whole roster with every request. |
+| `HandlerFactory` | none | `Func<IServiceProvider, HttpMessageHandler>`: the handler the calls go through, for client certificates, a proxy, or `IHttpClientFactory`. Called once per room type. |
+
+[Security](security.md#rules-services) says what happens at each limit.

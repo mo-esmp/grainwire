@@ -3,6 +3,9 @@ import { defineConfig } from "@playwright/test";
 const port = 5211;
 const rulesPort = 5311;
 const python = process.env.PYTHON ?? "python";
+// Both sides get the same secret, so the games run with signed requests: the room signs every call and
+// server.py refuses one whose signature is missing or wrong. A test secret, for this run only.
+const secret = "e2e-only-secret-for-the-rules-service-0123456789";
 
 // `npm run e2e:bridge` plays the same games as `npm run e2e`, against Chess.BridgeServer with the rules in Python.
 // It needs a Python with python-chess installed (see ../rules-python/README.md); set PYTHON to pick one.
@@ -16,6 +19,7 @@ export default defineConfig({
   webServer: [
     {
       command: `${python} ../rules-python/server.py --port ${rulesPort}`,
+      env: { RULES_SECRET: secret },
       url: `http://127.0.0.1:${rulesPort}/health`,
       reuseExistingServer: false,
       timeout: 30_000,
@@ -23,7 +27,7 @@ export default defineConfig({
     {
       command:
         `dotnet run --project ../Chess.BridgeServer --no-launch-profile -- --urls http://127.0.0.1:${port} ` +
-        `--Orleans:SiloPort=11512 --Orleans:GatewayPort=30512 --Rules:Url=http://127.0.0.1:${rulesPort}/`,
+        `--Orleans:SiloPort=11512 --Orleans:GatewayPort=30512 --Rules:Url=http://127.0.0.1:${rulesPort}/decide --Rules:Secret=${secret}`,
       url: `http://127.0.0.1:${port}/`,
       env: { ASPNETCORE_ENVIRONMENT: "Development" },
       reuseExistingServer: false,

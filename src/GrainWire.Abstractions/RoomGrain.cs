@@ -1811,9 +1811,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
                 await CommandLog().DeleteDroppedAsync(index);
             }
 
-            if (_storage is null && record.Exists && record.Members.Count == 0)
+            if (_storage is null && record.Exists && record.Members.Count == 0 && !HoldsEmptyRoom)
             {
-                // An in-memory room with nobody in it ceases to exist.
+                // An in-memory room with nobody in it ceases to exist, unless it still has something to do.
                 _metrics.Closed(RoomType);
                 Teardown();
             }
@@ -2725,6 +2725,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     /// was away (the user channel): a place in another incarnation then asks for this one's history from the start.
     /// </summary>
     private protected virtual bool CatchesUpFromAnotherIncarnation => false;
+
+    /// <summary>
+    /// True while an in-memory room is to be kept although it has no member: it keeps its state and its deadlines, and
+    /// a player can join it. Asked after every commit that leaves such a room without a member, so the room ends with
+    /// the first of them that finds this false; a room that answers true must have a deadline set, or another
+    /// operation to come, that ends the wait. A room with storage is kept anyway and is not asked.
+    /// </summary>
+    private protected virtual bool HoldsEmptyRoom => false;
 
     /// <summary>
     /// Turns app-code failure into a reply. A deliberate rejection passes its message to the client; any other

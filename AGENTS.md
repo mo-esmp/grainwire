@@ -17,15 +17,16 @@ differs from it.
 | `src/GrainWire.Contracts` | Package `GrainWire.Contracts`: the attributes of a room contract (`[RoomContract]`, `[RoomCommand]`, `[RoomEvent]`), with no dependency, and the build target that writes a project's contracts as TypeScript (`build/`). `GrainWire.Abstractions` and `GrainWire.Client` depend on it. It carries the generator below. |
 | `src/GrainWire.Contracts.Generators` | The source generator and analyzer for contracts (`netstandard2.0`, on Roslyn; not a package of its own): typed room proxies for `[RoomProxy]`, typed senders for `[ImplementsContract]`, the checks `GW0001` to `GW0019`, and the TypeScript text. A project inside the repository references it as an analyzer and imports the target by hand; a package reference brings both. |
 | `src/GrainWire.Dashboard` | Package `GrainWire.Dashboard`: the live page of a cluster's active rooms and its HTTP API, for any ASP.NET Core host that is a silo or an Orleans client. The API, access and answer cache are in `Internal/`; the page (HTML, CSS and JavaScript modules, no build step) is in `page/`, embedded in the assembly. It reads what the silos' inspectors in `GrainWire.Abstractions` (`Internal/Inspection/`) answer. |
+| `src/GrainWire.Rules` | Package `GrainWire.Rules`: rules rooms, whose rules run as an HTTP service in any language. `RulesRoomGrain` and `PresenceRulesRoomGrain`, `RulesOptions` and `AddRules`. Its internals are in `Internal/`: the client (slots, timeout, bounded read), the request writer and signer, the decision reader and its checks, the views. It references `GrainWire.Abstractions` only, and uses its public and protected API and one internal hook of `RoomGrain`, `HoldsEmptyRoom`, which keeps an in-memory room with no member until its departures are delivered. |
 | `clients/ts` | Package `@grainwire/client`: the browser client in TypeScript, on MQTT.js. Tests in `test/` (Vitest, fast-check). |
 | `tests/GrainWire.Tests` | The .NET tests: the room pipeline through a fake gateway, persistence, the wire format, the gateway and failover on Orleans test clusters, the dashboard's API, and the .NET client (`Client/`). Shared rooms and fixtures are in `Support/`. |
 | `tests/GrainWire.TestHost` | A server with fault injection that the TypeScript tests start. It compiles `tests/GrainWire.Tests/Support/TestRooms.cs` and `ContractRooms.cs` as linked files, and its build writes the contract of the test rooms to `clients/ts/test/generated/contracts.ts`, which is committed and which a .NET test compares with what the generator writes. |
 | `tests/blazor-e2e` | The browser tests of the two Blazor WebAssembly clients (Playwright, a Node package outside the solution): they start the chess and chat servers and each client's development server, on ports of their own ([the design](docs/specs/2026-11-30-blazor-browser-test-design.md)). |
-| `samples/Chess` | The chess sample: the room's contract (`Chess.Contracts`, whose build writes `Chess.WebClient/src/chess.contract.ts`), the server (`Chess.Server`), a browser client (`Chess.WebClient`) with its Playwright tests, the dashboard's among them, and a Blazor WebAssembly client (`Chess.BlazorClient`), tested in `tests/blazor-e2e`. |
+| `samples/Chess` | The chess sample: the room's contract (`Chess.Contracts`, whose build writes `Chess.WebClient/src/chess.contract.ts`), the server (`Chess.Server`), a browser client (`Chess.WebClient`) with its Playwright tests, the dashboard's among them, a Blazor WebAssembly client (`Chess.BlazorClient`), tested in `tests/blazor-e2e`, and a second server whose rules room calls a rules service in Python (`Chess.BridgeServer`, `rules-python/`, with its own tests). |
 | `samples/Chat` | The chat sample: GrainWire inside an ordinary ASP.NET app with a database, a Web API, JWT sign-in and, in Development, the dashboard (`Chat.Server`), and a Blazor client (`Chat.BlazorClient`), tested in `tests/blazor-e2e`. |
 | `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). It names no type of the MQTT server, so that it also builds against the last gateway on MQTTnet. |
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
-| `docs` | The user docs, the wire protocol (`protocol.md`) and its example messages (`protocol-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
+| `docs` | The user docs, the wire protocol (`protocol.md`) and its example messages (`protocol-golden/`), the rules protocol (`rules-protocol.md`) and its example messages (`rules-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
 | `docs/specs`, `docs/plans`, `docs/adr` | Designs, implementation plans, decision records. [GrainWire on MqttWire](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md) sets the next releases and the order of work. |
 | `.github` | CI (`workflows/ci.yml`) and the issue templates. |
 
@@ -49,6 +50,14 @@ built, and Playwright's Chromium once (`npx playwright install chromium`):
 
 ```
 cd samples/Chess/Chess.WebClient && npm ci && npm run e2e
+```
+
+The same games against `Chess.BridgeServer`, whose rules run in Python, with signed requests; and the Python
+service's own tests (python-chess, from `requirements.txt`, in a virtual environment):
+
+```
+cd samples/Chess/Chess.WebClient && PYTHON=<venv>/bin/python npm run e2e:bridge
+cd samples/Chess/rules-python && python -m unittest
 ```
 
 The browser tests of the Blazor clients build the two samples' servers and clients themselves, and use the
@@ -84,6 +93,7 @@ it by hand; the IDE shows it.
 * **The two clients behave the same.** `GrainWire.Client` and `@grainwire/client` implement the same ordering, catch-up, sync, reconnect and retry rules. A fix in one is checked against the other, and fixed there too when it has the same fault.
 * **`docs/guarantees.md` is a promise to users.** A change that weakens one needs an issue and the owner's decision first.
 * **The wire format is shared** by the gateway, both clients and clients others write from `docs/protocol.md`. A change to it updates `docs/protocol.md` and `docs/protocol-golden` in the same change; both the .NET and the TypeScript tests read those files.
+* **The rules protocol is shared** by `GrainWire.Rules` and the rules services others write from `docs/rules-protocol.md`, as the wire format is with clients. A change to it updates `docs/rules-protocol.md` and `docs/rules-golden` in the same change; the .NET tests read those files. A change that would break a version 1 service is version 2.
 * The gateway and the .NET client are on MqttWire ([the design](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md), [ADR 0003](docs/adr/0003-mqttwire.md)). Keep MqttWire's types out of the public API. MQTTnet's client stays in the tests and the benchmark only, so that the gateway is checked by an MQTT implementation that is not MqttWire's.
 
 ## Concurrency and Async
@@ -136,6 +146,7 @@ Follow `.editorconfig`; these supplement it:
 * Keep these in step with the code in the same pull request:
   * `CHANGELOG.md`: an entry for every change a user can see, by package.
   * `docs/protocol.md` and `docs/protocol-golden`: whenever the wire format changes.
+  * `docs/rules-protocol.md` and `docs/rules-golden`: whenever what a rules room sends to its service, or accepts from it, changes; `docs/rules-services.md` whenever `RulesOptions` or what a rules room does changes.
   * `docs/rooms.md`, `docs/api-reference.md`: whenever the room or client API changes.
   * `docs/contracts.md`: whenever a contract attribute, what the generator writes, a check (`GW…`) or the TypeScript a .NET type becomes changes.
   * `docs/security.md`: whenever a limit, a default or a check changes.
