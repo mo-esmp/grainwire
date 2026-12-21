@@ -1,6 +1,6 @@
 """The rules of the chess room, as one function: decide(request) -> decision.
 
-The function keeps nothing between calls. The GrainWire room grain stores the state, sends it back with every
+The function keeps nothing between calls. The GrainWire rules room stores the state, sends it back with every
 request, and applies the decision only after the room has committed it. So this module never reads the clock
 (it uses request["now"]), never sends anything itself (it returns effects), and can be called twice safely.
 
@@ -28,7 +28,7 @@ PROMOTIONS = {"q": chess.QUEEN, "r": chess.ROOK, "b": chess.BISHOP, "n": chess.K
 
 
 class Rejected(Exception):
-    """Refuses the input. The grain sends the reason (and code) to the player and changes nothing."""
+    """Refuses the input. The room sends the reason (and code) to the player and changes nothing."""
 
     def __init__(self, reason: str, code: str | None = None):
         super().__init__(reason)
@@ -56,19 +56,23 @@ class Turn:
 
     def decision(self) -> dict[str, Any]:
         # Chess has no hidden information, so the state itself is everyone's view: it is sent and stored once, and
-        # there are no private views. serverNow is part of it for the clients; the grain refreshes it per snapshot.
+        # there are no private views. serverNow is part of it for the clients; clockField asks the room to set it to
+        # its own clock in every snapshot it sends.
         self.state["serverNow"] = iso(self.now)
-        return {
+        decision = {
             "state": self.state,
-            "role": self.role,
             "stateIsPublicView": True,
             "views": {},
+            "clockField": "serverNow",
             "effects": self.effects,
         }
+        if self.role is not None:
+            decision["role"] = self.role
+        return decision
 
 
 def decide(request: dict[str, Any]) -> dict[str, Any]:
-    """Handles one room operation. See the README for the request and decision formats."""
+    """Handles one room operation. docs/rules-protocol.md describes the request and the decision."""
     now = parse_time(request["now"])
     state = request.get("state") or new_game()
     turn = Turn(state, now)
@@ -80,7 +84,7 @@ def decide(request: dict[str, Any]) -> dict[str, Any]:
         elif kind == "join":
             on_join(turn, inp["player"])
         elif kind == "command" and inp["name"] in ("move", "resign"):
-            # The grain declares no commands, so this service decides who may send them: only the two players.
+            # The room declares no commands, so this service decides who may send them: only the two players.
             if inp.get("role") not in (WHITE, BLACK):
                 raise Rejected("Your role may not send this command.", "forbidden")
             if inp["name"] == "move":
@@ -88,7 +92,7 @@ def decide(request: dict[str, Any]) -> dict[str, Any]:
             else:
                 on_resign(turn, inp["player"])
         elif kind == "command":
-            # The grain turns this code into GrainWire's own unknown-command error.
+            # The room turns this code into GrainWire's own unknown-command error.
             raise Rejected(f"This room has no command '{inp['name']}'.", "unknown-command")
         elif kind == "deadline":
             on_deadline(turn, inp["name"])

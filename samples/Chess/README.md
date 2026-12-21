@@ -63,16 +63,16 @@ The server address is set in [`Chess.BlazorClient/wwwroot/appsettings.json`](Che
 ## Rules in Python
 
 `Chess.BridgeServer` is a second server for the same clients, with the rules of the game written in Python.
-Its room grain, [`ChessRoom`](Chess.BridgeServer/ChessRoom.cs), is one line: everything, including which
+Its room grain, [`ChessRoom`](Chess.BridgeServer/ChessRoom.cs), is one line: it derives from `RulesRoomGrain`
+([rules rooms](../../docs/rules-services.md), the package `GrainWire.Rules`), and everything, including which
 commands exist and who may send them, is decided by a rules service.
 
-- [`Chess.BridgeServer/Bridge/ExternalRoomGrain.cs`](Chess.BridgeServer/Bridge/ExternalRoomGrain.cs): the bridge.
-  It turns every hook and command into one `POST /decide` with the room's state, and applies the decision with
-  the ordinary `RoomGrain` methods. Commands reach it through `OnCommand`, the fallback for commands with no
-  `[OnMessage]` handler, so it declares none. It is not specific to chess.
+- [`Chess.BridgeServer/Program.cs`](Chess.BridgeServer/Program.cs): `AddRules("chess", ...)` points the room type at
+  the service, from the settings `Rules:Url` (the full address, `http://localhost:5310/decide` by default),
+  `Rules:TimeoutSeconds` (3), `Rules:MaxConcurrentCalls` (16) and `Rules:Secret` (none).
 - [`rules-python/chess_rules.py`](rules-python/chess_rules.py): the game, as one function that takes the state
-  and what happened and returns the new state and what to send. The contract is described in
-  [`rules-python/README.md`](rules-python/README.md).
+  and what happened and returns the new state and what to send. The contract it implements is
+  [the rules protocol](../../docs/rules-protocol.md).
 
 The grain still does everything GrainWire promises: one command at a time, nothing sent before the commit,
 retries that never run twice, saving, and recovery. The Python service keeps no state, so it can be restarted
@@ -88,8 +88,13 @@ dotnet run --project samples/Chess/Chess.BridgeServer
 Open <http://localhost:5300>. It serves the same browser client. The Blazor client can use it too: set `Chess:ServerUrl`
 in its [`appsettings.json`](Chess.BlazorClient/wwwroot/appsettings.json) to `ws://localhost:5300/mqtt`.
 
-`npm run e2e:bridge` in `Chess.WebClient/` plays the same browser games as `npm run e2e`, against this server.
-It starts the rules service with `python` (set `PYTHON` to use another one, such as a virtual environment's).
+To sign the requests, give both sides the same secret of at least 32 characters: `RULES_SECRET` in the service's
+environment, and `Rules:Secret` for the server (for example `--Rules:Secret=...` or the environment variable
+`Rules__Secret`). The service then refuses unsigned requests.
+
+`npm run e2e:bridge` in `Chess.WebClient/` plays the same browser games as `npm run e2e`, against this server,
+with signed requests. It starts the rules service with `python` (set `PYTHON` to use another one, such as a
+virtual environment's).
 
 ## One contract for all of them
 
