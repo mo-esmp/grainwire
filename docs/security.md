@@ -303,7 +303,10 @@ up in the [benchmarks](benchmarks.md).
 | `RoomOptions.MaxMembers` | 1000 | The join is rejected (`room-full`). |
 
 These limits are per gateway process. A player connected to several gateways gets the allowance
-on each. If you need a hard global limit, enforce it in `OnCreate` or `OnJoin`.
+on each. If you need a hard global limit, enforce it in `OnCreate` or `OnJoin`. For a limit on a
+command by room and player, use the room's
+[step around every command](rooms.md#a-step-around-every-command): the gateway's limits are per
+connection.
 
 **Choosing `MaxOutgoingBytes`.** A room whose snapshot outgrows it fails visibly: every client
 that joins is disconnected, and the log says which room and how large. Set it to about four times
