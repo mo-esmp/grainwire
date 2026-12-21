@@ -58,4 +58,29 @@ public sealed class RoomOptions
     /// How much of the events a room keeps (<c>Broadcast(..., keep: true)</c>) stays readable.
     /// </summary>
     public RoomHistoryOptions History { get; } = new();
+
+    /// <summary>
+    /// The types of the command filters of this room type, in the order they were added, or null while there is none.
+    /// </summary>
+    internal List<Type>? CommandFilterTypes { get; private set; }
+
+    /// <summary>
+    /// The filters chained with the room's own step and its handler, built when these options are; null when the room
+    /// type has no filter, so that its commands take the path they took before there were filters.
+    /// </summary>
+    internal Func<CommandContext, Task<object?>>? CommandChain { get; set; }
+
+    /// <summary>
+    /// Adds a command filter after those already added. A type that was added before keeps its place: a filter runs
+    /// once for a command.
+    /// </summary>
+    /// <param name="filter">The filter's type, registered in the silo's services.</param>
+    internal void AddCommandFilter(Type filter)
+    {
+        CommandFilterTypes ??= [];
+        if (!CommandFilterTypes.Contains(filter))
+        {
+            CommandFilterTypes.Add(filter);
+        }
+    }
 }

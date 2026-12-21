@@ -727,11 +727,15 @@ public static class TestSilo
 {
     public const string Storage = "shared";
 
-    public static void Configure(ISiloBuilder silo)
+    /// <summary>Adds GrainWire with the settings of the test rooms.</summary>
+    /// <param name="silo">The silo.</param>
+    /// <param name="more">What a test cluster adds of its own, after the settings of the test rooms.</param>
+    public static void Configure(ISiloBuilder silo, Action<GrainWireSiloBuilder>? more = null)
     {
         silo.Services.AddKeyedSingleton<IGrainStorage>(Storage, (services, _) => new SharedTestStorage(
             services.GetRequiredService<Serializer>(), services.GetRequiredService<IGrainStorageSerializer>()));
-        silo.AddGrainWire(gw => gw
+        more ??= static _ => { };
+        silo.AddGrainWire(gw => more(gw
             .ConfigureRoom("pcounter", o => o.StorageProvider = Storage)
             .ConfigureRoom("pcounter-small-dedup", o =>
             {
@@ -779,7 +783,7 @@ public static class TestSilo
             {
                 Quick(o);
                 o.StorageProvider = Storage;
-            }));
+            })));
     }
 
     private static void Quick(RoomOptions options)

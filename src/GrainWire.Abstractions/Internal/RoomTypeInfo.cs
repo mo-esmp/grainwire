@@ -86,6 +86,8 @@ internal sealed class RoomTypeInfo
 
         // OnCommand is looked up by its full signature: a room may well have a command method of the same name.
         OverridesOnCommand = IsOverridden(grainClass, "OnCommand", [typeof(string), typeof(PlayerId), typeof(RoomPayload)]);
+        OverridesAroundCommand = IsOverridden(grainClass, "AroundCommand",
+            [typeof(CommandContext), typeof(Func<CommandContext, Task<object?>>)]);
 
         // inherit: false, as for the room type: a subclass is another room type, and names its own contract.
         if (grainClass.GetCustomAttribute<ImplementsContractAttribute>(inherit: false) is { } implements)
@@ -123,6 +125,12 @@ internal sealed class RoomTypeInfo
     /// True when the grain class overrides <c>OnCommand</c>, so commands with no handler go there instead of being refused.
     /// </summary>
     public bool OverridesOnCommand { get; }
+
+    /// <summary>
+    /// True when the grain class overrides <c>AroundCommand</c>, so every command that runs goes through it. A room that
+    /// does not, and whose type has no command filter, runs its handlers as if there were no such step.
+    /// </summary>
+    public bool OverridesAroundCommand { get; }
 
     /// <summary>
     /// Gets the reflection data of a room grain class, computing it on first use.
