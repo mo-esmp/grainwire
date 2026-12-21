@@ -11,7 +11,10 @@
     "declaration": true,
     "sourceMap": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": {
+      "@grainwire/client": ["./src/index.ts"]
+    }
   },
   "include": ["src", "test"]
 }

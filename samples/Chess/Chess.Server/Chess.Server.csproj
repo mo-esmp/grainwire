@@ -7,7 +7,11 @@
   <ItemGroup>
     <PackageReference Include="Gera.Chess" />
     <PackageReference Include="Microsoft.Orleans.Server" />
+    <ProjectReference Include="../Chess.Contracts/Chess.Contracts.csproj" />
     <ProjectReference Include="../../../src/GrainWire.Abstractions/GrainWire.Abstractions.csproj" />
+    <!-- The contract generator and analyzer. An app that references the GrainWire packages gets them with the
+         packages; a project reference does not carry them. -->
+    <ProjectReference Include="../../../src/GrainWire.Contracts.Generators/GrainWire.Contracts.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../../src/GrainWire.Dashboard/GrainWire.Dashboard.csproj" />
     <ProjectReference Include="../../../src/GrainWire.Server/GrainWire.Server.csproj" />
   </ItemGroup>

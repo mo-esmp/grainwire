@@ -1,4 +1,6 @@
-﻿namespace ChessFromScratch.BlazorClient.Game;
+﻿using ChessFromScratch.Contracts;
+
+namespace ChessFromScratch.BlazorClient.Game;
 
 /// <summary>
 /// A piece on the board. <paramref name="Kind"/> is the lower-case FEN letter: k, q, r, b, n or p.

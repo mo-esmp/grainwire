@@ -1,9 +1,15 @@
-﻿using GrainWire;
+﻿using ChessFromScratch.Contracts;
+using GrainWire;
 
 namespace ChessFromScratch.Server.Game;
 
+/// <summary>
+/// The game. Its commands and events are declared in <see cref="IChessRoom"/> (Chess.Contracts): the build checks
+/// the handlers against it, and writes the <c>Broadcast…</c> methods that send its events.
+/// </summary>
 [RoomType("chess")]
-public class ChessGameGrain : RoomGrain<GameState>
+[ImplementsContract(typeof(IChessRoom))]
+public partial class ChessGameGrain : RoomGrain<GameState>
 {
     private const string Flag = "flag";
 
@@ -28,7 +34,7 @@ public class ChessGameGrain : RoomGrain<GameState>
             State.Status = GameStatus.Playing;
             State.TurnStartedAt = Now;
             Schedule(Flag, TimeSpan.FromMilliseconds(State.WhiteMs));
-            Broadcast("started", new StartedEvent(State.White, State.Black, Now));
+            BroadcastStarted(new StartedEvent(State.White, State.Black, Now));
             return Task.FromResult(JoinResult.Accept(Seats.Black));
         }
 
@@ -74,7 +80,7 @@ public class ChessGameGrain : RoomGrain<GameState>
         State.LastTo = request.To;
         State.TurnStartedAt = Now;
 
-        Broadcast("moved",
+        BroadcastMoved(
             new MovedEvent(request.From, request.To, outcome.San, outcome.Fen, outcome.Turn, outcome.Check,
                 State.WhiteMs, State.BlackMs, Now));
 
@@ -143,26 +149,10 @@ public class ChessGameGrain : RoomGrain<GameState>
         State.Reason = reason;
         State.TurnStartedAt = null;
         CancelSchedule(Flag);
-        Broadcast("finished", new FinishedEvent(result, reason, State.WhiteMs, State.BlackMs));
+        BroadcastFinished(new FinishedEvent(result, reason, State.WhiteMs, State.BlackMs));
     }
 
     private string SeatOf(PlayerId player) => player.Value == State.White ? Seats.White : Seats.Black;
-}
-
-public static class GameStatus
-{
-    public const string Waiting = "waiting";
-    public const string Playing = "playing";
-    public const string Finished = "finished";
-}
-
-public static class Seats
-{
-    public const string White = "white";
-    public const string Black = "black";
-    public const string Spectator = "spectator";
-
-    public static string Opponent(string seat) => seat == White ? Black : White;
 }
 
 [GenerateSerializer]
@@ -201,40 +191,3 @@ public sealed class GameState
     /// </summary>
     [Id(14)] public bool Check { get; set; }
 }
-
-public sealed record CreateGameOptions(int? Minutes);
-
-public sealed record MoveRequest(string From, string To, string? Promotion = null);
-
-public sealed record GameView(
-    string Fen,
-    string Turn,
-    bool Check,
-    string Status,
-    string? White,
-    string? Black,
-    List<string> Moves,
-    string? LastFrom,
-    string? LastTo,
-    long WhiteMs,
-    long BlackMs,
-    long InitialMs,
-    DateTimeOffset? TurnStartedAt,
-    string? Result,
-    string? Reason,
-    DateTimeOffset ServerNow);
-
-public sealed record StartedEvent(string White, string Black, DateTimeOffset At);
-
-public sealed record MovedEvent(
-    string From,
-    string To,
-    string San,
-    string Fen,
-    string Turn,
-    bool Check,
-    long WhiteMs,
-    long BlackMs,
-    DateTimeOffset At);
-
-public sealed record FinishedEvent(string Result, string Reason, long WhiteMs, long BlackMs);

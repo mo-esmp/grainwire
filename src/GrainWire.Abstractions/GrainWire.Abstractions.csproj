@@ -11,6 +11,9 @@
          so a grain project needs nothing else to compile its room grains and state classes. -->
     <PackageReference Include="Microsoft.Orleans.Sdk" PrivateAssets="none" />
     <PackageReference Include="Microsoft.Orleans.Runtime" />
+    <!-- PrivateAssets="none" lets the contract generator and analyzer, and the target that writes TypeScript, reach
+         projects that reference this package. -->
+    <ProjectReference Include="../GrainWire.Contracts/GrainWire.Contracts.csproj" PrivateAssets="none" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="GrainWire.Dashboard" />
     <InternalsVisibleTo Include="GrainWire.Server" />

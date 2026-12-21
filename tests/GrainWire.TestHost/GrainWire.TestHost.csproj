@@ -1,13 +1,21 @@
-<Project Sdk="Microsoft.NET.Sdk.Web">
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <RootNamespace>GrainWire.TestHost</RootNamespace>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- The contracts of the test rooms as TypeScript, for the tests of clients/ts. -->
+    <GrainWireTypeScriptFile>../../clients/ts/test/generated/contracts.ts</GrainWireTypeScriptFile>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Orleans.Server" />
     <ProjectReference Include="../../src/GrainWire.Abstractions/GrainWire.Abstractions.csproj" />
     <ProjectReference Include="../../src/GrainWire.Server/GrainWire.Server.csproj" />
+    <!-- The contract generator and analyzer. A project that references the GrainWire packages gets them with the
+         packages; a project reference does not carry them. -->
+    <ProjectReference Include="../../src/GrainWire.Contracts.Generators/GrainWire.Contracts.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <Compile Include="../GrainWire.Tests/Support/TestRooms.cs" Link="TestRooms.cs" />
+    <Compile Include="../GrainWire.Tests/Support/ContractRooms.cs" Link="ContractRooms.cs" />
     <Compile Include="../GrainWire.Tests/Support/ExpiringAuthenticator.cs" Link="ExpiringAuthenticator.cs" />
   </ItemGroup>
+  <!-- The package imports this by itself. -->
+  <Import Project="../../src/GrainWire.Contracts/build/GrainWire.Contracts.targets" />
 </Project>

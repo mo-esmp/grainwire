@@ -1,4 +1,5 @@
 ﻿using ChessFromScratch.BlazorClient.Services;
+using ChessFromScratch.Contracts;
 using GrainWire.Client;
 
 namespace ChessFromScratch.BlazorClient.Game;
@@ -8,12 +9,16 @@ namespace ChessFromScratch.BlazorClient.Game;
 /// applies the events that follow, and sends the player's commands. The page only draws what is here.
 /// Everything about connections, ordering and catching up is done by GrainWire.Client.
 /// </summary>
+/// <remarks>
+/// It talks to the room through <see cref="ChessRoom"/>, which the build writes from the room's contract
+/// (<see cref="IChessRoom"/> in Chess.Contracts): a method for each command and for each event.
+/// </remarks>
 public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
 {
     private static readonly IReadOnlyDictionary<string, Piece> s_noPieces = new Dictionary<string, Piece>();
 
     private readonly List<IDisposable> _subscriptions = [];
-    private Room<GameView>? _room;
+    private ChessRoom? _room;
     private TimeSpan _clockOffset; // server time minus this computer's time
     private bool _disposed;
 
@@ -60,7 +65,7 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
     /// <summary>
     /// "white" or "black" for the two players, null for someone who watches.
     /// </summary>
-    public string? Seat => _room?.You?.Role switch
+    public string? Seat => _room?.Room.You?.Role switch
     {
         Seats.White => Seats.White,
         Seats.Black => Seats.Black,
@@ -70,7 +75,7 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
     /// <summary>
     /// The name this player has in the room.
     /// </summary>
-    public string? Me => _room?.You?.Player;
+    public string? Me => _room?.Room.You?.Player;
 
     public ConnectionState Connection => connection.State;
 
@@ -79,7 +84,7 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
     /// </summary>
     public bool CanMove =>
         Game is { Status: GameStatus.Playing } game
-        && _room is { IsClosed: false }
+        && _room is { Room.IsClosed: false }
         && game.Turn == Seat
         && Connection == ConnectionState.Connected;
 
@@ -89,11 +94,11 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
     /// <returns>False when the game could not be opened; <see cref="Error"/> then says why.</returns>
     public async Task<bool> OpenAsync(string id, int? createWithMinutes)
     {
-        Room<GameView> room;
+        ChessRoom chess;
         try
         {
             GrainWireClient client = await connection.GetAsync();
-            room = await client.JoinAsync<GameView>("chess", id, new JoinOptions
+            chess = await ChessRoom.JoinAsync(client, id, new JoinOptions
             {
                 Create = createWithMinutes is not null,
                 Options = createWithMinutes is { } minutes ? new CreateGameOptions(minutes) : null,
@@ -109,11 +114,12 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
         if (_disposed)
         {
             // The player left the page while the game was being joined.
-            await LeaveAsync(room);
+            await LeaveAsync(chess.Room);
             return false;
         }
 
-        _room = room;
+        _room = chess;
+        Room<GameView> room = chess.Room;
         connection.StateChanged += Notify;
 
         // A snapshot is "this is the game now". It arrives after joining, after a reconnect, and after catching up.
@@ -131,7 +137,7 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
             Notify();
         }));
 
-        _subscriptions.Add(room.On<StartedEvent>("started", started =>
+        _subscriptions.Add(chess.OnStarted(started =>
         {
             if (Game is null)
             {
@@ -142,7 +148,7 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
             Notify();
         }));
 
-        _subscriptions.Add(room.On<MovedEvent>("moved", moved =>
+        _subscriptions.Add(chess.OnMoved(moved =>
         {
             if (Game is null)
             {
@@ -165,7 +171,7 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
             Notify();
         }));
 
-        _subscriptions.Add(room.On<FinishedEvent>("finished", finished =>
+        _subscriptions.Add(chess.OnFinished(finished =>
         {
             if (Game is null)
             {
@@ -206,7 +212,7 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
             return null;
         }
 
-        return _room?.Members.FirstOrDefault(member => member.Player == player)?.Status ?? MemberStatus.Left;
+        return _room?.Room.Members.FirstOrDefault(member => member.Player == player)?.Status ?? MemberStatus.Left;
     }
 
     /// <summary>
@@ -264,10 +270,10 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
 
         Selected = null;
         bool promotes = Pieces[from].Kind == 'p' && (to.EndsWith('8') || to.EndsWith('1'));
-        await CommandAsync("move", new MoveRequest(from, to, promotes ? "q" : null));
+        await CommandAsync(chess => chess.Move(new MoveRequest(from, to, promotes ? "q" : null)));
     }
 
-    public Task ResignAsync() => CommandAsync("resign");
+    public Task ResignAsync() => CommandAsync(chess => chess.Resign());
 
     /// <summary>
     /// Shows a message for a few seconds.
@@ -297,9 +303,9 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
         }
 
         _subscriptions.Clear();
-        if (_room is { } room)
+        if (_room is { } chess)
         {
-            await LeaveAsync(room);
+            await LeaveAsync(chess.Room);
         }
     }
 
@@ -332,16 +338,16 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
         Pieces = Position.Parse(game.Fen);
     }
 
-    private async Task CommandAsync(string name, object? data = null)
+    private async Task CommandAsync(Func<ChessRoom, Task> command)
     {
-        if (_room is not { } room)
+        if (_room is not { } chess)
         {
             return;
         }
 
         try
         {
-            await room.RequestAsync(name, data);
+            await command(chess);
         }
         catch (OutcomeUnknownException)
         {
@@ -349,7 +355,7 @@ public sealed class GameSession(ChessConnection connection) : IAsyncDisposable
             Flash("No answer from the server. Checking the game…");
             try
             {
-                await room.SyncAsync();
+                await chess.Room.SyncAsync();
             }
             catch (GrainWireClientException)
             {

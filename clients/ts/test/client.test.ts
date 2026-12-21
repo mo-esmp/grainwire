@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "../src/client.js";
-import type { ConnectOptions, GrainWireClient, Room, UserChannel } from "../src/client.js";
+import type { ConnectOptions, GrainWireClient, Room, RoomDefinition, UserChannel } from "../src/client.js";
 import { ConnectError, NotSentError, OutcomeUnknownError, RejectedError } from "../src/errors.js";
 import type { EventEnvelope, ReplyEnvelope, SnapshotEnvelope } from "../src/protocol.js";
 
@@ -1093,5 +1093,53 @@ describe("the user channel", () => {
     const seen = watchChannel(user);
     await deliver(invite(1, "g1"));
     expect(seen).toEqual(["S", "g1#1"]);
+  });
+});
+
+describe("a room joined through its definition", () => {
+  interface CounterContract {
+    view: Counter;
+    commands: { add: { data: { amount: number }; result: number }; touch: { data: void; result: void } };
+    events: { changed: Counter };
+  }
+
+  const counter: RoomDefinition<CounterContract> = { type: "counter" };
+
+  it("is the room a join by name returns, and sends and reads what that room does", async () => {
+    const c = await connected();
+    const joining = c.join(counter, "r1");
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 1), { status: "ok", code: "joined" });
+    const room = await joining;
+    expect(sent("sys/join")[0]!.topic).toBe("rooms/counter/r1/sys/join");
+    expect(await c.join<Counter>("counter", "r1")).toBe(room);
+    expect(await c.join(counter, "r1")).toBe(room);
+    expect(room.view).toEqual({ value: 0 });
+
+    // A command goes out under the contract's name with its payload, and its result comes back as it is.
+    const adding = room.request("add", { amount: 2 });
+    const add = await untilSent("cmd/add", 1);
+    expect(add.topic).toBe("rooms/counter/r1/cmd/add");
+    expect(add.body.d).toEqual({ amount: 2 });
+    await reply(add, { status: "ok", d: 2 });
+    expect(await adding).toBe(2);
+
+    // A command without a payload, sent without waiting.
+    room.send("touch");
+    expect(sent("cmd/touch")[0]!.body.d).toBeUndefined();
+
+    // An event arrives at the handler of its name.
+    const values: number[] = [];
+    room.on("changed", (data) => values.push(data.value));
+    await deliver(changed(1, 2));
+    expect(values).toEqual([2]);
+  });
+
+  it("is refused before anything is sent when the definition names no room type", async () => {
+    const c = await connected();
+    await expect(c.join({ type: "a/b" } as RoomDefinition<CounterContract>, "r1")).rejects.toBeInstanceOf(RangeError);
+    await expect(c.join({} as RoomDefinition<CounterContract>, "r1")).rejects.toBeInstanceOf(RangeError);
+    await expect(c.join(undefined as unknown as RoomDefinition<CounterContract>, "r1")).rejects.toBeInstanceOf(RangeError);
+    expect(sent("sys/join")).toEqual([]);
   });
 });

@@ -8,6 +8,10 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" PrivateAssets="all" />
+    <ProjectReference Include="../Chess.Contracts/Chess.Contracts.csproj" />
     <ProjectReference Include="../../../src/GrainWire.Client/GrainWire.Client.csproj" />
+    <!-- The contract generator and analyzer. An app that references the GrainWire packages gets them with the
+         packages; a project reference does not carry them. -->
+    <ProjectReference Include="../../../src/GrainWire.Contracts.Generators/GrainWire.Contracts.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

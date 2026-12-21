@@ -2,11 +2,15 @@
 
 An online chess game: one server and two clients that can play each other.
 
+- [`Chess.Contracts/ChessContract.cs`](Chess.Contracts/ChessContract.cs): the room's commands and events with
+  their data, declared once as a [room contract](../../docs/contracts.md). The server and both clients are
+  built against it, so a wrong name or a wrong field fails their build.
 - [`Chess.Server/Game/ChessGameGrain.cs`](Chess.Server/Game/ChessGameGrain.cs): the game. Seats, turns, clocks, resigning and
   forfeits, in about 100 lines. The rules of chess come from the MIT-licensed
   [Gera.Chess](https://www.nuget.org/packages/Gera.Chess) library.
 - [`Chess.WebClient/src/main.ts`](Chess.WebClient/src/main.ts): the browser client in TypeScript. It draws what the
-  server sends and sends moves.
+  server sends and sends moves. Its types are in `src/chess.contract.ts`, which the build of `Chess.Contracts`
+  writes.
 - [`Chess.BlazorClient/Game/GameSession.cs`](Chess.BlazorClient/Game/GameSession.cs): the same client in Blazor
   WebAssembly, written against `GrainWire.Client`. See [The Blazor client](#the-blazor-client).
 
@@ -86,6 +90,21 @@ in its [`appsettings.json`](Chess.BlazorClient/wwwroot/appsettings.json) to `ws:
 
 `npm run e2e:bridge` in `Chess.WebClient/` plays the same browser games as `npm run e2e`, against this server.
 It starts the rules service with `python` (set `PYTHON` to use another one, such as a virtual environment's).
+
+## One contract for all of them
+
+[`IChessRoom`](Chess.Contracts/ChessContract.cs) declares the commands `move` and `resign` and the events
+`started`, `moved` and `finished`.
+
+- The server's room has `[ImplementsContract(typeof(IChessRoom))]`: its handlers are checked against the
+  contract, and it sends with `BroadcastMoved(...)`, which the build writes.
+- The Blazor client's [`ChessRoom`](Chess.BlazorClient/Game/ChessRoom.cs) is one line with
+  `[RoomProxy(typeof(IChessRoom))]`; the build writes `chess.Move(...)`, `chess.OnMoved(...)` and the rest.
+- The browser client joins with `client.join(ChessRoom, id)`, from
+  [`chess.contract.ts`](Chess.WebClient/src/chess.contract.ts). `dotnet build samples/Chess/Chess.Contracts`
+  writes that file again after a change to the contract; it is committed, so the page builds without it.
+
+`Chess.BridgeServer` uses no contract, and speaks to the same clients: a contract changes nothing on the wire.
 
 ## Things to try
 
