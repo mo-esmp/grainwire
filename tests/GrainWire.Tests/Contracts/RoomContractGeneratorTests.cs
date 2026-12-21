@@ -114,6 +114,72 @@ public sealed class RoomContractGeneratorTests
     }
 
     [Fact]
+    public async Task A_name_that_is_a_keyword_is_written_as_an_identifier()
+    {
+        // A symbol's name is the bare word: the parameter @event is named "event". Written back without its @, the
+        // generated file does not compile.
+        Compiled compiled = await ContractCompiler.RunAsync("""
+            namespace @namespace.@event
+            {
+                public class GameState;
+
+                public sealed record @record(string @class);
+
+                [RoomContract("log")]
+                public interface ILogRoom
+                {
+                    [RoomCommand("record")] Task Record(string @event);
+                    [RoomCommand("lock")] Task<@record> @lock(@record @params);
+                    [RoomCommand("await")] void @await(int @async);
+                    [RoomEvent("event")] void @event(@record @this);
+                    [RoomEvent("void")] void @void();
+                }
+
+                [RoomProxy(typeof(ILogRoom))]
+                public sealed partial class @class;
+
+                [RoomType("log")]
+                [ImplementsContract(typeof(ILogRoom))]
+                public sealed partial class @struct : RoomGrain<GameState>
+                {
+                    [OnMessage("record")] public void Record(string @event) { }
+                    [OnMessage("lock")] public @record Lock(@record @params)
+                    {
+                        Broadcastevent(@params);
+                        SendeventTo(new PlayerId("ann"), @params);
+                        Broadcastvoid();
+                        return @params;
+                    }
+
+                    [OnMessage("await")] public void Await(int @async) { }
+                }
+
+                public static class Use
+                {
+                    public static async Task<@record> RunAsync(@class log)
+                    {
+                        await log.Record(@event: "started");
+                        log.@await(@async: 1);
+                        using IDisposable events = log.Onevent(data => _ = data.@class);
+                        return await log.@lock(@params: new @record("a"));
+                    }
+                }
+            }
+            """);
+
+        Assert.Empty(compiled.Messages);
+        compiled.AssertCompiles();
+        string proxy = compiled.Source("namespace.event.class.RoomProxy.g.cs");
+        Assert.Contains("namespace @namespace.@event\n", proxy);
+        Assert.Contains("partial class @class\n", proxy);
+        Assert.Contains("public @class(global::GrainWire.Client.Room<global::System.Text.Json.JsonElement> room)", proxy);
+        Assert.Contains("Record(string @event, global::System.TimeSpan? timeout = null,", proxy);
+        Assert.Contains("/// <param name=\"event\">The command's payload.</param>", proxy);
+        Assert.Contains("> @lock(global::@namespace.@event.@record @params, ", proxy);
+        Assert.Contains("public void @await(int @async) => Room.Send(\"await\", @async);", proxy);
+    }
+
+    [Fact]
     public async Task A_room_proxy_inside_other_types_is_generated_inside_them()
     {
         Compiled compiled = await ContractCompiler.RunAsync(Contract + """

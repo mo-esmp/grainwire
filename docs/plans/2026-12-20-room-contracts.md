@@ -194,6 +194,29 @@ project through `GrainWire.Client`; a wrong handler payload fails the build (`GW
 nothing does not touch the TypeScript file; and text with `;`, `%41`, `$(x)`, `@(y)` and quotes in a doc comment
 arrives in the file as written.
 
+## After the review of PR 64
+
+The first review showed where the build-time promise had holes. What changed:
+
+* **A type fits only when it is the same in JSON.** The analyzer asked the compiler whether one type converts to
+  the other. A `byte[]` converts to `IReadOnlyList<byte>` and is written as a Base64 string where the other side
+  reads an array. The shape a type has in JSON is now classified once (`WireShape`), for the TypeScript writer and
+  the analyzer alike, and two types fit when the compiler converts them without an operator of the app's own and
+  their shapes agree, also inside collections. The generated senders are checked too: the compiler takes a
+  `byte[]` for their parameter, and the value is written as what it is.
+* **Null is checked in the direction a value travels.** A handler that returns `string?` for `Task<string>` is an
+  error, and so is one that takes `string` where the contract lets clients send `string?`. The data of an event is
+  judged by the compiler's flow analysis at the call, so a value that was tested for null fits.
+* **Handlers are found as the room finds them**: no static method, no private method of a base class.
+* **`OnCommand` stands in only for a command without a handler**, at start-up as in the analyzer. A handler that
+  only server code may send wins over the fallback, and members would get `forbidden`.
+* **Keywords.** A symbol's name is the bare word, so `@event` was written back as `event`. Every identifier the
+  generator writes goes through `Names.Identifier`; the test for it also found that the generated file's name
+  took the `@`, which the compiler refuses.
+* **`required` and `[JsonRequired]`** make a nullable member `name: T | null` in TypeScript, not optional.
+* **`TypedRoom.request` and `send`** take the name and the payload as one list out of a union of lists, one for
+  each command, so that a name that may be one of two commands goes with neither payload.
+
 ## For the owner to confirm in review
 
 * A new package (`GrainWire.Contracts`) and a build-time reference to `Microsoft.CodeAnalysis.CSharp` in the

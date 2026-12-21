@@ -163,6 +163,18 @@ type CommandArguments<TData, TRest extends unknown[]> = [TData] extends [void]
     : [data: TData, ...rest: TRest];
 
 /**
+ * Every call of a command the contract allows, each as the list of its arguments: the name, then what goes with that
+ * name. One list for each command, so that a name and a payload are taken together: a name that may be one of two
+ * commands fits none of them, where a payload looked up by such a name would be either command's.
+ */
+type CommandCall<C extends RoomContract, TRest extends unknown[]> = {
+  [K in keyof C["commands"] & string]: [name: K, ...args: CommandArguments<C["commands"][K]["data"], TRest>];
+}[keyof C["commands"] & string];
+
+/** The result of the command a call names. */
+type CommandResult<C extends RoomContract, TName> = TName extends keyof C["commands"] ? C["commands"][TName]["result"] : never;
+
+/**
  * A room whose commands and events are checked against its contract: `request`, `send` and `on` take only the names
  * the contract declares, with its payload, result and event types. It is the same object as the `Room`, and behaves
  * the same; only the types differ. A name the contract does not declare can still be sent through the untyped room:
@@ -171,13 +183,10 @@ type CommandArguments<TData, TRest extends unknown[]> = [TData] extends [void]
 export interface TypedRoom<C extends RoomContract> extends Omit<Room<C["view"]>, "on" | "request" | "send"> {
   /** Called for every event with this name, in order. See `Room.on`. */
   on<K extends keyof C["events"] & string>(name: K, handler: (data: C["events"][K], meta: EventMeta) => void): Unsubscribe;
-  /** Sends a command and waits for the outcome. See `Room.request`. */
-  request<K extends keyof C["commands"] & string>(
-    name: K,
-    ...args: CommandArguments<C["commands"][K]["data"], [options?: RequestOptions]>
-  ): Promise<C["commands"][K]["result"]>;
-  /** Sends a command without waiting for a reply. See `Room.send`. */
-  send<K extends keyof C["commands"] & string>(name: K, ...args: CommandArguments<C["commands"][K]["data"], []>): void;
+  /** Sends a command and waits for the outcome: the name, its payload if it has one, then the options. See `Room.request`. */
+  request<A extends CommandCall<C, [options?: RequestOptions]>>(...call: A): Promise<CommandResult<C, A[0]>>;
+  /** Sends a command without waiting for a reply: the name, then its payload if it has one. See `Room.send`. */
+  send(...call: CommandCall<C, []>): void;
 }
 
 /** "cleanup" is the leave that follows a join of unknown outcome; it is over once the room is joined anew. */

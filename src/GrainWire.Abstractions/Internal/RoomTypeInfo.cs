@@ -193,12 +193,6 @@ internal sealed class RoomTypeInfo
                 $"{grainClass.Name} is the room type '{RoomType}', but its contract {contract.Name} is for the room type '{declared.RoomType}'.");
         }
 
-        // OnCommand takes any name; what it does with one cannot be checked.
-        if (OverridesOnCommand)
-        {
-            return;
-        }
-
         // GetMethods on an interface does not return what the interface inherits.
         foreach (Type declaring in (Type[])[contract, .. contract.GetInterfaces()])
         {
@@ -209,7 +203,13 @@ internal sealed class RoomTypeInfo
                     continue;
                 }
 
-                if (!Handlers.TryGetValue(command.Name, out CommandHandler? handler) || (handler.Senders & CommandSenders.Members) == 0)
+                // A handler wins over OnCommand, also one that members may not send: they would get "forbidden" and
+                // never reach the fallback. So OnCommand stands in only for a command that has no handler at all;
+                // it takes any name, and what it does with one cannot be checked.
+                bool handled = Handlers.TryGetValue(command.Name, out CommandHandler? handler)
+                    ? (handler.Senders & CommandSenders.Members) != 0
+                    : OverridesOnCommand;
+                if (!handled)
                 {
                     throw new InvalidOperationException(
                         $"{grainClass.Name} has no [OnMessage(\"{command.Name}\")] handler that members may send, but its contract {contract.Name} declares that command.");

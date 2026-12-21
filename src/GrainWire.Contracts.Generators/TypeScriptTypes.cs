@@ -82,123 +82,31 @@ internal sealed class TypeScriptTypes(CancellationToken cancellationToken)
     private string MapNotNull(ITypeSymbol type)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        switch (type)
+        WireShape shape = WireShape.Of(type);
+        switch (shape.Kind)
         {
-            case ITypeParameterSymbol parameter:
-                return parameter.Name;
-            case IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte }:
-                return "string"; // Base64.
-            case IArrayTypeSymbol array:
-                return ArrayOf(Map(array.ElementType));
-            case INamedTypeSymbol named:
-                return MapNamed(named);
-            default:
-                return "unknown"; // dynamic, a pointer.
-        }
-    }
-
-    private string MapNamed(INamedTypeSymbol type)
-    {
-        switch (type.SpecialType)
-        {
-            case SpecialType.System_Boolean:
+            case WireKind.TypeParameter:
+                return type.Name;
+            case WireKind.Boolean:
                 return "boolean";
-            case SpecialType.System_Char or SpecialType.System_String or SpecialType.System_DateTime:
+            case WireKind.String or WireKind.Bytes:
                 return "string";
-            case SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16
-                or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64
-                or SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal:
+            case WireKind.Number:
                 return "number";
-            case SpecialType.System_Object:
+            case WireKind.Array:
+                return shape.Value is null ? "unknown[]" : ArrayOf(Map(shape.Value));
+            case WireKind.Map:
+                return shape.Value is null ? "{ [key: string]: unknown }" : $"{{ [key: string]: {Map(shape.Value)} }}";
+            case WireKind.Pair when shape is { Key: { } key, Value: { } value }:
+                return $"{{ key: {Map(key)}; value: {Map(value)} }}";
+            case WireKind.Enum when type is INamedTypeSymbol enumType:
+                return Declare(enumType, () => EnumText(enumType, HasStringEnumConverter(enumType)));
+            case WireKind.Object when type is INamedTypeSymbol named:
+                string name = Declare(named.OriginalDefinition, () => ObjectText(named.OriginalDefinition));
+                return named.TypeArguments.Length == 0 ? name : $"{name}<{string.Join(", ", named.TypeArguments.Select(Map))}>";
+            default:
                 return "unknown";
         }
-
-        if (type.TypeKind == TypeKind.Enum)
-        {
-            return Declare(type, () => EnumText(type, HasStringEnumConverter(type)));
-        }
-
-        if (type.IsTupleType || type.TypeKind is TypeKind.Delegate or TypeKind.Error or TypeKind.Pointer or TypeKind.FunctionPointer)
-        {
-            return "unknown";
-        }
-
-        if (type.Is("System", "Guid") || type.Is("System", "DateTimeOffset") || type.Is("System", "DateOnly")
-            || type.Is("System", "TimeOnly") || type.Is("System", "TimeSpan") || type.Is("System", "Uri")
-            || type.Is("System", "Version"))
-        {
-            return "string";
-        }
-
-        if (type is { TypeArguments: [{ SpecialType: SpecialType.System_Byte }] }
-            && (type.Is("System", "Memory`1") || type.Is("System", "ReadOnlyMemory`1")))
-        {
-            return "string"; // Base64, as byte[].
-        }
-
-        if (type is { TypeArguments: [ITypeSymbol key, ITypeSymbol value] } && type.Is("System.Collections.Generic", "KeyValuePair`2"))
-        {
-            return $"{{ key: {Map(key)}; value: {Map(value)} }}";
-        }
-
-        // A converter writes what it likes. The enum converter is the one whose output is known.
-        if (type.FindAttribute(Serialization + ".JsonConverterAttribute") is not null)
-        {
-            return "unknown";
-        }
-
-        INamedTypeSymbol? dictionary = FindInterface(type, "System.Collections.Generic", "IDictionary`2")
-                                       ?? FindInterface(type, "System.Collections.Generic", "IReadOnlyDictionary`2");
-        if (dictionary is not null)
-        {
-            // Whatever the key type, a JSON object has strings for keys.
-            return $"{{ [key: string]: {Map(dictionary.TypeArguments[1])} }}";
-        }
-
-        if (FindInterface(type, "System.Collections", "IDictionary") is not null)
-        {
-            return "{ [key: string]: unknown }";
-        }
-
-        if (FindInterface(type, "System.Collections.Generic", "IEnumerable`1") is { } enumerable)
-        {
-            return ArrayOf(Map(enumerable.TypeArguments[0]));
-        }
-
-        if (FindInterface(type, "System.Collections", "IEnumerable") is not null)
-        {
-            return "unknown[]";
-        }
-
-        // What is left of the framework's own types has no shape worth writing down: JsonElement, JsonNode, Type.
-        for (INamespaceSymbol? root = type.ContainingNamespace; root is { IsGlobalNamespace: false }; root = root.ContainingNamespace)
-        {
-            if (root.ContainingNamespace is { IsGlobalNamespace: true } && root.Name == "System")
-            {
-                return "unknown";
-            }
-        }
-
-        string name = Declare(type.OriginalDefinition, () => ObjectText(type.OriginalDefinition));
-        return type.TypeArguments.Length == 0 ? name : $"{name}<{string.Join(", ", type.TypeArguments.Select(Map))}>";
-    }
-
-    private static INamedTypeSymbol? FindInterface(INamedTypeSymbol type, string containingNamespace, string name)
-    {
-        if (type.OriginalDefinition.Is(containingNamespace, name))
-        {
-            return type;
-        }
-
-        foreach (INamedTypeSymbol implemented in type.AllInterfaces)
-        {
-            if (implemented.OriginalDefinition.Is(containingNamespace, name))
-            {
-                return implemented;
-            }
-        }
-
-        return null;
     }
 
     private string Declare(INamedTypeSymbol definition, Func<string> text)
@@ -285,8 +193,11 @@ internal sealed class TypeScriptTypes(CancellationToken cancellationToken)
                 _ => "unknown",
             };
 
-            // Left out when it is null: by the sender, who may, or by the serializer, which is told to.
-            bool optional = IsNullable(memberType) || IgnoreCondition(member) is WhenWritingDefault or WhenWritingNull;
+            // Left out when it is null: by the sender, who may, or by the serializer, which is told to. Not a
+            // member the serializer insists on reading: without its key, null or not, the payload is refused.
+            bool required = member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true }
+                            || member.FindAttribute(Serialization + ".JsonRequiredAttribute") is not null;
+            bool optional = !required && (IsNullable(memberType) || IgnoreCondition(member) is WhenWritingDefault or WhenWritingNull);
             string? summary = Docs.Summary(member, cancellationToken)
                               ?? (member.IsImplicitlyDeclared || type.IsRecord ? Docs.Parameter(type, member.Name, cancellationToken) : null);
             AppendComment(text, "  ", summary);

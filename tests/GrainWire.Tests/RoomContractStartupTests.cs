@@ -32,6 +32,16 @@ public sealed class RoomContractStartupTests
     }
 
     [Fact]
+    public void A_handler_members_may_not_send_is_not_made_good_by_OnCommand()
+    {
+        // The handler wins over OnCommand when a command is dispatched, so a member who sends "reset" gets
+        // "forbidden" and the fallback never sees it. OnCommand stands in only for a command with no handler.
+        Assert.Equal(
+            "AnyCommandButResetRoom has no [OnMessage(\"reset\")] handler that members may send, but its contract IScoreboardRoom declares that command.",
+            Assert.Throws<InvalidOperationException>(() => RoomTypeInfo.For(typeof(AnyCommandButResetRoom))).Message);
+    }
+
+    [Fact]
     public void A_room_of_another_type_than_its_contract_or_with_no_contract_at_all_does_not_start()
     {
         Assert.Equal(
@@ -102,6 +112,18 @@ public sealed class RoomContractStartupTests
     [ImplementsContract(typeof(IScoreboardRoom))]
     private sealed class AnyCommandRoom
     {
+        private Task<object?> OnCommand(string name, PlayerId player, RoomPayload data) => Task.FromResult<object?>(null);
+    }
+
+    [RoomType("scoreboard")]
+    [ImplementsContract(typeof(IScoreboardRoom))]
+    private sealed class AnyCommandButResetRoom
+    {
+        [OnMessage("reset", From = CommandSenders.Server)]
+        public void Reset()
+        {
+        }
+
         private Task<object?> OnCommand(string name, PlayerId player, RoomPayload data) => Task.FromResult<object?>(null);
     }
 #pragma warning restore GW0011

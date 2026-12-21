@@ -106,7 +106,8 @@ internal static class ProxyWriter
     {
         if (command.PayloadType is not null)
         {
-            code.Line($"/// <param name=\"{command.PayloadName}\">The command's payload.</param>");
+            // A documentation comment names a parameter by the bare word, also one that is written with an @.
+            code.Line($"/// <param name=\"{command.PayloadName.TrimStart('@')}\">The command's payload.</param>");
         }
     }
 

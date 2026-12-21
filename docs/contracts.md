@@ -78,17 +78,40 @@ a `sealed` room and `protected` otherwise.
 **It checks the room against the contract.** These fail the build:
 
 - the room's `[RoomType]` is not the contract's;
-- a command of the contract has no `[OnMessage]` handler that members may send (a room that overrides
-  `OnCommand` is not asked for handlers: its fallback takes them);
-- a handler takes another payload type than the contract declares, or returns another result type for a
-  command that returns `Task<T>`.
+- a command of the contract has no `[OnMessage]` handler that members may send. A handler is a method the room
+  finds when it runs: an instance method of the room or one it inherits, so not a static method and not a
+  private method of a base class. A room that overrides `OnCommand` is not asked for a handler of a command that
+  has none, since the fallback takes it; a handler that only server code may send is still an error there,
+  because the handler wins over the fallback and members would get `forbidden`;
+- a handler takes a payload that [does not fit](#when-a-type-fits) the one the contract declares, or returns a
+  result that does not fit for a command that returns `Task<T>`.
 
 And these are warnings, which this repository and many others build as errors:
 
 - a handler that members may send and the contract does not declare. Add it to the contract, or mark it
   `From = CommandSenders.Server` if only server code sends it;
 - `Broadcast("name", ...)` or `SendTo(..., "name", ...)` with a constant name the contract does not declare, or
-  with data of another type. So a room that keeps its string calls is checked too.
+  with data that does not fit. So a room that keeps its string calls is checked too. The typed senders are
+  checked the same way, for what the compiler lets through.
+
+### When a type fits
+
+A value fits where the contract declares a type when the other side can read it as that type:
+
+- the compiler takes the one for the other without a conversion operator of your own: the same type, a derived
+  one, a wider number, a list where a sequence is declared;
+- the two are the same in JSON. A `byte[]` is an `IReadOnlyList<byte>` to the compiler, but it is written as
+  one Base64 string and the list is read from an array of numbers, so the one does not fit the other. The same
+  holds inside a collection (`List<byte[]>` for `IEnumerable<IReadOnlyList<byte>>`);
+- a value that may be null does not go where the contract declares one that is not: a handler that returns
+  `string?` for `Task<string>`, or a handler that takes `string` where the contract lets clients send `string?`.
+  The other direction is fine. For the data of an event the check goes by what the compiler knows at the call,
+  so a value that was tested for null fits. Code with nullable annotations off is not held to this.
+
+A contract that declares `object` takes anything.
+
+The check reads the types that are written down. A handler declared to return `IReadOnlyList<byte>` that hands
+back a `byte[]` at run time is written by its run-time type, and no build can see that.
 
 A handler may return more than the contract asks: for a `Task` or `void` command its result is not looked at.
 Handlers for server code only (`From = CommandSenders.Server`) are not part of a contract; they stay on
@@ -164,6 +187,7 @@ what rooms and clients use unless you change it):
 | `[JsonPropertyName("x")]` | That name |
 | `[JsonIgnore]` | Left out. With `Condition = WhenWritingNull` or `WhenWritingDefault` the property is optional |
 | A nullable member (`string?`, `int?`) | Optional, and may be `null`: `note?: string \| null` |
+| A nullable member that is `required` or has `[JsonRequired]` | Not optional: `note: string \| null`. The serializer refuses a payload without the key |
 | `string`, `char`, `Guid`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Uri`, `Version` | `string` |
 | The number types | `number` |
 | `bool` | `boolean` |
@@ -199,8 +223,8 @@ Errors:
 | `GW0011` | `[ImplementsContract]` is on something other than a partial class that derives from `RoomGrain<TState>`. |
 | `GW0012` | A room's `[RoomType]` differs from its contract's. |
 | `GW0013` | A room has no handler members may send for a command of its contract. |
-| `GW0014` | A handler takes another payload than its contract declares. |
-| `GW0015` | A handler returns another result than its contract declares. |
+| `GW0014` | A handler takes a payload that does not [fit](#when-a-type-fits) the one its contract declares. |
+| `GW0015` | A handler returns a result that does not fit the one its contract declares. |
 
 Warnings:
 
@@ -208,7 +232,7 @@ Warnings:
 |---|---|
 | `GW0016` | Members may send a command the room's contract does not declare. |
 | `GW0017` | A room sends an event its contract does not declare. |
-| `GW0018` | A room sends an event with other data than its contract declares. |
+| `GW0018` | A room sends an event with data that does not fit what its contract declares. |
 | `GW0019` | Two .NET types would be written as one TypeScript type. Only the first is written. |
 | `GW1001` | `GrainWireTypeScriptFile` is set in a project that declares no contract. Nothing is written. |
 | `GW1002` | `GrainWireTypeScriptFile` is set in a project where the generator did not run. Nothing is written. |

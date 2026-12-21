@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using System.Text.Json.Serialization;
 using GrainWire.Contracts.Generators;
 using GrainWire.Tests.Support;
 
@@ -335,6 +336,57 @@ public sealed class RoomContractTypeScriptTests
             /** The room type "shapes" with its contract: pass it to `client.join`. */
             export const ShapesRoom: RoomDefinition<ShapesRoom> = { type: "shapes" };
             """", compiled.TypeScript);
+    }
+
+    [Fact]
+    public async Task A_member_the_serializer_insists_on_reading_is_not_optional_though_it_may_be_null()
+    {
+        const string Source = """
+            using System.Text.Json.Serialization;
+
+            public sealed class Note
+            {
+                public required string? Text { get; init; }
+                [JsonRequired] public int? Stars { get; set; }
+                public required string Author { get; init; }
+                [JsonInclude, JsonRequired] public string? Tag;
+                public string? Mood { get; set; }
+            }
+
+            [RoomContract("notes")]
+            public interface INoteRoom { [RoomCommand("add")] Task Add(Note note); }
+            """;
+
+        Compiled compiled = await ContractCompiler.RunAsync(Source, typeScriptFile: "notes.ts");
+
+        Assert.Empty(compiled.Messages);
+        compiled.AssertCompiles();
+        Assert.Contains(
+            "export interface Note {\n  text: string | null;\n  stars: number | null;\n  author: string;\n  tag: string | null;\n  mood?: string | null;\n}",
+            compiled.TypeScript);
+
+        // What the types now refuse is what the serializer refuses: a payload without the key. With the key and
+        // null it reads. RequiredNote is the class above, compiled into this test.
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<RequiredNote>("""{"stars":1,"author":"ann","tag":null}""", JsonSerializerOptions.Web));
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<RequiredNote>("""{"text":"a","author":"ann","tag":null}""", JsonSerializerOptions.Web));
+        Assert.Null(JsonSerializer.Deserialize<RequiredNote>("""{"text":null,"stars":null,"author":"ann","tag":null}""", JsonSerializerOptions.Web)!.Text);
+    }
+
+    private sealed class RequiredNote
+    {
+        public required string? Text { get; init; }
+
+        [JsonRequired]
+        public int? Stars { get; set; }
+
+        public required string Author { get; init; }
+
+        // Assigned by the serializer alone.
+        [JsonInclude]
+        [JsonRequired]
+        public string? Tag = null;
+
+        public string? Mood { get; set; }
     }
 
     [Fact]

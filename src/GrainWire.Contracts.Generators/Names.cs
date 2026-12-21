@@ -1,4 +1,5 @@
 ﻿using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace GrainWire.Contracts.Generators;
 
@@ -22,6 +23,23 @@ internal static class Names
     public static readonly SymbolDisplayFormat Qualified = SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
         SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions
         | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    /// <summary>
+    /// A namespace as C# that declares it: with <c>@</c> before a part that is a keyword, and without <c>global::</c>.
+    /// </summary>
+    public static readonly SymbolDisplayFormat Declared = SymbolDisplayFormat.FullyQualifiedFormat
+        .WithGlobalNamespaceStyle(SymbolDisplayGlobalNamespaceStyle.Omitted);
+
+    /// <summary>
+    /// <paramref name="name"/> as an identifier in generated code. A symbol's name is the bare word: a parameter
+    /// written <c>@event</c> is named <c>event</c>, which is no identifier until the <c>@</c> is back.
+    /// </summary>
+    /// <param name="name">The name of a symbol.</param>
+    /// <returns>The name, with <c>@</c> before a keyword.</returns>
+    public static string Identifier(string name) =>
+        SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None || SyntaxFacts.GetContextualKeywordKind(name) != SyntaxKind.None
+            ? "@" + name
+            : name;
 
     /// <summary>
     /// True when <paramref name="type"/> is the type <paramref name="name"/> in <paramref name="containingNamespace"/>.

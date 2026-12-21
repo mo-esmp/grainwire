@@ -60,6 +60,23 @@ export async function typesOfATypedRoom(room: TypedRoom<ScoreboardRoom>): Promis
   // @ts-expect-error The result has no such member.
   change.points.toFixed();
 
+  // A name that may be one of two commands goes with no payload: each payload fits only one of them.
+  const either = "find" as "find" | "add-points";
+  // @ts-expect-error "find" takes a player's name.
+  await room.request(either, { points: 3 });
+  // @ts-expect-error "add-points" takes its request.
+  await room.request(either, "alice");
+  // @ts-expect-error "add-points" takes its request.
+  room.send(either, "alice");
+  // @ts-expect-error "find" takes a player's name.
+  room.send(either, { points: 3 });
+
+  // A call that is put together elsewhere keeps its name and its payload together, and the result follows the name.
+  const call = ["find", "alice"] as ["find", string] | ["add-points", { points: number }];
+  const eitherResult = await room.request(...call);
+  same<typeof eitherResult, PlayerScore | ScoreChange | undefined>(true);
+  room.send(...call);
+
   // An enum that is sent as a number is an object of its names and a type of its values.
   const medal: Medal = change.score.medal;
   same<typeof medal, 0 | 1 | 2 | 3>(true);

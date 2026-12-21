@@ -379,11 +379,13 @@ First preview.
     GrainWire package has them.
   - `GrainWire.Abstractions`: new `[ImplementsContract(typeof(IContract))]` for a `partial` room. The build fails
     when the room's `[RoomType]` is not the contract's, when a command of the contract has no `[OnMessage]` handler
-    that members may send (unless the room overrides `OnCommand`), and when a handler's payload or result type is
-    not the contract's. It warns about a handler members may send that the contract does not declare, and about
+    that members may send (a room that overrides `OnCommand` needs none for a command without a handler), and
+    when a handler's payload or result does not fit the contract's: another type, one that is written differently
+    in JSON (`byte[]` for a list of bytes), or one that may be null where the contract's is not. It warns about a handler members may send that the contract does not declare, and about
     `Broadcast` or `SendTo` with a constant name or a data type the contract does not declare. For every event the
     build writes `Broadcast{Event}(data, except, keep)` and `Send{Event}To(player, data, keep)`. A silo does not
-    start when a room's type differs from its contract's or a command of the contract has no handler.
+    start when a room's type differs from its contract's or a command of the contract has no handler that
+    members may send.
   - `GrainWire.Client`: new `[RoomProxy(typeof(IContract))]` for a `partial` class. The build writes a typed proxy
     over `Room<TView>`: `JoinAsync(client, id, options, cancellationToken)`, a constructor, `Room`, `RoomType`, a
     method for each command (`RequestAsync` or, for `void`, `Send`, with `timeout` and `cancellationToken`) and

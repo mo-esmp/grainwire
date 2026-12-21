@@ -209,6 +209,198 @@ public sealed class RoomContractAnalyzerTests
     }
 
     [Fact]
+    public async Task A_type_the_compiler_takes_for_another_does_not_fit_when_the_two_differ_in_json()
+    {
+        // A byte[] is an IReadOnlyList<byte> to the compiler. The serializer writes the one as a Base64 string and
+        // reads the other from an array of numbers, so the room or the client that reads it fails.
+        Compiled compiled = await ContractCompiler.RunAsync("""
+            public class GameState;
+
+            [RoomContract("files")]
+            public interface IFileRoom
+            {
+                [RoomCommand("upload")] Task Upload(byte[] content);
+                [RoomCommand("download")] Task<IReadOnlyList<byte>> Download();
+                [RoomCommand("sizes")] Task<IReadOnlyList<long>> Sizes();
+                [RoomCommand("parts")] Task<IEnumerable<IReadOnlyList<byte>>> Parts();
+                [RoomEvent("uploaded")] void Uploaded(IReadOnlyList<byte> content);
+                [RoomEvent("counted")] void Counted(IReadOnlyCollection<int> sizes);
+            }
+
+            [RoomType("files")]
+            [ImplementsContract(typeof(IFileRoom))]
+            public sealed partial class FileRoom : RoomGrain<GameState>
+            {
+                [OnMessage("upload")]
+                public void Upload(IReadOnlyList<byte> content)
+                {
+                    byte[] bytes = [.. content];
+                    Broadcast("uploaded", bytes);
+                    BroadcastUploaded(bytes);
+                    SendUploadedTo(new PlayerId("ann"), bytes);
+
+                    // The same in JSON: these fit.
+                    Broadcast("uploaded", content);
+                    BroadcastUploaded(new List<byte>(bytes));
+                    Broadcast("counted", new List<int> { 1 });
+                    BroadcastCounted(new[] { 1 });
+                }
+
+                [OnMessage("download")] public byte[] Download() => [];
+                [OnMessage("sizes")] public List<long> Sizes() => [];
+                [OnMessage("parts")] public Task<List<byte[]>> Parts() => Task.FromResult<List<byte[]>>([]);
+            }
+            """);
+
+        Assert.Equal(
+        [
+            "The handler of 'upload' takes a payload of type 'IReadOnlyList<byte>', but the contract 'IFileRoom' declares a payload of type 'byte[]'",
+            "The event 'uploaded' is sent with data of type 'byte[]', but the contract 'IFileRoom' declares data of type 'IReadOnlyList<byte>'",
+            "The event 'uploaded' is sent with data of type 'byte[]', but the contract 'IFileRoom' declares data of type 'IReadOnlyList<byte>'",
+            "The event 'uploaded' is sent with data of type 'byte[]', but the contract 'IFileRoom' declares data of type 'IReadOnlyList<byte>'",
+            "The handler of 'download' returns 'byte[]', but the contract 'IFileRoom' declares the result 'IReadOnlyList<byte>'",
+            "The handler of 'parts' returns 'List<byte[]>', but the contract 'IFileRoom' declares the result 'IEnumerable<IReadOnlyList<byte>>'",
+        ], compiled.Messages);
+        Assert.Equal(["GW0014", "GW0018", "GW0018", "GW0018", "GW0015", "GW0015"], compiled.Ids);
+        compiled.AssertCompiles();
+    }
+
+    [Fact]
+    public async Task A_value_that_may_be_null_does_not_fit_where_the_contract_declares_one_that_is_not()
+    {
+        // The generated TypeScript promises `string` for Get; a null result reaches the browser as undefined.
+        Compiled compiled = await ContractCompiler.RunAsync("""
+            public class GameState;
+
+            [RoomContract("notes")]
+            public interface INoteRoom
+            {
+                [RoomCommand("get")] Task<string> Get();
+                [RoomCommand("get-later")] Task<string> GetLater();
+                [RoomCommand("count")] Task<int> Count();
+                [RoomCommand("find")] Task<string?> Find();
+                [RoomCommand("find-later")] Task<string?> FindLater();
+                [RoomCommand("set")] Task Set(string? note);
+                [RoomCommand("add")] Task Add(string note);
+                [RoomEvent("noted")] void Noted(string note);
+                [RoomEvent("cleared")] void Cleared(string? note);
+            }
+
+            [RoomType("notes")]
+            [ImplementsContract(typeof(INoteRoom))]
+            public sealed partial class NoteRoom : RoomGrain<GameState>
+            {
+                private string? _note;
+
+                [OnMessage("get")] public string? Get() => _note;
+                [OnMessage("get-later")] public Task<string?> GetLater() => Task.FromResult(_note);
+                [OnMessage("count")] public int Count() => 1;
+
+                // The safe direction: a result that is never null where null is allowed.
+                [OnMessage("find")] public string Find() => "";
+                [OnMessage("find-later")] public ValueTask<string> FindLater() => new("");
+
+                // A payload travels the other way: the contract lets a client send null, and this handler takes none.
+                [OnMessage("set")] public void Set(string note) => _note = note;
+                [OnMessage("add")]
+                public void Add(string? note)
+                {
+                    Broadcast("noted", _note);
+                    Broadcast("cleared", _note);
+                    if (_note is not null)
+                    {
+                        // Known not to be null here, whatever the field is declared as.
+                        Broadcast("noted", _note);
+                    }
+
+                    Broadcast("noted", _note!);
+                    Broadcast("noted", null);
+                }
+            }
+            """);
+
+        Assert.Equal(
+        [
+            "The handler of 'get' returns 'string?', but the contract 'INoteRoom' declares the result 'string'",
+            "The handler of 'get-later' returns 'string?', but the contract 'INoteRoom' declares the result 'string'",
+            "The handler of 'set' takes a payload of type 'string', but the contract 'INoteRoom' declares a payload of type 'string?'",
+            "The event 'noted' is sent with data of type 'string?', but the contract 'INoteRoom' declares data of type 'string'",
+            "The event 'noted' is sent without data, but the contract 'INoteRoom' declares data of type 'string'",
+        ], compiled.Messages);
+        Assert.Equal(["GW0015", "GW0015", "GW0014", "GW0018", "GW0018"], compiled.Ids);
+    }
+
+    [Fact]
+    public async Task Only_a_method_the_room_finds_when_it_runs_counts_as_a_handler()
+    {
+        // The room looks for handlers among its instance methods and those it inherits: a static method and a
+        // private one of a base class are not among them, so the silo would not start.
+        Compiled compiled = await ContractCompiler.RunAsync("""
+            public class GameState;
+
+            [RoomContract("cards")]
+            public interface ICardRoom
+            {
+                [RoomCommand("deal")] Task Deal();
+                [RoomCommand("draw")] Task Draw();
+                [RoomCommand("fold")] Task Fold();
+                [RoomCommand("shuffle")] Task Shuffle();
+            }
+
+            public abstract class CardBase : RoomGrain<GameState>
+            {
+                [OnMessage("deal")] private void Deal() { }
+                [OnMessage("shuffle")] protected void Shuffle() { }
+            }
+
+            [RoomType("cards")]
+            [ImplementsContract(typeof(ICardRoom))]
+            public sealed partial class CardRoom : CardBase
+            {
+                [OnMessage("draw")] public static void Draw() { }
+                [OnMessage("fold")] private void Fold() { }
+            }
+            """);
+
+        Assert.Equal(
+        [
+            "'CardRoom' has no [OnMessage(\"deal\")] handler that members may send, but its contract 'ICardRoom' declares that command",
+            "'CardRoom' has no [OnMessage(\"draw\")] handler that members may send, but its contract 'ICardRoom' declares that command",
+        ], compiled.Messages);
+        Assert.Equal(["GW0013", "GW0013"], compiled.Ids);
+    }
+
+    [Fact]
+    public async Task A_handler_only_server_code_may_send_is_not_made_good_by_OnCommand()
+    {
+        Compiled compiled = await ContractCompiler.RunAsync("""
+            public class GameState;
+
+            [RoomContract("log")]
+            public interface ILogRoom
+            {
+                [RoomCommand("record")] Task Record();
+                [RoomCommand("replay")] Task Replay();
+            }
+
+            [RoomType("log")]
+            [ImplementsContract(typeof(ILogRoom))]
+            public sealed partial class LogRoom : RoomGrain<GameState>
+            {
+                // A handler wins over OnCommand, so a member who sends "record" gets "forbidden".
+                [OnMessage("record", From = CommandSenders.Server)] public void Record() { }
+
+                // "replay" has no handler, and goes here.
+                protected override Task<object?> OnCommand(string name, PlayerId player, RoomPayload data) => Task.FromResult<object?>(null);
+            }
+            """);
+
+        Assert.Equal(
+            ["'LogRoom' has no [OnMessage(\"record\")] handler that members may send, but its contract 'ILogRoom' declares that command"],
+            compiled.Messages);
+    }
+
+    [Fact]
     public async Task A_room_with_a_command_or_an_event_its_contract_does_not_declare_is_warned()
     {
         Compiled compiled = await ContractCompiler.RunAsync(Contract + """

@@ -13,7 +13,7 @@ namespace GrainWire.Contracts.Generators;
 /// The declarations to open, outermost first, such as <c>partial class Games</c> and <c>partial class ChessRoom</c>.
 /// The last one is the type itself.
 /// </param>
-/// <param name="Name">The name of the type, for its constructor.</param>
+/// <param name="Name">The name of the type as an identifier, for its constructor.</param>
 /// <param name="HintName">A name for the generated file that no other type of the compilation gets.</param>
 internal sealed record TypeShell(string? Namespace, EquatableArray<string> Declarations, string Name, string HintName)
 {
@@ -38,17 +38,18 @@ internal sealed record TypeShell(string? Namespace, EquatableArray<string> Decla
             };
             string parameters = current.TypeParameters.Length == 0
                 ? ""
-                : "<" + string.Join(", ", current.TypeParameters.Select(parameter => parameter.Name)) + ">";
-            declarations.Insert(0, $"partial {kind} {current.Name}{parameters}");
+                : "<" + string.Join(", ", current.TypeParameters.Select(parameter => Names.Identifier(parameter.Name))) + ">";
+            declarations.Insert(0, $"partial {kind} {Names.Identifier(current.Name)}{parameters}");
         }
 
-        // The metadata name tells Room<T> from Room; its characters all fit a file name but the ones replaced here.
+        // The display name tells Room<T> from Room; its characters all fit a file name but the ones replaced here,
+        // and the @ it puts before a name that is a keyword.
         string hint = type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)
-            .Replace('<', '{').Replace('>', '}').Replace(", ", ",");
+            .Replace('<', '{').Replace('>', '}').Replace(", ", ",").Replace("@", "");
         return new TypeShell(
-            type.ContainingNamespace is { IsGlobalNamespace: false } found ? found.ToDisplayString() : null,
+            type.ContainingNamespace is { IsGlobalNamespace: false } found ? found.ToDisplayString(Names.Declared) : null,
             declarations.ToEquatableArray(),
-            type.Name,
+            Names.Identifier(type.Name),
             $"{hint}.{suffix}.g.cs");
     }
 }
@@ -57,9 +58,9 @@ internal sealed record TypeShell(string? Namespace, EquatableArray<string> Decla
 /// A command of a contract.
 /// </summary>
 /// <param name="Name">The name on the wire.</param>
-/// <param name="Method">The name of the contract's method.</param>
+/// <param name="Method">The name of the contract's method, as an identifier: the proxy's method takes it.</param>
 /// <param name="PayloadType">The payload type as C#, or <see langword="null"/> for none.</param>
-/// <param name="PayloadName">The name of the payload parameter.</param>
+/// <param name="PayloadName">The name of the payload parameter, as an identifier.</param>
 /// <param name="Return">How a client sends it.</param>
 /// <param name="ResultType">The result type as C#, when the command has one.</param>
 internal sealed record CommandModel(
@@ -75,11 +76,11 @@ internal sealed record CommandModel(
         // The proxy's method has two parameters of its own after the payload.
         string payloadName = command.Method.Parameters is [IParameterSymbol parameter]
                              && parameter.Name is not ("timeout" or "cancellationToken")
-            ? parameter.Name
+            ? Names.Identifier(parameter.Name)
             : "data";
         return new CommandModel(
             command.Name,
-            command.Method.Name,
+            Names.Identifier(command.Method.Name),
             command.Payload?.ToDisplayString(Names.Qualified),
             payloadName,
             command.Return,

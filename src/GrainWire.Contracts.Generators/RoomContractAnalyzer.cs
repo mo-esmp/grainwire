@@ -20,6 +20,11 @@ public sealed class RoomContractAnalyzer : DiagnosticAnalyzer
     // The bit of CommandSenders.Members, the default of [OnMessage]'s From.
     private const int Members = 1;
 
+    // With the question mark of a type that may be null: a message may be about nothing else.
+    private static readonly SymbolDisplayFormat s_display = SymbolDisplayFormat.MinimallyQualifiedFormat.WithMiscellaneousOptions(
+        SymbolDisplayFormat.MinimallyQualifiedFormat.MiscellaneousOptions
+        | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
     /// <inheritdoc />
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Diagnostics.ForAnalyzer;
 
@@ -123,7 +128,7 @@ public sealed class RoomContractAnalyzer : DiagnosticAnalyzer
 
         Compilation compilation = context.Compilation;
         context.RegisterSymbolEndAction(end => AnalyzeHandlers(end, room, contract));
-        context.RegisterOperationAction(operation => AnalyzeSend(operation, contract, compilation), OperationKind.Invocation);
+        context.RegisterOperationAction(operation => AnalyzeSend(operation, room, contract, compilation), OperationKind.Invocation);
     }
 
     private static void AnalyzeHandlers(SymbolAnalysisContext context, INamedTypeSymbol room, Contract contract)
@@ -136,7 +141,9 @@ public sealed class RoomContractAnalyzer : DiagnosticAnalyzer
                 room.Name, roomType, contract.DisplayName, contract.RoomType));
         }
 
-        // The room's own handlers win over those of its base classes, as they do when the room runs.
+        // The handlers the room finds when it runs (RoomTypeInfo): the instance methods of the class and those it
+        // inherits, which leaves out a static method and a private one of a base class. The room's own win over
+        // those of its base classes.
         Dictionary<string, (IMethodSymbol Method, int From)> handlers = new(StringComparer.Ordinal);
         bool overridesOnCommand = false;
         for (INamedTypeSymbol? current = room; current is not null && !current.IsRoomGrain(); current = current.BaseType)
@@ -144,6 +151,12 @@ public sealed class RoomContractAnalyzer : DiagnosticAnalyzer
             foreach (IMethodSymbol method in current.GetMembers().OfType<IMethodSymbol>())
             {
                 overridesOnCommand |= method is { Name: "OnCommand", IsOverride: true, Parameters.Length: 3 };
+                if (method.IsStatic || method.MethodKind != MethodKind.Ordinary
+                    || (method.DeclaredAccessibility == Accessibility.Private && !SymbolEqualityComparer.Default.Equals(current, room)))
+                {
+                    continue;
+                }
+
                 if (FindOnMessage(method) is not { ConstructorArguments: [{ Value: string name }] } onMessage || handlers.ContainsKey(name))
                 {
                     continue;
@@ -195,6 +208,23 @@ public sealed class RoomContractAnalyzer : DiagnosticAnalyzer
                     handler.Key, contract.DisplayName));
             }
         }
+    }
+
+    /// <summary>
+    /// The event whose generated sender is named <paramref name="method"/>: <c>Broadcast{Event}</c> or
+    /// <c>Send{Event}To</c>.
+    /// </summary>
+    private static ContractMember? FindSender(Contract contract, string method)
+    {
+        foreach (ContractMember declared in contract.Events)
+        {
+            if (method == "Broadcast" + declared.Method.Name || method == "Send" + declared.Method.Name + "To")
+            {
+                return declared;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -267,15 +297,10 @@ public sealed class RoomContractAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static void AnalyzeSend(OperationAnalysisContext context, Contract contract, Compilation compilation)
+    private static void AnalyzeSend(OperationAnalysisContext context, INamedTypeSymbol room, Contract contract, Compilation compilation)
     {
         IInvocationOperation invocation = (IInvocationOperation)context.Operation;
         IMethodSymbol method = invocation.TargetMethod;
-        if (method.Name is not ("Broadcast" or "SendTo") || !method.ContainingType.IsRoomGrain())
-        {
-            return;
-        }
-
         IArgumentOperation? name = null;
         IArgumentOperation? data = null;
         foreach (IArgumentOperation argument in invocation.Arguments)
@@ -291,15 +316,33 @@ public sealed class RoomContractAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // A name that is computed cannot be checked: only what the source spells out.
-        if (name?.Value.ConstantValue is not { HasValue: true, Value: string eventName })
+        string eventName;
+        ContractMember? declared;
+        if (method.Name is "Broadcast" or "SendTo" && method.ContainingType.IsRoomGrain())
         {
-            return;
-        }
+            // A name that is computed cannot be checked: only what the source spells out.
+            if (name?.Value.ConstantValue is not { HasValue: true, Value: string spelled })
+            {
+                return;
+            }
 
-        if (contract.FindEvent(eventName) is not { } declared)
+            eventName = spelled;
+            declared = contract.FindEvent(eventName);
+            if (declared is null)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(Diagnostics.EventNotInContract, name.Syntax.GetLocation(), eventName, contract.DisplayName));
+                return;
+            }
+        }
+        else if (SymbolEqualityComparer.Default.Equals(method.ContainingType, room) && FindSender(contract, method.Name) is { } sender)
         {
-            context.ReportDiagnostic(Diagnostic.Create(Diagnostics.EventNotInContract, name.Syntax.GetLocation(), eventName, contract.DisplayName));
+            // A sender the generator wrote. The compiler has checked the argument against the parameter, and takes
+            // a byte[] for a list of bytes; what is sent is the value as it is, whatever the parameter calls it.
+            declared = sender;
+            eventName = sender.Name;
+        }
+        else
+        {
             return;
         }
 
@@ -314,31 +357,90 @@ public sealed class RoomContractAnalyzer : DiagnosticAnalyzer
         if (sentType is null)
         {
             // Nothing is sent. That is right for an event without data, and for one whose data may be null.
-            if (declared.Payload is null || TypeScriptTypes.IsNullable(declared.Payload))
+            if (declared.Payload is null || MayBeNull(declared.Payload) || !SaysWhetherNull(declared.Payload))
             {
                 return;
             }
         }
-        else if (declared.Payload is not null && Fits(compilation, sentType, declared.Payload))
+        else if (declared.Payload is not null)
         {
-            return;
+            // What the compiler knows at this point, not what the variable was declared as: a value that was
+            // checked for null is not one that may be null.
+            bool mayBeNull = sentType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
+                             || invocation.SemanticModel?.GetTypeInfo(sent!.Syntax, context.CancellationToken).Nullability.FlowState == NullableFlowState.MaybeNull;
+            if (Fits(compilation, sentType, declared.Payload, mayBeNull))
+            {
+                return;
+            }
         }
 
-        context.ReportDiagnostic(Diagnostic.Create(Diagnostics.EventDataMismatch, (data ?? name).Syntax.GetLocation(), eventName,
+        context.ReportDiagnostic(Diagnostic.Create(Diagnostics.EventDataMismatch, (data ?? name ?? invocation.Arguments.FirstOrDefault())?.Syntax.GetLocation() ?? invocation.Syntax.GetLocation(), eventName,
             sentType is null ? "without data" : $"with data of type '{Display(sentType)}'",
             contract.DisplayName,
             declared.Payload is null ? "no data" : $"data of type '{Display(declared.Payload)}'"));
     }
 
     /// <summary>
-    /// True when a value of <paramref name="from"/> is one of <paramref name="to"/> as it stands: the same type, a
-    /// derived one, or the type made nullable. Not through an operator the app wrote, which the serializer does not call.
+    /// True when a value of <paramref name="from"/> may travel as one of <paramref name="to"/>: the room or the
+    /// client on the other side reads it as <paramref name="to"/>, and the generated types promise that.
     /// </summary>
-    private static bool Fits(Compilation compilation, ITypeSymbol from, ITypeSymbol to)
+    /// <remarks>
+    /// <para>
+    /// The compiler must take the one for the other without an operator the app wrote, which the serializer does
+    /// not call. And the two must be the same in JSON: an implicit conversion is not enough, since a
+    /// <c>byte[]</c> is an <c>IReadOnlyList&lt;byte&gt;</c> to the compiler, and a Base64 string where the other
+    /// side reads an array of numbers. Last, a value that may be null does not fit where none is expected.
+    /// </para>
+    /// <para>
+    /// Types from code that has nullable annotations off say nothing about null, and are not held to it.
+    /// </para>
+    /// </remarks>
+    private static bool Fits(Compilation compilation, ITypeSymbol from, ITypeSymbol to, bool fromMayBeNull)
     {
+        if (to.SpecialType == SpecialType.System_Object)
+        {
+            return true; // Declared as anything at all.
+        }
+
+        if (fromMayBeNull && !MayBeNull(to) && SaysWhetherNull(to))
+        {
+            return false;
+        }
+
         CommonConversion conversion = compilation.ClassifyCommonConversion(from, to);
-        return conversion is { Exists: true, IsImplicit: true, IsUserDefined: false };
+        if (conversion is not { Exists: true, IsImplicit: true, IsUserDefined: false })
+        {
+            return false;
+        }
+
+        WireShape sent = WireShape.Of(from);
+        WireShape read = WireShape.Of(to);
+        if (sent.Kind != read.Kind)
+        {
+            return false;
+        }
+
+        // An array of arrays, a map of lists: what holds for the whole holds for what is inside.
+        return sent.Kind is not (WireKind.Array or WireKind.Map or WireKind.Pair)
+               || (Inside(compilation, sent.Value, read.Value) && Inside(compilation, sent.Key, read.Key));
     }
 
-    private static string Display(ITypeSymbol type) => type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+    private static bool Fits(Compilation compilation, ITypeSymbol from, ITypeSymbol to) =>
+        Fits(compilation, from, to, MayBeNull(from));
+
+    private static bool Inside(Compilation compilation, ITypeSymbol? from, ITypeSymbol? to) =>
+        to is null || (from is not null && Fits(compilation, from, to));
+
+    /// <summary>
+    /// True when the type says that its value may be null: <c>string?</c>, <c>int?</c>.
+    /// </summary>
+    private static bool MayBeNull(ITypeSymbol type) => TypeScriptTypes.IsNullable(type);
+
+    /// <summary>
+    /// False for a reference type from code with nullable annotations off, which may be null and does not say so.
+    /// </summary>
+    private static bool SaysWhetherNull(ITypeSymbol type) =>
+        type.IsValueType || type.NullableAnnotation != NullableAnnotation.None;
+
+    private static string Display(ITypeSymbol type) => type.ToDisplayString(s_display);
 }
