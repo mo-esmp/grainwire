@@ -18,13 +18,15 @@ namespace GrainWire.Server.Internal;
 /// <param name="requests">The pump that handles this connection's requests when the thread pool runs it.</param>
 /// <param name="commandBurst">The commands the connection may send before the rate limit applies.</param>
 /// <param name="closesAt">See <see cref="ClosesAt"/>.</param>
+/// <param name="format">See <see cref="Format"/>.</param>
 internal sealed class GatewayConnection(
     string clientId,
     PlayerId player,
     IReadOnlyDictionary<string, string> claims,
     RequestPump requests,
     int commandBurst,
-    long closesAt = 0) : IThreadPoolWorkItem
+    long closesAt = 0,
+    WireFormat format = WireFormat.Json) : IThreadPoolWorkItem
 {
     private const int NotSubscribed = -1;
     private const string InboxPrefix = "clients/";
@@ -64,6 +66,12 @@ internal sealed class GatewayConnection(
     public IReadOnlyDictionary<string, string> Claims { get; } = claims;
 
     public ConnectionId Id => new(ClientId, Generation);
+
+    /// <summary>
+    /// The format of every message to and from the client, granted when it connected and fixed from then on. One byte
+    /// beside the flags of the connection, so an idle connection is no larger for it.
+    /// </summary>
+    public WireFormat Format { get; } = format;
 
     /// <summary>
     /// When the gateway closes the connection because its token has expired, in UTC ticks of the gateway's clock,

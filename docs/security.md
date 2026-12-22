@@ -63,6 +63,15 @@
   command to it is refused in the PUBACK. The room behind it (type `$user`, reserved: no app room
   type can start with `$`) lets only its player create or join it, and nothing but server code
   (`IRoomCommands.SendToUserAsync`) sends on it.
+- **Unreadable messages reach no room.** The gateway drops a client's message that is not one
+  JSON object in valid UTF-8, or that escapes half of a surrogate pair in a field name or in a text it
+  reads itself (`cmd`, `ri`, `se`), and counts it (`bad_payload` in [Metrics](metrics.md#refusals)).
+  On a connection in MessagePack the same goes for a message that is cut short, has bytes after its map, or holds
+  text that is not UTF-8. What is well-formed MessagePack but has no JSON form (binary data, extension
+  types, keys that are not text, NaN and the infinities, more than 64 levels counting the message
+  itself) is answered `bad-payload` before a room is asked. The reader allocates nothing by a length a
+  message claims, does not recurse, and stops as soon as the JSON of a payload is larger than
+  `MaxPayloadBytes`. See [the protocol](protocol.md#94-what-a-gateway-refuses).
 - **Every connection is bounded** in messages, in bytes and in time, including one that has
   stopped reading. See the limits below.
 
@@ -330,18 +339,19 @@ up in the [benchmarks](benchmarks.md).
 
 | Option | Default | When it is exceeded |
 |---|---|---|
-| `MaxPayloadBytes` | 64 KB | The publish is refused. A packet of more than 16 times the limit closes the connection. |
+| `MaxPayloadBytes` | 64 KB | The publish is refused. A packet of more than 16 times the limit closes the connection. On a connection in MessagePack the limit also holds for the JSON that the room gets: a command or join data that is larger once converted is rejected (`bad-payload`). |
 | `MaxConnectionsPerPlayer` | 5 | The new connection is refused. A connection that reconnects with a client id its player still has open takes that connection's place and needs no second slot. |
 | `MaxConnections` | none | The gateway holds this many connections, for all players together. A new client is refused with `0x97` (quota exceeded), after it has been authenticated, so the refusal tells a client that has not signed in nothing. A connection that reconnects with a client id the gateway still holds takes that connection's place and is never refused for it. A client refused when it reconnects tries again with its back-off; a refused first connect is not tried again (see below). |
 | `MaxRoomsPerConnection` | 20 | The join is rejected (`too-many-rooms`). The user channel is not counted. |
 | `CommandsPerSecond` / `CommandBurst` | 20 / 40 | The command is rejected (`rate-limited`). |
 | `MaxPendingRequests` | 32 | The request is rejected (`too-many-requests`). |
 | `MaxOutgoingQueue` | 1000 messages | The slow connection is disconnected. It reconnects and gets a snapshot. Only messages that are waiting count: a connection that reads what it is sent is not affected by a burst. |
-| `MaxOutgoingBytes` | 1 MiB | The same, in bytes. It is a hard bound: a single message larger than this is never sent, the connection it was meant for is closed, and an error is logged with the room and the size. |
+| `MaxOutgoingBytes` | 1 MiB | The same, in bytes. It is a hard bound: a single message larger than this is never sent, the connection it was meant for is closed, and an error is logged with the room and the size. The bytes are those of the connection's own format, so a message can be too large for a client in JSON and not for one in MessagePack, or the reverse. |
 | `MaxTotalOutgoingBytes` | none | The bytes waiting for all connections of the gateway together; at least `MaxOutgoingBytes`. The connection with the most waiting is disconnected with `0x97`, and the next, until the message fits. Each reconnects and gets a snapshot. Only a connection with nothing waiting is never disconnected for it. It is a budget for queues, not for the process (see below). |
 | `MaxQoS` | 2 | A client that publishes above it is disconnected. An inbox subscribed above it is granted this level. |
 | `RoomCreationsPerMinute` | 10 per player | Creation is rejected (`rate-limited`). Joining existing rooms still works. The user channel is not counted: there is one per player, and a client can create only its own. |
 | `UserChannels` | off | Not a limit: whether clients get a user channel. Off, a join of `$user/me` is answered `unknown-room-type`. |
+| `MessagePack` | off | Not a limit: whether a client that asks for MessagePack gets it. Off, it gets JSON. See [The payload format](rooms.md#the-payload-format). |
 | `ExpirySpread` | 5 s | Not a limit: how long after its `expiresAt` a connection may stay open, from zero to 5 minutes. The connection is closed with `0xA0` at a random moment in that span (see [Authentication](#authentication)). |
 | `RoomOptions.MaxMembers` | 1000 | The join is rejected (`room-full`). |
 
@@ -354,6 +364,11 @@ connection.
 **Choosing `MaxOutgoingBytes`.** A room whose snapshot outgrows it fails visibly: every client
 that joins is disconnected, and the log says which room and how large. Set it to about four times
 the largest snapshot your app expects, so that a snapshot and the events behind it fit together.
+
+**MessagePack in the .NET client.** The client converts what it receives to JSON, which can be about
+six times as long as the MessagePack it came from. A message whose JSON would be larger than 8 times
+`MaxIncomingMessageBytes` is dropped, so what a server can make the client hold stays in proportion
+to the packets it accepts.
 
 **A connection that stops reading** is disconnected when the count or the bytes are passed, or
 when one write of at most 64 KB has not completed after 15 seconds. It never delays the other

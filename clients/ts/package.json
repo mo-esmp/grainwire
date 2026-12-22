@@ -35,12 +35,13 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:unit": "vitest run test/ordering.test.ts test/golden.test.ts test/room.test.ts"
+    "test:unit": "vitest run test/ordering.test.ts test/golden.test.ts test/room.test.ts test/msgpack.test.ts"
   },
   "dependencies": {
     "mqtt": "^5.16.1"
   },
   "devDependencies": {
+    "@msgpack/msgpack": "^3.1.3",
     "@types/node": "^26.6.6",
     "fast-check": "^4.10.2",
     "typescript": "^7.0.2",

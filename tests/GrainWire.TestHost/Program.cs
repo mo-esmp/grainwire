@@ -1,7 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using GrainWire;
 using GrainWire.Server;
 using GrainWire.Server.Internal;
@@ -47,6 +46,7 @@ builder.Services.AddGrainWireGateway(options =>
     options.MaxConnectionsPerPlayer = 1000;
     options.ExpirySpread = TimeSpan.FromMilliseconds(200);
     options.UserChannels = true;
+    options.MessagePack = true;
 });
 builder.Services.AddSingleton<IConnectionAuthenticator, ExpiringAuthenticator>();
 
@@ -57,7 +57,12 @@ app.MapGrainWire();
 ConcurrentDictionary<string, int> drops = new();
 app.Services.GetRequiredService<Gateway>().OutboundFilter = (clientId, payload) =>
 {
-    string text = Encoding.UTF8.GetString(payload);
+    if (drops.IsEmpty)
+    {
+        return true;
+    }
+
+    string text = OutboundText.Of(payload);
     foreach (string key in drops.Keys)
     {
         int separator = key.IndexOf('|');

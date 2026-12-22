@@ -94,6 +94,35 @@ public class LoadOptionsTests
     }
 
     [Fact]
+    public void Only_a_run_in_MessagePack_has_the_gateways_offer_it()
+    {
+        Assert.False(s_defaults.UsesMessagePack);
+        LoadOptions messagePack = s_defaults with { Format = "msgpack", MaxOutgoingBytes = 262_144 };
+        Assert.True(messagePack.UsesMessagePack);
+        Assert.Equal(" --max-outgoing-bytes 262144 --message-pack", messagePack.GatewayArguments);
+        Assert.Equal(" --max-outgoing-bytes 262144 --message-pack", messagePack.FirstGatewayArguments);
+    }
+
+    [Fact]
+    public void MessagePack_is_refused_when_this_version_of_the_repository_has_none()
+    {
+        LoadOptions messagePack = s_defaults with { Format = "msgpack" };
+        Assert.Contains("--format msgpack", messagePack.Problem(dashboardBuilt: true, messagePackBuilt: false));
+        Assert.Null(messagePack.Problem(dashboardBuilt: true, messagePackBuilt: true));
+        Assert.Null(s_defaults.Problem(dashboardBuilt: true, messagePackBuilt: false));
+    }
+
+    [Theory]
+    [InlineData("--format", "MSGPACK")]
+    [InlineData("--format", "cbor")]
+    [InlineData("--format")]
+    [InlineData("--format", "--look")]
+    public void A_format_that_is_not_known_or_missing_is_refused(params string[] options)
+    {
+        Assert.Contains("--format", LoadOptions.FromArguments(["run", .. options]).Problem(dashboardBuilt: true, messagePackBuilt: true));
+    }
+
+    [Fact]
     public void Run_without_options_takes_the_defaults()
     {
         Assert.Equal(s_defaults, LoadOptions.FromArguments(["run"]));
@@ -104,8 +133,8 @@ public class LoadOptionsTests
     {
         LoadOptions options = LoadOptions.FromArguments(
             ["run", "--rooms", "200", "--members", "100", "--seconds", "5", "--runs", "3", "--only", "small", "--rate", "2",
-                "--inbox-qos", "1", "--look", "--failing", "--gcdump", "dumps", "--out", "report.md"]);
-        Assert.Equal(new LoadOptions(200, 100, 5, 3, "small", 2, InboxQos: 1, Look: true, Failing: true, GcDump: "dumps"), options);
+                "--inbox-qos", "1", "--look", "--failing", "--gcdump", "dumps", "--format", "msgpack", "--out", "report.md"]);
+        Assert.Equal(new LoadOptions(200, 100, 5, 3, "small", 2, InboxQos: 1, Look: true, Failing: true, GcDump: "dumps", Format: "msgpack"), options);
     }
 
     [Theory]

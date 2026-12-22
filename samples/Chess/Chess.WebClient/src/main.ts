@@ -94,7 +94,13 @@ async function openGame(id: string, createWithMinutes: number | undefined): Prom
   app.innerHTML = `<main class="game"><p class="status">Connecting…</p></main>`;
   try {
     if (!client) {
-      client = await connect({ url: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/mqtt`, username: playerName(), token: "dev" });
+      client = await connect({
+        url: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/mqtt`,
+        username: playerName(),
+        token: "dev",
+        // Nothing else on this page knows the difference: the same messages, in fewer bytes.
+        format: new URLSearchParams(location.search).get("wire") === "msgpack" ? "msgpack" : "json",
+      });
       client.onStateChange(() => render());
     }
 

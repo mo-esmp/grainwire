@@ -73,6 +73,9 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
   that are stuck or failing first, and opens one to show its state, members and latest problems.
   It is closed outside Development until you require authorization for it, and shows all of a
   room's state unless the room [hides part of it](docs/dashboard.md#it-shows-all-of-a-rooms-state).
+- **Smaller messages when you want them.** Messages are JSON. With `MessagePack` on at the gateway, a
+  client can ask for [MessagePack](docs/rooms.md#the-payload-format) instead (`Format`, `format`).
+  Rooms and handlers stay the same, and clients of both formats share a room.
 - **Two ways to host.** The MQTT endpoint runs inside your Orleans silo, or in separate gateway
   processes. Your room code is the same.
 

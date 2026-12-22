@@ -3,7 +3,9 @@
 namespace GrainWire;
 
 /// <summary>
-/// Converts app payloads to and from the bytes carried in the <c>d</c> field. v1 envelopes are JSON, so the output must be valid JSON.
+/// Converts app payloads to and from the bytes carried in the <c>d</c> field. The output must be valid JSON, whatever
+/// format the clients use: a gateway puts it into a JSON message as it is, and converts it for a connection in
+/// MessagePack. Output that is not valid JSON does not reach those connections, and the gateway logs an error.
 /// </summary>
 public interface IRoomSerializer
 {

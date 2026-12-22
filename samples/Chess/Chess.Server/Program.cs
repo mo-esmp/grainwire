@@ -20,7 +20,9 @@ builder.UseOrleans(silo =>
         room.GracePeriod = TimeSpan.FromSeconds(builder.Configuration.GetValue("Chess:GraceSeconds", 60));
     }));
 });
-builder.Services.AddGrainWireGateway();
+
+// Both clients use JSON. The browser client asks for MessagePack instead when the page is opened with ?wire=msgpack.
+builder.Services.AddGrainWireGateway(options => options.MessagePack = true);
 
 // The live view of the active games, at /grainwire. Only in Development: it has no sign-in here, and shows every
 // game's state. An app that keeps it in Production maps it with RequireAuthorization(...).

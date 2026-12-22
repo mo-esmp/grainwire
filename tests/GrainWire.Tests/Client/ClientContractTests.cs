@@ -15,10 +15,13 @@ internal sealed partial class Scoreboard;
 /// A generated room proxy against a real GrainWire server, whose room is checked against the same contract when it is
 /// compiled. Mirrors the typed-room test in clients/ts/test/integration.test.ts.
 /// </summary>
-public sealed class ClientContractTests(ClientServerFixture server) : IClassFixture<ClientServerFixture>, IAsyncLifetime
+public class ClientContractTests(ClientServerFixture server) : IClassFixture<ClientServerFixture>, IAsyncLifetime
 {
     private static readonly TimeSpan s_wait = TimeSpan.FromSeconds(10);
     private readonly List<GrainWireClient> _clients = [];
+
+    /// <summary>What every client here asks for, and gets.</summary>
+    protected virtual WireFormat Format => WireFormat.Json;
 
     public Task InitializeAsync() => Task.CompletedTask;
 
@@ -32,8 +35,9 @@ public sealed class ClientContractTests(ClientServerFixture server) : IClassFixt
 
     private async Task<GrainWireClient> Open(string player)
     {
-        GrainWireClient client = await GrainWireClient.ConnectAsync(new GrainWireClientOptions { Url = new Uri(server.Node.MqttUrl), Username = player });
+        GrainWireClient client = await GrainWireClient.ConnectAsync(new GrainWireClientOptions { Url = new Uri(server.Node.MqttUrl), Username = player, Format = Format });
         _clients.Add(client);
+        Assert.Equal(Format, client.Format);
         return client;
     }
 
@@ -128,4 +132,10 @@ public sealed class ClientContractTests(ClientServerFixture server) : IClassFixt
         await Assert.ThrowsAsync<RoomClosedException>(() => room.Reset());
         Assert.Throws<RoomClosedException>(() => room.Cheer(new CheerRequest(Mood.Happy)));
     }
+}
+
+/// <summary>The same with clients that ask for MessagePack.</summary>
+public sealed class ClientContractMessagePackTests(ClientServerFixture server) : ClientContractTests(server)
+{
+    protected override WireFormat Format => WireFormat.MessagePack;
 }

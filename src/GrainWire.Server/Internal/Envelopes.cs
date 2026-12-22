@@ -1,11 +1,21 @@
 ﻿using System.Buffers;
+using System.Text;
 using System.Text.Json;
 using GrainWire.Internal;
 using GrainWire.Protocol;
 
 namespace GrainWire.Server.Internal;
 
-/// <summary>Builds the JSON envelopes the gateway sends to a client's inbox. See docs/protocol.md.</summary>
+/// <summary>
+/// Builds the envelopes the gateway sends to a client's inbox, in the format of the client's connection. See
+/// docs/protocol.md.
+/// </summary>
+/// <remarks>
+/// A MessagePack envelope is the JSON one, rendered into a pooled buffer and converted as a whole, so that the two
+/// cannot say different things. That conversion throws a <see cref="JsonException"/> when a payload the room's
+/// serializer wrote is not JSON, or holds what MessagePack cannot carry (<see cref="JsonToMessagePack"/>). A JSON
+/// envelope takes any payload as it is, and never throws for it.
+/// </remarks>
 internal static class Envelopes
 {
     /// <summary>
@@ -14,28 +24,29 @@ internal static class Envelopes
     /// holds, so the client asks for the rest with its next request. Without this a page that is too large would end
     /// the connection, and the request, sent again after the reconnect, would end the next one.
     /// </summary>
-    public static byte[] Reply(string room, string? commandId, RoomReply reply, int maxBytes = int.MaxValue)
+    /// <exception cref="JsonException">See the remarks of <see cref="Envelopes"/>. Never for JSON.</exception>
+    public static byte[] Reply(string room, string? commandId, RoomReply reply, WireFormat format, int maxBytes = int.MaxValue)
     {
-        byte[] full = RenderReply(room, commandId, reply, skip: 0);
+        byte[] full = RenderReply(room, commandId, reply, format, skip: 0);
         if (full.Length <= maxBytes || reply.Events is not { Count: > 0 } events)
         {
             return full;
         }
 
-        int skip = LeaveOut(events, full.Length - maxBytes);
-        byte[] trimmed = RenderReply(room, commandId, reply, skip);
+        int skip = LeaveOut(events, full.Length - maxBytes, format);
+        byte[] trimmed = RenderReply(room, commandId, reply, format, skip);
         while (trimmed.Length > maxBytes && skip < events.Count)
         {
-            trimmed = RenderReply(room, commandId, reply, ++skip);
+            trimmed = RenderReply(room, commandId, reply, format, ++skip);
         }
 
         return trimmed;
     }
 
     /// <summary>Renders a reply, leaving out the <paramref name="skip"/> oldest events of a page of history.</summary>
-    private static byte[] RenderReply(string room, string? commandId, RoomReply reply, int skip)
+    private static byte[] RenderReply(string room, string? commandId, RoomReply reply, WireFormat format, int skip)
     {
-        ArrayBufferWriter<byte> buffer = new(256 + Size(reply.Events));
+        IBufferWriter<byte> buffer = NewBuffer(format, 256 + Size(reply.Events));
         using (Utf8JsonWriter writer = new(buffer))
         {
             writer.WriteStartObject();
@@ -97,7 +108,7 @@ internal static class Envelopes
             writer.WriteEndObject();
         }
 
-        return buffer.WrittenSpan.ToArray();
+        return Finish(buffer);
     }
 
     /// <summary>
@@ -107,20 +118,22 @@ internal static class Envelopes
     /// together do not; without this the snapshot would end the connection, and the join after the reconnect, from
     /// the same place in history, would end the next one.
     /// </summary>
-    public static byte[] Snapshot(string room, SnapshotData snapshot, int maxBytes = int.MaxValue)
+    /// <exception cref="JsonException">See the remarks of <see cref="Envelopes"/>. Never for JSON.</exception>
+    public static byte[] Snapshot(string room, SnapshotData snapshot, WireFormat format, int maxBytes = int.MaxValue)
     {
-        byte[] full = RenderSnapshot(room, snapshot, skip: 0);
+        byte[] full = RenderSnapshot(room, snapshot, format, skip: 0);
         if (full.Length <= maxBytes || snapshot.Missed is not { Count: > 0 } missed)
         {
             return full;
         }
 
-        // The gap flag takes a few bytes of its own once anything is left out.
-        int skip = LeaveOut(missed, full.Length - maxBytes + (snapshot.Gap ? 0 : 16));
-        byte[] trimmed = RenderSnapshot(room, snapshot, skip);
+        // The gap flag takes a few bytes of its own once anything is left out: exactly 5 in MessagePack.
+        int gapLength = snapshot.Gap ? 0 : format == WireFormat.MessagePack ? 5 : 16;
+        int skip = LeaveOut(missed, full.Length - maxBytes + gapLength, format);
+        byte[] trimmed = RenderSnapshot(room, snapshot, format, skip);
         while (trimmed.Length > maxBytes && skip < missed.Count)
         {
-            trimmed = RenderSnapshot(room, snapshot, ++skip);
+            trimmed = RenderSnapshot(room, snapshot, format, ++skip);
         }
 
         // With nothing of the catch-up left, what remains is the snapshot itself. If that does not fit either, it
@@ -129,9 +142,9 @@ internal static class Envelopes
     }
 
     /// <summary>Renders a snapshot, leaving out the <paramref name="skip"/> oldest events of its catch-up.</summary>
-    private static byte[] RenderSnapshot(string room, SnapshotData snapshot, int skip)
+    private static byte[] RenderSnapshot(string room, SnapshotData snapshot, WireFormat format, int skip)
     {
-        ArrayBufferWriter<byte> buffer = new(512 + (snapshot.View?.Length ?? 0) + Size(snapshot.Missed));
+        IBufferWriter<byte> buffer = NewBuffer(format, 512 + (snapshot.View?.Length ?? 0) + Size(snapshot.Missed));
         using (Utf8JsonWriter writer = new(buffer))
         {
             writer.WriteStartObject();
@@ -185,12 +198,13 @@ internal static class Envelopes
             writer.WriteEndObject();
         }
 
-        return buffer.WrittenSpan.ToArray();
+        return Finish(buffer);
     }
 
-    public static byte[] Closed(string room, string? incarnation, string reason, string? message)
+    /// <summary>The gateway's own close notice. Everything in it is text, so it can be made in either format.</summary>
+    public static byte[] Closed(string room, string? incarnation, string reason, string? message, WireFormat format)
     {
-        ArrayBufferWriter<byte> buffer = new(128);
+        IBufferWriter<byte> buffer = NewBuffer(format, 128);
         using (Utf8JsonWriter writer = new(buffer))
         {
             writer.WriteStartObject();
@@ -212,13 +226,14 @@ internal static class Envelopes
             writer.WriteEndObject();
         }
 
-        return buffer.WrittenSpan.ToArray();
+        return Finish(buffer);
     }
 
     /// <summary>An unsequenced notice whose payload the room already serialized (<c>$closed</c>).</summary>
-    public static byte[] Notice(DeliveryBatch batch, DeliveryItem item)
+    /// <exception cref="JsonException">See the remarks of <see cref="Envelopes"/>. Never for JSON.</exception>
+    public static byte[] Notice(DeliveryBatch batch, DeliveryItem item, WireFormat format)
     {
-        ArrayBufferWriter<byte> buffer = new(128 + (item.Data?.Length ?? 0));
+        IBufferWriter<byte> buffer = NewBuffer(format, 128 + (item.Data?.Length ?? 0));
         using (Utf8JsonWriter writer = new(buffer))
         {
             writer.WriteStartObject();
@@ -238,16 +253,31 @@ internal static class Envelopes
             writer.WriteEndObject();
         }
 
-        return buffer.WrittenSpan.ToArray();
+        return Finish(buffer);
     }
 
     /// <summary>
+    /// What a message is rendered into as JSON. <see cref="Finish"/> takes it and gives the message in the format. A
+    /// render that throws in between leaves a rented array to the garbage collector, which the pool allows.
+    /// </summary>
+    private static IBufferWriter<byte> NewBuffer(WireFormat format, int size) =>
+        format == WireFormat.MessagePack ? new PooledJson(size) : new ArrayBufferWriter<byte>(size);
+
+    private static byte[] Finish(IBufferWriter<byte> buffer) =>
+        buffer is PooledJson json ? json.ToMessagePack() : ((ArrayBufferWriter<byte>)buffer).WrittenSpan.ToArray();
+
+    /// <summary>
     /// How many of the oldest events to leave out to make a message at least <paramref name="excess"/> bytes
-    /// smaller, going by their payloads. An event is a little larger on the wire than its payload, so this can be
+    /// smaller. JSON goes by their payloads: an event is a little larger on the wire than its payload, so this can be
     /// one or two short; the caller checks the result and leaves out more.
     /// </summary>
-    private static int LeaveOut(List<KeptEvent> events, int excess)
+    private static int LeaveOut(List<KeptEvent> events, int excess, WireFormat format)
     {
+        if (format == WireFormat.MessagePack)
+        {
+            return LeaveOutOfMessagePack(events, excess);
+        }
+
         int skip = 0;
         long saved = 0;
         while (skip < events.Count && saved < excess)
@@ -257,6 +287,42 @@ internal static class Envelopes
         }
 
         return skip;
+    }
+
+    /// <summary>
+    /// The same for MessagePack, where the length of the JSON payload says too little: the MessagePack can be a fifth
+    /// of it or more than twice as long. Each event is converted and counted as it is on the wire. An estimate would leave out
+    /// events that fit, or be many short, and each one it is short costs the caller a render of the whole message.
+    /// </summary>
+    private static int LeaveOutOfMessagePack(List<KeptEvent> events, int excess)
+    {
+        // The keys "t" and "h", and the key "d" of an event with a payload; the map's own header.
+        const int namesLength = 5;
+        const int dataNameLength = 2;
+        PooledBytes converted = default;
+        try
+        {
+            int skip = 0;
+            long saved = 0;
+            while (skip < events.Count && saved < excess)
+            {
+                KeptEvent kept = events[skip++];
+                int typeLength = Encoding.UTF8.GetByteCount(kept.Type);
+                saved += namesLength + MessagePackCode.StringHeaderLength(typeLength) + typeLength + MessagePackCode.IntegerLength(kept.History);
+                if (kept.Data is { Length: > 0 })
+                {
+                    converted.Truncate(0);
+                    JsonToMessagePack.Convert(kept.Data, ref converted);
+                    saved += dataNameLength + converted.Length;
+                }
+            }
+
+            return skip;
+        }
+        finally
+        {
+            converted.Dispose();
+        }
     }
 
     private static void WriteKept(Utf8JsonWriter writer, string name, List<KeptEvent> events, int skip)
@@ -313,5 +379,31 @@ internal static class Envelopes
             _ => "left",
         });
         writer.WriteEndObject();
+    }
+
+    /// <summary>A message as JSON in a pooled buffer, on its way to MessagePack.</summary>
+    private sealed class PooledJson(int size) : IBufferWriter<byte>
+    {
+        private PooledBytes _bytes = new(size);
+
+        public void Advance(int count) => _bytes.Advance(count);
+
+        // A hint of 0 asks for any room at all, never for none.
+        public Memory<byte> GetMemory(int sizeHint = 0) => _bytes.GetMemory(Math.Max(sizeHint, 1));
+
+        public Span<byte> GetSpan(int sizeHint = 0) => _bytes.GetSpan(Math.Max(sizeHint, 1));
+
+        /// <summary>Converts what was written and gives the buffer back, whether that succeeds or throws. Called once.</summary>
+        public byte[] ToMessagePack()
+        {
+            try
+            {
+                return JsonToMessagePack.Convert(_bytes.WrittenSpan);
+            }
+            finally
+            {
+                _bytes.Dispose();
+            }
+        }
     }
 }

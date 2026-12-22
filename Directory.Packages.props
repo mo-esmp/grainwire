@@ -25,6 +25,9 @@
     <!-- Not used directly: lifts what JwtBearer brings in through Microsoft.IdentityModel.Tokens (10.0.2) above
          GHSA-jhxf-6qff-p2jg. Remove once IdentityModel depends on 10.0.16 or later. -->
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <!-- MessagePack-CSharp: a reference implementation for the tests only, which checks the codec of src/Shared. No
+         package depends on it. -->
+    <PackageVersion Include="MessagePack" Version="3.1.12" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />

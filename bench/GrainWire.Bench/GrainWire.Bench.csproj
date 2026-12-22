@@ -10,8 +10,13 @@
          builds against older ones. The property BenchDashboard=false builds it as it would be there. -->
     <BenchDashboard Condition="'$(BenchDashboard)' == ''">$([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../../src/GrainWire.Dashboard/GrainWire.Dashboard.csproj'))</BenchDashboard>
     <DefineConstants Condition="'$(BenchDashboard)' == 'true'">$(DefineConstants);DASHBOARD</DefineConstants>
+    <!-- The MessagePack codec, which the option "format msgpack" of "run" needs, when this version of the repository has
+         it. The property BenchMessagePack=false builds the benchmark as it would be against an older one. -->
+    <BenchMessagePack Condition="'$(BenchMessagePack)' == ''">$([System.IO.Directory]::Exists('$(MSBuildThisFileDirectory)../../src/Shared/MessagePack'))</BenchMessagePack>
+    <DefineConstants Condition="'$(BenchMessagePack)' == 'true'">$(DefineConstants);MESSAGEPACK</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Shared/MessagePack/*.cs" Link="MessagePack/%(Filename)%(Extension)" Condition="'$(BenchMessagePack)' == 'true'" />
     <PackageReference Include="Microsoft.Orleans.Server" />
     <PackageReference Include="Microsoft.Orleans.Client" />
     <PackageReference Include="MQTTnet" />

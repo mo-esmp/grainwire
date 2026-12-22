@@ -97,6 +97,17 @@ public sealed class GrainWireGatewayOptions
     /// </summary>
     public bool UserChannels { get; set; }
 
+    /// <summary>
+    /// Whether clients may have their messages in MessagePack: the same messages as in JSON, in both directions, for as
+    /// long as the connection lasts. When it is on, a client that asks for it when it connects, with
+    /// <c>gw-format=msgpack</c> in the query of the endpoint's URL (<c>GrainWireClientOptions.Format</c> in the .NET
+    /// client), gets it, and the gateway says so in CONNACK. Every other client stays on JSON, and clients of both
+    /// kinds share a room. Rooms do not see the difference: they read and write JSON as before, and the gateway
+    /// converts, each event once for all the connections it goes to. So it saves bytes on the wire, most for small
+    /// messages, and costs the gateway the conversion. Off by default: a client that asks then stays on JSON.
+    /// </summary>
+    public bool MessagePack { get; set; }
+
     /// <summary>Rooms one player may create per minute through this gateway. Zero or more; with zero, nobody creates rooms here.</summary>
     public int RoomCreationsPerMinute { get; set; } = 10;
 

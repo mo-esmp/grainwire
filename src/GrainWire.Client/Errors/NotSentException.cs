@@ -2,8 +2,9 @@
 
 /// <summary>
 /// The request was not sent, and would not be however often it was tried on this connection: the server does not
-/// take it as it is, because of the MQTT quality of service it is published with or because of its size. Nothing
-/// reached the room, so nothing changed.
+/// take it as it is, because of the MQTT quality of service it is published with or because of its size, or the
+/// connection is in MessagePack and the request holds a number or a text that MessagePack cannot carry. Nothing reached
+/// the room, so nothing changed.
 /// </summary>
 /// <remarks>
 /// It is reported at once, without waiting for a reply, and only when no earlier attempt can have reached the server.

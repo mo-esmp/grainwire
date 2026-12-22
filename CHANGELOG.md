@@ -433,3 +433,28 @@ First preview.
     which the Blazor client had copied from the server and the browser client had written out a third time. The
     server's room, the Blazor client (through a room proxy) and the browser client (through
     `src/chess.contract.ts`) are built against it. `Chess.BridgeServer` and the chat sample stay on strings.
+- MessagePack as an opt-in wire format ([#51](https://github.com/mo-esmp/grainwire/issues/51)). JSON stays the default,
+  clients of both formats share a room, and rooms, contracts and rules services do not change. See
+  [The payload format](docs/rooms.md#the-payload-format).
+  - The protocol: a client asks with `gw-format=msgpack` in the query of the endpoint's URL, and CONNACK carries the user
+    property `gw-format: msgpack` when the connection has it; without it the connection is in JSON, and no connect is
+    refused over the format. The messages are the same objects, in MessagePack
+    ([protocol](docs/protocol.md#9-messagepack), section 9, and `protocol-golden/msgpack/`). Clients that do not ask see
+    no difference.
+  - `GrainWire.Server`: new option `MessagePack` (off by default). When it is on, a client that asks gets MessagePack in
+    both directions, and the gateway converts to and from the rooms' JSON, each event once. What a client sends that
+    JSON has no form for (binary data, extension types, keys that are not strings, NaN and the infinities, too many
+    levels), and a payload larger than `MaxPayloadBytes` as JSON, is rejected with `bad-payload` before a room is asked.
+    A payload of a room that cannot be converted is not sent to the clients in MessagePack, and an error is logged.
+  - `GrainWire.Server`: fixed: a client's JSON message with bytes that are not UTF-8, or with half of a surrogate pair
+    escaped in `cmd`, `ri`, `se` or a field name, could throw inside the gateway. It is now dropped and counted as
+    `bad_payload`, as any other malformed message.
+  - `GrainWire.Client`: new option `GrainWireClientOptions.Format` and enum `WireFormat` (`Json`, the default, and
+    `MessagePack`), and new `GrainWireClient.Format`, what the server granted the current connection. In MessagePack a
+    number with a fraction or beyond 64 bits travels as a double, and a request with a number no double can hold fails
+    with `NotSentException`. A message whose JSON would be larger than 8 times `MaxIncomingMessageBytes` is dropped.
+  - `@grainwire/client`: new option `format` (`"json"`, the default, or `"msgpack"`), new `client.format`, and the type
+    `WireFormat`. No dependency is added.
+  - `@grainwire/client`: fixed: a message that is the JSON value `null` threw inside the client. It is now dropped.
+  - Chess sample: the server offers MessagePack, and the browser client asks for it when the page's address has
+    `?wire=msgpack`.

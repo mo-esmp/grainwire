@@ -20,13 +20,18 @@ using GrainWire.Server;
 //
 //   dotnet run -c Release --project bench/GrainWire.Bench -- run [--rooms 5000] [--members 1000] [--seconds 30] [--out docs/benchmarks-latest.md]
 //       [--runs 1] [--only small|big] [--rate 1] [--inbox-qos 0] [--max-outgoing-queue <n>] [--max-outgoing-bytes <n>]
-//       [--look] [--failing] [--gcdump <directory>]
+//       [--look] [--failing] [--gcdump <directory>] [--format json|msgpack]
 //
 // "run" starts three processes of this same program (one Orleans silo and two standalone gateways), drives them
 // with real MQTT clients over WebSockets, and prints the results. "silo" and "gateway" are those processes.
 // --runs repeats the workloads, each time in fresh processes, and ends with every run's figures and their medians.
 // --only runs one of the two workloads. --rate multiplies the command rate of "many small rooms". --inbox-qos is the
 // QoS every client subscribes to its inbox with. The two --max-outgoing options set the gateways' limits of that name.
+// --format is the wire format of every client (docs/protocol.md, section 9). With msgpack the gateways are started with
+// GrainWireGatewayOptions.MessagePack, every client asks for it, and the run fails when a CONNACK does not grant it. The
+// clients convert what they send from JSON and what they receive to JSON, which is load on this process and not on the
+// servers, but is in the latencies. Sizes "on the wire" are the bytes of a message's MQTT payload in the format it was
+// sent in. It needs a version of the repository with MessagePack; older versions refuse it.
 // --look has someone look at the rooms: the first gateway maps the dashboard (AllowAnonymousAccess), and while the
 // commands run the benchmark asks it two questions, GET /grainwire/api/v1/rooms (the list, in the API's default order
 // and limit) and GET /grainwire/api/v1/room?type=bench&id=<id> (one room), one of each at a time, each 2 s after its
@@ -73,7 +78,7 @@ double Real(string name, double fallback) => Text(name) is string value ? double
 return mode switch
 {
     "silo" => await RunSilo(Arg("--http", 0), Arg("--silo-port", 0), Arg("--gateway-port", 0), Flag("--count-grain-calls")),
-    "gateway" => await RunGateway(Arg("--http", 0), Arg("--gateway-port", 0), Flag("--claims"), Arg("--max-outgoing-queue", 0), Arg("--max-outgoing-bytes", 0), Flag("--dashboard")),
+    "gateway" => await RunGateway(Arg("--http", 0), Arg("--gateway-port", 0), Flag("--claims"), Arg("--max-outgoing-queue", 0), Arg("--max-outgoing-bytes", 0), Flag("--dashboard"), Flag("--message-pack")),
     "run" => await RunBenchmark(LoadOptions.FromArguments(args), Text("--out")),
     "idle" => await RunIdle(Arg("--connections", 3000), Arg("--factor", 4), Arg("--rooms-per-connection", 1), Arg("--inbox-qos", 0), Arg("--churn-wait", IdleSetup.DefaultChurnWaitSeconds), Text("--out"), Text("--gcdump"), Arg("--gcdump-state", 2)),
     "floor" => await RunFloor(Arg("--http", 0), Flag("--tls")),
@@ -143,7 +148,7 @@ static async Task<int> RunSilo(int http, int siloPort, int gatewayPort, bool cou
     return 0;
 }
 
-static async Task<int> RunGateway(int http, int orleansGatewayPort, bool withClaims, int maxOutgoingQueue, int maxOutgoingBytes, bool dashboard)
+static async Task<int> RunGateway(int http, int orleansGatewayPort, bool withClaims, int maxOutgoingQueue, int maxOutgoingBytes, bool dashboard, bool messagePack)
 {
     if (dashboard && !LoadOptions.DashboardBuilt)
     {
@@ -176,6 +181,13 @@ static async Task<int> RunGateway(int http, int orleansGatewayPort, bool withCla
             PropertyInfo limit = typeof(GrainWireGatewayOptions).GetProperty("MaxOutgoingBytes")
                 ?? throw new InvalidOperationException("This gateway has no MaxOutgoingBytes option.");
             limit.SetValue(options, maxOutgoingBytes);
+        }
+
+        if (messagePack)
+        {
+            PropertyInfo offer = MessagePackWire.GatewayOption
+                ?? throw new InvalidOperationException("This gateway has no MessagePack option.");
+            offer.SetValue(options, true);
         }
     });
     if (dashboard)
@@ -245,6 +257,7 @@ static async Task<int> RunBenchmark(LoadOptions options, string? outFile)
     Line(Machine());
     Line($"Code: {Code()}.");
     Line("Topology: 1 Orleans silo + 2 standalone gateways + the load generator, all on this machine. Rooms are persistent (Orleans in-memory storage).");
+    Line($"Wire format: {(options.UsesMessagePack ? "MessagePack" : "JSON")}.");
     if (options.InboxQos > 0 || options.GatewayArguments.Length > 0)
     {
         Line($"Not the defaults: inbox at QoS {options.InboxQos}{(options.GatewayArguments.Length > 0 ? $"; gateways started with{options.GatewayArguments}" : "")}.");
@@ -403,13 +416,14 @@ static async Task<IReadOnlyList<Figure>> ManySmallRooms(LoadOptions options, str
     List<Figure> figures = [];
     Stats delivery = new();
     BenchClient[] clients = new BenchClient[rooms * 2];
+    (long snapshots, long snapshotBytes) = (BenchClient.SnapshotsReceived, BenchClient.SnapshotBytesReceived);
     string run = Guid.NewGuid().ToString("N")[..8];
     Stopwatch setup = Stopwatch.StartNew();
     await Parallel.ForAsync(0, rooms, new ParallelOptions { MaxDegreeOfParallelism = 64 }, async (i, _) =>
     {
         // The two players of a room sit on different gateways.
-        BenchClient first = clients[i * 2] = new BenchClient($"s{run}-{i}-a", delivery, options.InboxQos);
-        BenchClient second = clients[(i * 2) + 1] = new BenchClient($"s{run}-{i}-b", delivery, options.InboxQos);
+        BenchClient first = clients[i * 2] = new BenchClient($"s{run}-{i}-a", delivery, options.InboxQos, options.UsesMessagePack);
+        BenchClient second = clients[(i * 2) + 1] = new BenchClient($"s{run}-{i}-b", delivery, options.InboxQos, options.UsesMessagePack);
         await first.ConnectAsync(urls[0]);
         await second.ConnectAsync(urls[1]);
         await first.JoinAsync($"bench/s{run}-{i}", create: true, snapshotBytes: 256);
@@ -417,6 +431,7 @@ static async Task<IReadOnlyList<Figure>> ManySmallRooms(LoadOptions options, str
     });
     line($"- Setup: {rooms * 2:N0} connections and {rooms:N0} rooms in {setup.Elapsed.TotalSeconds:F1} s");
     figures.Add(new Figure("Setup (s)", setup.Elapsed.TotalSeconds));
+    double snapshotSize = (BenchClient.SnapshotBytesReceived - snapshotBytes) / (double)Math.Max(1, BenchClient.SnapshotsReceived - snapshots);
 
     long[] after = await Heaps(stats);
     double siloPerRoom = (after[0] - baseline[0]) / 1024.0 / rooms;
@@ -495,6 +510,8 @@ static async Task<IReadOnlyList<Figure>> ManySmallRooms(LoadOptions options, str
     line($"- Commands: {requests.Count:N0} completed ({requests.Count / (double)seconds:F0}/s), {failed} failed");
     line($"- Request to reply: p50 {r.P50:F1} ms, p95 {r.P95:F1} ms, p99 {r.P99:F1} ms, max {r.Max:F0} ms");
     line($"- Command to event at both players: p50 {d.P50:F1} ms, p95 {d.P95:F1} ms, p99 {d.P99:F1} ms, max {d.Max:F0} ms; {deliveries}");
+    double eventSize = EventSize(clients);
+    line($"- Payload bytes on the wire, on average: {eventSize:F1} for an event, {snapshotSize:F1} for a snapshot of a join");
     line($"- Gateways, while the commands ran ({windowSeconds:F1} s): {Describe(used[1] + used[2])}");
     line($"- Silo, while the commands ran ({windowSeconds:F1} s): {Describe(used[0])}");
     line($"- Afterwards, until a second after the last reply ({tail:F1} s): gateways {Describe(drain[1] + drain[2])}; silo {Describe(drain[0])}");
@@ -509,6 +526,8 @@ static async Task<IReadOnlyList<Figure>> ManySmallRooms(LoadOptions options, str
     figures.Add(new Figure("Deliveries duplicated", deliveries.Duplicates, "N0"));
     figures.Add(new Figure("Deliveries not expected", deliveries.Unexpected, "N0"));
     figures.Add(new Figure("Connections ended", dropped, "N0"));
+    figures.Add(new Figure("Event on the wire (bytes)", eventSize));
+    figures.Add(new Figure("Snapshot on the wire (bytes)", snapshotSize));
     AddLatency(figures, "Request to reply", r);
     AddLatency(figures, "Command to event", d);
     AddCounters(figures, "Gateways", used[1] + used[2]);
@@ -541,7 +560,7 @@ static async Task<IReadOnlyList<Figure>> BigRoom(LoadOptions options, string[] u
     int joinedSoFar = 0;
     ProcessCounters[] before = await Counters(stats);
     Stopwatch setup = Stopwatch.StartNew();
-    clients[0] = new BenchClient("big-0", delivery, options.InboxQos);
+    clients[0] = new BenchClient("big-0", delivery, options.InboxQos, options.UsesMessagePack);
     await clients[0].ConnectAsync(urls[0]);
     await clients[0].JoinAsync(room, create: true, snapshotBytes: 50_000);
     long firstSnapshot = clients[0].SnapshotBytes;
@@ -550,7 +569,7 @@ static async Task<IReadOnlyList<Figure>> BigRoom(LoadOptions options, string[] u
     {
         await Parallel.ForAsync(1, members, new ParallelOptions { MaxDegreeOfParallelism = 32 }, async (i, _) =>
         {
-            clients[i] = new BenchClient($"big-{i}", delivery, options.InboxQos);
+            clients[i] = new BenchClient($"big-{i}", delivery, options.InboxQos, options.UsesMessagePack);
             await clients[i].ConnectAsync(urls[i % 2]);
             await clients[i].JoinAsync(room, create: false, snapshotBytes: 0);
             Interlocked.Increment(ref joinedSoFar);
@@ -645,6 +664,8 @@ static async Task<IReadOnlyList<Figure>> BigRoom(LoadOptions options, string[] u
     line($"- Events: {sent:N0} commands ({failed} failed); {deliveries}");
     line($"- Request to reply: p50 {r.P50:F1} ms, p95 {r.P95:F1} ms, p99 {r.P99:F1} ms, max {r.Max:F0} ms");
     line($"- Command to event at every member: p50 {d.P50:F1} ms, p95 {d.P95:F1} ms, p99 {d.P99:F1} ms, max {d.Max:F0} ms");
+    double eventSize = EventSize(clients);
+    line($"- Payload bytes on the wire, on average: {eventSize:F1} for an event");
     line($"- Gateways, while the events ran ({windowSeconds:F1} s): {Describe(used[1] + used[2])}");
     line($"- Silo, while the events ran ({windowSeconds:F1} s): {Describe(used[0])}");
     line($"- Afterwards, until the replies and deliveries were in ({tail:F1} s): gateways {Describe(drain[1] + drain[2])}; silo {Describe(drain[0])}");
@@ -661,6 +682,7 @@ static async Task<IReadOnlyList<Figure>> BigRoom(LoadOptions options, string[] u
     figures.Add(new Figure("Presence messages missing", presence.Missing, "N0"));
     figures.Add(new Figure("First snapshot (bytes)", firstSnapshot, "N0"));
     figures.Add(new Figure("Largest snapshot (bytes)", largestSnapshot, "N0"));
+    figures.Add(new Figure("Event on the wire (bytes)", eventSize));
     figures.Add(new Figure("Commands sent", sent, "N0"));
     figures.Add(new Figure("Commands failed", failed, "N0"));
     figures.Add(new Figure("Deliveries missing", deliveries.Missing, "N0"));
@@ -1185,6 +1207,10 @@ static ProcessCounters[] Used(ProcessCounters[] before, ProcessCounters[] after)
 
 static string Describe(ProcessCounters used) =>
     $"CPU {used.CpuMs / 1000:F1} s, {Mb(used.AllocatedBytes)} MB allocated, {used.Collections:N0} collections ({used.Gen2Collections:N0} of generation 2), {used.PauseMs:F0} ms paused";
+
+/// <summary>The average payload of the "said" events the clients received, copies included, in bytes on the wire; 0 when there was none.</summary>
+static double EventSize(IReadOnlyList<BenchClient> clients) =>
+    clients.Sum(client => client.SaidBytes) / (double)Math.Max(1, clients.Sum(client => client.SaidReceived));
 
 static void AddLatency(List<Figure> figures, string name, (double P50, double P95, double P99, double Max) latency)
 {

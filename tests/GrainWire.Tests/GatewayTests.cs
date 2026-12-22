@@ -308,12 +308,15 @@ public class GatewayTests(GatewayClusterFixture cluster)
         Assert.Empty(bob.Of(room, "changed"));
     }
 
-    [Fact]
-    public async Task The_standalone_gateway_enforces_its_limits()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_standalone_gateway_enforces_its_limits(bool messagePack)
     {
         string url = cluster.Strict.MqttUrl;
         string room = NewRoom();
-        await using TestClient carol = await TestClient.ConnectAsync(url, "carol");
+        string carolName = "carol-" + messagePack;
+        await using TestClient carol = await TestClient.ConnectAsync(url, carolName, messagePack: messagePack);
         Assert.Equal("created", (await carol.Join(room)).Code());
 
         // Payload size.
@@ -326,8 +329,8 @@ public class GatewayTests(GatewayClusterFixture cluster)
         Assert.Equal(("rejected", "too-many-rooms"), (third.Status(), third.Code()));
 
         // Connections per player (2).
-        await using TestClient second = await TestClient.ConnectAsync(url, "carol");
-        ConnectRefusedException tooMany = await Assert.ThrowsAsync<ConnectRefusedException>(() => TestClient.ConnectAsync(url, "carol"));
+        await using TestClient second = await TestClient.ConnectAsync(url, carolName);
+        ConnectRefusedException tooMany = await Assert.ThrowsAsync<ConnectRefusedException>(() => TestClient.ConnectAsync(url, carolName));
         Assert.Equal(MqttClientConnectResultCode.QuotaExceeded, tooMany.Code);
 
         // Command rate: a burst of 5 (4 were used above), then refused, with a reply that says why.
@@ -505,15 +508,19 @@ public class GatewayTests(GatewayClusterFixture cluster)
     /// may connect with it, and must not get an answer that was made for the player who asked.
     /// </summary>
     [Theory]
-    [InlineData("alice", true)]
-    [InlineData("mallory", false)]
-    public async Task A_reply_follows_its_client_id_to_the_same_players_next_connection_and_to_nobody_elses(string nextPlayer, bool getsTheReply)
+    [InlineData("alice", false, false, true)]
+    [InlineData("alice", true, true, true)]
+    [InlineData("mallory", false, false, false)]
+    // The answer is in the format of the connection that asked, which the next one of the same player may not use.
+    [InlineData("alice", false, true, false)]
+    [InlineData("alice", true, false, false)]
+    public async Task A_reply_follows_its_client_id_to_the_same_players_next_connection_and_to_nobody_elses(string nextPlayer, bool askedInMessagePack, bool nextInMessagePack, bool getsTheReply)
     {
         string url = cluster.NodeA.MqttUrl;
         string roomId = Guid.NewGuid().ToString("N");
         string room = $"counter/{roomId}";
         await using TestClient bob = await TestClient.ConnectAsync(url, "bob");
-        TestClient alice = await TestClient.ConnectAsync(url, "alice");
+        TestClient alice = await TestClient.ConnectAsync(url, "alice", messagePack: askedInMessagePack);
         TestClient? next = null;
         try
         {
@@ -530,7 +537,7 @@ public class GatewayTests(GatewayClusterFixture cluster)
             {
                 try
                 {
-                    next = await TestClient.ConnectAsync(url, nextPlayer, clientId: alice.ClientId);
+                    next = await TestClient.ConnectAsync(url, nextPlayer, clientId: alice.ClientId, messagePack: nextInMessagePack);
                 }
                 catch (ConnectRefusedException) when (attempt < 50)
                 {
@@ -546,6 +553,7 @@ public class GatewayTests(GatewayClusterFixture cluster)
             // Messages to one connection arrive in the order they were sent: whatever was sent before this request's
             // reply is in the inbox when the reply is.
             await next.Join(NewRoom());
+            Assert.Empty(next.Unreadable());
             Assert.Equal(getsTheReply, next.Inbox().Any(m => m.Str("cmd") == "asked-by-alice"));
         }
         finally
@@ -563,14 +571,16 @@ public class GatewayTests(GatewayClusterFixture cluster)
         }
     }
 
-    [Fact]
-    public async Task A_request_that_is_one_too_many_is_refused_with_a_reply_that_names_it()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_request_that_is_one_too_many_is_refused_with_a_reply_that_names_it(bool messagePack)
     {
         const int MaxPendingRequests = 32;   // the default
         string url = cluster.NodeA.MqttUrl;
         string roomId = Guid.NewGuid().ToString("N");
         string room = $"counter/{roomId}";
-        await using TestClient alice = await TestClient.ConnectAsync(url, "alice");
+        await using TestClient alice = await TestClient.ConnectAsync(url, "alice", messagePack: messagePack);
         try
         {
             await alice.Join(room);
@@ -654,8 +664,10 @@ public class GatewayTests(GatewayClusterFixture cluster)
 
     // ---------------------------------------------------------------- kept events (message retention)
 
-    [Fact]
-    public async Task A_player_who_comes_back_gets_the_kept_events_they_missed_inside_the_snapshot_and_can_page_back()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_player_who_comes_back_gets_the_kept_events_they_missed_inside_the_snapshot_and_can_page_back(bool messagePack)
     {
         string room = NewRoom();
         await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
@@ -679,7 +691,7 @@ public class GatewayTests(GatewayClusterFixture cluster)
         await alice.Command(room, "say", new { text = "three" });
 
         // Bob comes back on the other server and says where he is: the first kept event.
-        await using TestClient bobAgain = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "bob", clientId: bob.ClientId);
+        await using TestClient bobAgain = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "bob", clientId: bob.ClientId, messagePack: messagePack);
         System.Text.Json.JsonElement rejoined = await bobAgain.Request(room, "sys/join", new() { ["create"] = false, ["ri"] = ri, ["h"] = 1 });
         Assert.Equal(("ok", "joined"), (rejoined.Status(), rejoined.Code()));
         System.Text.Json.JsonElement snapshot = Assert.Single(bobAgain.Of(room, "$snapshot"));

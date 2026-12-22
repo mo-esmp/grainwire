@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { connect, ConnectError, NotConnectedError, OutcomeUnknownError, RejectedError, RoomClosedError, RoomError } from "../src/index.js";
 import type { MqttClient, Packet } from "mqtt";
-import type { ConnectOptions, GrainWireClient, PresenceData, Room } from "../src/index.js";
+import type { ConnectOptions, GrainWireClient, PresenceData, Room, WireFormat } from "../src/index.js";
 import { Medal, ScoreboardRoom } from "./generated/contracts.js";
 import type { Cheered, ScoreChange } from "./generated/contracts.js";
 
@@ -48,16 +48,19 @@ function newId(): string {
   return randomBytes(16).toString("hex");
 }
 
-async function open(player: string, overrides: Partial<ConnectOptions> = {}): Promise<GrainWireClient> {
+/** A client that asks for the format, and gets it: the test host offers MessagePack. */
+async function openIn(format: WireFormat, player: string, overrides: Partial<ConnectOptions> = {}): Promise<GrainWireClient> {
   const client = await connect({
     url: `ws://127.0.0.1:${port}/mqtt`,
     username: player,
     clientId: newId(),
     reconnectDelayMs: 100,
     maxReconnectDelayMs: 500,
+    format,
     ...overrides,
   });
   opened.push(client);
+  expect(client.format).toBe(format);
   return client;
 }
 
@@ -120,7 +123,11 @@ const qosRuns: { name: string; qos: Partial<ConnectOptions> }[] = [
   { name: "QoS 2 both ways", qos: { commandQos: 2, inboxQos: 2 } },
 ];
 
-describe("GrainWire client against a real server", () => {
+// Every test here runs in both formats. In MessagePack, that shows as well that the parameter which asks for it goes
+// through MQTT.js to the server, and that MQTT.js publishes bytes: openIn checks what the server granted.
+describe.each(["json", "msgpack"] as const)("GrainWire client against a real server (%s)", (format) => {
+  const open = (player: string, overrides: Partial<ConnectOptions> = {}): Promise<GrainWireClient> => openIn(format, player, overrides);
+
   it.each(qosRuns)("joins, sends commands and receives events in order ($name)", async ({ qos }) => {
     const id = newId();
     const alice = await open("alice", qos);
@@ -692,5 +699,45 @@ describe("GrainWire client against a real server", () => {
     expect(first.events.map((e) => e.h)).toEqual([2]);
     expect(second.events.map((e) => e.h)).toEqual([1]);
     expect(second.events[0]!.data.game).toBe("g1");
+  });
+});
+
+describe("clients of both formats in one room", () => {
+  it("see the same events, replies, kept events and pages of history", async () => {
+    const id = newId();
+    const alice = await openIn("json", "alice");
+    const bob = await openIn("msgpack", "bob");
+    const rooms = [await alice.join<CounterView>("counter", id, { create: true, options: { start: 10 } }), await bob.join<CounterView>("counter", id)] as const;
+    const seen = rooms.map((room) => {
+      const events: unknown[] = [];
+      room.onAny((name, data, meta) => events.push([name, data, meta.h]));
+      return events;
+    });
+
+    // Each of them sends, and both get everything, in the room's order.
+    for (let i = 1; i <= 5; i++) {
+      expect(await rooms[0].request<number>("add", { amount: 1 })).toBe(9 + 2 * i);
+      expect(await rooms[1].request<number>("add", { amount: 1 })).toBe(10 + 2 * i);
+    }
+
+    await rooms[0].request("say", { text: "Zürich 🎲" });
+    await rooms[1].request("say", { text: "\u0000 \"quoted\"" });
+    await until(() => seen.every((events) => events.length === 12), "both have the 12 events");
+    expect(seen[1]).toEqual(seen[0]);
+    expect(seen[0]!.slice(-2)).toMatchObject([
+      ["said", { text: "Zürich 🎲" }, 1],
+      ["said", { text: "\u0000 \"quoted\"" }, 2],
+    ]);
+
+    const pages = await Promise.all(rooms.map((room) => room.history({ before: 3 })));
+    expect(pages[0]!.events).toHaveLength(2);
+    expect(pages[1]).toEqual(pages[0]);
+    expect(rooms[1].members).toEqual(rooms[0].members);
+  });
+
+  it("fall back to JSON when the server is asked for a format it does not know", async () => {
+    const alice = await openIn("json", "alice", { url: `ws://127.0.0.1:${port}/mqtt?gw-format=cbor`, format: "json" });
+    const room = await alice.join<CounterView>("counter", newId(), { create: true });
+    expect(await room.request<number>("add", { amount: 1 })).toBe(1);
   });
 });

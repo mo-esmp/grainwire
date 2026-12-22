@@ -133,6 +133,31 @@ catch-up.
 `join()` takes a room type and id of 1 to 128 characters of `A-Z a-z 0-9 _ . ~ -`, like the .NET
 client, and rejects anything else with `RangeError`; the user channel cannot be joined as a room.
 
+## MessagePack
+
+Messages are JSON unless you ask for MessagePack:
+
+```ts
+const client = await connect({ url: "wss://example.com/mqtt", token, format: "msgpack" });
+client.format; // "msgpack", or "json" when the server does not offer it
+```
+
+Your data and handlers stay the same. The server decides for each connection: its gateway must have
+the option `MessagePack` on, and without it the client carries on in JSON.
+
+- **What it saves.** Bytes, most for small messages: a chess move is 96 bytes in JSON and 65 in
+  MessagePack. Payloads that are mostly long text shrink little, and payloads that are mostly fractions
+  can grow, because every fraction takes 9 bytes.
+- **What it costs.** The messages are read and written in JavaScript here, and not by the browser's
+  built-in `JSON`. They are also harder to read in the browser's network tools.
+- **Numbers** are what they are with JSON: a whole number beyond 2^53 arrives as the nearest number
+  JavaScript has, as with `JSON.parse`. Have the server send such a value as a string.
+- **Text.** Half of a surrogate pair in a string is sent as U+FFFD.
+
+The client asks with `gw-format=msgpack` in the query of `url`. A `url` that has a `gw-format` of its own
+is left as it is. A `path` in the `mqtt` option takes the place of the URL's path and query, this
+parameter included.
+
 ## Errors from `request()`
 
 | Error | Meaning |
@@ -159,6 +184,7 @@ client, and rejects anything else with `RangeError`; the user channel cannot be 
 | `reconnectDelayMs` / `maxReconnectDelayMs` | 500 / 15000 | Reconnect back-off: the wait doubles from the first value up to the second, and starts again once a connection has lasted as long as the second, or when the server closed it because its token expired |
 | `commandQos` | 1 | The MQTT QoS requests are published with: 1 or 2 |
 | `inboxQos` | 0 | The MQTT QoS the inbox is subscribed with: 0, 1 or 2. The server may grant less |
+| `format` | `"json"` | The format to ask the server for: `"json"` or `"msgpack"`. See [MessagePack](#messagepack) |
 
 Leave `commandQos` and `inboxQos` alone unless you have a reason. An MQTT QoS level holds inside
 one connection only, so a higher level costs more packets and **adds no guarantee across

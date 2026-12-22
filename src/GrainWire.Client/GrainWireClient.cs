@@ -25,10 +25,13 @@ public sealed class GrainWireClient : IAsyncDisposable
     private readonly Dictionary<string, JoinOperation> _joining = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PendingRequest> _pending = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly MqttMessageHandler _onMessage;
+    private readonly Uri _endpoint;
     private readonly MqttQoS _commandQoS;
     private readonly MqttQoS _inboxQoS;
     private MqttWireClient? _mqtt;
+
+    // The format of _mqtt's connection, which changes with it.
+    private WireFormat _format;
     private Task _ticker = Task.CompletedTask;
     private Task _reconnector = Task.CompletedTask;
     private Action<ConnectionState>? _stateChanged;
@@ -56,8 +59,9 @@ public sealed class GrainWireClient : IAsyncDisposable
         Callbacks = new CallbackQueue(Options.MaxPendingHandlerCalls, Options.OnHandlerError);
         _reconnectDelay = Options.ReconnectDelay;
 
-        // One delegate serves every connection attempt. A QosLevel has MQTT's own value, as MqttWire's levels do.
-        _onMessage = Receive;
+        _endpoint = Wire.Endpoint(Options.Url, Options.Format);
+
+        // A QosLevel has MQTT's own value, as MqttWire's levels do.
         _commandQoS = (MqttQoS)(byte)Options.CommandQoS;
         _inboxQoS = (MqttQoS)(byte)Options.InboxQoS;
         _userRoom = new Room<JsonElement>(this, Wire.UserChannelType, Wire.UserChannelId, null) { IsUserChannel = true };
@@ -106,6 +110,22 @@ public sealed class GrainWireClient : IAsyncDisposable
             lock (Gate)
             {
                 return _playerId;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The format the server granted the current connection, which can differ from the one asked for in
+    /// <see cref="GrainWireClientOptions.Format"/>, and from one connection to the next.
+    /// <see cref="WireFormat.Json"/> while the client is not connected.
+    /// </summary>
+    public WireFormat Format
+    {
+        get
+        {
+            lock (Gate)
+            {
+                return _state == ConnectionState.Connected ? _format : WireFormat.Json;
             }
         }
     }
@@ -207,7 +227,8 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// </exception>
     /// <exception cref="NotConnectedException">There is no connection right now.</exception>
     /// <exception cref="NotSentException">
-    /// The server does not take the join as it is: its MQTT QoS or its size. It was not sent, and nothing changed.
+    /// The server does not take the join as it is: its MQTT QoS, its size, or data that the connection's format cannot
+    /// carry. It was not sent, and nothing changed.
     /// </exception>
     public async Task<Room<TView>> JoinAsync<TView>(string type, string id, JoinOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -343,17 +364,63 @@ public sealed class GrainWireClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Hands a message to the connection without waiting for its acknowledgement. Returns null when the connection
-    /// took it: the server may then have it, whatever happens to the connection next. Otherwise returns why nothing
-    /// was sent.
+    /// Hands a message to the connection, in the connection's format, without waiting for its acknowledgement.
     /// </summary>
-    internal MqttRequestStatus? PublishLocked(string topic, byte[] payload)
+    /// <param name="topic">The topic.</param>
+    /// <param name="json">
+    /// The message as JSON, which it stays inside the client: a request can be sent again on a connection with another
+    /// format than the one it was first sent on.
+    /// </param>
+    /// <param name="never">
+    /// When the result is false: the error for a message that this connection will never take, or null when nothing was
+    /// sent for a passing reason, such as a full send queue, after which a later try may succeed.
+    /// </param>
+    /// <returns>
+    /// True when the connection took it: the server may then have it, whatever happens to the connection next. False
+    /// when nothing was sent.
+    /// </returns>
+    internal bool TryPublishLocked(string topic, byte[] json, out NotSentException? never)
     {
+        never = null;
         if (_mqtt is not { } mqtt)
         {
-            return MqttRequestStatus.NotConnected;
+            return false;
         }
 
+        MqttRequestStatus? refused;
+        if (_format == WireFormat.Json)
+        {
+            refused = PublishLocked(mqtt, topic, json);
+        }
+        else
+        {
+            PooledBytes messagePack = new(json.Length);
+            try
+            {
+                JsonToMessagePack.Convert(json, ref messagePack);
+
+                // The buffer goes back to the pool below: MqttWire has copied it into its packet when the call returns.
+                refused = PublishLocked(mqtt, topic, messagePack.WrittenMemory);
+            }
+            catch (JsonException exception)
+            {
+                // Only the app's own data can do this. It must not escape: the retry timer publishes too.
+                never = new NotSentException($"The request cannot be sent in MessagePack, the format of this connection: {exception.Message} It was not sent.");
+                return false;
+            }
+            finally
+            {
+                messagePack.Dispose();
+            }
+        }
+
+        never = refused is { } status ? NeverSent(status) : null;
+        return refused is null;
+    }
+
+    /// <summary>Publishes bytes as they are. Returns null when the connection took them, and otherwise why nothing was sent.</summary>
+    private MqttRequestStatus? PublishLocked(MqttWireClient mqtt, string topic, ReadOnlyMemory<byte> payload)
+    {
         // The message is encoded and queued before the call returns, and nothing waits for the network. Calling
         // under the lock therefore keeps the order: messages reach the connection as they were sent here.
         ValueTask<MqttRequestResult> publish = mqtt.PublishAsync(topic, payload, _commandQoS);
@@ -377,7 +444,7 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// The error for a message that was not sent and that this connection will never take, or null when
     /// <paramref name="refused"/> is a passing state, such as a full send queue, after which a later try may succeed.
     /// </summary>
-    internal NotSentException? NeverSent(MqttRequestStatus refused) => refused switch
+    private NotSentException? NeverSent(MqttRequestStatus refused) => refused switch
     {
         MqttRequestStatus.QoSNotSupported => new NotSentException(
             $"The server does not take messages at MQTT QoS {(int)_commandQoS}, which CommandQoS asks for. The request was not sent."),
@@ -512,17 +579,19 @@ public sealed class GrainWireClient : IAsyncDisposable
 
         // Every attempt gets a new MQTT client, so nothing a broken connection leaves behind can affect the next one.
         // MqttWire always connects with a clean start and no session expiry: the server keeps no session state.
+        // Nor does it share the message handler, which reads messages in the format of its own connection.
+        ConnectionInbox inbox = new(Options.MaxIncomingMessageBytes, Receive);
         MqttWireClient? opened = null;
         MqttWireClient mqtt = opened = new MqttWireClient(new MqttWireClientOptions
         {
-            Uri = Options.Url,
+            Uri = _endpoint,
             ClientId = ClientId,
             UserName = Options.Username,
             Password = token,
             KeepAlive = Options.KeepAlive,
             MaxIncomingPacketBytes = Options.MaxIncomingMessageBytes,
             ConfigureWebSocket = Options.ConfigureWebSocket,
-            OnMessage = _onMessage,
+            OnMessage = inbox.Receive,
             OnClosed = closed =>
             {
                 BeforeConnectionLost?.Invoke();
@@ -540,6 +609,7 @@ public sealed class GrainWireClient : IAsyncDisposable
 
             string? player = null;
             bool userChannel = false;
+            WireFormat format = WireFormat.Json;
             IReadOnlyList<MqttWireUserProperty> properties = connected.UserProperties;
             for (int i = 0; i < properties.Count; i++)
             {
@@ -551,7 +621,14 @@ public sealed class GrainWireClient : IAsyncDisposable
                 {
                     userChannel = true;
                 }
+                else if (properties[i].Name == Wire.FormatName && properties[i].Value == Wire.MessagePackFormat)
+                {
+                    // Whatever was asked: the server has decided, and writes and reads this connection so.
+                    format = WireFormat.MessagePack;
+                }
             }
+
+            inbox.Format = format;
 
             // The server may grant a lower level than was asked for. Nothing here depends on the level: an event that
             // does not arrive is found by its sequence number, at every level.
@@ -577,6 +654,7 @@ public sealed class GrainWireClient : IAsyncDisposable
                 // LoseConnectionLocked).
                 previous = _mqtt;
                 _mqtt = mqtt;
+                _format = format;
                 _playerId = player;
                 _userChannelOffered = userChannel;
                 if (userChannel)
@@ -852,7 +930,7 @@ public sealed class GrainWireClient : IAsyncDisposable
             return;
         }
 
-        if (PublishLocked(pending.Topic, pending.Payload) is not { } refused)
+        if (TryPublishLocked(pending.Topic, pending.Payload, out NotSentException? never))
         {
             // An earlier publish may have reached the server: this one is the command sent again.
             if (pending.MayHaveArrived && pending.Kind == RequestKind.Command)
@@ -868,9 +946,9 @@ public sealed class GrainWireClient : IAsyncDisposable
         // the server, the outcome is known: tell the caller now, instead of re-sending in vain until the request times
         // out. In every other case the request stays pending: a passing refusal is tried again by the retry timer, and
         // a request that may have arrived earlier still waits for its reply or its deadline.
-        if (!pending.MayHaveArrived && NeverSent(refused) is { } notSent)
+        if (!pending.MayHaveArrived && never is not null)
         {
-            SettleLocked(pending, null, notSent);
+            SettleLocked(pending, null, never);
         }
     }
 
@@ -878,14 +956,8 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// Handles a message from the server. It runs on the connection's read loop, so it never waits: the app's
     /// handlers are queued here, not called.
     /// </summary>
-    private void Receive(in MqttPublish message)
+    private void Receive(InboxEnvelope envelope)
     {
-        // The payload is valid only during this call, so everything an envelope keeps is copied out of it here.
-        if (!InboxEnvelope.TryParse(message.Payload, out InboxEnvelope? envelope))
-        {
-            return;
-        }
-
         lock (Gate)
         {
             if (_disposed)

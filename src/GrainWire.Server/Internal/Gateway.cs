@@ -2,10 +2,13 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using GrainWire.Internal;
 using GrainWire.Protocol;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
 using MqttWire;
 using MqttWire.Server;
 using Orleans.Metadata;
@@ -21,6 +24,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 {
     private const string TooManyConnections = "Too many connections for this player.";
 
+    // A client asks for a format with this parameter in the endpoint's query, and CONNACK answers with a user property
+    // of the same name and value. See docs/protocol.md.
+    private const string FormatName = "gw-format";
+    private const string MessagePackFormat = "msgpack";
+
     // Refusals with a fixed text, made once: a refused publish or subscription allocates nothing.
     private static readonly MqttPublishResult s_notConnected = MqttPublishResult.Refuse(MqttReasonCode.NotAuthorized, "Not connected.");
     private static readonly MqttPublishResult s_retained = MqttPublishResult.Refuse(MqttReasonCode.NotAuthorized, "Retained messages are not allowed.");
@@ -29,6 +37,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private static readonly MqttPublishResult s_tooManyRequests = MqttPublishResult.Refuse(MqttReasonCode.QuotaExceeded, Wire.Codes.TooManyRequests);
     // Tells a client, in CONNACK, that it may join its user channel.
     private static readonly MqttWireUserProperty s_userChannelOffered = new("gw-user-channel", "1");
+    // Tells a client, in CONNACK, that the connection is in MessagePack.
+    private static readonly MqttWireUserProperty s_messagePackGranted = new(FormatName, MessagePackFormat);
     private static readonly MqttSubscribeResult s_notOwnInbox = MqttSubscribeResult.Refuse(MqttReasonCode.NotAuthorized, "A connection may only subscribe to its own inbox.");
 
     // How long a room's own close notice may be behind a lease renewal, or the reply to a request, that shows the
@@ -109,6 +119,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// <inheritdoc />
     public async ValueTask<MqttConnectResult> OnConnectAsync(MqttConnectRequest request, CancellationToken cancellationToken)
     {
+        // Before anything is awaited: the HTTP context is the request's own, and MqttWire may have stopped waiting for
+        // this call, and the request may have ended, by the time the authenticator has answered.
+        WireFormat format = _options.MessagePack && AsksForMessagePack(request.HttpContext.Request.Query)
+            ? WireFormat.MessagePack
+            : WireFormat.Json;
         if (!ClientIdRegex().IsMatch(request.ClientId))
         {
             _metrics.ConnectionRefused(RefusalReasons.BadClientId);
@@ -194,10 +209,25 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             closesAt = _expirySpread == 0 ? expires : expires + Random.Shared.NextInt64(_expirySpread + 1);
         }
 
-        GatewayConnection connection = new(request.ClientId, result.Player, result.Claims, _requests, _options.CommandBurst, closesAt);
-        return MqttConnectResult.Accept(connection, _options.UserChannels
-            ? [new MqttWireUserProperty("gw-player", result.Player.Value), s_userChannelOffered]
-            : [new MqttWireUserProperty("gw-player", result.Player.Value)]);
+        GatewayConnection connection = new(request.ClientId, result.Player, result.Claims, _requests, _options.CommandBurst, closesAt, format);
+        MqttWireUserProperty player = new("gw-player", result.Player.Value);
+        return MqttConnectResult.Accept(connection, (_options.UserChannels, format) switch
+        {
+            (false, WireFormat.Json) => [player],
+            (true, WireFormat.Json) => [player, s_userChannelOffered],
+            (false, _) => [player, s_messagePackGranted],
+            (true, _) => [player, s_userChannelOffered, s_messagePackGranted],
+        });
+    }
+
+    /// <summary>
+    /// True when the client names one format and it is MessagePack. A client that names several, or one this gateway
+    /// does not know, gets JSON and is told nothing: it goes by CONNACK, so a connect is never refused over the format.
+    /// </summary>
+    private static bool AsksForMessagePack(IQueryCollection query)
+    {
+        StringValues asked = query[FormatName];
+        return asked.Count == 1 && string.Equals(asked[0], MessagePackFormat, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -303,7 +333,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         {
             // Read from the packet's own bytes: a client that floods costs no copy of what it sends.
             _metrics.RequestRefused(RefusalReasons.RateLimited);
-            ReplyWithoutRoom(state, topic, ClientMessage.ReplyTarget(publish.Payload), RoomReply.Rejected(Wire.Codes.RateLimited, "Too many commands; slow down."));
+            ReplyWithoutRoom(state, topic, ClientMessage.ReplyTarget(publish.Payload, state.Format), RoomReply.Rejected(Wire.Codes.RateLimited, "Too many commands; slow down."));
             return s_rateLimited;
         }
 
@@ -334,7 +364,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private MqttPublishResult RefuseAsOneTooMany(GatewayConnection connection, ClientTopic topic, ReadOnlySpan<byte> payload)
     {
         _metrics.RequestRefused(RefusalReasons.TooManyRequests);
-        ReplyWithoutRoom(connection, topic, ClientMessage.ReplyTarget(payload), RoomReply.Rejected(Wire.Codes.TooManyRequests, "Too many requests are waiting."));
+        ReplyWithoutRoom(connection, topic, ClientMessage.ReplyTarget(payload, connection.Format), RoomReply.Rejected(Wire.Codes.TooManyRequests, "Too many requests are waiting."));
         return s_tooManyRequests;
     }
 
@@ -487,10 +517,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
 
         string roomKey = room.ToString();
-        if (!ClientMessage.TryParse(inbound.Payload, out ClientMessage message))
+        if (!ClientMessage.TryParse(inbound.Payload, connection.Format, _options.MaxPayloadBytes, out ClientMessage message))
         {
             _metrics.RequestRefused(RefusalReasons.BadPayload);
-            _log.LogDebug("Dropping a message from {ClientId}: the payload is not a JSON object.", connection.ClientId);
+            _log.LogDebug("Dropping a message from {ClientId}: the payload is not an object in {Format}, the format of its connection.", connection.ClientId, connection.Format);
             return;
         }
 
@@ -510,6 +540,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             if (!typeExists)
             {
                 reply = Refused(RefusalReasons.UnknownRoomType, RoomReply.Error(Wire.Codes.UnknownRoomType, $"There is no room type '{room.Type}'."));
+            }
+            else if (message.BadData is { } badData)
+            {
+                // No room is asked, whatever the request was: it would act on a message with a part missing.
+                reply = Refused(RefusalReasons.BadPayload, RoomReply.Rejected(Wire.Codes.BadPayload, badData));
             }
             else if (topic.Kind == TopicKind.System && message.BadHistoryNumber)
             {
@@ -547,16 +582,17 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             // A catch-up or a page of history is cut to what one message to this connection may hold, by the gateway's
             // own limit. A client that accepts less than that is known only to MqttWire, which refuses the message.
             int budget = _options.MaxOutgoingBytes - connection.InboxTopicLength;
-            if (reply.Snapshot is not null)
+            if (reply.Snapshot is not null && SnapshotFor(connection, roomKey, reply.Snapshot, budget) is { } snapshot)
             {
-                byte[] snapshot = Envelopes.Snapshot(roomKey, reply.Snapshot, budget);
                 SendToClient(connection, snapshot, roomKey);
                 sentMessages++;
                 sentBytes += (long)connection.InboxTopicLength + snapshot.Length;
             }
 
-            // A reply held for a close notice is the request's answer all the same: the hold is not part of its duration.
-            byte[]? answer = message.NoReply ? null : Envelopes.Reply(roomKey, message.CommandId, reply, budget);
+            // A reply held for a close notice is the request's answer all the same: the hold is not part of its
+            // duration. One that could not be made is treated as one the client did not want: it takes the connection
+            // out of the room as any other does.
+            byte[]? answer = message.NoReply ? null : ReplyFor(connection, roomKey, message.CommandId, reply, budget);
             if (!HoldForNotice(connection, roomKey, topic, reply, answer) && answer is not null)
             {
                 SendToClient(connection, answer, roomKey);
@@ -855,8 +891,54 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
 
         string roomKey = topic.Room.ToString();
-        SendToClient(connection, Envelopes.Reply(roomKey, commandId, reply), roomKey);
+        SendToClient(connection, Envelopes.Reply(roomKey, commandId, reply, connection.Format), roomKey);
     }
+
+    /// <summary>
+    /// Makes a reply in the connection's format, or gives null, with an error logged, when the room's result cannot be
+    /// put into it: the room's serializer wrote what is not JSON, or a number no double holds, and the connection is in
+    /// MessagePack. The command has been done. The client gets no reply, as when one is lost on the way, and sends the
+    /// request again with the same command id; the room answers with the recorded outcome and does nothing twice; and
+    /// in the end the client reports the outcome as unknown, which is what is true for it. An error in the reply's
+    /// place would say that the command had failed.
+    /// </summary>
+    private byte[]? ReplyFor(GatewayConnection connection, string roomKey, string? commandId, RoomReply reply, int budget)
+    {
+        try
+        {
+            return Envelopes.Reply(roomKey, commandId, reply, connection.Format, budget);
+        }
+        catch (JsonException ex)
+        {
+            LogUnconvertible(ex, Wire.Types.Reply, roomKey);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Makes a snapshot in the connection's format, or gives null, with an error logged, when the room's view or an
+    /// event of its catch-up cannot be put into it: see <see cref="ReplyFor"/>. For the client the snapshot is lost: the
+    /// reply names it all the same, and the client asks for another with a sync.
+    /// </summary>
+    private byte[]? SnapshotFor(GatewayConnection connection, string roomKey, SnapshotData snapshot, int budget = int.MaxValue)
+    {
+        try
+        {
+            return Envelopes.Snapshot(roomKey, snapshot, connection.Format, budget);
+        }
+        catch (JsonException ex)
+        {
+            LogUnconvertible(ex, Wire.Types.Snapshot, roomKey);
+            return null;
+        }
+    }
+
+    /// <summary>What the room's serializer wrote is JSON's to carry and not MessagePack's. The app has to change it, and this says where.</summary>
+    private void LogUnconvertible(JsonException exception, string type, string room) =>
+        _log.LogError(
+            exception,
+            "A message of type {Type} from room {Room} was not sent to the connections that use MessagePack: the room's serializer wrote a payload that is not valid JSON, or that MessagePack cannot carry.",
+            type, room);
 
     private bool RoomTypeExists(string roomType)
     {
@@ -908,7 +990,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             {
                 if (!item.Sequenced)
                 {
-                    byte[] notice = Envelopes.Notice(batch, item);
+                    byte[]? jsonNotice = null;
+                    byte[]? messagePackNotice = null;
+                    bool messagePackFailed = false;
                     int noticeCopies = 0;
                     foreach (DeliveryTarget target in item.Targets)
                     {
@@ -921,9 +1005,13 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                             continue;
                         }
 
+                        // Null when it cannot be put into the connection's format. A close notice still takes the
+                        // connection out of the room then, and lets go the replies that wait for it, as when the
+                        // notice is lost on the way: the client hears "not-joined" to its next request.
+                        byte[]? notice = NoticeFor(connection, batch, item, ref jsonNotice, ref messagePackNotice, ref messagePackFailed);
                         if (item.Type != Wire.Types.Closed)
                         {
-                            if (SendToConnection(connection, notice, batch.Room))
+                            if (notice is not null && SendToConnection(connection, notice, batch.Room))
                             {
                                 noticeCopies++;
                             }
@@ -940,7 +1028,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
                         try
                         {
-                            if (SendToConnection(connection, notice, batch.Room))
+                            if (notice is not null && SendToConnection(connection, notice, batch.Room))
                             {
                                 noticeCopies++;
                             }
@@ -970,17 +1058,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                     continue;
                 }
 
-                EventTemplate template = new(batch, item);
-                int eventCopies = 0;
-                foreach (DeliveryTarget target in item.Targets)
-                {
-                    if (TryGetMember(members, target, out GatewayConnection? connection))
-                    {
-                        eventCopies += SendEvent(connection, template, target.Seq, attachments);
-                    }
-                }
-
-                _metrics.Delivered(attachments.Address.Type, eventCopies);
+                _metrics.Delivered(attachments.Address.Type, PublishEvent(batch, item, attachments));
             }
 
             attachments.Published(batch);
@@ -991,6 +1069,86 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Sends an event to the connections it names. Each format's template is made for the first connection that needs
+    /// it, so a room whose members here all have the same format pays for that one only.
+    /// </summary>
+    /// <returns>How many copies MqttWire took.</returns>
+    private int PublishEvent(DeliveryBatch batch, DeliveryItem item, RoomAttachments attachments)
+    {
+        EventTemplate json = default;
+        EventTemplate messagePack = default;
+        bool messagePackFailed = false;
+        int copies = 0;
+        foreach (DeliveryTarget target in item.Targets)
+        {
+            if (!TryGetMember(attachments.Connections, target, out GatewayConnection? connection))
+            {
+                continue;
+            }
+
+            if (connection.Format == WireFormat.Json)
+            {
+                if (!json.IsMade)
+                {
+                    json = new EventTemplate(batch, item, WireFormat.Json);
+                }
+
+                copies += SendEvent(connection, json, target.Seq, attachments);
+                continue;
+            }
+
+            if (!messagePack.IsMade && !messagePackFailed)
+            {
+                try
+                {
+                    messagePack = new EventTemplate(batch, item, WireFormat.MessagePack);
+                }
+                catch (JsonException ex)
+                {
+                    // The loss of these connections only, and of this event only: each sees a gap in its sequence and
+                    // asks for a snapshot, as after any lost event.
+                    messagePackFailed = true;
+                    LogUnconvertible(ex, item.Type, batch.Room);
+                }
+            }
+
+            if (messagePack.IsMade)
+            {
+                copies += SendEvent(connection, messagePack, target.Seq, attachments);
+            }
+        }
+
+        return copies;
+    }
+
+    /// <summary>
+    /// The notice in the connection's format, made for the first connection that needs it and kept in the caller's
+    /// variables for the next. Null when the room's payload cannot be put into the format, which is logged once.
+    /// </summary>
+    private byte[]? NoticeFor(GatewayConnection connection, DeliveryBatch batch, DeliveryItem item, ref byte[]? json, ref byte[]? messagePack, ref bool messagePackFailed)
+    {
+        if (connection.Format == WireFormat.Json)
+        {
+            return json ??= Envelopes.Notice(batch, item, WireFormat.Json);
+        }
+
+        if (messagePack is null && !messagePackFailed)
+        {
+            try
+            {
+                messagePack = Envelopes.Notice(batch, item, WireFormat.MessagePack);
+            }
+            catch (JsonException ex)
+            {
+                messagePackFailed = true;
+                LogUnconvertible(ex, item.Type, batch.Room);
+            }
+        }
+
+        return messagePack;
     }
 
     /// <summary>
@@ -1008,8 +1166,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
     /// <summary>
     /// Sends a reply or a snapshot. These are addressed by client id: when the connection the request came from has
-    /// ended, the same player's new connection with that client id gets the answer if it has subscribed; otherwise
-    /// the answer is dropped, and the client's re-sent request gets the recorded outcome.
+    /// ended, the same player's new connection with that client id gets the answer if it has subscribed and has the
+    /// format the answer was made in; otherwise the answer is dropped, and the client's re-sent request gets the
+    /// recorded outcome.
     /// </summary>
     private void SendToClient(GatewayConnection connection, byte[] payload, string room)
     {
@@ -1025,7 +1184,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             && _server.TryGetConnection(connection.ClientId, out MqttWireConnection? current)
             && current.State is GatewayConnection replacement
             && !ReferenceEquals(replacement, connection)
-            && string.Equals(replacement.Player.Value, connection.Player.Value, StringComparison.Ordinal))
+            && string.Equals(replacement.Player.Value, connection.Player.Value, StringComparison.Ordinal)
+            && replacement.Format == connection.Format)
         {
             TrySend(replacement, payload, room, out _);
         }
@@ -1301,9 +1461,11 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
 
             foreach (ConnectionSnapshot snapshot in reply.Snapshots)
             {
-                if (members.TryGetValue(snapshot.Connection.ClientId, out GatewayConnection? connection) && connection.Generation == snapshot.Connection.Generation)
+                if (members.TryGetValue(snapshot.Connection.ClientId, out GatewayConnection? connection)
+                    && connection.Generation == snapshot.Connection.Generation
+                    && SnapshotFor(connection, roomKey, snapshot.Snapshot) is { } message)
                 {
-                    SendToConnection(connection, Envelopes.Snapshot(roomKey, snapshot.Snapshot), roomKey);
+                    SendToConnection(connection, message, roomKey);
                 }
             }
         }
@@ -1338,12 +1500,15 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         {
             await NoticeWait();
 
-            // The same bytes for each, made only when someone is left to tell.
-            byte[]? notice = null;
+            // The same bytes for each of a format, made only when someone is left to tell.
+            byte[]? json = null;
+            byte[]? messagePack = null;
             int copies = 0;
             foreach (GatewayConnection connection in attachments.TakeUntold())
             {
-                notice ??= Envelopes.Closed(attachments.Key, null, reason, null);
+                byte[] notice = connection.Format == WireFormat.MessagePack
+                    ? messagePack ??= Envelopes.Closed(attachments.Key, null, reason, null, WireFormat.MessagePack)
+                    : json ??= Envelopes.Closed(attachments.Key, null, reason, null, WireFormat.Json);
                 if (SendToConnection(connection, notice, attachments.Key))
                 {
                     copies++;

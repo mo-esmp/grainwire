@@ -7,6 +7,8 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Source shared with GrainWire.Client: the two packages have no assembly in common that could hold it. -->
+    <Compile Include="../Shared/MessagePack/*.cs" Link="Internal/MessagePack/%(Filename)%(Extension)" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="MqttWire.Server" />
     <ProjectReference Include="../GrainWire.Abstractions/GrainWire.Abstractions.csproj" PrivateAssets="none" />

@@ -157,8 +157,8 @@ in which it happens.
 | Reason | When | Also in `request.duration` |
 |---|---|---|
 | `retained`, `bad_topic`, `rate_limited`, `too_many_requests` | The request is not let in | No |
-| `bad_payload` | The payload is not a JSON object | No |
-| `bad_payload` | `h`, `before` or `limit` is not a number in range | Yes |
+| `bad_payload` | The payload is not a JSON object, or not a MessagePack map on a connection in MessagePack | No |
+| `bad_payload` | `h`, `before` or `limit` is not a number in range, or a MessagePack message holds what JSON has no form for, or a payload that is too large as JSON | Yes |
 | `unknown_room_type`, `unknown_command` (a system command that does not exist), `not_joined`, `too_many_rooms` | Before the room is asked | Yes |
 | `creation_limited` | The room does not exist and the player has used up their room creations: the reply is `rate-limited` | Yes |
 

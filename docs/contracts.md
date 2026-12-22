@@ -8,7 +8,9 @@ A room contract declares them once, in a C# interface that the room and its clie
 name or a wrong payload type fails the build: of the room, of a .NET client and of a TypeScript client.
 
 Contracts are optional. Strings keep working everywhere, also in a room or a client that uses a contract, and
-nothing changes on the wire: a client written from [the protocol](protocol.md) sees no difference.
+nothing changes on the wire: a client written from [the protocol](protocol.md) sees no difference. A contract and
+the TypeScript written from it are the same for clients in JSON and in
+[MessagePack](rooms.md#the-payload-format).
 
 ## Declare the contract
 

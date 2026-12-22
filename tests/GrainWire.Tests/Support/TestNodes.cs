@@ -118,6 +118,9 @@ public sealed class TestNode : IAsyncDisposable
             builder.Services.AddGrainWireGateway(options =>
             {
                 options.LeaseRenewInterval = TimeSpan.FromMilliseconds(300);
+
+                // Offered everywhere, and changes nothing for a client that does not ask for it.
+                options.MessagePack = true;
                 gateway?.Invoke(options);
             });
         }

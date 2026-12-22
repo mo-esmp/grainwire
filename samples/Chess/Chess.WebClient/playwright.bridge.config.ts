@@ -11,8 +11,8 @@ const secret = "e2e-only-secret-for-the-rules-service-0123456789";
 // It needs a Python with python-chess installed (see ../rules-python/README.md); set PYTHON to pick one.
 export default defineConfig({
   testDir: "e2e",
-  // The bridge server has no dashboard; the dashboard's tests run against Chess.Server in `npm run e2e`.
-  testIgnore: "dashboard.spec.ts",
+  // The bridge server has no dashboard and offers no MessagePack; those tests run against Chess.Server in `npm run e2e`.
+  testIgnore: ["dashboard.spec.ts", "messagepack.spec.ts"],
   timeout: 90_000,
   expect: { timeout: 15_000 },
   use: { baseURL: `http://127.0.0.1:${port}` },

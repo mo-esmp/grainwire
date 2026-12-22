@@ -260,6 +260,9 @@ Event data and command replies go through the room's serializer as raw JSON valu
 `gw.UseJson(options)`, are built on System.Text.Json and write them as they are. A serializer of your own
 (`gw.UseSerializer(...)`) must be built on System.Text.Json too.
 
+A rules service always gets JSON and answers in JSON, whether the room's clients are in JSON or in
+[MessagePack](rooms.md#the-payload-format): the gateway converts what they send before the room sees it.
+
 ## The name `Rules`
 
 Once the package is referenced, the namespace `GrainWire.Rules` hides a type named `Rules` that code inside a

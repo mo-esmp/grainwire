@@ -39,6 +39,10 @@ dotnet run --project samples/Chess/Chess.Server
 Open <http://localhost:5200>, create a game, and open the invite link in a second browser (or a
 private window) under a different name. A third visitor watches.
 
+Open <http://localhost:5200/?wire=msgpack> instead and the page asks the server for MessagePack in place of JSON
+([docs/protocol.md](../../docs/protocol.md), section 9). The game is the same, and players in either format can play each
+other; the browser's network tools show the difference.
+
 Open <http://localhost:5200/grainwire/> to watch the games on the [dashboard](../../docs/dashboard.md): the
 active games, what each one is doing, and one game's state (the position, the moves and the clocks), players and
 deadlines. [`Program.cs`](Chess.Server/Program.cs) maps it only in Development, where it needs no sign-in. It shows

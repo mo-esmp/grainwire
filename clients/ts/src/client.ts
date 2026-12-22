@@ -2,12 +2,21 @@
 import mqtt from "mqtt";
 import type { IClientOptions, MqttClient } from "mqtt";
 import { ConnectError, NotConnectedError, NotSentError, OutcomeUnknownError, RejectedError, RoomClosedError, RoomError } from "./errors.js";
+import { decode, encode } from "./msgpack.js";
 import { defaultOrderingOptions, keptEvents, OrderingEngine } from "./ordering.js";
 import type { OrderingAction } from "./ordering.js";
 import { inboxTopic, isClosed, isReply, isSnapshot, Types } from "./protocol.js";
 import type { ClosedEnvelope, ClosedReason, EventEnvelope, Member, PresenceData, ReplyEnvelope, SnapshotEnvelope } from "./protocol.js";
 
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";
+
+/**
+ * How the messages between a client and its server are written: `"json"`, which every server speaks, or `"msgpack"`
+ * (MessagePack), which is smaller, most of all for small messages. Both carry the same messages, and an app sees no
+ * difference in its data, but for one thing: half of a surrogate pair in a string is sent as U+FFFD in MessagePack.
+ * See `ConnectOptions.format`.
+ */
+export type WireFormat = "json" | "msgpack";
 
 export interface ConnectOptions {
   /** The gateway's WebSocket endpoint, for example `wss://example.com/mqtt`. */
@@ -58,6 +67,16 @@ export interface ConnectOptions {
    * sequence number and made up for with a snapshot, whatever the level.
    */
   inboxQos?: 0 | 1 | 2;
+  /**
+   * The format to ask the server for. Default `"json"`. The client asks and the server decides, anew for every
+   * connection: a server that does not offer MessagePack (`GrainWireGatewayOptions.MessagePack` is off there) leaves
+   * the connection on JSON, and everything works as it does with it. `client.format` says what the current connection
+   * has.
+   *
+   * The client asks with `gw-format=msgpack` in the query of `url`. A URL that has a `gw-format` of its own is left as
+   * it is. A `path` in `mqtt` takes the place of the URL's path and query, and so of this parameter too.
+   */
+  format?: WireFormat;
   /**
    * Adds the handlers of the user channel (`client.user`) before the client connects. Called once, with the channel,
    * inside `connect()` and before the first connection is made, whether or not the server offers the channel. When it
@@ -189,6 +208,9 @@ export interface TypedRoom<C extends RoomContract> extends Omit<Room<C["view"]>,
   send(...call: CommandCall<C, []>): void;
 }
 
+/** A message as it is published: JSON text or MessagePack bytes. */
+type Payload = string | Uint8Array;
+
 /** "cleanup" is the leave that follows a join of unknown outcome; it is over once the room is joined anew. */
 type RequestKind = "join" | "sync" | "leave" | "cleanup" | "command";
 
@@ -197,7 +219,8 @@ interface Pending {
   kind: RequestKind;
   roomKey: string;
   topic: string;
-  payload: string;
+  /** The message in the format it was first made in; see `inFormat`. */
+  payload: Payload;
   deadline: number;
   lastSentAt: number;
   /** True once the request was handed to a connection: the server may have it, whatever happened to that connection. */
@@ -225,6 +248,13 @@ const userChannelProperty = "gw-user-channel";
 const userChannelType = "$user";
 const userChannelId = "me";
 
+/**
+ * The query parameter a client asks for a format with, and the CONNACK user property that says the connection has it;
+ * and the value of both for MessagePack.
+ */
+const formatName = "gw-format";
+const messagePackFormat = "msgpack";
+
 const namePattern = /^[A-Za-z0-9_.~-]{1,128}$/;
 
 /** Room types and ids follow the same rule as in the .NET client; anything else the server would refuse. */
@@ -232,6 +262,38 @@ function ensureName(value: string, name: string): void {
   if (typeof value !== "string" || !namePattern.test(value)) {
     throw new RangeError(`${name} must be 1 to 128 characters of A-Z, a-z, 0-9, '_', '.', '~' or '-'.`);
   }
+}
+
+/**
+ * The address to connect to: `url`, with the parameter that asks for `format` added to its query. An address that names
+ * a format itself is left as it is, since a server grants nothing to a client that names two. It works on the text,
+ * because MQTT.js also takes an address without a host in a browser, which `URL` does not.
+ */
+function endpoint(url: string, format: WireFormat): string {
+  if (format === "json") return url;
+  const hash = url.indexOf("#");
+  const address = hash < 0 ? url : url.slice(0, hash);
+  const mark = address.indexOf("?");
+  const query = mark < 0 ? "" : address.slice(mark + 1);
+
+  // ASP.NET Core reads the names of a query without regard to case.
+  for (const name of new URLSearchParams(query).keys()) {
+    if (name.toLowerCase() === formatName) return url;
+  }
+
+  const separator = mark < 0 ? "?" : query === "" ? "" : "&";
+  return `${address}${separator}${formatName}=${messagePackFormat}${url.slice(address.length)}`;
+}
+
+/** Writes a message in a format. Throws TypeError in both for data with a bigint or a cycle in it. */
+function write(message: Record<string, unknown>, format: WireFormat): Payload {
+  return format === "msgpack" ? encode(message) : JSON.stringify(message);
+}
+
+/** The same message in the format of the connection it goes out on now, which can differ from the one it was made for. */
+function inFormat(payload: Payload, format: WireFormat): Payload {
+  if (typeof payload === "string") return format === "msgpack" ? encode(JSON.parse(payload)) : payload;
+  return format === "msgpack" ? payload : JSON.stringify(decode(payload));
 }
 
 /**
@@ -262,6 +324,11 @@ export class GrainWireClient {
   private closedByUser = false;
   /** The highest QoS the server of the current connection takes, as its CONNACK said; 2 when it said nothing. */
   private serverMaxQos = 2;
+  /**
+   * What the last CONNACK granted. It stays when that connection ends: MQTT.js can still hand over messages that had
+   * arrived on it, and it drops them once the next connection is started, so that none is read in the next one's format.
+   */
+  private grantedFormat: WireFormat = "json";
   private _state: ConnectionState = "disconnected";
   private _playerId: string | undefined;
   /**
@@ -279,6 +346,7 @@ export class GrainWireClient {
     const inboxQos: number = options.inboxQos ?? 0;
     if (commandQos !== 1 && commandQos !== 2) throw new RangeError("commandQos must be 1 or 2.");
     if (inboxQos !== 0 && inboxQos !== 1 && inboxQos !== 2) throw new RangeError("inboxQos must be 0, 1 or 2.");
+    if (options.format !== undefined && options.format !== "json" && options.format !== "msgpack") throw new RangeError('format must be "json" or "msgpack".');
     this.clientId = options.clientId ?? defaultClientId();
     this.settings = {
       syncIntervalMs: options.syncIntervalMs ?? defaultOrderingOptions.syncIntervalMs,
@@ -311,6 +379,14 @@ export class GrainWireClient {
   /** The player id the server derived from the credentials. */
   get playerId(): string | undefined {
     return this._playerId;
+  }
+
+  /**
+   * The format the server granted the current connection, which can differ from the one asked for in
+   * `ConnectOptions.format`, and from one connection to the next. `"json"` while the client is not connected.
+   */
+  get format(): WireFormat {
+    return this._connected ? this.grantedFormat : "json";
   }
 
   /**
@@ -440,7 +516,7 @@ export class GrainWireClient {
         kind,
         roomKey,
         topic: `rooms/${roomKey}/${path}`,
-        payload: JSON.stringify({ ...body, cmd }),
+        payload: write({ ...body, cmd }, this.format),
         deadline: now + (timeoutMs ?? this.settings.requestTimeoutMs),
         lastSentAt: now,
         mayHaveArrived: false,
@@ -457,7 +533,7 @@ export class GrainWireClient {
     if (this._state !== "connected") throw new NotConnectedError();
     const notSent = this.neverSent();
     if (notSent) throw notSent;
-    this.mqtt.publish(`rooms/${roomKey}/${path}`, JSON.stringify({ ...body, cmd: newId(), noreply: true }), { qos: this.settings.commandQos });
+    this.publishNow(`rooms/${roomKey}/${path}`, write({ ...body, cmd: newId(), noreply: true }, this.format));
   }
 
   /**
@@ -505,7 +581,7 @@ export class GrainWireClient {
         resolve();
       };
 
-      this.mqtt = mqtt.connect(this.options.url, {
+      this.mqtt = mqtt.connect(endpoint(this.options.url, this.options.format ?? "json"), {
         ...this.options.mqtt,
         clientId: this.clientId,
         username: this.options.username ?? "token",
@@ -525,6 +601,11 @@ export class GrainWireClient {
         this._playerId = Array.isArray(player) ? player[0] : player;
         this.userChannelOffered = connack.properties?.userProperties?.[userChannelProperty] !== undefined;
         this.serverMaxQos = connack.properties?.maximumQoS ?? 2;
+        // Whatever was asked: the server has decided, and writes and reads this connection so. No message can have
+        // come on it yet, since the inbox is subscribed below.
+        const format = connack.properties?.userProperties?.[formatName];
+        const granted = Array.isArray(format) ? format.includes(messagePackFormat) : format === messagePackFormat;
+        this.grantedFormat = granted ? "msgpack" : "json";
         this.mqtt.subscribe(inboxTopic(this.clientId), { qos: this.settings.inboxQos }, (error, granted) => {
           if (error || !granted || granted.some((g) => g.qos > 2)) {
             fail(new ConnectError("The server refused the inbox subscription.", undefined));
@@ -647,7 +728,7 @@ export class GrainWireClient {
     if (this._state !== "connected") return; // it stays pending and is sent after the reconnect
     const notSent = this.neverSent();
     if (!notSent) {
-      this.mqtt.publish(pending.topic, pending.payload, { qos: this.settings.commandQos });
+      this.publishNow(pending.topic, inFormat(pending.payload, this.format));
       pending.mayHaveArrived = true;
       return;
     }
@@ -656,6 +737,11 @@ export class GrainWireClient {
     // now, instead of sending in vain until the request times out. A request that may have arrived on an earlier
     // connection still waits for its reply or its deadline.
     if (!pending.mayHaveArrived) this.settle(pending, undefined, notSent);
+  }
+
+  private publishNow(topic: string, payload: Payload): void {
+    // MQTT.js takes any Uint8Array, in Node and in a browser, although its types name Node's Buffer.
+    this.mqtt.publish(topic, payload as Parameters<MqttClient["publish"]>[1], { qos: this.settings.commandQos });
   }
 
   /**
@@ -668,14 +754,14 @@ export class GrainWireClient {
   }
 
   private receive(payload: Uint8Array): void {
-    let envelope: { t?: unknown; room?: unknown };
+    let envelope: { t?: unknown; room?: unknown } | null;
     try {
-      envelope = JSON.parse(new TextDecoder().decode(payload)) as { t?: unknown; room?: unknown };
+      envelope = (this.grantedFormat === "msgpack" ? decode(payload) : JSON.parse(new TextDecoder().decode(payload))) as typeof envelope;
     } catch {
       return;
     }
 
-    if (typeof envelope.t !== "string" || typeof envelope.room !== "string") return;
+    if (envelope === null || typeof envelope.t !== "string" || typeof envelope.room !== "string") return;
     const message = envelope as { t: string; room: string };
     if (isReply(message)) {
       this.receiveReply(message);

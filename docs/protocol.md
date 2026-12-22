@@ -12,6 +12,7 @@ of both clients read those files, so they cannot drift from this document unnoti
 |---|---|
 | Protocol | MQTT **5** over WebSockets (sub-protocol `mqtt`). MQTT 3.x is refused. |
 | Endpoint | `ws(s)://host/mqtt` by default |
+| Message format | JSON. A client that wants MessagePack adds `gw-format=msgpack` to the endpoint's query (`ws(s)://host/mqtt?gw-format=msgpack`) and gets it when CONNACK says so (section 9). |
 | Client id | 16–128 characters of `A-Z a-z 0-9 - _`. Random per browser tab, reused when that tab reconnects. Never share it: it names the inbox. A CONNECT with a client id that is open for the **same** player takes that connection's place (the old one is closed with `0x8E`); one that is open for **another** player is refused with `0x85`. |
 | Credentials | `username` / `password` of CONNECT. The password field carries the access token. What they mean is up to the server's authenticator. |
 | Clean Start | `true`. Session Expiry `0`. The broker keeps no session state. |
@@ -35,7 +36,8 @@ of MQTT 5, packet by packet and property by property, is in its
 
 On success, CONNACK carries the user property `gw-player` with the player id the server derived
 from the credentials, and `gw-user-channel` with the value `1` when the gateway gives every
-connection a user channel (section 8). A refused CONNECT carries a reason code and, unless the client asked for no
+connection a user channel (section 8). It carries `gw-format` with the value `msgpack` when the
+connection is in MessagePack (section 9); without that property the connection is in JSON. A refused CONNECT carries a reason code and, unless the client asked for no
 problem information, a reason string of at most 256 bytes. When the server stops, it closes every
 connection with `0x8B` (server shutting down).
 
@@ -86,7 +88,8 @@ routed to another client.
 
 ## 3. Messages from client to server
 
-The payload is a JSON object. Every field is optional; an empty payload means `{}`.
+The payload is a JSON object. Every field is optional; an empty payload means `{}`. On a
+connection in MessagePack it is the same object in MessagePack (section 9).
 
 | Field | Used by | Meaning |
 |---|---|---|
@@ -113,7 +116,8 @@ Examples: [`client-join.json`](protocol-golden/client-join.json),
 ## 4. Messages from server to client (the inbox)
 
 Every inbox message is a JSON object with a type `t` and the room `room` (`"type/id"`, or
-`"$user/me"` for the user channel).
+`"$user/me"` for the user channel). On a connection in MessagePack it is the same object in
+MessagePack (section 9).
 Types starting with `$` belong to the framework; every other `t` is an app event.
 
 ### 4.1 Events
@@ -209,7 +213,7 @@ may arrive in either order.
 | rejected | `rejected` or an app-defined code | A handler refused the command. |
 | rejected | `create-denied`, `join-rejected`, `room-full` | Join refused. |
 | rejected | `forbidden` | The player's role may not send this command. |
-| rejected | `bad-payload` | The payload could not be read, or `h`, `before` or `limit` is not a whole number in its range. |
+| rejected | `bad-payload` | The payload could not be read, or `h`, `before` or `limit` is not a whole number in its range. In MessagePack also: the message holds a value that JSON has no form for, or a payload that is too large as JSON (section 9.4). |
 | rejected | `rate-limited`, `too-many-requests`, `too-many-rooms` | A limit was hit. Try again later. |
 | error | `room-not-found` | The room does not exist (any more). |
 | error | `unknown-room-type` | No such room type. |
@@ -394,3 +398,158 @@ sequence numbers, kept notices (with `h`) and their catch-up. What differs:
   know where the catch-up began. A client waits for that snapshot before it sends one.
 - **Not offered:** a gateway without user channels answers a join of `$user/me` with
   `unknown-room-type`.
+
+## 9. MessagePack
+
+A connection can carry its messages in [MessagePack](https://msgpack.org) in place of JSON. They
+are the same messages: every object of sections 3 and 4, with the same fields, names and values, is
+written as the MessagePack form of its JSON. Topics, CONNECT, CONNACK, the PUBACK reasons and the rules
+of sections 5 to 8 do not change. Clients of both formats share rooms, and none can tell which
+format another one uses.
+
+It is optional on both sides. A client that never asks for it, and a gateway that does not offer it,
+speak JSON as described above.
+
+### 9.1 Asking for it
+
+1. The client adds the query parameter `gw-format=msgpack` to the endpoint's URL:
+   `wss://host/mqtt?gw-format=msgpack`. Other parameters may stand beside it. The value is
+   case-sensitive, and the parameter must appear once.
+2. A gateway that offers MessagePack answers with the user property `gw-format`, value `msgpack`, in
+   CONNACK. Every message of that connection is then in MessagePack, in both directions, until it ends.
+3. Without that property the connection is in JSON, whatever the client asked for: the gateway does
+   not offer MessagePack, is older than this section, or was asked for a format it does not know or
+   for more than one. A CONNECT is never refused over the format.
+
+A client goes by CONNACK alone, and anew for each connection: a reconnect can reach a gateway with
+other options and get the other format. A request that is sent again after a reconnect is written in the
+format of the new connection, with its original `cmd`.
+
+A message in the wrong format is malformed: JSON on a connection in MessagePack is dropped, and so is
+MessagePack on a connection in JSON.
+
+### 9.2 Values
+
+| JSON | MessagePack |
+|---|---|
+| object | `map`, with `str` keys in the same order. A name that comes twice stays twice; readers take the last one. |
+| array | `array` |
+| string | `str`: the text in UTF-8, without JSON's escapes |
+| number | an integer or a `float 64` (section 9.3) |
+| `true`, `false` | `true`, `false` |
+| `null` | `nil` |
+
+**What a gateway sends** is always the smallest form: `positive fixint`, `uint 8` to `uint 64` for
+numbers of 0 or more, `negative fixint`, `int 8` to `int 64` for those below 0, `fixstr` or `str 8` to
+`str 32`, `fixarray` or `array 16` to `array 32`, `fixmap` or `map 16` to `map 32`, and `float 64`. It
+never sends `float 32`, `bin` or `ext`.
+
+**What a client may send** is any form of those types, `float 32` among them: `1` as an `int 32` is
+as good as a `positive fixint`. In the fields of the message itself:
+
+- An empty payload means an empty map, as it means `{}` in JSON.
+- `nil` for a field counts as the field being absent.
+- `h`, `before`, `limit` and `seq` must be MessagePack integers, of any width, signed or not. A float
+  is not one, whatever its value: `h`, `before` and `limit` then get `bad-payload`, and a `sync` with
+  such a `seq` is answered `resynced`, as one from a client that is behind.
+- `noreply` and `create` count only when they are the boolean `true`.
+
+### 9.3 Numbers
+
+From JSON to MessagePack (what a gateway does to the payloads of a room):
+
+- A number written without a fraction and without an exponent that fits 64 bits (-2^63 to 2^64 - 1)
+  becomes an integer.
+- Every other number becomes a `float 64`: `1.0`, `1e2`, `0.1`, and a whole number beyond 64 bits.
+
+From MessagePack to JSON (what a gateway does to the payloads of a client):
+
+- An integer becomes its digits, over the full range of `int 64` and `uint 64`.
+- A `float 64` becomes the shortest number that reads back as the same double, and a `float 32` the
+  shortest that reads back as the same `float 32`: `0.1` in a `float 32` is `0.1` in the room.
+
+So a number that a double cannot hold exactly is rounded on a connection in MessagePack: a decimal with
+more than about 15 significant digits, or a whole number beyond 64 bits. Its spelling is not kept either:
+`0.10` arrives as `0.1`. **Send a value that must arrive digit for digit, such as an amount of money
+or a 128-bit id, as a string.** That is good advice in JSON too, where a browser reads every number
+as a double.
+
+### 9.4 What a gateway refuses
+
+**Malformed: dropped without a reply**, as a payload that is not a JSON object is on a connection in
+JSON. The message is cut short, holds the byte `0xc1`, has bytes after its map, is not a map, or has
+a `str` (a value or a key, at any level, also in a field the gateway does not know) that is not valid
+UTF-8.
+
+**Not JSON: answered `rejected` with `bad-payload`** and a `reason`. The message is well-formed, but holds
+something that a room, which reads JSON, cannot be given:
+
+- in `d`, `options` or `data`: `bin`, `ext` (timestamps too), a map key that is not a `str`, NaN or an
+  infinity, or more than 63 levels of maps and arrays (the message around it is the 64th);
+- in `d`, `options` or `data`: a value whose JSON is larger than the gateway accepts (section 9.5);
+- a key of the message itself that is not a `str`.
+
+This holds for commands and for every `sys` request. No room has been asked, so nothing has changed.
+A message with `noreply` gets no answer, as always. A room type that does not exist is answered
+`unknown-room-type` first. In a field that the gateway does not know, any well-formed value is
+ignored. Send binary data as a string, in Base64 for example.
+
+**A payload MessagePack cannot carry.** A room can write JSON that has no MessagePack form: a number
+beyond the range of a double (`1e400`), or an escape for half of a surrogate pair. A connection in
+JSON gets such a message, and one in MessagePack does not. An event is then missing from the sequence, a
+snapshot does not arrive, or a reply stays out. Sections 5 and 6 already say what a client does about
+each. The gateway logs an error that names the room.
+
+### 9.5 Limits
+
+| Limit | In JSON | In MessagePack |
+|---|---|---|
+| The gateway's `MaxPayloadBytes`, for what a client publishes | The payload as sent. | The payload as sent, and again the JSON of each of `d`, `options` and `data`. A payload over the first is refused in the PUBACK; one over the second gets `bad-payload`. |
+| The gateway's `MaxOutgoingBytes`, and the maximum packet size of the client | The bytes sent. | The bytes sent. A message can therefore be too large in one format and not in the other. A catch-up or a page that is cut to fit is cut by the bytes of the connection's own format. |
+| The 32 KiB of a catch-up or a page | The payloads as JSON. | The payloads as JSON: the room counts them before any gateway converts them. |
+
+### 9.6 Example
+
+The event of section 4.1 is 96 bytes in JSON and 65 in MessagePack:
+
+```json
+{"t":"moved","room":"chess/abc123","ri":"c1a0","se":"7f30","seq":42,"d":{"from":"e2","to":"e4"}}
+```
+
+```
+86                                       map of 6
+a1 74  a5 6d 6f 76 65 64                 "t": "moved"
+a4 72 6f 6f 6d                           "room":
+   ac 63 68 65 73 73 2f 61 62 63 31 32 33    "chess/abc123"
+a2 72 69  a4 63 31 61 30                 "ri": "c1a0"
+a2 73 65  a4 37 66 33 30                 "se": "7f30"
+a3 73 65 71  2a                          "seq": 42
+a1 64  82                                "d": map of 2
+   a4 66 72 6f 6d  a2 65 32                  "from": "e2"
+   a2 74 6f  a2 65 34                        "to": "e4"
+```
+
+A command with the same payload, as a client sends it (35 bytes; 54 in JSON):
+
+```
+83                                       map of 3
+a3 63 6d 64  a4 30 62 36 65              "cmd": "0b6e"
+a2 72 69  a4 63 31 61 30                 "ri": "c1a0"
+a1 64  82                                "d": map of 2
+   a4 66 72 6f 6d  a2 65 32                  "from": "e2"
+   a2 74 6f  a2 65 34                        "to": "e4"
+```
+
+### 9.7 Example files
+
+[`protocol-golden/msgpack/`](protocol-golden/msgpack/) holds three kinds of file. The tests of the
+gateway and of both clients read them, and a third-party client can too:
+
+- **`<name>.hex`**, one for each JSON example in `protocol-golden/`: the MessagePack form of that message
+  in lowercase hexadecimal, exactly as a gateway or a GrainWire client writes it.
+- **[`values.json`](protocol-golden/msgpack/values.json)**: values in both forms. Each has `msgpack` (in
+  hexadecimal) and either `json`, the value itself, or `jsonText`, its JSON text, where the spelling
+  matters. The MessagePack always reads as that value. With `canonical` true, the JSON is also written as
+  exactly these bytes; with `canonical` false they are a form a client may send and a gateway never does.
+- **[`refused.json`](protocol-golden/msgpack/refused.json)**: MessagePack that has no JSON. `why` is
+  `malformed` or `not-json`, the two cases of section 9.4.
