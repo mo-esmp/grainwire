@@ -112,6 +112,7 @@ Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 - [Benchmarks](docs/benchmarks.md)
 - [Chess sample](samples/Chess/README.md): a complete small game with a browser client
 - [Chat sample](samples/Chat/README.md): private and group chat with a database, a Web API and a Blazor client
+- [Feed sample](samples/Feed/README.md): notice feeds whose rooms keep what is posted, so a reader who was away is caught up
 
 ## Limits of v1
 

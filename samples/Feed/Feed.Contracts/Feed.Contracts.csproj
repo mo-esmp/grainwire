@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>FeedSample.Contracts</RootNamespace>
+    <AssemblyName>FeedSample.Contracts</AssemblyName>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- Every build writes the contract as TypeScript types for the browser client. -->
+    <GrainWireTypeScriptFile>../Feed.WebClient/src/feed.contract.ts</GrainWireTypeScriptFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/GrainWire.Contracts/GrainWire.Contracts.csproj" />
+    <!-- The contract generator. An app that references the GrainWire.Contracts package gets it, and the
+         import below, with the package; a project reference does not carry them. -->
+    <ProjectReference Include="../../../src/GrainWire.Contracts.Generators/GrainWire.Contracts.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Import Project="../../../src/GrainWire.Contracts/build/GrainWire.Contracts.targets" />
+</Project>

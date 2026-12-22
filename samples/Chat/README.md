@@ -100,6 +100,10 @@ only in Development, where it needs no sign-in; see [`ChatServerHost.cs`](Chat.S
   every open chat's title and members, and the usernames of everyone online.
 - **Sign-up limits and password reset.** Anyone can sign up as often as they like, and a forgotten password
   cannot be recovered.
+- **GrainWire's kept events.** A room can keep its events, catch up a client that was away and page back
+  ([Keeping events](../../docs/rooms.md#keeping-events)), but this sample keeps its messages in its database: a member
+  reads every public event a room kept, also those from before they joined, where a chat member sees only what was
+  sent after they were added; and the messages are searched. The [feed sample](../Feed/README.md) shows kept events.
 - **Message history for people who were out.** The server has no per-user copy. Someone who leaves a group and
   is added again sees only what is said after they come back, not what they saw before. A phone app would keep
   the old messages on the device.

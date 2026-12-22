@@ -168,6 +168,12 @@ First preview.
     `Rules:MaxConnections` is now `Rules:MaxConcurrentCalls`, and `Rules:Secret` signs the requests. `server.py`
     refuses unsigned requests with `401` when `RULES_SECRET` is set, and `npm run e2e:bridge` runs signed.
     `chess_rules.py` asks for `serverNow` with `"clockField": "serverNow"`.
+- The feed sample ([#23](https://github.com/mo-esmp/grainwire/issues/23)), `samples/Feed`: notice feeds whose rooms
+  keep what is posted. It shows `keep: true` next to an event that is not kept, a client caught up after a dropped
+  connection and after it was removed, `historyGap` and paging back with `history()`, a private kept event for a
+  player who is not in the room (`@name` mentions), a storage provider so that a feed outlives its readers, and an
+  HTTP endpoint that posts with `IRoomCommands` and an idempotency key. A TypeScript browser client with Playwright
+  tests. The chat sample keeps its own history, and its README says why.
 - `GrainWire.Rules`, a new package ([#52](https://github.com/mo-esmp/grainwire/issues/52)): a room whose rules run as
   an HTTP service in any language ([Rules services](docs/rules-services.md)). A room class is one line,
   `[RoomType("chess")] public sealed class ChessRoom : RulesRoomGrain;`, and `gw.AddRules("chess", rules => ...)`
