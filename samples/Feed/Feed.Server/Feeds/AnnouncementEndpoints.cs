@@ -21,8 +21,9 @@ public static class AnnouncementEndpoints
     /// </summary>
     /// <returns>
     /// 200 with the notice; 400 for a feed id, key, author or text that is not valid; 404 when the feed does not exist
-    /// (an announcement never creates one); 503 when the room could not answer. A 503 whose outcome is unknown says
-    /// so: send it again with the same key.
+    /// (an announcement never creates one); 503 when the room could not answer. A 503 with the code
+    /// <c>outcome-unknown</c> may have posted the notice: a call with a key is sent again with the same key, and a call
+    /// without one is sent again only once the feed shows that it was not posted.
     /// </returns>
     public static IEndpointRouteBuilder MapAnnouncements(this IEndpointRouteBuilder app)
     {
@@ -59,7 +60,14 @@ public static class AnnouncementEndpoints
         }
         catch (TimeoutException)
         {
-            return Problem(StatusCodes.Status503ServiceUnavailable, "outcome-unknown", "The feed did not answer in time. It may have posted the notice: send it again with the same Idempotency-Key.");
+            // Only a key makes sending it again safe: without one, a notice that was posted before the timeout would be
+            // posted twice, and so it would with a key added now.
+            return Problem(
+                StatusCodes.Status503ServiceUnavailable,
+                "outcome-unknown",
+                key is null
+                    ? "The feed did not answer in time, and it may have posted the notice. Check the feed before you send it again; send an Idempotency-Key to make a retry safe."
+                    : "The feed did not answer in time, and it may have posted the notice. Send it again with the same Idempotency-Key: it is posted once.");
         }
 
         return result switch

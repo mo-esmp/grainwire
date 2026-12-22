@@ -1,11 +1,19 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext, Browser, BrowserContext, Page, WebSocketRoute } from "@playwright/test";
 
-/** A reader in their own browser context, with a switch that cuts their connection like a network failure. */
+/**
+ * A reader in their own browser context, with a switch that cuts their connection like a network failure, and one that
+ * holds back the messages the page sends whose text holds a word (an MQTT topic such as `sys/join`) until released.
+ */
 interface Reader {
   page: Page;
   goOffline: () => Promise<void>;
   goOnline: () => void;
+  hold: (topic: string) => void;
+  /** How many messages are held back. */
+  held: () => number;
+  /** Sends the held messages that are still on an open connection, in order, and stops holding. */
+  release: () => void;
 }
 
 /** The browser contexts a test opened. Each is closed after its test, so that its connections end with it. */
@@ -22,6 +30,8 @@ async function reader(browser: Browser, name: string): Promise<Reader> {
   const page = await context.newPage();
 
   let offline = false;
+  let holding: string | undefined;
+  const held: { socket: WebSocketRoute; server: WebSocketRoute; message: string | Buffer }[] = [];
   const open = new Set<WebSocketRoute>();
   await page.routeWebSocket(/\/mqtt$/, (socket) => {
     if (offline) {
@@ -30,6 +40,12 @@ async function reader(browser: Browser, name: string): Promise<Reader> {
     }
 
     const server = socket.connectToServer();
+
+    // With a handler, what the page sends is no longer passed on by itself.
+    socket.onMessage((message) => {
+      if (holding !== undefined && message.includes(holding)) held.push({ socket, server, message });
+      else server.send(message);
+    });
     open.add(socket);
     socket.onClose(() => {
       open.delete(socket);
@@ -45,6 +61,16 @@ async function reader(browser: Browser, name: string): Promise<Reader> {
     },
     goOnline: () => {
       offline = false;
+    },
+    hold: (topic) => {
+      holding = topic;
+    },
+    held: () => held.length,
+    release: () => {
+      holding = undefined;
+      for (const { socket, server, message } of held.splice(0)) {
+        if (open.has(socket)) server.send(message);
+      }
     },
   };
 }
@@ -242,4 +268,103 @@ test("a notice whose text is markup is shown as text", async ({ browser }) => {
   await expect(alice.page.locator("#notices .notice .text")).toHaveText([markup]);
   await expect(alice.page.locator("#notices img, #notices b")).toHaveCount(0);
   expect(await alice.page.title()).toBe("GrainWire Feed");
+});
+
+test("a page of history asked for before a gap is dropped, and paging back still reaches every notice", async ({ browser, request }) => {
+  const id = feedId("stale-page");
+  const alice = await reader(browser, "alice");
+  await openFeed(alice.page, id);
+  for (let i = 1; i <= 31; i++) await announce(request, id, `n${i}`);
+  await expect(alice.page.locator("#notices .notice")).toHaveCount(31);
+
+  // Alice opens the feed again in a fresh page: the first page holds the newest 30, so one notice is left to load.
+  await alice.page.reload();
+  await expect(alice.page.locator("#notices .notice")).toHaveCount(30);
+
+  // "Load earlier" is asked for, and held back on its way. Then the connection drops and more than one catch-up's worth
+  // is posted. The page asked for before ends before a hole: it must not end the paging.
+  alice.hold("sys/history");
+  await alice.page.locator("#load-earlier").click();
+  await expect.poll(() => alice.held()).toBe(1);
+  await alice.goOffline();
+  await expect(alice.page.locator("#connection")).toHaveText("Connection lost. Reconnecting…");
+  for (let i = 32; i <= 136; i++) await announce(request, id, `n${i}`);
+  alice.goOnline();
+  await expect(alice.page.locator("#gap")).toBeVisible();
+  await expect(alice.page.locator("#notices .notice")).toHaveCount(100);
+
+  // The page is sent again on the new connection, and comes back after the gap.
+  await expect.poll(() => alice.held()).toBeGreaterThan(0);
+  alice.release();
+  await expect(alice.page.locator("#load-earlier")).toBeVisible();
+
+  while (await alice.page.locator("#load-earlier").isVisible()) {
+    const before = await alice.page.locator("#notices .notice").count();
+    await alice.page.locator("#load-earlier").click();
+    await expect.poll(async () => (await alice.page.locator("#load-earlier").isVisible()) ? await alice.page.locator("#notices .notice").count() : -1).not.toBe(before);
+  }
+
+  expect(await texts(alice.page)).toEqual(Array.from({ length: 136 }, (_, i) => `n${i + 1}`));
+  expect(await positions(alice.page)).toEqual(Array.from({ length: 136 }, (_, i) => i + 1));
+});
+
+test("a join that finishes after Back is not shown, and the feed is left", async ({ browser }) => {
+  const id = feedId("back");
+  const bob = await reader(browser, "bob");
+  await openFeed(bob.page, id);
+
+  const alice = await reader(browser, "alice");
+  await alice.page.goto("/");
+  await expect(alice.page.locator("#open")).toBeVisible();
+  alice.hold("sys/join");
+  await alice.page.evaluate((feed) => {
+    location.hash = `#/f/${feed}`;
+  }, id);
+  await expect.poll(() => alice.held()).toBe(1);
+  await alice.page.goBack();
+  await expect(alice.page.locator("#open")).toBeVisible();
+
+  // The join goes through after Back. The page does not show it, and leaves the feed: bob sees alice as reconnecting
+  // for her grace period (3 seconds in these tests), then gone.
+  alice.release();
+  await expect(bob.page.locator("#readers")).toHaveText("1 reading now, 1 reconnecting");
+  await expect(bob.page.locator("#readers")).toHaveText("1 reading now", { timeout: 20_000 });
+  await expect(alice.page.locator("#open")).toBeVisible();
+  await expect(alice.page.locator("#title")).toHaveCount(0);
+  expect(alice.page.url()).not.toContain("#/f/");
+});
+
+test("a name changed in another tab connects this tab again, so a post is never sent under the old name", async ({ browser }) => {
+  const id = feedId("names");
+  const context = await browser.newContext();
+  contexts.push(context);
+  const first = await context.newPage();
+  const second = await context.newPage();
+
+  async function openAs(page: Page, name: string): Promise<void> {
+    await page.goto("/");
+    await page.locator("#name").fill(name);
+    await page.locator("#feed-id").fill(id);
+    await page.locator("#open").click();
+    await expect(page.locator("#post")).toBeEnabled();
+  }
+
+  await openAs(first, "alice");
+  await openAs(second, "bobby");
+
+  // The tabs share local storage, so the first tab's home page now shows bobby. A recent feed opened from it is opened
+  // as bobby too, on a new connection.
+  await first.getByRole("link", { name: "← Feeds" }).click();
+  await expect(first.locator("#name")).toHaveValue("bobby");
+  await first.locator(`a[href="#/f/${id}"]`).click();
+  await post(first, "who am I?");
+  await expect(second.locator("#notices .notice .author")).toHaveText(["bobby"]);
+
+  // Mentions follow the name too: this tab reads bobby's, and alice's no longer reaches it.
+  const carol = await reader(browser, "carol");
+  await openFeed(carol.page, id);
+  await post(carol.page, "@alice and @bobby");
+  await expect(first.locator("#mentions .notice .text")).toHaveText(["@alice and @bobby"]);
+  await expect(first.locator("#mentions .notice")).toHaveCount(1);
+  await expect(second.locator("#mentions .notice")).toHaveCount(1);
 });

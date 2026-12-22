@@ -56,6 +56,21 @@ let more = true;
 /** True once notices were dropped from the top of the page (MaxNotices): pages then name where they end. */
 let trimmed = false;
 let loading = false;
+/**
+ * Counts the gaps of the open feed. A page asked for before a gap is not applied after it: it ends before a hole that the
+ * page no longer shows, and the client library has already moved its own starting point.
+ */
+let pagingEpoch = 0;
+
+/** Counts the routes opened in this tab, so that a connection or a join that finishes after the next route is ignored. */
+let navigation = 0;
+/** The feed the current route shows, or undefined on the home page. */
+let currentFeed: string | undefined;
+/** The name this tab's connection was made with: its player id. Other tabs share local storage, not the connection. */
+let connectedAs: string | undefined;
+let connecting: Promise<GrainWireClient> | undefined;
+/** Removes the handlers the open feed added to its room. */
+let unsubscribers: (() => void)[] = [];
 
 // ---------------------------------------------------------------- who you are
 
@@ -104,6 +119,8 @@ function route(): void {
 }
 
 function showHome(): void {
+  navigation++;
+  currentFeed = undefined;
   void leaveFeed();
   const name = el("input", { id: "name", maxLength: 24, value: readerName() });
   const feed = el("input", { id: "feed-id", maxLength: 128, placeholder: "releases", value: "" });
@@ -139,14 +156,8 @@ function showHome(): void {
       return;
     }
 
-    if (chosen !== localStorage.getItem("feed.name")) {
-      // The name is the connection's player id, so a new one needs a new connection.
-      localStorage.setItem("feed.name", chosen);
-      const old = client;
-      client = undefined;
-      void old?.close();
-    }
-
+    // Opening the feed connects again when this tab's connection has another name.
+    localStorage.setItem("feed.name", chosen);
     sessionStorage.setItem(`feed.title.${id}`, title.value.trim());
     location.hash = `#/f/${id}`;
   });
@@ -165,41 +176,90 @@ function resetFeed(): void {
   more = true;
   trimmed = false;
   loading = false;
+  pagingEpoch++;
+}
+
+/**
+ * This tab's connection for `name`. The name is the player id, and local storage is shared with other
+ * tabs that may have changed it, so a connection made with another name is closed and a new one made.
+ */
+async function clientFor(name: string): Promise<GrainWireClient> {
+  if (connectedAs !== name) {
+    const old = connecting;
+    connecting = undefined;
+    client = undefined;
+    connectedAs = name;
+    void old?.then((previous) => previous.close(), () => undefined);
+  }
+
+  const attempt = connecting ??= connect({
+    url: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/mqtt`,
+    username: name,
+    token: "dev",
+  }).then((connected) => {
+    if (connecting === attempt) {
+      client = connected;
+      connected.onStateChange(() => {
+        if (client === connected) renderHeader();
+      });
+    }
+
+    return connected;
+  });
+
+  try {
+    return await attempt;
+  } catch (error) {
+    // A failed connection is not kept: the next feed opened tries again.
+    if (connecting === attempt) {
+      connecting = undefined;
+      connectedAs = undefined;
+    }
+
+    throw error;
+  }
 }
 
 async function openFeed(id: string): Promise<void> {
+  const visit = ++navigation;
+  currentFeed = id;
   await leaveFeed();
+  if (visit !== navigation) return;
   resetFeed();
   app.replaceChildren(el("main", { className: "feed" }, el("p", { className: "status", textContent: "Connecting…" })));
   const title = sessionStorage.getItem(`feed.title.${id}`) || undefined;
   sessionStorage.removeItem(`feed.title.${id}`);
+  const name = readerName();
+  let joined: TypedRoom<FeedRoom>;
   try {
-    if (!client) {
-      client = await connect({
-        url: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/mqtt`,
-        username: readerName(),
-        token: "dev",
-      });
-      client.onStateChange(() => renderHeader());
-    }
+    const connected = await clientFor(name);
+    if (visit !== navigation) return;
 
     // Opening a feed that does not exist creates it; the title is used only then.
-    room = await client.join(FeedRoom, id, { create: true, options: { title } });
+    joined = await connected.join(FeedRoom, id, { create: true, options: { title } });
   } catch (error) {
+    if (visit !== navigation) return;
     app.replaceChildren(el("main", { className: "feed" },
       el("p", { className: "status", textContent: describe(error) }),
       el("p", {}, el("a", { href: "#/", textContent: "Back" }))));
     return;
   }
 
+  if (visit !== navigation) {
+    // Another route was opened while this join was on its way. A route on the same feed with the same connection gets
+    // this very room from its own join, so it is left only when nothing now shows it.
+    if (currentFeed !== id || connectedAs !== name) void joined.leave().catch(() => undefined);
+    return;
+  }
+
+  room = joined;
   remember(id);
-  const joined = room;
   layout();
 
   // A notice. A replayed one was missed while this client was away: after a reconnect, after it was removed from the
   // feed for being away longer than the grace period, or after the room restarted. Replayed notices come before the
   // snapshot that ends their catch-up.
-  joined.on("posted", (notice, meta) => {
+  unsubscribers.push(joined.on("posted", (notice, meta) => {
     if (joined !== room) return;
     const h = positionOf(meta);
     if (h === undefined) return;
@@ -210,36 +270,37 @@ async function openFeed(id: string): Promise<void> {
     }
 
     add({ h, notice, replayed: meta.replayed === true });
-  });
+  }));
 
-  joined.on("mentioned", (notice, meta) => {
+  unsubscribers.push(joined.on("mentioned", (notice, meta) => {
     if (joined !== room) return;
     const h = positionOf(meta);
     if (h !== undefined) addMention({ h, notice, replayed: meta.replayed === true });
-  });
+  }));
 
-  joined.on("topic-changed", (changed) => {
+  unsubscribers.push(joined.on("topic-changed", (changed) => {
     if (joined !== room || !view) return;
     view = { ...view, topic: changed.topic ?? null };
     renderHeader();
-  });
+  }));
 
-  joined.onSnapshot((snapshot, info) => {
+  unsubscribers.push(joined.onSnapshot((snapshot, info) => {
     if (joined !== room) return;
     applySnapshot(snapshot, info);
-  });
+  }));
 
-  joined.onPresence(() => renderHeader());
-  joined.onClosed((closed) => {
+  unsubscribers.push(joined.onPresence(() => renderHeader()));
+  unsubscribers.push(joined.onClosed((closed) => {
     if (joined !== room) return;
     closedMessage = closed.reason === "lost" ? "This feed was lost on the server." : (closed.message ?? "This feed was closed.");
     renderHeader();
-  });
+  }));
 
   renderHeader();
 }
 
 async function leaveFeed(): Promise<void> {
+  for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
   const leaving = room;
   room = undefined;
   await leaving?.leave().catch(() => undefined);
@@ -264,6 +325,10 @@ function applySnapshot(snapshot: FeedView, info: SnapshotInfo): void {
     gap = true;
     more = true;
     trimmed = false;
+
+    // A page on its way ends before the hole: drop it when it comes, and let the next one start from here.
+    pagingEpoch++;
+    loading = false;
     renderNotices();
   } else if (catchUpStart !== undefined) {
     renderNotices();
@@ -322,21 +387,22 @@ function insertionPoint(items: Item[], h: number): number {
 async function loadEarlier(): Promise<void> {
   const reading = room;
   if (!reading || loading || !more) return;
+  const epoch = pagingEpoch;
   loading = true;
   renderHeader();
   try {
     // Without a position, each call continues where the last ended, starting before what this client was given since
     // it joined (or since a gap). Once the page has dropped notices from its top, it names where the page ends.
     const page = await reading.history<Notice>({ limit: PageSize, before: trimmed ? notices[0]?.h : undefined });
-    if (reading !== room) return;
+    if (reading !== room || epoch !== pagingEpoch) return;
     more = page.more;
     for (const kept of page.events) addKept(kept);
     // The page holds what came before the replayed notices, so what the gap notice spoke of is being read now.
     gap = false;
   } catch (error) {
-    setError(describe(error));
+    if (reading === room && epoch === pagingEpoch) setError(describe(error));
   } finally {
-    if (reading === room) {
+    if (reading === room && epoch === pagingEpoch) {
       loading = false;
       renderNotices();
       renderHeader();

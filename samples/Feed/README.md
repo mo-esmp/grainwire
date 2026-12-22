@@ -78,7 +78,9 @@ maps it only in Development.
     -d '{"author": "ci-bot", "text": "Build 41 passed"}'
   ```
 
-  Send it twice: the second answers with the same notice and posts nothing. Open the feed: the announcement is
+  Send it twice: the second answers with the same notice and posts nothing. That is what makes a retry safe: when
+  the server answers `503` with `outcome-unknown`, the notice may have been posted, so send it again with the same
+  key, or, without a key, look at the feed first. Open the feed: the announcement is
   there. A feed that was never opened answers `404`; an announcement does not create one.
 - **Miss a lot.** Go offline and post more than 100 notices (a loop of the `curl` above, without the key). Come back:
   the page says some were missed, and "Load earlier" reads them.
@@ -104,10 +106,12 @@ maps it only in Development.
 ## Develop
 
 The server is covered by tests in `tests/GrainWire.Tests`:
-[`FeedServerTests.cs`](../../tests/GrainWire.Tests/FeedServerTests.cs), through the .NET client and the endpoint, and
+[`FeedServerTests.cs`](../../tests/GrainWire.Tests/FeedServerTests.cs), through the .NET client and the endpoint,
+[`FeedAnnouncementTimeoutTests.cs`](../../tests/GrainWire.Tests/FeedAnnouncementTimeoutTests.cs) and
 [`FeedRulesTests.cs`](../../tests/GrainWire.Tests/FeedRulesTests.cs).
 
 The client has browser tests, [`feed.spec.ts`](Feed.WebClient/e2e/feed.spec.ts): readers who drop, are removed,
-miss more than one catch-up carries and page back, mentions, the topic, and an announcement into an empty feed.
+miss more than one catch-up carries and page back (also with a page that was on its way when the gap came), mentions,
+the topic, an announcement into an empty feed, Back while a feed is opening, and a name changed in another tab.
 `npm run e2e` in `Feed.WebClient` builds the page and starts the server on ports of its own with a grace period of
 3 seconds (run `npm ci` and `npx playwright install chromium` once first).
