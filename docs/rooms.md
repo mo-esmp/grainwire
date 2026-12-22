@@ -411,7 +411,8 @@ One catch-up carries at most 100 events and 32 KiB of payload, and always at lea
 more was missed than that, or than is still kept, the client gets the newest ones and its
 snapshot says there is a gap. A client can also read older kept events page by page. Both are in
 the [client API](api-reference.md#kept-events); the messages are in the
-[wire protocol](protocol.md).
+[wire protocol](protocol.md). The [feed sample](../samples/Feed/README.md) shows all of it: kept and
+unkept events, catching up, a gap, paging back, private kept events and a feed nobody has open.
 
 ### Who can read a kept event
 
