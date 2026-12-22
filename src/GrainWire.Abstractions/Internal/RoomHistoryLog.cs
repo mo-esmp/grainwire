@@ -23,7 +23,7 @@ internal readonly record struct HistoryRead(List<KeptEvent>? Events, long Covere
 /// <remarks>
 /// One instance belongs to one activation of one room, and is used from that grain's turns only.
 /// </remarks>
-internal sealed class RoomHistoryLog(IBlockStore<HistoryBlock> blocks, RoomHistoryOptions options, ILogger log)
+internal sealed class RoomHistoryLog(IBlockStore<HistoryBlock> blocks, RoomHistoryOptions options, RoomLog log)
 {
     private readonly SealedBlocks<HistoryBlock> _sealed = new(blocks, "kept events", log);
 
@@ -285,7 +285,7 @@ internal sealed class RoomHistoryLog(IBlockStore<HistoryBlock> blocks, RoomHisto
         }
         catch (Exception ex)
         {
-            log.LogWarning(ex, "A block of kept events ({Block}) could not be read.", info.Number);
+            log.Logger.LogWarning(log.Exception(ex), "A block of kept events ({Block}) of room {RoomType}/{Room} could not be read.", info.Number, log.RoomType, log.Room());
             return null;
         }
 
@@ -293,7 +293,7 @@ internal sealed class RoomHistoryLog(IBlockStore<HistoryBlock> blocks, RoomHisto
         // or written by something other than the commit that sealed this one, and the one the index names is missing.
         if (block is null || block.Incarnation != incarnation || block.Seal != info.Seal || block.First != info.First || block.Entries.Count != info.Count)
         {
-            log.LogWarning("A block of kept events ({Block}) is missing or is not the one the room sealed.", info.Number);
+            log.Logger.LogWarning("A block of kept events ({Block}) of room {RoomType}/{Room} is missing or is not the one the room sealed.", info.Number, log.RoomType, log.Room());
             return null;
         }
 

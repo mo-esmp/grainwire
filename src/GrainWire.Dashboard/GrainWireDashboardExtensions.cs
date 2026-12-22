@@ -36,6 +36,7 @@ public static class GrainWireDashboardExtensions
         });
         services.TryAddSingleton(static provider => new AnswerCache(provider.GetService<TimeProvider>() ?? TimeProvider.System));
         services.TryAddSingleton<DashboardAccess>();
+        LogIds.Register(services);
         services.TryAddSingleton<DashboardApi>();
         return services;
     }

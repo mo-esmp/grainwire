@@ -1,5 +1,6 @@
 ﻿using System.Text;
 using System.Text.Json;
+using GrainWire.Internal;
 using GrainWire.Protocol;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
@@ -385,7 +386,7 @@ public sealed class GatewayMessagePackTests(GatewayClusterFixture cluster, Messa
         Assert.Contains("\"text\":nonsense", Encoding.UTF8.GetString(Assert.Single(json.Unreadable())));
         LogEntry logged = Assert.Single(ErrorsOf(room));
         Assert.Contains("type said", logged.Message);
-        Assert.IsAssignableFrom<JsonException>(logged.Exception);
+        Assert.Matches(@"^System\.Text\.Json\.Json\w*Exception$", logged.ExceptionType);
     }
 
     [Fact]
@@ -461,7 +462,7 @@ public sealed class GatewayMessagePackTests(GatewayClusterFixture cluster, Messa
         Assert.Contains("$snapshot", logged.Message);
         Assert.Contains("without 1 of its kept events", logged.Message);
         Assert.Contains("said at history position 2", logged.Message);
-        Assert.IsAssignableFrom<JsonException>(logged.Exception);
+        Assert.Matches(@"^System\.Text\.Json\.Json\w*Exception$", logged.ExceptionType);
 
         // The same for a sync from a client that is behind.
         JsonElement synced = await messagePack.Request(room, "sys/sync", new() { ["ri"] = ri, ["se"] = cut.Str("se"), ["seq"] = -1, ["h"] = 0 });
@@ -582,7 +583,7 @@ public sealed class GatewayMessagePackTests(GatewayClusterFixture cluster, Messa
     }
 
     private List<LogEntry> ErrorsOf(string room) =>
-        [.. own.Log.Entries().Where(e => e.Level == LogLevel.Error && e.Message.Contains(room, StringComparison.Ordinal))];
+        [.. own.Log.Entries().Where(e => e.Level == LogLevel.Error && e.Names(LogIds.Address(room), LogIds.For(own.Node.App.Services)))];
 }
 
 /// <summary>

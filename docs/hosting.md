@@ -74,7 +74,9 @@ gateway the same options, `UserChannels` above all: a client that reconnects thr
 without user channels loses its channel until it reconnects through one that has them
 ([A channel for each user](rooms.md#a-channel-for-each-user)). `MessagePack` is more forgiving: a
 client that asked for MessagePack and reconnects through a gateway that does not offer it carries on
-in JSON, so it can be turned on one gateway at a time.
+in JSON, so it can be turned on one gateway at a time. Give every silo and gateway the same
+`GrainWireLogOptions` too, so that their log lines name one room by the same value
+([Logs](security.md#logs)).
 `AddGrainWireClient` is in the `GrainWire` namespace (package `GrainWire.Abstractions`). It also
 registers `IRoomCommands`, so any app that is an Orleans client, with or without a gateway, can send
 rooms commands ([Commands from the server](rooms.md#commands-from-the-server)).

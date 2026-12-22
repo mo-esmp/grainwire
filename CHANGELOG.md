@@ -174,6 +174,24 @@ First preview.
   player who is not in the room (`@name` mentions), a storage provider so that a feed outlives its readers, and an
   HTTP endpoint that posts with `IRoomCommands` and an idempotency key. A TypeScript browser client with Playwright
   tests. The chat sample keeps its own history, and its README says why.
+- **Room ids are kept out of the logs** ([#44](https://github.com/mo-esmp/grainwire/issues/44)): GrainWire's log lines
+  name a room by its type and a value that stands for its id, `chess/#3f9a1c0e7b2d4a65`, so that whoever reads the
+  logs does not learn the ids of private rooms ([Logs](docs/security.md#logs)).
+  - `GrainWire.Abstractions`: new `GrainWireLogOptions`, set with `services.Configure<GrainWireLogOptions>(...)` and
+    read by every GrainWire part of a host. The value is the first 8 bytes of HMAC-SHA256 over `type/id`, keyed with
+    `IdKey` (at least 32 bytes, else the host does not start) or, without one, with a key made from the cluster's
+    `ServiceId`, so that every silo and gateway writes the same value with nothing to set up. That default key is not
+    secret: set `IdKey` when ids can be guessed or are personal, as a user channel's player id is. `RawIds` writes
+    ids as before. An exception logged with a line about a room is logged as a stand-in (`RedactedException`)
+    whose message, stack trace and text are the original's with the room's id replaced by the value, and which
+    carries nothing else of it (no `Data`, inner exceptions or properties); Orleans puts the grain id in the text
+    of a call that timed out, and a storage provider may put it in a failed save's.
+  - Every line that names a room (41: the room's 14, the gateway's 12, the rules room's one, and 14 about its
+    stored blocks, remembered commands and history log, which named a block but not its room before) has the
+    properties `RoomType` and `Room`; the gateway's lines had one property, `Room`, with `type/id`, and some of the
+    room's had no `RoomType`. Client ids are written as before: MqttWire writes them too, and they are not secret.
+  - `GrainWire.Dashboard`: a room's page says how the logs name it ("logged as chess/#…"), and the API's answer
+    for one room has `logId`.
 - `GrainWire.Rules`, a new package ([#52](https://github.com/mo-esmp/grainwire/issues/52)): a room whose rules run as
   an HTTP service in any language ([Rules services](docs/rules-services.md)). A room class is one line,
   `[RoomType("chess")] public sealed class ChessRoom : RulesRoomGrain;`, and `gw.AddRules("chess", rules => ...)`

@@ -52,6 +52,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private readonly GrainWireGatewayOptions _options;
     private readonly MqttWireServer _server;
     private readonly ILogger<Gateway> _log;
+
+    // How log lines name rooms: by a value that stands for the id, unless the app asks for ids (GrainWireLogOptions).
+    private readonly LogIds _logIds;
     private readonly GatewayMetrics _metrics;
     private readonly PerMinuteLimiter _creations;
     private readonly BatchSequencer _sequencer;
@@ -86,9 +89,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// <param name="server">MqttWire's server, for the connection a reply goes to.</param>
     /// <param name="log">The gateway's log.</param>
     /// <param name="metrics">The gateway's instruments.</param>
+    /// <param name="logIds">How the gateway's log lines name rooms.</param>
     /// <param name="time">The host's clock, for token expiries; <see cref="TimeProvider.System"/> when the host registers none.</param>
     /// <exception cref="ArgumentException">An option has a value the gateway cannot run with, so the host does not start.</exception>
-    public Gateway(IGrainFactory grains, IClusterManifestProvider manifest, IConnectionAuthenticator authenticator, GrainWireGatewayOptions options, MqttWireServer server, ILogger<Gateway> log, GatewayMetrics metrics, TimeProvider? time = null)
+    public Gateway(IGrainFactory grains, IClusterManifestProvider manifest, IConnectionAuthenticator authenticator, GrainWireGatewayOptions options, MqttWireServer server, ILogger<Gateway> log, GatewayMetrics metrics, LogIds logIds, TimeProvider? time = null)
     {
         options.Validate();
         _grains = grains;
@@ -97,13 +101,15 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         _options = options;
         _server = server;
         _log = log;
+        _logIds = logIds;
         _metrics = metrics;
         _maxQoS = (MqttQoS)options.MaxQoS;
         _maxHeldMessages = Math.Max(1, options.MaxOutgoingQueue / 4);
         _maxHeldBytes = options.MaxOutgoingBytes / 4;
         _creations = new PerMinuteLimiter(options.RoomCreationsPerMinute);
         _sequencer = new BatchSequencer(PublishBatchAsync, TimeSpan.FromMilliseconds(250), BatchSequencer.DefaultMaxBacklog, room =>
-            _log.LogWarning("Dropping batches from room {Room}: they arrive faster than they can be published. Its clients catch up with a sync.", room),
+            _log.LogWarning("Dropping batches from room {RoomType}/{Room}: they arrive faster than they can be published. Its clients catch up with a sync.",
+                LogIds.TypeOf(room), _logIds.Room(room)),
             CountDropped);
         _detachRetries = new DetachRetryQueue(SendDetachAsync, TimeSpan.FromSeconds(5));
         _requests = new RequestPump(HandleAsync, CleanUpAsync, options.MaxPendingRequests, log);
@@ -804,7 +810,7 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
         catch (Exception ex)
         {
-            _log.LogWarning(ex, "A call to room {Room} failed.", room);
+            _log.LogWarning(_logIds.Exception(ex, room), "A call to room {RoomType}/{Room} failed.", room.Type, _logIds.Room(room));
             return RoomReply.Error(Wire.Codes.Unavailable, "The room is temporarily unavailable.");
         }
     }
@@ -870,7 +876,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
         catch (Exception ex)
         {
-            _log.LogError(ex, "Could not send the replies held for the close notice of room {Room}.", attachments.Key);
+            _log.LogError(_logIds.Exception(ex, attachments.Address), "Could not send the replies held for the close notice of room {RoomType}/{Room}.",
+                attachments.Address.Type, _logIds.Room(attachments.Address));
         }
     }
 
@@ -942,9 +949,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// <summary>What the room's serializer wrote is JSON's to carry and not MessagePack's. The app has to change it, and this says where.</summary>
     private void LogUnconvertible(JsonException exception, string type, string room) =>
         _log.LogError(
-            exception,
-            "A message of type {Type} from room {Room} was not sent to the connections that use MessagePack: the room's serializer wrote a payload that is not valid JSON, or that MessagePack cannot carry.",
-            type, room);
+            _logIds.Exception(exception, room),
+            "A message of type {Type} from room {RoomType}/{Room} was not sent to the connections that use MessagePack: the room's serializer wrote a payload that is not valid JSON, or that MessagePack cannot carry.",
+            type, LogIds.TypeOf(room), _logIds.Room(room));
 
     /// <summary>
     /// Says which kept event a message had to go without. Nothing is logged when there was none. It stays in the room's
@@ -955,9 +962,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         if (leftOut.Count > 0)
         {
             _log.LogError(
-                leftOut.Exception,
-                "A message of type {Type} from room {Room} was sent to a connection that uses MessagePack without {Count} of its kept events: the room's serializer wrote a payload for the event {Event} at history position {History} that is not valid JSON, or that MessagePack cannot carry.",
-                type, room, leftOut.Count, leftOut.Newest.Type, leftOut.Newest.History);
+                _logIds.Exception(leftOut.Exception, room),
+                "A message of type {Type} from room {RoomType}/{Room} was sent to a connection that uses MessagePack without {Count} of its kept events: the room's serializer wrote a payload for the event {Event} at history position {History} that is not valid JSON, or that MessagePack cannot carry.",
+                type, LogIds.TypeOf(room), _logIds.Room(room), leftOut.Count, leftOut.Newest.Type, leftOut.Newest.History);
         }
     }
 
@@ -1068,7 +1075,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
                                 }
                                 catch (Exception ex)
                                 {
-                                    _log.LogError(ex, "Could not send the replies held behind the close notice of room {Room}.", batch.Room);
+                                    _log.LogError(_logIds.Exception(ex, batch.Room), "Could not send the replies held behind the close notice of room {RoomType}/{Room}.",
+                                        LogIds.TypeOf(batch.Room), _logIds.Room(batch.Room));
                                 }
                             }
                             while (!told);
@@ -1086,7 +1094,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
         catch (Exception ex)
         {
-            _log.LogError(ex, "Could not deliver a batch from room {Room}.", batch.Room);
+            _log.LogError(_logIds.Exception(ex, batch.Room), "Could not deliver a batch from room {RoomType}/{Room}.", LogIds.TypeOf(batch.Room),
+                _logIds.Room(batch.Room));
         }
 
         return Task.CompletedTask;
@@ -1359,8 +1368,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// <summary>A room whose messages outgrow the limit must fail visibly: its members are disconnected, and this says why.</summary>
     private void LogTooLarge(GatewayConnection connection, int bytes, string room) =>
         _log.LogError(
-            "A message of {Bytes} bytes from room {Room} was not sent to {ClientId}, and the connection was closed: it is larger than MaxOutgoingBytes ({Limit} bytes) or than the client accepts.",
-            bytes, room, connection.ClientId, _options.MaxOutgoingBytes);
+            "A message of {Bytes} bytes from room {RoomType}/{Room} was not sent to {ClientId}, and the connection was closed: it is larger than MaxOutgoingBytes ({Limit} bytes) or than the client accepts.",
+            bytes, LogIds.TypeOf(room), _logIds.Room(room), connection.ClientId, _options.MaxOutgoingBytes);
 
     // ---------------------------------------------------------------- leases and clean-up
 
@@ -1448,7 +1457,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
         catch (Exception ex)
         {
-            _log.LogWarning(ex, "Could not renew the lease with room {Room}; trying again on the next round.", roomKey);
+            _log.LogWarning(_logIds.Exception(ex, attachments.Address), "Could not renew the lease with room {RoomType}/{Room}; trying again on the next round.",
+                attachments.Address.Type, _logIds.Room(attachments.Address));
             return;
         }
 
@@ -1492,7 +1502,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
         catch (Exception ex)
         {
-            _log.LogError(ex, "Could not apply the lease renewal of room {Room}.", roomKey);
+            _log.LogError(_logIds.Exception(ex, attachments.Address), "Could not apply the lease renewal of room {RoomType}/{Room}.",
+                attachments.Address.Type, _logIds.Room(attachments.Address));
         }
     }
 
@@ -1540,7 +1551,8 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         }
         catch (Exception ex)
         {
-            _log.LogError(ex, "Could not close room {Room} for the connections that are no longer in it.", attachments.Key);
+            _log.LogError(_logIds.Exception(ex, attachments.Address), "Could not close room {RoomType}/{Room} for the connections that are no longer in it.",
+                attachments.Address.Type, _logIds.Room(attachments.Address));
         }
     }
 
@@ -1634,7 +1646,14 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         catch (Exception ex)
         {
             // Keep it and try again later, otherwise the room would show this player as online forever.
-            _log.LogDebug(ex, "Could not tell room {Room} about a disconnect; will retry.", room);
+            // Checked first: while a silo is down every detach fails, and the room's name is not worked out for a level
+            // nobody writes.
+            if (_log.IsEnabled(LogLevel.Debug))
+            {
+                _log.LogDebug(_logIds.Exception(ex, room), "Could not tell room {RoomType}/{Room} about a disconnect; will retry.", room.Type,
+                    _logIds.Room(room));
+            }
+
             _detachRetries.Add(room, connection);
         }
     }

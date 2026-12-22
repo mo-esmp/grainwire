@@ -1,7 +1,7 @@
 ﻿using System.Text.Json;
 using GrainWire.Internal;
 using GrainWire.Storage;
-using Microsoft.Extensions.Logging.Abstractions;
+using GrainWire.Tests.Support;
 
 namespace GrainWire.Tests;
 
@@ -90,7 +90,7 @@ public class CommandDedupTests
 
         public Fixture Activate()
         {
-            Log = new CommandDedupLog(Blocks, Chunks, Options, Clock, NullLogger.Instance);
+            Log = new CommandDedupLog(Blocks, Chunks, Options, Clock, TestRoomLog.Null);
             return this;
         }
 

@@ -1,7 +1,7 @@
 ﻿using GrainWire.Internal;
 using GrainWire.Protocol;
 using GrainWire.Storage;
-using Microsoft.Extensions.Logging.Abstractions;
+using GrainWire.Tests.Support;
 
 namespace GrainWire.Tests;
 
@@ -55,7 +55,7 @@ public class RoomHistoryLogTests
 
         private RoomHistoryLog? _log;
 
-        public RoomHistoryLog Log => _log ??= new RoomHistoryLog(Blocks, options ?? new RoomHistoryOptions(), NullLogger.Instance);
+        public RoomHistoryLog Log => _log ??= new RoomHistoryLog(Blocks, options ?? new RoomHistoryOptions(), TestRoomLog.Null);
 
         /// <summary>Keeps one event the way a commit does: append, then seal and trim.</summary>
         public async Task<long> Keep(int size = 10, string? only = null, string? except = null)
@@ -463,7 +463,7 @@ public class RoomHistoryLogTests
         }
 
         await fixture.Keep();
-        RoomHistoryLog restarted = new(fixture.Blocks, new RoomHistoryOptions { MaxEvents = 10_000 }, NullLogger.Instance);
+        RoomHistoryLog restarted = new(fixture.Blocks, new RoomHistoryOptions { MaxEvents = 10_000 }, TestRoomLog.Null);
         HistoryRead page = await restarted.ReadAsync(fixture.History, Incarnation, "alice", 0, long.MaxValue, limit: 1, fixture.Now);
         Assert.Equal(Of(385), Positions(page));
         Assert.Equal(0, fixture.Blocks.Reads);
@@ -485,7 +485,7 @@ public class RoomHistoryLogTests
     {
         Fixture fixture = new(new RoomHistoryOptions { MaxEvents = 100_000 });
         await fixture.KeepMany(64 * 40);
-        RoomHistoryLog restarted = new(fixture.Blocks, new RoomHistoryOptions { MaxEvents = 100_000 }, NullLogger.Instance);
+        RoomHistoryLog restarted = new(fixture.Blocks, new RoomHistoryOptions { MaxEvents = 100_000 }, TestRoomLog.Null);
 
         // Positions 198 to 202 are in the fourth of forty blocks.
         HistoryRead page = await restarted.ReadAsync(fixture.History, Incarnation, "alice", 0, before: 203, limit: 5, fixture.Now);
@@ -508,7 +508,7 @@ public class RoomHistoryLogTests
         await fixture.KeepMany(70);
 
         // A second log over the same history and store, as after a restart: it holds no block in memory.
-        RoomHistoryLog restarted = new(fixture.Blocks, new RoomHistoryOptions(), NullLogger.Instance);
+        RoomHistoryLog restarted = new(fixture.Blocks, new RoomHistoryOptions(), TestRoomLog.Null);
         HistoryBlock stored = fixture.Blocks.Stored[0];
         fixture.Blocks.Stored[0] = new HistoryBlock { Incarnation = "another", First = 1, Entries = stored.Entries, Seal = stored.Seal };
         HistoryRead read = await restarted.ReadAsync(fixture.History, Incarnation, "alice", 0, long.MaxValue, RoomHistoryLog.PageEvents, fixture.Now);

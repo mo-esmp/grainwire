@@ -263,7 +263,7 @@ public abstract class RulesRoomGrain : RoomGrain<RulesRoomState>
             _warnedOfState = true;
             _log.LogWarning(
                 "The stored state of room {RoomType}/{Room} is {Bytes} bytes, over MaxStateBytes ({Max}). It is sent as it is; the service must answer with a smaller one.",
-                RoomType, RoomId, stored.Length, _rules.Options.MaxStateBytes);
+                RoomType, LogIds.Room(LogAddress), stored.Length, _rules.Options.MaxStateBytes);
         }
 
         // Awaited on the room's own scheduler: the decision is applied there.

@@ -8,6 +8,10 @@
 - [ ] **Serve over TLS** (`wss://`), so tokens and messages are not readable on the network.
 - [ ] **Use unguessable room ids** for private rooms (128 random bits, like the chess sample).
       Anyone who knows a room's id can ask to join it.
+- [ ] **If room ids can be guessed or are personal, give the log values a secret key**
+      (`GrainWireLogOptions.IdKey`). Log lines name a room by a value that stands for its id, and without a key of
+      yours that value only hides ids that cannot be guessed. A user channel's id is its player's id. See
+      [Logs](#logs).
 - [ ] **Decide who may create rooms and who may join** in `OnCreate`, `OnJoin` and `OnRejoin`.
       By default every authenticated player may do both.
 - [ ] **Return only what a player may see** from `GetSnapshot(viewer)`, and use `SendTo` for
@@ -331,6 +335,102 @@ gateway's `MaxPayloadBytes`, and is refused without a call when it is not JSON i
 for a service that fails keep their place in the room, so they and the members together are never more than
 `RoomOptions.MaxMembers`: a new player who would be one more is turned away (`join-rejected`). An in-memory room with
 no member is kept until its departures are delivered, so while a service is down such rooms stay in memory.
+
+## Logs
+
+Whoever can read the logs, or a service they are sent to, should not learn the ids of private rooms from them. So
+GrainWire's log lines name a room by its type and a value that stands for its id, not by the id:
+
+```
+A call to room chess/#3f9a1c0e7b2d4a65 failed.
+Room chess/#3f9a1c0e7b2d4a65 could not save; the operation was rolled back.
+```
+
+Every line of one room has the same value, on every silo and gateway, so its lines can still be found together, and
+in a structured log they are the properties `RoomType` and `Room` of every line, the gateway's and the room's alike.
+A `#` cannot be part of a room id, so a value is never mistaken for one.
+
+- **The value** is the first 8 bytes of HMAC-SHA256 over the UTF-8 text `type/id`, keyed with the log key, in
+  lowercase hex after a `#`.
+- **The key** is `GrainWireLogOptions.IdKey`, at least 32 random bytes, the same on every silo and gateway. Without
+  one, it is SHA-256 of `GrainWire log ids/` followed by the cluster's `ServiceId`, which every server of the cluster
+  already has, so the values match with nothing to set up. That key is not secret: Orleans writes the `ServiceId` in
+  its own lines. Whoever knows it can work out the value of an id they guess. So the default hides ids that cannot
+  be guessed, such as the 128 random bits recommended above, and nothing else. When ids can be guessed, or are
+  personal (a user channel's id is its player's id, `$user/<player id>`), set a secret key. A server with another
+  key, or none where the others have one, writes other values for the same room.
+- **To write ids as they are,** set `GrainWireLogOptions.RawIds`, where the logs are as private as the rooms, such
+  as on a developer's machine, or for a while to look into one room. It is off by default, also in `Development`.
+
+```csharp
+// Every GrainWire part of the app reads it: silo, gateway, Orleans client and dashboard.
+builder.Services.Configure<GrainWireLogOptions>(builder.Configuration.GetSection("GrainWire:Logging"));
+```
+
+```json
+{ "GrainWire": { "Logging": { "IdKey": "<from your secret store: openssl rand -base64 32>", "RawIds": false } } }
+```
+
+A key shorter than 32 bytes stops the host when it starts.
+
+**To find the lines of one room** you know, open it on the [dashboard](dashboard.md#one-room), which shows
+"logged as chess/#…" for it, or work the value out. Take the key one of two ways, then the value.
+
+With an `IdKey`, the key is its bytes, in hex:
+
+```sh
+key=$(printf '%s' "$ID_KEY_BASE64" | base64 -d | od -An -tx1 | tr -d ' \n')
+printf '%s' "chess/$ROOM_ID" | openssl dgst -sha256 -mac HMAC -macopt hexkey:$key -r | cut -c1-16
+```
+
+Without one, the key comes from the `ServiceId`:
+
+```sh
+key=$(printf '%s' "GrainWire log ids/$SERVICE_ID" | openssl dgst -sha256 -r | cut -c1-64)
+printf '%s' "chess/$ROOM_ID" | openssl dgst -sha256 -mac HMAC -macopt hexkey:$key -r | cut -c1-16
+```
+
+Put a `#` in front of the 16 characters it prints. For the room `chess/0123456789abcdef0123456789abcdef`, the
+`IdKey` of the bytes 0 to 31 (`AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=`) gives `#271bbc039c4c0d20`, and the
+`ServiceId` `dev` with no `IdKey` gives `#08bf736b9d5b9398`.
+
+**An exception logged with a line about a room** goes through the same rule. The line logs a stand-in exception
+in its place, of the type `GrainWire.Internal.RedactedException`. Its message, stack trace and text (`ToString()`,
+which starts with the original's type name and holds its inner exceptions) are the original's with the room's id
+replaced by the value, and nothing else of the original is carried: not its `Data`, its inner exceptions as
+objects, or any property of its own, since a logger or the service your logs go to may write any of them. The
+original's type name is in its `OriginalType`. Where the room's id has at least 8 characters, it is replaced
+wherever it appears; a shorter one only where it follows its type (`chess/7`), unless more of an id follows it
+(`chess/7` is not replaced in `chess/70`), since replacing a 3-character id on its own would change numbers and
+words in the text. Orleans puts the grain id, `gw-room-<type>/<id>`, in the text of the exceptions of a call that
+timed out or could not reach the room, and a storage provider may put it in the text or the `Data` of the
+exceptions of a failed save, so this matters for the gateway's lines and the room's. With `RawIds` on, the
+original is logged.
+
+**What GrainWire does not hide:**
+
+- **Orleans' own lines.** Orleans names the grain id, `gw-room-<type>/<id>`, in lines of its own, and logs with
+  them the exception as it was: at `Error` for a failed save ("Error from storage provider … for grain …", in the
+  category named after the storage provider's type, such as `Orleans.Storage.AdoNetGrainStorage`), at `Error` or
+  `Warning` for a room that failed to activate, a call that timed out and a message that was dropped or rejected,
+  and at `Debug` and `Trace` in every message. Raising a level does not drop these lines and keep the rest: to drop them, the
+  categories `Orleans` and those of your storage providers (in `Logging:LogLevel`) need `Critical` or `None`, and
+  then their errors are gone too, such as why a save failed. So we recommend keeping those levels and removing the
+  ids where your logs are collected: in the collector or the service your logs go to, replace what matches
+  `gw-room-[^/\s]+/[^\s,"'\]]+` in the message and in the exception's text, or drop those lines.
+- **Client ids.** GrainWire's lines name connections by their client id, as they are, and so does
+  [MqttWire](https://github.com/mo-esmp/mqttwire), the MQTT server under the gateway, in its own lines. A client id is
+  not a secret (see [What GrainWire enforces](#what-grainwire-enforces)), and the same id in both libraries' lines
+  lets you follow one connection. Both clients make a random one unless the app sets it; do not put anything
+  private in one.
+- **Names your code chooses.** Command names, event types and deadline names are written as they are, and so is
+  an exception's text that holds something private other than the room's id, or a room id shorter than 8
+  characters that does not follow its type.
+  A line that names no room, such as a failed request of a connection, logs its exception unchanged.
+- **The dashboard** shows room ids, and the problems it keeps hold exceptions as they were. It is behind
+  authorization (see [The dashboard](#the-dashboard)).
+- **Your app's own lines.** `GrainWireLogOptions` changes only GrainWire's; a room's own `ILogger` lines write
+  what the room gives them.
 
 ## Limits
 

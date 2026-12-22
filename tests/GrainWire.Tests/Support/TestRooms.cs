@@ -816,6 +816,24 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     /// <summary>Room ids whose writes fail.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailWrites = new();
 
+    /// <summary>
+    /// Room ids whose failures name the grain, in the message and in <see cref="Exception.Data"/>, as some storage
+    /// providers write them.
+    /// </summary>
+    public static readonly ConcurrentDictionary<string, bool> NameGrainInFailures = new();
+
+    private static IOException Failure(GrainId grainId)
+    {
+        if (!NameGrainInFailures.ContainsKey(grainId.Key.ToString()))
+        {
+            return new IOException("Simulated storage failure.");
+        }
+
+        IOException failure = new($"Simulated storage failure of {grainId}.");
+        failure.Data["Grain"] = grainId.ToString();
+        return failure;
+    }
+
     /// <summary>Room ids for which only the writes of blocks of remembered commands fail.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailDedupBlockWrites = new();
 
@@ -947,7 +965,7 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
 
         if (!IsAnyBlock(stateName) && FailRecordReads.ContainsKey(grainId.Key.ToString()))
         {
-            throw new IOException("Simulated storage failure.");
+            throw Failure(grainId);
         }
 
         if (IsDedupBlock(stateName))
@@ -957,7 +975,7 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
             DedupBlockReadsByBlock.AddOrUpdate((room, stateName), 1, (_, reads) => reads + 1);
             if (FailDedupBlockReads.ContainsKey(room))
             {
-                throw new IOException("Simulated storage failure.");
+                throw Failure(grainId);
             }
         }
 
@@ -988,7 +1006,7 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
             || (isDedupBlock && FailDedupBlockWrites.ContainsKey(room)) || (isDedupChunk && FailDedupChunkWrites.ContainsKey(room))
             || (!isBlock && FailRecordWrites.ContainsKey(room)))
         {
-            throw new IOException("Simulated storage failure.");
+            throw Failure(grainId);
         }
 
         string key = Key(stateName, grainId);
@@ -1041,7 +1059,7 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
         if (FailWrites.ContainsKey(grainId.Key.ToString()) || (stateName.StartsWith(BlockPrefix, StringComparison.Ordinal) && FailBlockClears.ContainsKey(grainId.Key.ToString()))
             || (isDedup && FailDedupDeletes.ContainsKey(grainId.Key.ToString())))
         {
-            throw new IOException("Simulated storage failure.");
+            throw Failure(grainId);
         }
 
         // Like a real provider, a clear is refused when the caller has not read the state it clears.

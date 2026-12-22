@@ -25,6 +25,7 @@ public static class GrainWireClientExtensions
     {
         builder.Services.TryAddSingleton<IRoomSerializer>(_ => new JsonRoomSerializer());
         builder.Services.TryAddSingleton<IRoomCommands, RoomCommands>();
+        LogIds.Register(builder.Services);
         return builder;
     }
 }

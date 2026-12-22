@@ -389,7 +389,7 @@ public class RoomCommandFilterTests(ClusterFixture fixture)
         Assert.Equal((ReplyStatus.Rejected, "late-code"), (late.Status, late.Code));
 
         // There is nothing to go back to: the room keeps what the handler changed, sends nothing, and says so.
-        LogEntry warning = Assert.Single(ClusterFixture.FilteredRoomLog.Entries(), entry => entry.Message.Contains(room.Id, StringComparison.Ordinal));
+        LogEntry warning = Assert.Single(ClusterFixture.FilteredRoomLog.Entries(), entry => entry.Names(room, fixture.LogIds));
         Assert.Equal(LogLevel.Warning, warning.Level);
         Assert.Contains("rejected after its handler or the room's AroundCommand ran", warning.Message, StringComparison.Ordinal);
         Assert.Equal(5, await ValueOf(gateway, room));
@@ -434,7 +434,7 @@ public class RoomCommandFilterTests(ClusterFixture fixture)
         Assert.Contains(
             ClusterFixture.FilteredRoomLog.Entries(),
             entry => entry.Level == LogLevel.Warning
-                && entry.Message.Contains(room.Id, StringComparison.Ordinal)
+                && entry.Names(room, fixture.LogIds)
                 && entry.Message.Contains("still running", StringComparison.Ordinal));
     }
 

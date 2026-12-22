@@ -148,7 +148,7 @@ internal interface IBlockRange
 /// <param name="store">Where the blocks are held.</param>
 /// <param name="kind">What the blocks hold, for the log: "kept events", "remembered commands" or "results".</param>
 /// <param name="log">Where failures are logged.</param>
-internal sealed class SealedBlocks<TBlock>(IBlockStore<TBlock> store, string kind, ILogger log) where TBlock : class
+internal sealed class SealedBlocks<TBlock>(IBlockStore<TBlock> store, string kind, RoomLog log) where TBlock : class
 {
     /// <summary>
     /// The most delete calls one commit makes for a log. A delete is a read and a clear in the room's turn, and a limit
@@ -215,7 +215,7 @@ internal sealed class SealedBlocks<TBlock>(IBlockStore<TBlock> store, string kin
             }
             catch (Exception ex)
             {
-                log.LogWarning(ex, "A block of {Kind} ({Block}) of a commit that was not saved could not be deleted.", kind, number);
+                log.Logger.LogWarning(log.Exception(ex), "A block of {Kind} ({Block}) of room {RoomType}/{Room}, of a commit that was not saved, could not be deleted.", kind, number, log.RoomType, log.Room());
             }
         }
 
@@ -259,7 +259,7 @@ internal sealed class SealedBlocks<TBlock>(IBlockStore<TBlock> store, string kin
                 List<long> list = range.RetryDeletes ??= [];
                 if (list.Count == MaxRetryDeletes)
                 {
-                    log.LogError("A block of {Kind} ({Block}) could not be deleted and is given up on; it stays in storage under its incarnation and seal, and nothing reads it.", kind, list[0]);
+                    log.Logger.LogError("A block of {Kind} ({Block}) of room {RoomType}/{Room} could not be deleted and is given up on; it stays in storage under its incarnation and seal, and nothing reads it.", kind, list[0], log.RoomType, log.Room());
                     list.RemoveAt(0);
                 }
 
@@ -340,7 +340,7 @@ internal sealed class SealedBlocks<TBlock>(IBlockStore<TBlock> store, string kin
                 }
                 catch (Exception ex)
                 {
-                    log.LogWarning(ex, "A block of {Kind} ({Block}) of a closed room could not be deleted.", kind, number);
+                    log.Logger.LogWarning(log.Exception(ex), "A block of {Kind} ({Block}) of room {RoomType}/{Room}, which closed, could not be deleted.", kind, number, log.RoomType, log.Room());
                 }
             }));
         }
@@ -355,7 +355,7 @@ internal sealed class SealedBlocks<TBlock>(IBlockStore<TBlock> store, string kin
         }
         catch (Exception ex)
         {
-            log.LogWarning(ex, "A block of {Kind} ({Block}) could not be deleted; it is tried again later.", kind, number);
+            log.Logger.LogWarning(log.Exception(ex), "A block of {Kind} ({Block}) of room {RoomType}/{Room} could not be deleted; it is tried again later.", kind, number, log.RoomType, log.Room());
             return false;
         }
     }

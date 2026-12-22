@@ -59,7 +59,7 @@ internal static class ApiModels
     /// written into the answer: a state that is not JSON, as one of a serializer of another format, is
     /// <see cref="LookOutcome.StateFailed"/>, with why.
     /// </summary>
-    public static ApiRoomDetails Room(RoomDetails details, MissingSilos missing)
+    public static ApiRoomDetails Room(RoomDetails details, MissingSilos missing, string logId)
     {
         ArgumentNullException.ThrowIfNull(details);
         LookOutcome look = details.Outcome;
@@ -92,6 +92,7 @@ internal static class ApiModels
             details.Truncated,
             details.KeptEvents,
             [.. details.Problems.Select(Problem)],
+            logId,
             Missing(missing));
     }
 
@@ -187,7 +188,8 @@ internal sealed record ApiLatestProblem(ProblemKind Kind, string? Name, DateTime
 
 /// <summary>
 /// A look into one room; see <see cref="RoomDetails"/>. <see cref="State"/> is the room's state as JSON itself, or
-/// null unless <see cref="Look"/> is <c>ok</c>.
+/// null unless <see cref="Look"/> is <c>ok</c>. <see cref="LogId"/> is what this host's log lines write for the room's
+/// id (<see cref="GrainWireLogOptions"/>): the value that stands for it, or the id when the host writes ids.
 /// </summary>
 internal sealed record ApiRoomDetails(
     ApiRoom Room,
@@ -202,6 +204,7 @@ internal sealed record ApiRoomDetails(
     bool Truncated,
     long KeptEvents,
     IReadOnlyList<ApiProblem> Problems,
+    string LogId,
     ApiMissing Missing);
 
 /// <summary>A member of a room; see <see cref="MemberRow"/>.</summary>

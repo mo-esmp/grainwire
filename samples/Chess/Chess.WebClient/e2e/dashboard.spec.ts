@@ -145,6 +145,7 @@ function details(room: ReturnType<typeof roomRow>, extra: Record<string, unknown
     truncated: false,
     keptEvents: 0,
     problems: [],
+    logId: "#3f9a1c0e7b2d4a65",
     missing: none,
     ...extra,
   };
@@ -188,6 +189,10 @@ test("an operator finds a game, opens it and sees a move arrive", async ({ brows
   await expect(operator.locator("#members")).toContainText("anna");
   await expect(operator.locator("#members")).toContainText("ben");
   await expect(operator.locator("#state")).toContainText("PPPPPPPP");
+
+  // The server writes no ids in its logs, so the page says what its lines write for this game instead.
+  await expect(operator.locator("#room-facts")).toContainText(/logged as chess\/#[0-9a-f]{16}/);
+  await expect(operator.locator("#room-facts")).not.toContainText(game.id);
 
   // The page is not loaded again: the move comes with the next answer.
   await operator.evaluate(() => ((window as unknown as { loadedOnce: boolean }).loadedOnce = true));

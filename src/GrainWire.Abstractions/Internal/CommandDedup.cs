@@ -56,7 +56,7 @@ internal readonly record struct DedupEntry(string Player, string CommandId, byte
 /// </para>
 /// </remarks>
 internal sealed class CommandDedupLog(
-    IBlockStore<DedupBlock> blocks, IBlockStore<DedupResultChunk> chunks, RoomOptions options, TimeProvider time, ILogger log,
+    IBlockStore<DedupBlock> blocks, IBlockStore<DedupResultChunk> chunks, RoomOptions options, TimeProvider time, RoomLog log,
     Action<Exception>? writeFailed = null)
 {
     /// <summary>The open block of ids is sealed before it would hold more than this many commands.</summary>
@@ -223,7 +223,7 @@ internal sealed class CommandDedupLog(
             }
             catch (Exception ex)
             {
-                log.LogWarning(ex, "A block of remembered commands ({Block}) could not be stored; its commands stay in the record and the next commit tries again.", number);
+                log.Logger.LogWarning(log.Exception(ex), "A block of remembered commands ({Block}) of room {RoomType}/{Room} could not be stored; its commands stay in the record and the next commit tries again.", number, log.RoomType, log.Room());
                 writeFailed?.Invoke(ex);
                 idsFailed = true;
                 break;
@@ -243,7 +243,7 @@ internal sealed class CommandDedupLog(
         if (idsFailed && entry is not null
             && (record.Dedup.Count + 1 > MaxUnsealedBlocks * BlockCommands || IdChars(record.Dedup) + entryChars > MaxUnsealedBlocks * BlockIdChars))
         {
-            log.LogError("Blocks of remembered commands could not be stored, and the record holds {Count} unsealed commands; the command fails.", record.Dedup.Count);
+            log.Logger.LogError("Blocks of remembered commands of room {RoomType}/{Room} could not be stored, and the record holds {Count} unsealed commands; the command fails.", log.RoomType, log.Room(), record.Dedup.Count);
             return false;
         }
 
@@ -447,7 +447,7 @@ internal sealed class CommandDedupLog(
                 }
                 catch (Exception ex)
                 {
-                    log.LogWarning(ex, "A block of remembered commands ({Block}) could not be read; commands wait until it can be.", number);
+                    log.Logger.LogWarning(log.Exception(ex), "A block of remembered commands ({Block}) of room {RoomType}/{Room} could not be read; commands wait until it can be.", number, log.RoomType, log.Room());
                     failed = true;
                     continue;
                 }
@@ -460,7 +460,7 @@ internal sealed class CommandDedupLog(
                 else
                 {
                     // Any id could be in it: commands wait until the block ages out of the index.
-                    log.LogError("A block of remembered commands ({Block}) is missing or is not the one the room sealed; commands are answered unavailable until it ages out.", number);
+                    log.Logger.LogError("A block of remembered commands ({Block}) of room {RoomType}/{Room} is missing or is not the one the room sealed; commands are answered unavailable until it ages out.", number, log.RoomType, log.Room());
                     _unknown[number] = seal;
                     unknown = true;
                 }
@@ -571,13 +571,13 @@ internal sealed class CommandDedupLog(
         }
         catch (Exception ex)
         {
-            log.LogWarning(ex, "A chunk of results of remembered commands ({Block}) could not be read.", number);
+            log.Logger.LogWarning(log.Exception(ex), "A chunk of results of remembered commands ({Block}) of room {RoomType}/{Room} could not be read.", number, log.RoomType, log.Room());
             return null;
         }
 
         if (chunk is null || chunk.Incarnation != incarnation || chunk.Seal != seal || chunk.First != first || chunk.Results.Count != results.Counts[i])
         {
-            log.LogError("A chunk of results of remembered commands ({Block}) is missing or is not the one the room sealed; the retries of its results are answered unavailable.", number);
+            log.Logger.LogError("A chunk of results of remembered commands ({Block}) of room {RoomType}/{Room} is missing or is not the one the room sealed; the retries of its results are answered unavailable.", number, log.RoomType, log.Room());
             _lostChunks[number] = seal;
             return null;
         }
@@ -616,7 +616,7 @@ internal sealed class CommandDedupLog(
             }
             catch (Exception ex)
             {
-                log.LogWarning(ex, "A chunk of results of remembered commands ({Block}) could not be stored; its results stay in the record and the next commit tries again.", number);
+                log.Logger.LogWarning(log.Exception(ex), "A chunk of results of remembered commands ({Block}) of room {RoomType}/{Room} could not be stored; its results stay in the record and the next commit tries again.", number, log.RoomType, log.Room());
                 writeFailed?.Invoke(ex);
                 failed = true;
                 break;
@@ -642,7 +642,7 @@ internal sealed class CommandDedupLog(
 
         if (failed && resultBytes > 0 && OpenResultBytes(record.DedupResults) + resultBytes > MaxUnsealedBlocks * ChunkStoredBytes)
         {
-            log.LogError("Chunks of results of remembered commands could not be stored, and the record holds {Count} unsealed results; the command fails.", record.DedupResults?.Count ?? 0);
+            log.Logger.LogError("Chunks of results of remembered commands of room {RoomType}/{Room} could not be stored, and the record holds {Count} unsealed results; the command fails.", log.RoomType, log.Room(), record.DedupResults?.Count ?? 0);
             return false;
         }
 

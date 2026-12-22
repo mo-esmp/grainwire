@@ -185,7 +185,7 @@ public sealed class UnreadablePayloadTests(ClusterFixture fixture)
 
         LogEntry logged = Assert.Single(LoggedBy(room));
         Assert.Equal(LogLevel.Information, logged.Level);
-        Assert.IsType<JsonException>(logged.Exception);
+        Assert.Equal(typeof(JsonException).FullName, logged.ExceptionType);
         Assert.Contains("add", logged.Message, StringComparison.Ordinal);
     }
 
@@ -199,7 +199,7 @@ public sealed class UnreadablePayloadTests(ClusterFixture fixture)
 
         LogEntry logged = Assert.Single(LoggedBy(room));
         Assert.Equal(LogLevel.Warning, logged.Level);
-        Assert.IsType<JsonException>(logged.Exception);
+        Assert.Equal(typeof(JsonException).FullName, logged.ExceptionType);
         Assert.Contains("may be inconsistent", logged.Message, StringComparison.Ordinal);
     }
 
@@ -244,6 +244,6 @@ public sealed class UnreadablePayloadTests(ClusterFixture fixture)
         Assert.EndsWith("\U0001F600\u2026", cut, StringComparison.Ordinal);
     }
 
-    private static List<LogEntry> LoggedBy(RoomAddress room) =>
-        [.. ClusterFixture.PayloadRoomLog.Entries().Where(e => e.Message.Contains(room.Id, StringComparison.Ordinal))];
+    private List<LogEntry> LoggedBy(RoomAddress room) =>
+        [.. ClusterFixture.PayloadRoomLog.Entries().Where(e => e.Names(room, fixture.LogIds))];
 }
