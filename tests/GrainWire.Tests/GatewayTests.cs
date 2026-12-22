@@ -605,7 +605,8 @@ public class GatewayTests(GatewayClusterFixture cluster)
             CounterRoomBase.Held[roomId].TrySetResult();
             inbox = await alice.WaitFor(all => all.Any(m => m.Str("cmd") == "waiting-" + MaxPendingRequests));
             Assert.Equal(MaxPendingRequests, inbox.Single(m => m.Str("cmd") == "waiting-" + MaxPendingRequests).GetProperty("d").GetInt32());
-            Assert.Equal(MaxPendingRequests, alice.Of(room, "changed").Count);
+            // The last event may come after the last reply (docs/protocol.md, "Replies").
+            Assert.Equal(MaxPendingRequests, (await alice.WaitForType(room, "changed", MaxPendingRequests)).Count);
         }
         finally
         {

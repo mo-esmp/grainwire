@@ -18,15 +18,39 @@ public sealed class TestClusterInfo
     public List<int> GatewayPorts { get; } = [];
 }
 
+/// <summary>
+/// Free ports for the servers of the tests. They are below the range the system takes the ports of outgoing connections
+/// from (32768 and up on Linux, 49152 and up on Windows and macOS), and none is given out twice until all have been. A port
+/// the system chooses itself is free only for the moment: before the server binds it, a client of another test can connect
+/// from it, or another test can be given the same one.
+/// </summary>
 public static class Ports
 {
+    private const int First = 20_000;
+    private const int Count = 12_000;
+
+    // A start of its own for each test process, so that two on one machine rarely meet.
+    private static int s_next = Random.Shared.Next(Count);
+
+    /// <summary>The next port on which nothing listens.</summary>
     public static int Next()
     {
-        TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        for (int tries = 0; tries < Count; tries++)
+        {
+            int port = First + (int)((uint)Interlocked.Increment(ref s_next) % Count);
+            using TcpListener listener = new(IPAddress.Loopback, port);
+            try
+            {
+                listener.Start();
+                return port;
+            }
+            catch (SocketException)
+            {
+                // Taken: try the next one.
+            }
+        }
+
+        throw new InvalidOperationException($"No port from {First} to {First + Count - 1} is free.");
     }
 }
 
