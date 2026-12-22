@@ -24,6 +24,161 @@ come back, and rejoin their rooms from their place, against a control run withou
 other member, and a snapshot. The gateways spend 13 to 33 ms of CPU time per drop in rooms of 50. In rooms of 50
 at 25 commands a second, a drop loses 27 events beyond what the catch-up holds.
 
+## Measured (2026-12-22): MessagePack
+
+A connection can now carry its messages in [MessagePack](rooms.md#the-payload-format) in place of JSON
+([#51](https://github.com/mo-esmp/grainwire/issues/51)). This measures two things: that a connection in JSON costs what
+it did before, and what a connection in MessagePack saves and costs.
+
+- **JSON connections cost what they did.** With JSON clients, none of the 18 latency and CPU figures of the branch was
+  above `main`'s range by more than the width of that range, in any of five sets, and the bytes allocated are the same
+  to 0.2 MB.
+- **MessagePack saves bytes on the wire, most on small messages.** An event of the benchmark is 30 bytes smaller: 226.9
+  bytes become 196.9 in the many small rooms (13%), and 603.7 become 573.6 in the big room (5%). The snapshot of a
+  join in a small room goes from 551.1 bytes to 498.6 (10%). The big room's snapshot hardly changes, 50,251 bytes
+  against 50,203 for the first member and 57,906 against 56,069 for the largest (3%), because it is 50 KB of text.
+  The benchmark's payloads are mostly padding text, so this is the small end of what it saves; the example messages of
+  the protocol, which are small, are 22% to 35% smaller ([the table below](#the-example-messages-in-both-formats)).
+- **MessagePack cost no processor time or latency that these runs can show.** Of the 72 medians of the four sets in
+  MessagePack, one was above `main`'s range by more than its width: the many small rooms' "request to reply" p99 of
+  the first set, 13.8 ms against 6.5 to 9.4 ms. The other three sets had 8.3, 10.0 and 9.5 ms there. The gateways' CPU
+  time in the many small rooms was 8.2 to 8.8 s, against 8.0 to 8.6 s for the branch on JSON and 7.9 to 8.7 s for
+  `main`.
+- **The gateways allocate less in MessagePack:** 32.6 MB against 39.4 MB while the commands of the many small rooms
+  ran, and 37.3 MB against 66.2 MB while 200 members joined the big room. This is read from the code and was not
+  profiled: the reader of a MessagePack request builds no document and no string, and a reply or a snapshot is
+  rendered into a pooled buffer before it is converted, where the JSON path renders into a buffer of its own and
+  copies the result, as on `main`. The JSON path was left as it is in this change, so that it can be compared.
+
+What this does not measure: the clients, and a network. The load generator runs on the same four cores as the silo and
+the gateways, and in MessagePack it converts every message it sends and receives with the same codec, so its own work
+is in the latencies too.
+
+- **Commits:** the branch at `3e8b8bf`, against `main` at `6ca6b4c`, with the benchmark source of `3e8b8bf` on both
+  sides. That source builds against a version without MessagePack, where `--format msgpack` is refused. The branch's
+  binaries were built from the files of `3e8b8bf` before the commit was made, so its reports print `6ca6b4c` as well.
+- **Machine:** a cloud container, as the benchmark reports it: Ubuntu 24.04.5 LTS, 4 logical cores, 10 GB RAM, .NET
+  10.0.16, MqttWire 0.1.0-preview.7. It runs the silo, both gateways and the load generator.
+- **Workload:** `run --rooms 1000 --members 200 --seconds 15 --runs 3`, smaller than the defaults because of the four
+  cores: "many small rooms" is 1,000 rooms of two players with one command for each room every 5 s (200 commands a
+  second), and "one big room" has 200 members, 5 events a second of 512 bytes and a snapshot of 50 KB. Each run starts
+  fresh processes. The branch in MessagePack is the same command with `--format msgpack`: the gateways offer it, every
+  simulated player asks for it, and a player that is not granted it fails the run. Both versions were built once in
+  Release and run from their built output.
+- **Runs:** 17 sets of three runs on 22 December 2026, one at a time, from 00:55 to 01:36 UTC. With the default
+  collector, for latency and CPU time, in this order: `main` A and B, the branch on JSON A, MessagePack A, JSON B,
+  `main` C, MessagePack B (00:55 to 01:11); then, with `DOTNET_GCDynamicAdaptationMode=0` in the environment, for
+  bytes allocated only: `main`, JSON, MessagePack (01:11 to 01:17). Because the first sets left the small rooms' p99
+  open, seven more with the default collector followed: JSON C, MessagePack C, JSON D, MessagePack D (01:19 to
+  01:29), then `main` D, JSON E, `main` E (01:29 to 01:36). No build or test ran while a set ran; between 01:17 and
+  01:19 the browser tests of the bridge server ran, and before 01:29 `main` was built again, from the same commit and the same benchmark source. No set failed, and none
+  was discarded or run again. In every run no command failed, and no delivery or presence message was missing,
+  duplicated or unexpected.
+- **The rule.** A figure's range is that of the medians of the five sets of `main`, and its width is the gap between
+  the lowest and the highest. A median above the range by more than its width is a result; one above it by less is
+  not, by [the method](step-7-measure-again.md). In the table, a median above the range is in italics, and a result
+  is in bold. The CPU time of both versions fell during the session (`main`'s gateways from 8.7 s to 7.9 s in the many
+  small rooms), which is why `main` was measured again at the end.
+
+| Median of three runs | `main`, five sets | `main`, range and width | Branch on JSON, five sets | Branch on MessagePack, four sets |
+|---|---:|---:|---:|---:|
+| Many small rooms: request to reply, p50 (ms) | 1.3, 1.2, 1.1, 0.9, 0.9 | 0.9 to 1.3, 0.4 | 1.3, 1.3, 1.2, 0.9, 1.1 | 1.3, 1.3, 1.1, 1.0 |
+| Many small rooms: request to reply, p95 (ms) | 4.0, 3.1, 3.0, 2.7, 3.4 | 2.7 to 4.0, 1.3 | 3.4, *4.7*, 3.8, 2.9, 3.0 | 3.9, 3.6, 3.3, 3.0 |
+| Many small rooms: request to reply, p99 (ms) | 9.4, 8.0, 6.5, 7.6, 9.0 | 6.5 to 9.4, 2.9 | 9.2, *10.9*, *10.8*, 8.6, 7.5 | **13.8**, 8.3, *10.0*, *9.5* |
+| Many small rooms: command to event, p50 (ms) | 1.3, 1.2, 1.1, 0.9, 0.9 | 0.9 to 1.3, 0.4 | 1.2, 1.3, 1.2, 0.9, 1.1 | 1.3, 1.3, 1.1, 1.0 |
+| Many small rooms: command to event, p95 (ms) | 4.0, 3.3, 2.9, 2.8, 3.4 | 2.8 to 4.0, 1.2 | 3.5, *4.6*, 3.9, 3.0, 3.0 | *4.1*, 3.7, 3.2, 3.0 |
+| Many small rooms: command to event, p99 (ms) | 10.2, 8.0, 6.6, 10.6, 8.9 | 6.6 to 10.6, 4.0 | 8.9, *10.8*, *13.3*, 10.5, 7.5 | *13.9*, 9.3, 10.0, 10.2 |
+| Many small rooms: gateways, CPU time (s) | 8.7, 8.5, 8.4, 7.9, 8.0 | 7.9 to 8.7, 0.8 | 8.5, 8.6, 8.4, 8.0, 8.1 | *8.8*, 8.7, 8.2, 8.2 |
+| Many small rooms: silo, CPU time (s) | 5.6, 5.3, 5.3, 5.0, 5.1 | 5.0 to 5.6, 0.6 | 5.4, 5.5, 5.3, 4.9, 5.1 | 5.5, 5.5, 5.3, 5.0 |
+| Big room: request to reply, p50 (ms) | 4.7, 4.4, 4.3, 4.0, 4.2 | 4.0 to 4.7, 0.7 | 3.7, 4.7, 4.3, 3.5, 3.8 | 4.2, 4.1, 4.0, 4.3 |
+| Big room: request to reply, p95 (ms) | 7.3, 7.1, 6.9, 6.5, 7.4 | 6.5 to 7.4, 0.9 | 5.8, *7.6*, *7.5*, 5.7, 6.8 | 7.3, 6.8, *7.9*, 7.2 |
+| Big room: request to reply, p99 (ms) | 23.9, 15.6, 13.7, 17.4, 11.6 | 11.6 to 23.9, 12.3 | 12.6, 14.1, 16.6, 11.5, 9.0 | 9.3, 11.8, 14.0, 15.4 |
+| Big room: command to event, p50 (ms) | 4.9, 4.5, 4.6, 4.1, 4.5 | 4.1 to 4.9, 0.8 | 3.9, 4.8, 4.5, 3.6, 3.8 | 4.5, 4.4, 4.4, 4.4 |
+| Big room: command to event, p95 (ms) | 7.9, 6.8, 7.2, 6.4, 7.4 | 6.4 to 7.9, 1.5 | 6.0, 7.4, 7.5, 5.9, 7.4 | 7.3, *8.1*, 7.7, 7.2 |
+| Big room: command to event, p99 (ms) | 24.0, 15.7, 18.4, 17.3, 11.4 | 11.4 to 24.0, 12.6 | 12.4, 13.7, 16.2, 12.8, 14.0 | 9.3, 13.2, 22.8, 15.3 |
+| Big room: gateways while the events ran, CPU time (s) | 2.4, 2.4, 2.3, 2.3, 2.3 | 2.3 to 2.4, 0.1 | 2.3, 2.3, 2.4, 2.2, 2.3 | 2.4, 2.4, 2.4, 2.4 |
+| Big room: silo while the events ran, CPU time (s) | 0.8, 0.7, 0.7, 0.7, 0.7 | 0.7 to 0.8, 0.1 | 0.7, 0.7, 0.8, 0.7, 0.7 | 0.8, 0.8, 0.8, 0.7 |
+| Big room: gateways while the members joined, CPU time (s) | 0.4, 0.4, 0.3, 0.3, 0.3 | 0.3 to 0.4, 0.1 | 0.4, 0.4, 0.4, 0.3, 0.3 | 0.3, 0.3, 0.3, 0.4 |
+| Big room: silo while the members joined, CPU time (s) | 0.3, 0.4, 0.3, 0.3, 0.3 | 0.3 to 0.4, 0.1 | 0.3, 0.4, 0.3, 0.3, 0.3 | 0.3, 0.3, 0.3, 0.3 |
+
+Bytes allocated, from the three sets with `DOTNET_GCDynamicAdaptationMode=0`:
+
+| Median of three runs, MB | `main` | Branch on JSON | Branch on MessagePack |
+|---|---:|---:|---:|
+| Many small rooms: gateways, allocated (MB) | 39.4 | 39.4 | 32.6 |
+| Many small rooms: silo, allocated (MB) | 128.8 | 128.8 | 128.8 |
+| Big room: gateways while the events ran, allocated (MB) | 12.4 | 12.4 | 11.7 |
+| Big room: silo while the events ran, allocated (MB) | 59.6 | 59.6 | 59.6 |
+| Big room: gateways while the members joined, allocated (MB) | 66.4 | 66.2 | 37.3 |
+| Big room: silo while the members joined, allocated (MB) | 142.9 | 143.0 | 142.4 |
+
+On the wire, as the simulated players received it; the same in every run of a format:
+
+| Payload bytes on the wire | JSON (`main` and the branch) | MessagePack |
+|---|---:|---:|
+| Many small rooms: an event, on average | 226.9 | 196.9 |
+| Many small rooms: the snapshot of a join, on average | 551.1 | 498.6 |
+| Big room: an event, on average | 603.7 | 573.6 |
+| Big room: the first member's snapshot | 50,251 | 50,203 |
+| Big room: the largest snapshot | 57,906 | 56,069 |
+
+### The example messages in both formats
+
+The bytes of each example message of [the protocol](protocol.md#9-messagepack), as a gateway or a client writes it.
+
+| Example (`docs/protocol-golden`) | JSON (bytes) | MessagePack (bytes) | Smaller by |
+|---|---:|---:|---:|
+| `client-command` | 54 | 35 | 35% |
+| `client-history` | 51 | 35 | 31% |
+| `client-join` | 78 | 54 | 31% |
+| `client-rejoin` | 75 | 49 | 35% |
+| `client-sync` | 47 | 31 | 34% |
+| `closed` | 89 | 66 | 26% |
+| `event` | 96 | 65 | 32% |
+| `event-kept` | 94 | 63 | 33% |
+| `event-no-data` | 67 | 47 | 30% |
+| `event-user` | 93 | 63 | 32% |
+| `presence` | 132 | 97 | 27% |
+| `reply-error` | 90 | 70 | 22% |
+| `reply-history` | 177 | 123 | 31% |
+| `reply-ok` | 97 | 68 | 30% |
+| `reply-rejected` | 111 | 87 | 22% |
+| `reply-resynced` | 113 | 81 | 28% |
+| `snapshot` | 250 | 184 | 26% |
+| `snapshot-missed` | 357 | 250 | 30% |
+
+### Every run
+
+The three runs of each set, in the order the sets ran. "Off" is a set with `DOTNET_GCDynamicAdaptationMode=0`; only its
+bytes allocated are used above.
+
+| Runs 1, 2, 3 | `main` A | `main` B | JSON A | MessagePack A | JSON B | `main` C | MessagePack B | JSON C | MessagePack C | JSON D | MessagePack D | `main` D | JSON E | `main` E | `main`, off | JSON, off | MessagePack, off |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Many small rooms: request to reply, p50 (ms) | 1.3, 1.4, 1.3 | 1.2, 1.2, 1.1 | 1.3, 1.3, 1.1 | 1.3, 1.2, 1.3 | 1.3, 1.4, 1.1 | 1.0, 1.2, 1.1 | 1.1, 1.4, 1.3 | 1.2, 1.2, 1.2 | 1.1, 1.0, 1.1 | 0.9, 0.9, 0.9 | 1.0, 1.0, 0.9 | 1.0, 0.9, 0.9 | 1.1, 1.1, 1.0 | 1.0, 0.9, 0.9 | 1.1, 1.3, 1.1 | 0.9, 1.2, 1.2 | 1.0, 1.0, 1.1 |
+| Many small rooms: request to reply, p95 (ms) | 4.9, 4.0, 3.0 | 5.4, 3.1, 3.1 | 5.5, 3.4, 3.0 | 5.7, 3.7, 3.9 | 5.4, 4.7, 3.2 | 3.5, 3.0, 2.9 | 5.5, 3.6, 3.6 | 4.3, 3.0, 3.8 | 4.6, 3.3, 3.0 | 4.9, 2.7, 2.9 | 3.5, 3.0, 2.7 | 4.9, 2.4, 2.7 | 4.0, 3.0, 2.2 | 4.2, 2.5, 3.4 | 4.3, 3.1, 3.2 | 3.6, 2.8, 2.8 | 4.1, 2.8, 2.7 |
+| Many small rooms: request to reply, p99 (ms) | 9.4, 10.6, 7.2 | 9.5, 6.8, 8.0 | 10.4, 8.9, 9.2 | 14.2, 13.8, 9.0 | 10.1, 17.4, 10.9 | 10.3, 6.0, 6.5 | 10.7, 7.9, 8.3 | 10.8, 13.6, 9.0 | 10.0, 17.7, 5.7 | 10.6, 8.6, 8.5 | 9.5, 6.1, 9.9 | 11.9, 7.6, 7.3 | 8.1, 7.5, 6.5 | 9.0, 6.7, 9.8 | 8.7, 6.9, 7.8 | 8.0, 6.9, 7.1 | 8.0, 6.9, 6.1 |
+| Many small rooms: command to event, p50 (ms) | 1.3, 1.4, 1.3 | 1.2, 1.2, 1.1 | 1.2, 1.3, 1.1 | 1.3, 1.2, 1.3 | 1.3, 1.4, 1.1 | 1.0, 1.2, 1.1 | 1.1, 1.4, 1.3 | 1.1, 1.2, 1.2 | 1.1, 1.0, 1.1 | 0.9, 0.9, 0.9 | 1.0, 1.0, 0.9 | 1.0, 0.9, 0.9 | 1.1, 1.1, 0.9 | 1.0, 0.9, 0.9 | 1.1, 1.3, 1.1 | 0.9, 1.2, 1.2 | 1.0, 1.0, 1.1 |
+| Many small rooms: command to event, p95 (ms) | 5.0, 4.0, 3.1 | 5.4, 3.3, 3.1 | 5.7, 3.5, 3.1 | 5.7, 3.7, 4.1 | 5.5, 4.6, 3.2 | 3.6, 2.9, 2.9 | 5.3, 3.6, 3.7 | 4.6, 3.1, 3.9 | 5.0, 3.2, 3.0 | 4.7, 2.8, 3.0 | 3.4, 3.0, 2.7 | 4.7, 2.4, 2.8 | 4.1, 3.0, 2.2 | 4.2, 2.6, 3.4 | 4.5, 3.1, 3.1 | 3.6, 2.9, 2.8 | 4.4, 2.8, 2.7 |
+| Many small rooms: command to event, p99 (ms) | 10.2, 10.9, 7.5 | 10.5, 6.9, 8.0 | 11.1, 8.9, 8.6 | 13.9, 17.1, 11.5 | 10.2, 17.2, 10.8 | 10.4, 6.0, 6.6 | 11.1, 8.7, 9.3 | 13.3, 13.6, 10.2 | 10.0, 19.1, 6.0 | 10.5, 11.5, 8.8 | 10.5, 6.2, 10.2 | 12.0, 10.6, 7.5 | 8.6, 7.5, 6.6 | 8.9, 7.2, 9.9 | 9.1, 7.1, 7.9 | 8.1, 8.0, 10.3 | 9.6, 6.7, 5.8 |
+| Many small rooms: gateways, CPU time (s) | 8.4, 8.8, 8.7 | 8.2, 8.5, 8.5 | 8.6, 8.5, 8.2 | 8.8, 8.6, 8.9 | 8.6, 10.0, 8.3 | 8.0, 8.5, 8.4 | 8.4, 9.1, 8.7 | 8.1, 8.4, 8.4 | 8.2, 8.2, 8.4 | 7.8, 8.0, 8.2 | 7.8, 8.4, 8.2 | 7.9, 7.7, 8.0 | 8.1, 8.4, 7.9 | 7.9, 8.2, 8.0 | 8.1, 8.7, 8.1 | 7.7, 8.4, 8.3 | 8.0, 8.3, 8.3 |
+| Many small rooms: gateways, allocated (MB) | 39.4, 39.5, 39.3 | 39.1, 39.3, 39.0 | 39.6, 39.1, 39.4 | 32.4, 32.6, 33.0 | 38.9, 39.1, 39.5 | 39.7, 39.5, 39.4 | 32.7, 32.5, 32.8 | 39.1, 39.5, 39.6 | 32.3, 33.5, 32.7 | 39.6, 39.7, 39.7 | 32.6, 32.5, 33.4 | 39.7, 39.7, 39.6 | 39.4, 39.6, 39.7 | 39.5, 39.7, 40.2 | 39.3, 39.4, 39.9 | 39.4, 39.8, 39.3 | 32.3, 33.0, 32.6 |
+| Many small rooms: silo, CPU time (s) | 5.4, 5.8, 5.6 | 5.4, 5.3, 5.2 | 5.4, 5.5, 5.3 | 5.5, 5.4, 5.5 | 5.5, 6.4, 5.1 | 4.9, 5.3, 5.3 | 5.1, 5.8, 5.5 | 5.3, 5.2, 5.5 | 5.3, 5.1, 5.3 | 4.8, 4.9, 5.1 | 4.9, 5.1, 5.0 | 5.0, 4.7, 5.0 | 5.1, 5.2, 4.9 | 5.1, 5.1, 4.8 | 5.1, 5.7, 5.4 | 4.8, 5.3, 5.4 | 5.1, 5.2, 5.1 |
+| Many small rooms: silo, allocated (MB) | 128.8, 128.9, 128.9 | 128.8, 128.8, 128.8 | 128.9, 128.8, 128.8 | 128.9, 128.8, 128.9 | 128.7, 129.1, 128.8 | 128.8, 128.8, 128.9 | 129.0, 128.8, 128.7 | 128.8, 128.9, 128.8 | 128.7, 128.8, 128.8 | 128.8, 128.8, 128.8 | 128.9, 128.8, 128.8 | 128.8, 128.8, 129.1 | 128.8, 128.7, 128.8 | 128.7, 129.0, 128.9 | 128.9, 128.8, 128.8 | 128.8, 128.8, 128.8 | 128.9, 128.8, 128.7 |
+| Big room: request to reply, p50 (ms) | 5.0, 4.7, 4.6 | 4.7, 4.4, 4.1 | 4.1, 3.7, 3.5 | 4.2, 4.2, 5.0 | 4.7, 4.5, 4.7 | 4.5, 4.3, 3.6 | 4.3, 3.5, 4.1 | 4.3, 4.3, 4.4 | 4.0, 4.4, 4.0 | 3.5, 3.6, 3.5 | 4.5, 4.3, 4.1 | 4.1, 3.9, 4.0 | 3.8, 3.5, 4.1 | 4.3, 4.2, 3.2 | 3.5, 4.2, 4.1 | 3.7, 4.4, 4.2 | 4.0, 4.2, 4.3 |
+| Big room: request to reply, p95 (ms) | 7.5, 7.3, 6.8 | 8.2, 6.9, 7.1 | 9.7, 5.8, 5.5 | 7.1, 7.3, 7.4 | 9.2, 7.6, 7.3 | 6.9, 7.8, 5.4 | 6.8, 6.4, 7.8 | 8.1, 7.5, 7.3 | 8.0, 7.9, 6.7 | 6.2, 5.7, 5.3 | 7.2, 8.2, 6.7 | 7.5, 6.5, 5.5 | 7.9, 6.2, 6.8 | 7.8, 7.4, 5.8 | 6.9, 6.9, 6.7 | 6.4, 7.4, 7.5 | 6.8, 6.9, 6.8 |
+| Big room: request to reply, p99 (ms) | 23.9, 25.2, 10.1 | 21.1, 11.6, 15.6 | 14.8, 12.6, 10.8 | 8.9, 26.3, 9.3 | 14.1, 10.1, 14.7 | 10.2, 19.0, 13.7 | 11.8, 9.2, 13.3 | 18.6, 16.6, 9.0 | 24.4, 14.0, 9.3 | 12.8, 7.2, 11.5 | 15.0, 17.1, 15.4 | 17.4, 12.2, 17.4 | 14.0, 7.8, 9.0 | 11.1, 11.6, 16.0 | 11.7, 8.4, 8.2 | 8.0, 10.2, 8.4 | 9.7, 8.4, 8.7 |
+| Big room: command to event, p50 (ms) | 5.0, 4.9, 4.9 | 4.8, 4.5, 4.4 | 4.1, 3.9, 3.7 | 4.5, 4.3, 5.0 | 4.8, 4.6, 4.8 | 4.6, 4.6, 3.8 | 4.8, 3.8, 4.4 | 4.5, 4.4, 4.5 | 4.2, 4.6, 4.4 | 3.6, 3.7, 3.6 | 4.8, 4.4, 4.3 | 4.3, 4.0, 4.1 | 3.8, 3.6, 4.4 | 4.5, 4.5, 3.4 | 3.9, 4.4, 4.3 | 3.8, 4.6, 4.4 | 4.3, 4.2, 4.5 |
+| Big room: command to event, p95 (ms) | 7.9, 7.7, 8.2 | 7.9, 6.8, 6.8 | 9.1, 6.0, 5.5 | 7.3, 7.2, 7.3 | 8.7, 6.8, 7.4 | 7.8, 7.2, 5.5 | 8.4, 6.3, 8.1 | 7.8, 7.0, 7.5 | 7.7, 7.8, 6.8 | 6.6, 5.9, 5.3 | 7.2, 8.0, 6.7 | 7.5, 6.4, 6.2 | 7.8, 6.8, 7.4 | 7.5, 7.4, 5.9 | 6.1, 6.6, 6.5 | 6.2, 7.0, 7.4 | 7.0, 6.5, 6.5 |
+| Big room: command to event, p99 (ms) | 24.0, 27.1, 10.4 | 22.0, 11.4, 15.7 | 14.6, 12.4, 10.7 | 9.3, 26.1, 9.1 | 13.7, 10.6, 14.6 | 18.4, 19.7, 13.5 | 15.4, 9.2, 13.2 | 14.7, 16.2, 21.6 | 24.1, 10.9, 22.8 | 12.8, 7.4, 17.6 | 14.7, 16.8, 15.3 | 17.3, 12.2, 17.5 | 14.0, 7.7, 14.4 | 11.0, 11.4, 16.0 | 9.4, 8.0, 8.2 | 7.7, 11.0, 8.4 | 9.0, 7.6, 8.6 |
+| Big room: gateways while the events ran, CPU time (s) | 2.1, 2.5, 2.4 | 2.4, 2.3, 2.5 | 2.1, 2.4, 2.3 | 2.2, 2.4, 2.5 | 2.3, 2.2, 2.3 | 2.0, 2.4, 2.3 | 2.3, 2.5, 2.4 | 2.3, 2.4, 2.4 | 2.1, 2.4, 2.4 | 2.2, 2.2, 2.2 | 2.4, 2.3, 2.4 | 2.3, 2.3, 2.3 | 2.3, 2.2, 2.3 | 2.3, 2.4, 2.2 | 2.1, 2.4, 2.2 | 2.4, 2.4, 2.4 | 2.5, 2.3, 2.3 |
+| Big room: gateways while the events ran, allocated (MB) | 12.4, 12.4, 12.4 | 12.4, 12.6, 12.4 | 12.4, 12.4, 12.4 | 11.7, 11.7, 11.7 | 12.4, 12.4, 12.4 | 12.6, 12.4, 12.6 | 11.7, 11.7, 11.7 | 12.4, 12.4, 12.4 | 11.7, 11.7, 11.9 | 12.4, 12.4, 12.4 | 11.7, 11.7, 11.9 | 12.4, 12.6, 12.4 | 12.4, 12.4, 12.4 | 12.6, 12.4, 12.4 | 12.4, 12.4, 12.4 | 12.4, 12.4, 12.4 | 11.7, 11.7, 11.9 |
+| Big room: silo while the events ran, CPU time (s) | 0.8, 0.8, 0.8 | 0.7, 0.8, 0.7 | 0.7, 0.7, 0.7 | 0.8, 0.7, 0.8 | 0.9, 0.7, 0.7 | 0.8, 0.7, 0.7 | 0.8, 0.7, 0.8 | 0.8, 0.7, 0.8 | 0.8, 0.8, 0.8 | 0.7, 0.8, 0.7 | 0.8, 0.7, 0.7 | 0.7, 0.6, 0.7 | 0.6, 0.7, 0.8 | 0.8, 0.7, 0.7 | 0.7, 0.7, 0.7 | 0.7, 0.7, 0.7 | 0.7, 0.7, 0.7 |
+| Big room: silo while the events ran, allocated (MB) | 59.6, 59.5, 59.5 | 59.5, 60.5, 59.5 | 59.6, 59.6, 59.6 | 59.6, 59.6, 59.6 | 59.6, 59.6, 59.5 | 60.4, 59.6, 60.5 | 59.6, 59.6, 59.6 | 59.6, 59.6, 59.6 | 59.6, 59.5, 60.5 | 59.5, 59.5, 59.5 | 59.6, 59.6, 60.5 | 59.6, 60.4, 59.6 | 59.6, 59.5, 59.5 | 60.4, 59.5, 59.5 | 59.6, 59.6, 59.5 | 59.6, 59.6, 59.5 | 59.6, 59.6, 60.5 |
+| Big room: gateways while the members joined, CPU time (s) | 0.4, 0.4, 0.3 | 0.3, 0.4, 0.4 | 0.4, 0.4, 0.3 | 0.3, 0.3, 0.4 | 0.4, 0.4, 0.4 | 0.4, 0.3, 0.3 | 0.3, 0.3, 0.4 | 0.3, 0.4, 0.4 | 0.3, 0.4, 0.3 | 0.3, 0.4, 0.3 | 0.4, 0.4, 0.3 | 0.3, 0.2, 0.3 | 0.3, 0.3, 0.4 | 0.4, 0.3, 0.3 | 0.2, 0.3, 0.3 | 0.3, 0.3, 0.3 | 0.3, 0.3, 0.3 |
+| Big room: gateways while the members joined, allocated (MB) | 65.8, 65.9, 65.9 | 66.1, 66.2, 65.9 | 66.8, 66.4, 65.8 | 36.7, 37.2, 37.4 | 66.1, 66.4, 66.3 | 66.8, 66.0, 66.3 | 37.2, 37.4, 37.0 | 65.6, 65.7, 65.8 | 36.9, 37.1, 37.5 | 66.3, 66.1, 66.4 | 37.1, 37.3, 37.0 | 65.9, 66.0, 65.7 | 66.2, 65.9, 66.2 | 66.1, 65.9, 66.2 | 66.4, 66.7, 65.8 | 66.5, 66.2, 65.5 | 36.7, 37.3, 37.5 |
+| Big room: silo while the members joined, CPU time (s) | 0.3, 0.4, 0.3 | 0.3, 0.4, 0.4 | 0.3, 0.3, 0.3 | 0.3, 0.3, 0.3 | 0.4, 0.4, 0.4 | 0.3, 0.4, 0.3 | 0.3, 0.3, 0.3 | 0.3, 0.3, 0.3 | 0.3, 0.3, 0.3 | 0.3, 0.3, 0.3 | 0.3, 0.3, 0.3 | 0.3, 0.3, 0.3 | 0.3, 0.3, 0.2 | 0.3, 0.4, 0.2 | 0.2, 0.2, 0.2 | 0.2, 0.2, 0.2 | 0.2, 0.2, 0.2 |
+| Big room: silo while the members joined, allocated (MB) | 142.6, 142.5, 142.4 | 142.6, 143.4, 142.6 | 142.5, 142.3, 142.4 | 143.4, 142.3, 143.5 | 143.7, 143.4, 143.9 | 142.4, 144.2, 143.6 | 142.5, 142.5, 143.1 | 142.5, 144.0, 143.9 | 144.0, 142.4, 143.1 | 142.3, 142.6, 143.5 | 142.4, 143.9, 142.7 | 142.3, 144.0, 144.0 | 143.0, 142.6, 143.7 | 142.8, 142.7, 142.4 | 143.3, 142.9, 142.4 | 143.8, 142.4, 143.0 | 142.5, 142.3, 142.4 |
+
 ## Measured (2026-12-18): what looking at the rooms costs
 
 [The dashboard](dashboard.md) lets someone look at a cluster's rooms while they run. This measures what that costs
