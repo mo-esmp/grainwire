@@ -184,6 +184,7 @@ Any other exception from a handler undoes the command, and the client gets the c
 | `gw.AddCommandFilter<TFilter>("chess")` | The same, for one room type. |
 | `gw.UseJson(jsonOptions)` | Uses your own `JsonSerializerOptions` for payloads. |
 | `gw.UseSerializer(serializer)` | Replaces the payload serializer with your own `IRoomSerializer`. It must still produce JSON, also for clients in MessagePack: the gateway converts it. See [The payload format](rooms.md#the-payload-format). |
+| `services.Configure<GrainWireLogOptions>(...)` | How GrainWire's log lines name rooms, read by the silo, the gateway, an Orleans client and the dashboard alike: by default by a value that stands for the id, keyed with `IdKey` (at least 32 bytes; without one, from the cluster's `ServiceId`); with `RawIds`, by the id. See [Logs](security.md#logs). |
 
 ```csharp
 silo.AddGrainWire(gw => gw.ConfigureRoom("chess", room => room.GracePeriod = TimeSpan.FromSeconds(60)));

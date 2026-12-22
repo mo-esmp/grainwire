@@ -1,5 +1,6 @@
 ﻿using System.Text;
 using System.Text.Json;
+using GrainWire.Internal;
 using GrainWire.Protocol;
 using Orleans.TestingHost;
 
@@ -15,6 +16,9 @@ public sealed class ClusterFixture : IAsyncLifetime
     public static readonly LogCapture FilteredRoomLog = new("GrainWire.Tests.Support.Filtered");
 
     public TestCluster Cluster { get; private set; } = null!;
+
+    /// <summary>How the silo's log lines name rooms: by the values the cluster's <c>ServiceId</c> gives.</summary>
+    internal LogIds LogIds => LogIds.For(Cluster.Client.ServiceProvider);
 
     public async Task InitializeAsync()
     {

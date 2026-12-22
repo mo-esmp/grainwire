@@ -244,6 +244,6 @@ public sealed class UnreadablePayloadTests(ClusterFixture fixture)
         Assert.EndsWith("\U0001F600\u2026", cut, StringComparison.Ordinal);
     }
 
-    private static List<LogEntry> LoggedBy(RoomAddress room) =>
-        [.. ClusterFixture.PayloadRoomLog.Entries().Where(e => e.Message.Contains(room.Id, StringComparison.Ordinal))];
+    private List<LogEntry> LoggedBy(RoomAddress room) =>
+        [.. ClusterFixture.PayloadRoomLog.Entries().Where(e => e.Names(room, fixture.LogIds))];
 }

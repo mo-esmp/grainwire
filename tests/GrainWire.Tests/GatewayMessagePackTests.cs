@@ -1,5 +1,6 @@
 ﻿using System.Text;
 using System.Text.Json;
+using GrainWire.Internal;
 using GrainWire.Protocol;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
@@ -582,7 +583,7 @@ public sealed class GatewayMessagePackTests(GatewayClusterFixture cluster, Messa
     }
 
     private List<LogEntry> ErrorsOf(string room) =>
-        [.. own.Log.Entries().Where(e => e.Level == LogLevel.Error && e.Message.Contains(room, StringComparison.Ordinal))];
+        [.. own.Log.Entries().Where(e => e.Level == LogLevel.Error && e.Names(LogIds.Address(room), LogIds.For(own.Node.App.Services)))];
 }
 
 /// <summary>

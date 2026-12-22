@@ -208,6 +208,15 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     protected string RoomId => this.GetPrimaryKeyString();
 
     /// <summary>
+    /// How log lines name rooms (<see cref="GrainWireLogOptions"/>). Asked for at each line rather than kept in a field:
+    /// lines are rare, and every room in memory would pay for the field.
+    /// </summary>
+    private protected LogIds LogIds => LogIds.For(GrainContext.ActivationServices);
+
+    /// <summary>This room's address, for its log lines.</summary>
+    private protected RoomAddress LogAddress => new(RoomType, RoomId);
+
+    /// <summary>
     /// The id of this creation of the room, new each time the room is created at the same address; null before the
     /// room is created (in <see cref="OnCreate"/>) and after it is closed. Server code that keeps it (for example
     /// with the game in its database) can pass it to <see cref="IRoomCommands.SendAsync"/>, so that a command, and
@@ -1096,7 +1105,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     {
         _log.LogWarning(
             "Room {RoomType}/{Room}: a step around a command returned while the 'next' it called was still running. The room waits for it before it ends the command: await 'next' in the step.",
-            RoomType, RoomId);
+            RoomType, LogIds.Room(LogAddress));
 
         // What is left running can start more (a filter that calls its own next only now), so look again each time.
         while (command.Unfinished() is { } task)
@@ -1530,13 +1539,13 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
                     // Only after the room's own code ran (the test above): a step refused the command too late.
                     _log.LogWarning(
                         "Room {RoomType}/{Room} uses RollbackMode.None and a command was rejected after its handler or the room's AroundCommand ran: its state may be inconsistent. Reject before calling next.",
-                        RoomType, RoomId);
+                        RoomType, LogIds.Room(LogAddress));
                 }
                 else
                 {
-                    _log.LogError(ex,
-                        "Room {Room} uses RollbackMode.None and a handler threw: its state may be inconsistent.",
-                        RoomId);
+                    _log.LogError(LogIds.Exception(ex, LogAddress),
+                        "Room {RoomType}/{Room} uses RollbackMode.None and a handler threw: its state may be inconsistent.",
+                        RoomType, LogIds.Room(LogAddress));
                 }
             }
 
@@ -1562,7 +1571,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
             return true;
         }
 
-        _log.LogError(failure, "OnPresenceChanged failed in room {Room}.", RoomId);
+        _log.LogError(LogIds.Exception(failure, LogAddress), "OnPresenceChanged failed in room {RoomType}/{Room}.", RoomType,
+            LogIds.Room(LogAddress));
         RecordProblem(ProblemKind.Hook, nameof(OnPresenceChanged), failure, player);
         return false;
     }
@@ -1678,7 +1688,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
                 RecordProblem(ProblemKind.Save, scope.Close ? "ClearStateAsync" : "WriteStateAsync", ex);
                 // The record in memory now holds changes that are not in storage. Reload to get back to the last
                 // saved state; nothing from this operation has been sent, so clients never saw it.
-                _log.LogError(ex, "Room {Room} could not save; the operation was rolled back.", RoomId);
+                _log.LogError(LogIds.Exception(ex, LogAddress), "Room {RoomType}/{Room} could not save; the operation was rolled back.",
+                    RoomType, LogIds.Room(LogAddress));
                 await UndoSealsAsync();
                 return false;
             }
@@ -1863,8 +1874,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         {
             // Only a persistent room's block store can fail. The record in memory holds entries that are not saved;
             // the caller reloads it.
-            _log.LogError(ex, "Room {Room} could not store a block of kept events; the operation was rolled back.",
-                RoomId);
+            _log.LogError(LogIds.Exception(ex, LogAddress),
+                "Room {RoomType}/{Room} could not store a block of kept events; the operation was rolled back.", RoomType,
+                LogIds.Room(LogAddress));
             RecordProblem(ProblemKind.Save, "SealAndTrimAsync", ex);
             return false;
         }
@@ -2047,7 +2059,13 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
             }
             catch (Exception ex)
             {
-                _log.LogDebug(ex, "Room {Room} could not hand a batch to gateway {Gateway}.", RoomId, gateway);
+                // Checked first: a gateway that has gone fails every batch until the room learns it, and the name of the
+                // room is not worked out for a level nobody writes.
+                if (_log.IsEnabled(LogLevel.Debug))
+                {
+                    _log.LogDebug(LogIds.Exception(ex, LogAddress), "Room {RoomType}/{Room} could not hand a batch to gateway {Gateway}.",
+                        RoomType, LogIds.Room(LogAddress), gateway);
+                }
             }
         }
     }
@@ -2074,7 +2092,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         catch (Exception ex)
         {
             // What is in memory was never saved and the saved state cannot be read: start over on the next call.
-            _log.LogError(ex, "Room {Room} could not reload its saved state; deactivating.", RoomId);
+            _log.LogError(LogIds.Exception(ex, LogAddress), "Room {RoomType}/{Room} could not reload its saved state; deactivating.",
+                RoomType, LogIds.Room(LogAddress));
             RecordProblem(ProblemKind.Reload, "ReadStateAsync", ex);
             DeactivateOnIdle();
             reloaded = false;
@@ -2383,7 +2402,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
                 Exception? failure = await Guarded(() => OnPlayerLeft(new PlayerId(player), LeaveReason.GraceExpired));
                 if (failure is not null)
                 {
-                    _log.LogError(failure, "OnPlayerLeft failed in room {Room}.", RoomId);
+                    _log.LogError(LogIds.Exception(failure, LogAddress), "OnPlayerLeft failed in room {RoomType}/{Room}.", RoomType,
+                        LogIds.Room(LogAddress));
                     RecordProblem(ProblemKind.Hook, nameof(OnPlayerLeft), failure, player);
                 }
             }
@@ -2549,8 +2569,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
             });
             if (failure is not null)
             {
-                _log.LogError(failure, "OnDeadline('{Deadline}') failed in room {Room}; it will be tried again.", name,
-                    RoomId);
+                _log.LogError(LogIds.Exception(failure, LogAddress),
+                    "OnDeadline('{Deadline}') failed in room {RoomType}/{Room}; it will be tried again.", name, RoomType,
+                    LogIds.Room(LogAddress));
                 RecordProblem(ProblemKind.Hook, nameof(OnDeadline), failure);
                 failed = true;
             }
@@ -2658,7 +2679,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         catch (Exception ex)
         {
             // The caller gets the exception, as before: the client is told the room is unavailable.
-            _log.LogError(ex, "GetSnapshot failed in room {RoomType}/{Room}.", RoomType, RoomId);
+            _log.LogError(LogIds.Exception(ex, LogAddress), "GetSnapshot failed in room {RoomType}/{Room}.", RoomType,
+                LogIds.Room(LogAddress));
             RecordProblem(ProblemKind.Snapshot, nameof(GetSnapshot), ex, player);
             throw;
         }
@@ -2758,7 +2780,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
             return UnknownCommandReply(unknown.Command);
         }
 
-        _log.LogError(failure, "{What} failed in room {RoomType}/{Room}.", what, RoomType, RoomId);
+        _log.LogError(LogIds.Exception(failure, LogAddress), "{What} failed in room {RoomType}/{Room}.", what, RoomType,
+            LogIds.Room(LogAddress));
         RecordProblem(kind, what, failure, player);
         return RoomReply.Error(Wire.Codes.HandlerError, "The room could not process this request.");
     }
@@ -2827,14 +2850,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         {
             if (what is null)
             {
-                _log.Log(level, exception,
+                _log.Log(level, LogIds.Exception(exception, LogAddress),
                     "Room {RoomType}/{Room} uses RollbackMode.None and could not read a payload: its state may be inconsistent.",
-                    RoomType, RoomId);
+                    RoomType, LogIds.Room(LogAddress));
             }
             else
             {
-                _log.Log(level, exception, "{What} rejected a payload it could not read in room {RoomType}/{Room}.",
-                    what, RoomType, RoomId);
+                _log.Log(level, LogIds.Exception(exception, LogAddress), "{What} rejected a payload it could not read in room {RoomType}/{Room}.",
+                    what, RoomType, LogIds.Room(LogAddress));
             }
         }
     }

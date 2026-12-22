@@ -35,5 +35,7 @@
     <!-- What RoomContractTypeScriptTests compares: the test rooms' contract, and the TypeScript the test host's build wrote from it. -->
     <None Include="Support/ContractRooms.cs" Link="contracts/ContractRooms.cs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../clients/ts/test/generated/contracts.ts" Link="contracts/contracts.ts" CopyToOutputDirectory="PreserveNewest" />
+    <!-- What LogLineSourceTests reads: every log line of the packages, so that a line that writes a room's id fails the suite. -->
+    <None Include="../../src/**/*.cs" Exclude="../../src/**/obj/**;../../src/**/bin/**" Link="sources/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

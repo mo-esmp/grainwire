@@ -25,8 +25,9 @@ namespace GrainWire.Dashboard.Internal;
 /// <param name="access">Decides who may use the dashboard.</param>
 /// <param name="cluster">The cluster's id, from Orleans' options.</param>
 /// <param name="loggers">Makes the logger of the category <c>GrainWire.Dashboard</c>.</param>
+/// <param name="logIds">How log lines name rooms, so that a room's page says how to find its lines.</param>
 internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache, DashboardAccess access, IOptions<ClusterOptions> cluster,
-    ILoggerFactory loggers)
+    ILoggerFactory loggers, LogIds logIds)
 {
     /// <summary>The page's content security policy: nothing from another site, and no inline script or style.</summary>
     public const string ContentSecurityPolicy =
@@ -176,7 +177,7 @@ internal sealed class DashboardApi(ClusterInspector inspector, AnswerCache cache
             ClusterRoom room = await inspector.RoomAsync(type, id, cancellationToken).ConfigureAwait(false);
             if (room.Details is { } details)
             {
-                return Success(ApiModels.Room(details, room.Missing));
+                return Success(ApiModels.Room(details, room.Missing, logIds.Room(new RoomAddress(type, id))));
             }
 
             ApiMissing missing = ApiModels.Missing(room.Missing);

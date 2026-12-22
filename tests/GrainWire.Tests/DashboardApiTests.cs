@@ -182,6 +182,8 @@ public sealed class DashboardApiTests
         Assert.True(details.GetProperty("truncated").GetBoolean());
         Assert.Equal(12, details.GetProperty("keptEvents").GetInt64());
         AssertProblem(Assert.Single(details.GetProperty("problems").EnumerateArray()), problem);
+        Assert.Equal(host.App.Services.GetRequiredService<LogIds>().Room(new RoomAddress("chess", "stuck")), details.GetProperty("logId").GetString());
+        Assert.Matches("^#[0-9a-f]{16}$", details.GetProperty("logId").GetString());
         Assert.True(details.TryGetProperty("missing", out _));
     }
 

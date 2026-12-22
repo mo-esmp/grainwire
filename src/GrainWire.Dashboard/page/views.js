@@ -531,6 +531,11 @@ function roomFacts(room, body, now) {
   }
 
   facts.push(counted(body.keptEvents, "kept event"));
+  // What this host's log lines write for the room: a value that stands for its id, unless the host writes ids.
+  if (body.logId) {
+    facts.push(`logged as ${room.type}/${body.logId}`);
+  }
+
   return facts.join(" · ");
 }
 

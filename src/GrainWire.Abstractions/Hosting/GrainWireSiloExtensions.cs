@@ -28,6 +28,7 @@ public static class GrainWireSiloExtensions
         builder.Services.AddSingleton<ILifecycleParticipant<ISiloLifecycle>, RoomGrainValidator>();
         builder.Services.TryAddSingleton<RoomTable>();
         builder.Services.TryAddSingleton<ProblemLog>();
+        LogIds.Register(builder.Services);
         builder.Services.TryAddSingleton(services =>
             new RoomMetrics(services.GetRequiredService<RoomTable>(), services.GetService<IMeterFactory>()));
         builder.Services.TryAddEnumerable(

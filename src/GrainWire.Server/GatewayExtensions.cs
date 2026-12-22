@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics.Metrics;
+using GrainWire.Internal;
 using GrainWire.Server.Internal;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -45,6 +46,7 @@ public static class GrainWireGatewayExtensions
         services.AddSingleton(static provider => new GatewayMetrics(provider.GetService<IMeterFactory>()));
 
         services.TryAddSingleton<IConnectionAuthenticator, DevelopmentAuthenticator>();
+        LogIds.Register(services);
         services.AddHostedService<LeaseRenewalService>();
         services.AddHostedService<GatewayStopService>();
         return services;

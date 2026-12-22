@@ -212,7 +212,9 @@ active, the latest first; then the rest, the last active first. "Needs attention
 
 A room shows its summary and silo, whether it is stored or in memory, its state as JSON, its members with role,
 presence, time of joining and connections, its deadlines, how many kept events it has (not the events), and its
-problems.
+problems. It also says how the host's log lines name it, "logged as chess/#3f9a1c0e7b2d4a65", so that its lines can
+be found although they do not hold its id ([Logs](security.md#logs)); with `GrainWireLogOptions.RawIds` that is its
+id.
 
 **A look is a turn of its own in the room.** It runs between the room's operations, never at the same time as one,
 and starts none: it renews no lease, attaches no connection, changes nothing and does not count as activity. It is
@@ -292,7 +294,7 @@ the path.
 |---|---|
 | `api/v1/overview` | `cluster`; `silos`, each with `silo`, `at` (when it answered), `attention`, `commands`, `rejections`, `problems` and `types` (each with `type`, `rooms` and `online`); `missing` |
 | `api/v1/rooms?type=&search=&attention=&sort=&limit=` | `matched`, how many rooms matched; `rooms`, the best of them; `missing` |
-| `api/v1/room?type=&id=` | `room`; `look`; `state`, `stateBytes`, `stateError`; `members` and `memberCount`; `deadlines` and `deadlineCount`; `truncated`; `keptEvents`; `problems`; `missing` |
+| `api/v1/room?type=&id=` | `room`; `look`; `state`, `stateBytes`, `stateError`; `members` and `memberCount`; `deadlines` and `deadlineCount`; `truncated`; `keptEvents`; `problems`; `logId`, what this host's log lines write for the room's id; `missing` |
 | `api/v1/problems?type=&limit=` | `matched`; `problems`, newest first; `missing` |
 
 | Parameter | Values |
