@@ -89,13 +89,37 @@ public sealed class LogIdsTests
     }
 
     [Fact]
-    public void An_exception_whose_text_does_not_hold_the_id_is_passed_on_as_it_is()
+    public void An_exception_whose_text_does_not_hold_the_id_is_still_logged_as_a_stand_in_with_the_same_text()
     {
         LogIds ids = new(new GrainWireLogOptions(), "dev");
-        InvalidOperationException exception = new("Nothing about the room.");
+        Exception original = Thrown(() => throw new InvalidOperationException("Nothing about the room."));
 
-        Assert.Same(exception, ids.Exception(exception, s_room));
+        RedactedException logged = Assert.IsType<RedactedException>(ids.Exception(original, s_room));
+
+        Assert.Equal(original.ToString(), logged.ToString());
+        Assert.Equal(original.Message, logged.Message);
+        Assert.Equal(original.StackTrace, logged.StackTrace);
+        Assert.Equal(typeof(InvalidOperationException).FullName, logged.OriginalType);
         Assert.Null(ids.Exception(null, s_room));
+    }
+
+    [Fact]
+    public void Data_and_the_properties_of_the_original_are_not_carried_and_its_message_is_checked_apart_from_its_text()
+    {
+        LogIds ids = new(new GrainWireLogOptions(), "dev");
+        IOException withData = new("Write failed.");
+        withData.Data["Grain"] = $"gw-room-chess/{Id}";
+        Exception generic = new GenericTextException($"No answer from gw-room-chess/{Id}.");
+
+        RedactedException fromData = Assert.IsType<RedactedException>(ids.Exception(withData, s_room));
+        RedactedException fromMessage = Assert.IsType<RedactedException>(ids.Exception(generic, s_room));
+
+        Assert.Empty(fromData.Data);
+        Assert.Null(fromData.InnerException);
+        Assert.Equal("Write failed.", fromData.Message);
+        Assert.Equal($"No answer from gw-room-chess/{ids.Room(s_room)}.", fromMessage.Message);
+        Assert.Equal("Something failed.", fromMessage.ToString());
+        Assert.Null(fromMessage.TargetSite);
     }
 
     [Fact]
@@ -109,7 +133,7 @@ public sealed class LogIdsTests
 
         Exception logged = ids.Exception(original, s_room)!;
 
-        Assert.IsType<RedactedException>(logged);
+        Assert.Equal(typeof(AggregateException).FullName, Assert.IsType<RedactedException>(logged).OriginalType);
         Assert.DoesNotContain(Id, logged.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(Id, logged.Message, StringComparison.Ordinal);
         Assert.Contains($"gw-room-chess/{value}", logged.ToString(), StringComparison.Ordinal);
@@ -132,11 +156,11 @@ public sealed class LogIdsTests
 
         Assert.StartsWith($"Room chess/{ids.Room(room)} failed at step 7 of 17.", logged.Message, StringComparison.Ordinal);
         Exception unrelated = Thrown(() => throw new InvalidOperationException("Step 7 of 17."));
-        Assert.Same(unrelated, ids.Exception(unrelated, room));
+        Assert.Equal(unrelated.ToString(), ids.Exception(unrelated, room)!.ToString());
 
         // Another room whose id starts the same way is not this one; a full stop after the address ends a sentence.
         Exception other = Thrown(() => throw new InvalidOperationException("Rooms chess/70 and chess/7.5 failed."));
-        Assert.Same(other, ids.Exception(other, room));
+        Assert.Equal(other.ToString(), ids.Exception(other, room)!.ToString());
         Exception both = Thrown(() => throw new InvalidOperationException("Rooms chess/70 and chess/7. failed; see gw-room-chess/7"));
         Assert.StartsWith($"Rooms chess/70 and chess/{ids.Room(room)}. failed; see gw-room-chess/{ids.Room(room)}", ids.Exception(both, room)!.Message, StringComparison.Ordinal);
     }
@@ -146,11 +170,11 @@ public sealed class LogIdsTests
     {
         LogIds ids = new(new GrainWireLogOptions(), "dev");
 
-        Exception logged = ids.Exception(new UnreadableException(), s_room)!;
+        RedactedException logged = Assert.IsType<RedactedException>(ids.Exception(new UnreadableException(), s_room));
 
-        Assert.IsType<RedactedException>(logged);
-        Assert.Contains("could not be read", logged.ToString(), StringComparison.Ordinal);
-        Assert.Contains(typeof(UnreadableException).FullName!, logged.Message, StringComparison.Ordinal);
+        Assert.StartsWith(typeof(UnreadableException).FullName + ": the text of this exception could not be read.", logged.ToString(), StringComparison.Ordinal);
+        Assert.Equal("The message of this exception could not be read.", logged.Message);
+        Assert.Equal(typeof(UnreadableException).FullName, logged.OriginalType);
     }
 
     [Fact]
@@ -186,6 +210,37 @@ public sealed class LogIdsTests
     }
 
     [Fact]
+    public void A_host_that_did_not_register_the_values_still_uses_the_key_it_configured_and_checks_it()
+    {
+        ServiceCollection services = new();
+        services.AddSingleton(Options.Create(new Orleans.Configuration.ClusterOptions { ServiceId = "dev" }));
+        services.Configure<GrainWireLogOptions>(o => o.IdKey = [.. Enumerable.Range(0, 32).Select(i => (byte)i)]);
+        using ServiceProvider provider = services.BuildServiceProvider();
+
+        LogIds ids = LogIds.For(provider);
+
+        Assert.Equal("#271bbc039c4c0d20", ids.Room(s_room));
+        Assert.Same(ids, LogIds.For(provider));
+
+        ServiceCollection shortKey = new();
+        shortKey.Configure<GrainWireLogOptions>(o => o.IdKey = new byte[31]);
+        using ServiceProvider shortProvider = shortKey.BuildServiceProvider();
+
+        OptionsValidationException refused = Assert.Throws<OptionsValidationException>(() => LogIds.For(shortProvider));
+        Assert.Contains("has 31 bytes", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Without_any_options_the_default_key_of_the_ServiceId_is_used()
+    {
+        ServiceCollection services = new();
+        services.AddSingleton(Options.Create(new Orleans.Configuration.ClusterOptions { ServiceId = "dev" }));
+        using ServiceProvider provider = services.BuildServiceProvider();
+
+        Assert.Equal("#08bf736b9d5b9398", LogIds.For(provider).Room(s_room));
+    }
+
+    [Fact]
     public void Registering_twice_as_a_silo_with_a_gateway_does_registers_one_check()
     {
         ServiceCollection services = new();
@@ -194,6 +249,12 @@ public sealed class LogIdsTests
 
         Assert.Single(services, d => d.ServiceType == typeof(IValidateOptions<GrainWireLogOptions>));
         Assert.Single(services, d => d.ServiceType == typeof(LogIds));
+    }
+
+    /// <summary>An exception whose text is generic while its message names the room, as some libraries write them.</summary>
+    private sealed class GenericTextException(string message) : Exception(message)
+    {
+        public override string ToString() => "Something failed.";
     }
 
     private static Exception Thrown(Action action)

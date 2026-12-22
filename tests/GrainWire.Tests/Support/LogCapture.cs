@@ -14,16 +14,69 @@ public sealed record LogEntry(string Category, LogLevel Level, EventId Id, strin
     /// <summary>The value of a property, or null when the line has none of that name.</summary>
     public object? Property(string name) => Properties.FirstOrDefault(p => p.Key == name).Value;
 
+    /// <summary>
+    /// The full name of the type of the exception the line is about: of the original, also when the line logged a
+    /// stand-in for it because the host does not write ids.
+    /// </summary>
+    public string? ExceptionType => Exception is RedactedException stand ? stand.OriginalType : Exception?.GetType().FullName;
+
     /// <summary>Whether the line names <paramref name="room"/> as <paramref name="ids"/> names rooms.</summary>
     internal bool Names(RoomAddress room, LogIds ids) =>
         Equals(Property("RoomType"), room.Type) && Equals(Property("Room"), ids.Room(room));
 
     /// <summary>
-    /// Everything a log provider could write of the line: its text, the value of each property and the exception's
-    /// text. A test looks for an id in it.
+    /// Everything a log provider could write of the line, plain or structured: its text, the value of each property,
+    /// and of the exception the object handed to the logger, read field by field as a structured log reads it: its
+    /// text, message, stack trace, data, every public property and its inner exceptions. A test looks for an id in it.
     /// </summary>
     public string Everything() =>
-        string.Join('\n', [Message, .. Properties.Select(p => $"{p.Key}={p.Value}"), Exception?.ToString() ?? ""]);
+        string.Join('\n', [Message, .. Properties.Select(p => $"{p.Key}={p.Value}"), .. Fields(Exception)]);
+
+    private static IEnumerable<string> Fields(Exception? exception)
+    {
+        for (int depth = 0; exception is not null && depth < 10; depth++, exception = exception.InnerException)
+        {
+            yield return Read(exception.ToString);
+            yield return Read(() => exception.Message);
+            yield return Read(() => exception.StackTrace);
+            foreach (System.Collections.DictionaryEntry entry in exception.Data)
+            {
+                yield return $"{entry.Key}={entry.Value}";
+            }
+
+            foreach (System.Reflection.PropertyInfo property in exception.GetType().GetProperties())
+            {
+                if (property.GetIndexParameters().Length == 0)
+                {
+                    Exception current = exception;
+                    yield return $"{property.Name}={Read(() => property.GetValue(current)?.ToString())}";
+                }
+            }
+
+            if (exception is AggregateException aggregate)
+            {
+                foreach (Exception inner in aggregate.InnerExceptions)
+                {
+                    foreach (string field in Fields(inner))
+                    {
+                        yield return field;
+                    }
+                }
+            }
+        }
+    }
+
+    private static string Read(Func<string?> read)
+    {
+        try
+        {
+            return read() ?? "";
+        }
+        catch (Exception ex)
+        {
+            return $"(unreadable: {ex.GetType().Name})";
+        }
+    }
 }
 
 /// <summary>
@@ -73,4 +126,11 @@ public sealed class LogCapture(string categoryPrefix) : ILoggerProvider
             capture._events.Enqueue(new LogEntry(category, logLevel, eventId, formatter(state, exception), exception, properties));
         }
     }
+}
+
+/// <summary>A room log that writes nothing, for tests of the parts of a room that take one.</summary>
+internal static class TestRoomLog
+{
+    public static readonly RoomLog Null = new LogIds(new GrainWireLogOptions(), "test")
+        .ForRoom(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new RoomAddress("test", "room"));
 }

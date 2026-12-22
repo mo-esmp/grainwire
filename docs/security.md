@@ -374,40 +374,58 @@ builder.Services.Configure<GrainWireLogOptions>(builder.Configuration.GetSection
 A key shorter than 32 bytes stops the host when it starts.
 
 **To find the lines of one room** you know, open it on the [dashboard](dashboard.md#one-room), which shows
-"logged as chess/#…" for it, or work the value out:
+"logged as chess/#…" for it, or work the value out. Take the key one of two ways, then the value.
+
+With an `IdKey`, the key is its bytes, in hex:
 
 ```sh
-# The key: with IdKey, its bytes in hex; without it, from the ServiceId.
 key=$(printf '%s' "$ID_KEY_BASE64" | base64 -d | od -An -tx1 | tr -d ' \n')
-key=$(printf '%s' "GrainWire log ids/$SERVICE_ID" | openssl dgst -sha256 -r | cut -c1-64)
-
 printf '%s' "chess/$ROOM_ID" | openssl dgst -sha256 -mac HMAC -macopt hexkey:$key -r | cut -c1-16
 ```
 
-**An exception logged with a line about a room** goes through the same rule. When its text (its type, message,
-inner exceptions and stack trace) holds the room's address `type/id`, or its id when the id has at least 8
-characters, the line logs a stand-in exception whose text is the original's with the value in their place. Its type
-is `GrainWire.Internal.RedactedException`, its text starts with the original's type name, and it carries none of the
-original's other properties. Orleans puts the grain id, `gw-room-<type>/<id>`, in the text of the exceptions of a
-call that timed out or could not reach the room, so this matters for the gateway's lines. A shorter id is not looked
-for on its own, since replacing a 3-character id would change numbers and words in the text; it is still replaced
-where it follows its type, unless more of an id follows it (`chess/7` is not replaced in `chess/70`).
+Without one, the key comes from the `ServiceId`:
+
+```sh
+key=$(printf '%s' "GrainWire log ids/$SERVICE_ID" | openssl dgst -sha256 -r | cut -c1-64)
+printf '%s' "chess/$ROOM_ID" | openssl dgst -sha256 -mac HMAC -macopt hexkey:$key -r | cut -c1-16
+```
+
+Put a `#` in front of the 16 characters it prints. For the room `chess/0123456789abcdef0123456789abcdef`, the
+`IdKey` of the bytes 0 to 31 (`AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=`) gives `#271bbc039c4c0d20`, and the
+`ServiceId` `dev` with no `IdKey` gives `#08bf736b9d5b9398`.
+
+**An exception logged with a line about a room** goes through the same rule. The line logs a stand-in exception
+in its place, of the type `GrainWire.Internal.RedactedException`. Its message, stack trace and text (`ToString()`,
+which starts with the original's type name and holds its inner exceptions) are the original's with the room's id
+replaced by the value, and nothing else of the original is carried: not its `Data`, its inner exceptions as
+objects, or any property of its own, since a logger or the service your logs go to may write any of them. The
+original's type name is in its `OriginalType`. Where the room's id has at least 8 characters, it is replaced
+wherever it appears; a shorter one only where it follows its type (`chess/7`), unless more of an id follows it
+(`chess/7` is not replaced in `chess/70`), since replacing a 3-character id on its own would change numbers and
+words in the text. Orleans puts the grain id, `gw-room-<type>/<id>`, in the text of the exceptions of a call that
+timed out or could not reach the room, and a storage provider may put it in the text or the `Data` of the
+exceptions of a failed save, so this matters for the gateway's lines and the room's. With `RawIds` on, the
+original is logged.
 
 **What GrainWire does not hide:**
 
-- **Orleans' own lines.** Orleans names the grain id, `gw-room-<type>/<id>`, in lines of its own: at `Error` and
-  `Warning` for a failed save ("Error from storage provider … for grain …", in the category of the storage
-  provider), a room that failed to activate, a call that timed out and a message that was dropped or rejected; at
-  `Debug` and `Trace` in every message. To keep the ids out of the logs, keep the categories `Orleans` and those of
-  your storage providers above `Warning`, or remove the ids where your logs are collected. Both lose what those
-  lines say.
+- **Orleans' own lines.** Orleans names the grain id, `gw-room-<type>/<id>`, in lines of its own, and logs with
+  them the exception as it was: at `Error` for a failed save ("Error from storage provider … for grain …", in the
+  category named after the storage provider's type, such as `Orleans.Storage.AdoNetGrainStorage`), at `Error` or
+  `Warning` for a room that failed to activate, a call that timed out and a message that was dropped or rejected,
+  and at `Debug` and `Trace` in every message. Raising a level does not drop these lines and keep the rest: to drop them, the
+  categories `Orleans` and those of your storage providers (in `Logging:LogLevel`) need `Critical` or `None`, and
+  then their errors are gone too, such as why a save failed. So we recommend keeping those levels and removing the
+  ids where your logs are collected: in the collector or the service your logs go to, replace what matches
+  `gw-room-[^/\s]+/[^\s,"'\]]+` in the message and in the exception's text, or drop those lines.
 - **Client ids.** GrainWire's lines name connections by their client id, as they are, and so does
   [MqttWire](https://github.com/mo-esmp/mqttwire), the MQTT server under the gateway, in its own lines. A client id is
   not a secret (see [What GrainWire enforces](#what-grainwire-enforces)), and the same id in both libraries' lines
   lets you follow one connection. Both clients make a random one unless the app sets it; do not put anything
   private in one.
-- **Names your code chooses.** Command names, event types and deadline names are written as they are, and so is the
-  text of an exception that holds a room id shorter than 8 characters, or no room id but something else private.
+- **Names your code chooses.** Command names, event types and deadline names are written as they are, and so is
+  an exception's text that holds something private other than the room's id, or a room id shorter than 8
+  characters that does not follow its type.
   A line that names no room, such as a failed request of a connection, logs its exception unchanged.
 - **The dashboard** shows room ids, and the problems it keeps hold exceptions as they were. It is behind
   authorization (see [The dashboard](#the-dashboard)).

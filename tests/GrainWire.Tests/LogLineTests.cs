@@ -99,6 +99,7 @@ public sealed class LogLineTests(LeakyNodeFixture fixture) : IClassFixture<Leaky
     {
         RoomAddress room = await Opened();
         SharedTestStorage.FailWrites[room.Id] = true;
+        SharedTestStorage.NameGrainInFailures[room.Id] = true;
         try
         {
             Assert.NotEqual(ReplyStatus.Ok, (await Gateway().Command(room, "alice", "a1", "add", new AddRequest(1))).Status);
@@ -106,6 +107,7 @@ public sealed class LogLineTests(LeakyNodeFixture fixture) : IClassFixture<Leaky
         finally
         {
             SharedTestStorage.FailWrites.TryRemove(room.Id, out _);
+            SharedTestStorage.NameGrainInFailures.TryRemove(room.Id, out _);
         }
 
         await Line(room, LogLevel.Error, "could not save");
@@ -113,6 +115,32 @@ public sealed class LogLineTests(LeakyNodeFixture fixture) : IClassFixture<Leaky
 
         // What GrainWire cannot hide: Orleans' own line for the same failure.
         Assert.Contains(fixture.Log.Entries(), e => e.Category == typeof(SharedTestStorage).FullName && e.Message.Contains(room.Id, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_block_of_remembered_commands_whose_write_fails_with_the_grain_in_the_exception_is_logged_with_the_value_alone()
+    {
+        RoomAddress room = await Opened();
+        SharedTestStorage.NameGrainInFailures[room.Id] = true;
+        SharedTestStorage.FailDedupBlockWrites[room.Id] = true;
+        try
+        {
+            // The open block holds 128 commands: the 129th is the first that would seal it.
+            for (int i = 0; i <= CommandDedupLog.BlockCommands; i++)
+            {
+                Assert.Equal(ReplyStatus.Ok, (await Gateway().Command(room, "alice", "a1", "touch", commandId: $"c{i}")).Status);
+            }
+        }
+        finally
+        {
+            SharedTestStorage.FailDedupBlockWrites.TryRemove(room.Id, out _);
+            SharedTestStorage.NameGrainInFailures.TryRemove(room.Id, out _);
+        }
+
+        LogEntry line = await Line(room, LogLevel.Warning, "A block of remembered commands (0)");
+        Assert.Equal(typeof(IOException).FullName, line.ExceptionType);
+        Assert.Contains($"gw-room-{room.Type}/{fixture.LogIds.Room(room)}", line.Exception!.Message, StringComparison.Ordinal);
+        AssertNoId(room);
     }
 
     [Fact]

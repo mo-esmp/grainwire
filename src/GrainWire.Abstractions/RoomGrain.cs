@@ -165,6 +165,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         _time = services.GetService<TimeProvider>() ?? TimeProvider.System;
         _epochOrder = _time.GetUtcNow().UtcTicks;
         _log = services.GetRequiredService<ILoggerFactory>().CreateLogger(GetType());
+
+        // Not kept: asked for again at each line. Asked for here so that a silo without AddGrainWire whose app set a key
+        // that is too short fails the activation, as AddGrainWire fails the host, rather than a line later.
+        _ = LogIds.For(services);
         if (_options.StorageProvider is { } provider)
         {
             // Created by hand rather than with [PersistentState] because the provider name comes from options.
@@ -1942,7 +1946,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
                 GrainContext.ActivationServices.GetRequiredKeyedService<IGrainStorage>(chunkProvider), GrainContext.GrainId,
                 StoredBlocks<DedupResultChunk>.DedupResultsPrefix)
             : new MemoryBlocks<DedupResultChunk>(),
-        _options, _time, _log, writeFailed: ex => RecordProblem(ProblemKind.Save, "SealAndAddAsync", ex));
+        _options, _time, LogIds.ForRoom(_log, LogAddress), writeFailed: ex => RecordProblem(ProblemKind.Save, "SealAndAddAsync", ex));
 
     /// <summary>
     /// The room's history log, created on first use: over the room type's storage provider when it has one, in
@@ -1954,7 +1958,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
                 GrainContext.ActivationServices.GetRequiredKeyedService<IGrainStorage>(provider), GrainContext.GrainId,
                 StoredBlocks<HistoryBlock>.HistoryPrefix)
             : new MemoryBlocks<HistoryBlock>(),
-        _options.History, _log);
+        _options.History, LogIds.ForRoom(_log, LogAddress));
 
     /// <summary>
     /// Gives each event its per-player sequence numbers and sorts it into the batch of each gateway involved.

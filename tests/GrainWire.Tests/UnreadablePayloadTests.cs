@@ -185,7 +185,7 @@ public sealed class UnreadablePayloadTests(ClusterFixture fixture)
 
         LogEntry logged = Assert.Single(LoggedBy(room));
         Assert.Equal(LogLevel.Information, logged.Level);
-        Assert.IsType<JsonException>(logged.Exception);
+        Assert.Equal(typeof(JsonException).FullName, logged.ExceptionType);
         Assert.Contains("add", logged.Message, StringComparison.Ordinal);
     }
 
@@ -199,7 +199,7 @@ public sealed class UnreadablePayloadTests(ClusterFixture fixture)
 
         LogEntry logged = Assert.Single(LoggedBy(room));
         Assert.Equal(LogLevel.Warning, logged.Level);
-        Assert.IsType<JsonException>(logged.Exception);
+        Assert.Equal(typeof(JsonException).FullName, logged.ExceptionType);
         Assert.Contains("may be inconsistent", logged.Message, StringComparison.Ordinal);
     }
 

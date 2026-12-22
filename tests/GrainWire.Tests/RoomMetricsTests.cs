@@ -374,7 +374,7 @@ public class RoomMetricsTests(SingleSiloFixture fixture) : IClassFixture<SingleS
         Assert.Equal(1, recorder.Sum(Problems, (Type, "bad-snapshot"), Kind("snapshot")));
         Assert.Equal(1, recorder.Sum(Problems, (Type, "bad-snapshot")));
         LogEntry entry = Assert.Single(log.Entries(), e => e.Level == LogLevel.Error);
-        Assert.IsType<InvalidOperationException>(entry.Exception);
+        Assert.Equal(typeof(InvalidOperationException).FullName, entry.ExceptionType);
     }
 
     [Fact]
