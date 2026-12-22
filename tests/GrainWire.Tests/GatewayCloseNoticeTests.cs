@@ -172,17 +172,18 @@ public sealed class GatewayCloseNoticeTests(CloseNoticeFixture fixture) : IClass
         Assert.Equal("kicked", Reason(Assert.Single(bob.Of(room, "$closed"))));
     }
 
-    /// <summary>What puts bob out of the room, the request bob makes before he is told, and what the room answers it.</summary>
-    public static TheoryData<string, string, string, string, string> EndingsAndRequests
+    /// <summary>What puts bob out of the room, the request bob makes before he is told, what the room answers it, and whether bob is in MessagePack.</summary>
+    public static TheoryData<string, string, string, string, string, bool> EndingsAndRequests
     {
         get
         {
-            TheoryData<string, string, string, string, string> data = [];
+            TheoryData<string, string, string, string, string, bool> data = [];
             foreach ((string command, string reason, string message, string code) in new[] { ("kick", "kicked", "bye", "not-member"), ("close", "closed", "done", "room-not-found") })
             {
                 foreach (string request in new[] { "cmd/add", "sys/sync", "sys/history" })
                 {
-                    data.Add(command, reason, message, request, code);
+                    data.Add(command, reason, message, request, code, false);
+                    data.Add(command, reason, message, request, code, true);
                 }
             }
 
@@ -192,12 +193,12 @@ public sealed class GatewayCloseNoticeTests(CloseNoticeFixture fixture) : IClass
 
     [Theory]
     [MemberData(nameof(EndingsAndRequests))]
-    public async Task A_close_notice_that_the_reply_to_a_request_overtakes_still_tells_the_client_why(string command, string reason, string message, string request, string code)
+    public async Task A_close_notice_that_the_reply_to_a_request_overtakes_still_tells_the_client_why(string command, string reason, string message, string request, string code, bool messagePack)
     {
         string room = $"counter/{Guid.NewGuid():N}";
         TaskCompletionSource wait = fixture.HoldNoticeWait(out Task waiting);
         await using TestClient alice = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "alice");
-        await using TestClient bob = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "bob");
+        await using TestClient bob = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "bob", messagePack: messagePack);
         await alice.Join(room);
         await bob.Join(room, create: false);
 
@@ -532,18 +533,17 @@ public sealed class CloseNoticeFixture : IAsyncLifetime
     }
 
     /// <summary>
-    /// Holds the gateway's next send to <paramref name="clientId"/> of a message that contains <paramref name="text"/>,
+    /// Holds the gateway's next send to <paramref name="clientId"/> of a message whose JSON contains <paramref name="text"/>,
     /// on the thread that sends it, until the test releases it. Every other message passes. The test clears the
     /// gateway's <see cref="Gateway.OutboundFilter"/> when it is done.
     /// </summary>
     public PausedSend PauseSend(string clientId, string text)
     {
         PausedSend paused = new();
-        byte[] needle = System.Text.Encoding.UTF8.GetBytes(text);
         int taken = 0;
         Gateway.OutboundFilter = (to, payload) =>
         {
-            if (to == clientId && payload.AsSpan().IndexOf(needle) >= 0 && Interlocked.Exchange(ref taken, 1) == 0)
+            if (to == clientId && OutboundText.Of(payload).Contains(text, StringComparison.Ordinal) && Interlocked.Exchange(ref taken, 1) == 0)
             {
                 paused.Wait();
             }

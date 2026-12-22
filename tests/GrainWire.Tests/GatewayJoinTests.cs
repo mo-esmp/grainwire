@@ -22,12 +22,14 @@ public sealed class GatewayJoinTests(JoinGateFixture fixture) : IClassFixture<Jo
     private static Task SendJoin(TestClient client, string room, string commandId, bool deny = false) =>
         client.Publish($"rooms/{room}/sys/join", JsonSerializer.Serialize(new { cmd = commandId, create = false, data = new { deny } }));
 
-    [Fact]
-    public async Task What_the_room_sends_a_member_before_its_join_is_answered_arrives_after_the_snapshot()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_the_room_sends_a_member_before_its_join_is_answered_arrives_after_the_snapshot(bool messagePack)
     {
         string room = NewRoom();
         await using TestClient alice = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "alice");
-        await using TestClient bob = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "bob");
+        await using TestClient bob = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "bob", messagePack: messagePack);
         await using TestClient carol = await TestClient.ConnectAsync(fixture.Node.MqttUrl, "carol");
         await alice.Join(room);
 

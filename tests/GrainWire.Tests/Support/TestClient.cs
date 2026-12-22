@@ -1,4 +1,6 @@
-﻿using System.Text.Json;
+﻿using System.Buffers;
+using System.Text;
+using System.Text.Json;
 using MQTTnet;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
@@ -11,6 +13,7 @@ public sealed class TestClient : IAsyncDisposable
     private static readonly JsonSerializerOptions s_json = new(JsonSerializerDefaults.Web);
     private readonly IMqttClient _client;
     private readonly List<JsonElement> _inbox = [];
+    private readonly List<byte[]> _unreadable = [];
     private readonly HashSet<int> _receivedQoS = [];
     private readonly MqttQualityOfServiceLevel _commandQoS;
 
@@ -26,6 +29,12 @@ public sealed class TestClient : IAsyncDisposable
     public string Player { get; }
     public MqttClientConnectResult ConnectResult { get; private set; } = null!;
     public bool IsConnected => _client.IsConnected;
+
+    /// <summary>
+    /// True when the gateway's CONNACK says that the connection is in MessagePack. The inbox holds the same elements
+    /// then as with JSON, <see cref="Publish"/> converts what it is given, and <see cref="PublishBytes"/> does not.
+    /// </summary>
+    public bool IsMessagePack { get; private set; }
     public string InboxTopic => $"clients/{ClientId}/inbox";
 
     /// <summary>The MQTT QoS (0, 1 or 2) the gateway granted the inbox subscription.</summary>
@@ -48,14 +57,25 @@ public sealed class TestClient : IAsyncDisposable
 
     /// <param name="inboxQoS">The MQTT QoS (0, 1 or 2) to subscribe to the inbox with.</param>
     /// <param name="commandQoS">The MQTT QoS (0, 1 or 2) to publish requests with.</param>
-    public static async Task<TestClient> ConnectAsync(string url, string player, string? clientId = null, Action<MqttClientOptionsBuilder>? configure = null, bool subscribe = true, int inboxQoS = 0, int commandQoS = 1)
+    /// <param name="messagePack">Whether to ask for MessagePack, in the query of the URL. The gateway may not grant it.</param>
+    public static async Task<TestClient> ConnectAsync(string url, string player, string? clientId = null, Action<MqttClientOptionsBuilder>? configure = null, bool subscribe = true, int inboxQoS = 0, int commandQoS = 1, bool messagePack = false)
     {
         clientId ??= NewClientId();
         IMqttClient mqtt = new MqttClientFactory().CreateMqttClient();
         TestClient client = new(mqtt, clientId, player, commandQoS);
         mqtt.ApplicationMessageReceivedAsync += e =>
         {
-            JsonElement element = JsonDocument.Parse(e.ApplicationMessage.ConvertPayloadToString() ?? "null").RootElement;
+            byte[] payload = e.ApplicationMessage.Payload.ToArray();
+            if (!client.TryRead(payload, out JsonElement element))
+            {
+                lock (client._inbox)
+                {
+                    client._unreadable.Add(payload);
+                }
+
+                return Task.CompletedTask;
+            }
+
             bool consumed = client.Consume?.Invoke(element) == true;
             lock (client._inbox)
             {
@@ -77,7 +97,7 @@ public sealed class TestClient : IAsyncDisposable
         };
 
         MqttClientOptionsBuilder options = new MqttClientOptionsBuilder()
-            .WithWebSocketServer(o => o.WithUri(url))
+            .WithWebSocketServer(o => o.WithUri(messagePack ? url + "?gw-format=msgpack" : url))
             .WithProtocolVersion(MqttProtocolVersion.V500)
             .WithClientId(clientId)
             .WithCredentials(player, "token")
@@ -91,6 +111,8 @@ public sealed class TestClient : IAsyncDisposable
             throw new ConnectRefusedException(client.ConnectResult.ResultCode, client.ConnectResult.ReasonString);
         }
 
+        // Before the inbox is subscribed: nothing arrives earlier.
+        client.IsMessagePack = client.ConnackProperties("gw-format") is ["msgpack"];
         if (subscribe)
         {
             MqttClientSubscribeResult result = await mqtt.SubscribeAsync(client.InboxTopic, (MqttQualityOfServiceLevel)inboxQoS);
@@ -110,7 +132,16 @@ public sealed class TestClient : IAsyncDisposable
 
     public Task<MqttClientUnsubscribeResult> Unsubscribe(string topic) => _client.UnsubscribeAsync(topic);
 
-    public Task<MqttClientPublishResult> Publish(string topic, string payload, bool retain = false) =>
+    /// <summary>The values of every user property of the CONNACK with this name.</summary>
+    public List<string> ConnackProperties(string name) =>
+        [.. (ConnectResult.UserProperties ?? []).Where(p => p.Name == name).Select(p => Encoding.UTF8.GetString(p.ValueBuffer.Span))];
+
+    /// <summary>Publishes JSON text, converted when the connection is in MessagePack.</summary>
+    public Task<MqttClientPublishResult> Publish(string topic, string json, bool retain = false) =>
+        PublishBytes(topic, IsMessagePack ? MessagePackSample.FromJson(json) : Encoding.UTF8.GetBytes(json), retain);
+
+    /// <summary>Publishes bytes as they are, whatever the format of the connection.</summary>
+    public Task<MqttClientPublishResult> PublishBytes(string topic, byte[] payload, bool retain = false) =>
         _client.PublishAsync(new MqttApplicationMessageBuilder()
             .WithTopic(topic)
             .WithPayload(payload)
@@ -148,6 +179,15 @@ public sealed class TestClient : IAsyncDisposable
         lock (_inbox)
         {
             return [.. _inbox];
+        }
+    }
+
+    /// <summary>The payloads that were not a message in the connection's format, as they arrived. They are not in the inbox.</summary>
+    public List<byte[]> Unreadable()
+    {
+        lock (_inbox)
+        {
+            return [.. _unreadable];
         }
     }
 
@@ -206,6 +246,23 @@ public sealed class TestClient : IAsyncDisposable
         }
 
         _client.Dispose();
+    }
+
+    private bool TryRead(byte[] payload, out JsonElement element)
+    {
+        try
+        {
+            using JsonDocument document = IsMessagePack
+                ? JsonDocument.Parse(MessagePackSample.ToJson(payload))
+                : JsonDocument.Parse(payload.Length == 0 ? "null"u8.ToArray() : payload);
+            element = document.RootElement.Clone();
+            return true;
+        }
+        catch (Exception exception) when (exception is JsonException or Xunit.Sdk.XunitException)
+        {
+            element = default;
+            return false;
+        }
     }
 
     private static bool IsReply(JsonElement message, string commandId) =>

@@ -183,7 +183,7 @@ Any other exception from a handler undoes the command, and the client gets the c
 | `gw.AddCommandFilter<TFilter>()` | Adds an `IRoomCommandFilter` that runs around every command of every room type. It is registered as a singleton unless you registered `TFilter` yourself. Filters run in the order added. See [A step around every command](rooms.md#a-step-around-every-command). |
 | `gw.AddCommandFilter<TFilter>("chess")` | The same, for one room type. |
 | `gw.UseJson(jsonOptions)` | Uses your own `JsonSerializerOptions` for payloads. |
-| `gw.UseSerializer(serializer)` | Replaces the payload serializer with your own `IRoomSerializer`. It must still produce JSON. |
+| `gw.UseSerializer(serializer)` | Replaces the payload serializer with your own `IRoomSerializer`. It must still produce JSON, also for clients in MessagePack: the gateway converts it. See [The payload format](rooms.md#the-payload-format). |
 
 ```csharp
 silo.AddGrainWire(gw => gw.ConfigureRoom("chess", room => room.GracePeriod = TimeSpan.FromSeconds(60)));
@@ -220,7 +220,9 @@ Setting `MaxEvents` or `MaxBytes` below 1, or `MaxAge` to zero or less, throws
 `ArgumentOutOfRangeException`.
 
 The gateway (`AddGrainWireGateway`, `MapGrainWire`) and sign-in (`IConnectionAuthenticator`) are
-covered in [Hosting](hosting.md) and [Security](security.md). An authenticator answers with
+covered in [Hosting](hosting.md) and [Security](security.md); the gateway's options
+(`GrainWireGatewayOptions`), `UserChannels` and `MessagePack` among them, are in
+[Security](security.md#limits). An authenticator answers with
 `AuthenticationResult.Success(player, claims, expiresAt)` or `AuthenticationResult.Fail(reason)`.
 `expiresAt` (a `DateTimeOffset?`, read back as `ExpiresAt`) is when the client's token stops being
 valid: the gateway closes the connection then, at most `GrainWireGatewayOptions.ExpirySpread` (5 s by
@@ -311,6 +313,7 @@ await room.request("move", { from: "e2", to: "e4" });
 | `client.StateChanged` (event) | `client.onStateChange(listener)` | Tells you when the connection goes down or comes back, so the page can show it. |
 | `client.PlayerId` | `client.playerId` | The player id the server gave this connection. |
 | `client.ClientId` | `client.clientId` | The id of this connection. It stays the same across reconnects. |
+| `client.Format` | `client.format` | How the messages of the current connection are written: `WireFormat.Json` / `"json"` or `WireFormat.MessagePack` / `"msgpack"`. The server decides, so it can differ from the option `Format` / `format`, and from one connection to the next. JSON while there is no connection. |
 | `client.JoinAsync<TView>(type, id, options)` | `client.join<TView>(type, id, options)` | Joins a room. The type and the id are 1 to 128 characters of `A-Z a-z 0-9 _ . ~ -`; anything else fails with `ArgumentException` / `RangeError` before anything is sent. See [Joining a room](#joining-a-room). |
 | `client.User` | `client.user` | The user channel, or `null` / `undefined` while the gateway of the current connection offers none. See [The user channel](#the-user-channel). |
 | `client.DisposeAsync()` | `client.close()` | Closes the connection. Requests still waiting fail. |
@@ -340,9 +343,32 @@ Connection options:
 | `CommandQoS` | `commandQos` | `AtLeastOnce` / `1` | The MQTT QoS that requests are published with: `QosLevel.AtLeastOnce` (1) or `QosLevel.ExactlyOnce` (2). See [QoS](#qos). |
 | `InboxQoS` | `inboxQos` | `AtMostOnce` / `0` | The MQTT QoS the inbox is subscribed with: `QosLevel.AtMostOnce` (0), `AtLeastOnce` (1) or `ExactlyOnce` (2). See [QoS](#qos). |
 | `MaxIncomingMessageBytes` | | 1,048,576 | .NET only. The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view can grow past 1 MiB. |
+| `Format` | `format` | `Json` / `"json"` | The format to ask the server for: `WireFormat.Json` / `"json"` or `WireFormat.MessagePack` / `"msgpack"`. See [MessagePack](#messagepack). |
 | `SerializerOptions` | | web defaults | .NET only. How payloads are turned into JSON and back. The default uses camelCase names, which matches the server's default. |
 | `OnHandlerError` | | | .NET only. Called when one of your handlers throws. Without it, such exceptions are ignored. |
 | `MaxPendingHandlerCalls` | | 1000 | .NET only. How many handler calls may wait. Beyond that, the room skips ahead and carries on from a fresh snapshot. Kept events that were skipped are replayed with that snapshot. |
+
+#### MessagePack
+
+With `Format = WireFormat.MessagePack` (`format: "msgpack"`) the client asks the server for messages in
+MessagePack, which are smaller. The app's data and handlers stay the same.
+
+- The server decides. When its gateway has `GrainWireGatewayOptions.MessagePack` off, or is an older
+  one, the connection is in JSON and everything works as before. `client.Format` / `client.format`
+  says what the connection has.
+- The client asks with `gw-format=msgpack` in the query of the URL. A URL that names a `gw-format` itself is
+  left as it is. In TypeScript, a `path` in the `mqtt` option takes the place of the URL's path and
+  query, this parameter included.
+- In .NET, numbers with a fraction or an exponent, or beyond 64 bits, travel as doubles: send a `decimal` with more
+  than about 15 significant digits as a string. A request with a number no double can hold, such as
+  `1e400`, fails with `NotSentException`. In TypeScript numbers are what they are with JSON: one that
+  `JSON.stringify` spells as a whole number of up to 64 bits is sent as that integer, which a handler can read as a
+  `long`, and any other as a double. Half of a surrogate pair in a string is sent as U+FFFD.
+- In .NET, a message whose JSON form would be larger than 8 times `MaxIncomingMessageBytes` is dropped.
+- Any other value of `format` in TypeScript makes `connect` reject with `RangeError`.
+
+[The payload format](rooms.md#the-payload-format) says what it saves and costs, and the
+[protocol](protocol.md#9-messagepack) has the details.
 
 #### QoS
 
@@ -575,7 +601,7 @@ A request or a join fails with one of these:
 | `RoomException` | `RoomError` | It could not be processed. Nothing changed. `Code` says why, for example `room-not-found` or `handler-error`. | Show an error. |
 | `OutcomeUnknownException` | `OutcomeUnknownError` | No reply came in time. The command may or may not have been applied. | Call `SyncAsync` / `sync` and look at the state. |
 | `NotConnectedException` | `NotConnectedError` | Not sent: there is no connection right now. | Ask the user to try again once the connection is back. |
-| `NotSentException` | `NotSentError` | Not sent, and trying again would not help: the server does not take the request at the MQTT QoS of `CommandQoS` / `commandQos`, or (.NET only) the request is larger than the server accepts. Nothing changed. Reported at once, without waiting for a reply. | Lower `CommandQoS`, or send less. |
+| `NotSentException` | `NotSentError` | Not sent, and trying again would not help: the server does not take the request at the MQTT QoS of `CommandQoS` / `commandQos`, or (.NET only) the request is larger than the server accepts, or the connection is in MessagePack and the request holds a number it cannot carry (`1e400`). Nothing changed. Reported at once, without waiting for a reply. | Lower `CommandQoS`, send less, or send the number as a string. |
 | `RoomClosedException` | `RoomClosedError` | The room has ended for this client. | Stop using the room. |
 | `ConnectException` | `ConnectError` | The first connection failed. Only from `ConnectAsync` / `connect`. | Check the address and the token. |
 

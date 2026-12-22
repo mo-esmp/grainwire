@@ -30,6 +30,14 @@ internal static partial class Wire
     /// <summary>The CONNACK user property that says the server offers this connection a user channel.</summary>
     public const string UserChannelProperty = "gw-user-channel";
 
+    /// <summary>
+    /// The query parameter a client asks for a format with, and the CONNACK user property that says the connection has it.
+    /// </summary>
+    public const string FormatName = "gw-format";
+
+    /// <summary>The value of <see cref="FormatName"/> for MessagePack.</summary>
+    public const string MessagePackFormat = "msgpack";
+
     /// <summary>The user channel's room type and id, as a client names them: its own channel, <c>$user/me</c>.</summary>
     public const string UserChannelType = "$user";
 
@@ -39,6 +47,23 @@ internal static partial class Wire
     public static string InboxTopic(string clientId) => $"clients/{clientId}/inbox";
 
     public static string RoomTopic(string roomKey, string path) => $"rooms/{roomKey}/{path}";
+
+    /// <summary>
+    /// The address to connect to: <paramref name="url"/>, with the parameter that asks for <paramref name="format"/> added
+    /// to its query. An address that names a format itself is left as it is, since a server grants nothing to a client
+    /// that names two.
+    /// </summary>
+    public static Uri Endpoint(Uri url, WireFormat format)
+    {
+        if (format == WireFormat.Json || NamesFormat(url.Query))
+        {
+            return url;
+        }
+
+        string query = url.Query.TrimStart('?');
+        string asked = $"{FormatName}={MessagePackFormat}";
+        return new UriBuilder(url) { Query = query.Length == 0 ? asked : $"{query}&{asked}" }.Uri;
+    }
 
     public static bool IsClientId(string value) => ClientIdRegex().IsMatch(value);
 
@@ -66,6 +91,21 @@ internal static partial class Wire
         "lost" => RoomClosedReason.Lost,
         _ => RoomClosedReason.Closed,
     };
+
+    private static bool NamesFormat(string query)
+    {
+        foreach (string parameter in query.TrimStart('?').Split('&'))
+        {
+            // ASP.NET Core reads the names of a query without regard to case.
+            string name = Uri.UnescapeDataString(parameter.Split('=', 2)[0]);
+            if (name.Equals(FormatName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     [GeneratedRegex("^[A-Za-z0-9_-]{16,128}$")]
     private static partial Regex ClientIdRegex();

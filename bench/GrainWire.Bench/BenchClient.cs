@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -30,10 +31,12 @@ public sealed class BenchClient : IAsyncDisposable
     private long _said;
     private long _saidDistinct;
     private long _saidDuplicates;
+    private long _saidBytes;
     private long _snapshotBytes;
     private readonly SequenceGaps _gaps = new();
     private readonly DeliveryLedger _ledger = new();
     private readonly MqttQualityOfServiceLevel _inboxQos;
+    private readonly bool _messagePack;
     private volatile bool _closing;
     private static long s_received;
     private static long s_presence;
@@ -114,13 +117,15 @@ public sealed class BenchClient : IAsyncDisposable
     /// <param name="player">The player's name; the benchmark's authenticators take it from the user name.</param>
     /// <param name="events">Where the latency of every "said" event is recorded, once: a copy of an event this client already had is not.</param>
     /// <param name="inboxQos">The QoS the inbox is subscribed with, and so delivered at: 0, 1 or 2.</param>
-    public BenchClient(string player, Stats events, int inboxQos = 0)
+    /// <param name="messagePack">Whether to ask the gateway for MessagePack, and to accept nothing else.</param>
+    public BenchClient(string player, Stats events, int inboxQos = 0, bool messagePack = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(inboxQos);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(inboxQos, 2);
         _player = player;
         _inboxQos = (MqttQualityOfServiceLevel)inboxQos;
         _events = events;
+        _messagePack = messagePack;
         _link = NewLink();
     }
 
@@ -153,16 +158,24 @@ public sealed class BenchClient : IAsyncDisposable
         {
             long now = Stopwatch.GetTimestamp();
             Interlocked.Increment(ref s_received);
-            InboxMessage message = InboxMessage.Parse(e.ApplicationMessage.Payload);
-            OnMessage(message, now, e.ApplicationMessage.Payload.Length);
+            ReadOnlySequence<byte> payload = e.ApplicationMessage.Payload;
+            OnMessage(_messagePack ? MessagePackWire.Parse(payload) : InboxMessage.Parse(payload), now, payload.Length);
             return Task.CompletedTask;
         };
         return link;
     }
 
     /// <summary>Handles one inbox message. MQTTnet hands one client its messages one at a time.</summary>
+    /// <param name="message">What the message says.</param>
+    /// <param name="now">When it arrived.</param>
+    /// <param name="length">The bytes of its payload on the wire, in the format of the connection.</param>
     private void OnMessage(InboxMessage message, long now, long length)
     {
+        if (message.Type == "said")
+        {
+            Interlocked.Add(ref _saidBytes, length);
+        }
+
         string? type = message.Type, command = message.Command, room = message.Room, epoch = message.Epoch;
         long sentAt = message.Ts, seq = message.Seq;
         if (type == "$reply")
@@ -287,6 +300,9 @@ public sealed class BenchClient : IAsyncDisposable
     /// <summary>"said" events this client received although it already had them.</summary>
     public long SaidDuplicates => Interlocked.Read(ref _saidDuplicates);
 
+    /// <summary>The payload bytes on the wire of the "said" events in <see cref="SaidReceived"/>.</summary>
+    public long SaidBytes => Interlocked.Read(ref _saidBytes);
+
     /// <summary>The size on the wire of the last snapshot this client received; 0 before the first.</summary>
     public long SnapshotBytes => Interlocked.Read(ref _snapshotBytes);
 
@@ -325,11 +341,11 @@ public sealed class BenchClient : IAsyncDisposable
     public static long SnapshotGaps => Interlocked.Read(ref s_snapshotGaps);
 
     /// <summary>Connects to the gateway at <paramref name="url"/> and subscribes to the inbox.</summary>
-    /// <exception cref="InvalidOperationException">The gateway refused the connection.</exception>
+    /// <exception cref="InvalidOperationException">The gateway refused the connection, or did not grant MessagePack to a client that asks for it.</exception>
     public async Task ConnectAsync(string url)
     {
         MqttClientOptions options = new MqttClientOptionsBuilder()
-            .WithWebSocketServer(o => o.WithUri(url))
+            .WithWebSocketServer(o => o.WithUri(_messagePack ? $"{url}?{MessagePackWire.FormatName}={LoadOptions.MessagePack}" : url))
             .WithProtocolVersion(MqttProtocolVersion.V500)
             .WithClientId(_clientId)
             .WithCredentials(_player, "bench")
@@ -341,6 +357,12 @@ public sealed class BenchClient : IAsyncDisposable
         if (result.ResultCode != MqttClientConnectResultCode.Success)
         {
             throw new InvalidOperationException($"Connect refused: {result.ResultCode} {result.ReasonString}");
+        }
+
+        // A run that says MessagePack must not measure JSON.
+        if (_messagePack && !(result.UserProperties ?? []).Exists(p => p.Name == MessagePackWire.FormatName && p.ValueBuffer.Span.SequenceEqual("msgpack"u8)))
+        {
+            throw new InvalidOperationException("The gateway did not grant MessagePack: its CONNACK has no user property gw-format with the value msgpack.");
         }
 
         await _link.Client.SubscribeAsync($"clients/{_clientId}/inbox", _inboxQos);
@@ -459,7 +481,8 @@ public sealed class BenchClient : IAsyncDisposable
     {
         string command = $"{_clientId[..8]}-{Interlocked.Increment(ref _commandCounter)}";
         Task<bool> waiting = _replies.Add(command);
-        byte[] payload = Encoding.UTF8.GetBytes($"{{\"cmd\":\"{command}\"{bodyAfterCommandId}}}");
+        byte[] json = Encoding.UTF8.GetBytes($"{{\"cmd\":\"{command}\"{bodyAfterCommandId}}}");
+        byte[] payload = _messagePack ? MessagePackWire.FromJson(json) : json;
         Link link = _link;
         try
         {

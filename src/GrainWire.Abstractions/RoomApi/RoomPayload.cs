@@ -23,8 +23,8 @@ public readonly struct RoomPayload
     public bool IsEmpty => _bytes is null || _bytes.Length == 0;
 
     /// <summary>
-    /// The payload exactly as the client sent it (the JSON of the <c>d</c> field, as UTF-8), or empty when there is none.
-    /// Use it to pass the payload on unchanged, whatever the room's <see cref="IRoomSerializer"/>.
+    /// The payload as the client sent it (the JSON of the <c>d</c> field, as UTF-8), or empty when there is none. From a
+    /// client in MessagePack it is the JSON the gateway converted the payload to. Use it to pass the payload on unchanged, whatever the room's <see cref="IRoomSerializer"/>.
     /// </summary>
     public ReadOnlyMemory<byte> Raw => _bytes;
 

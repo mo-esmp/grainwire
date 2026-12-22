@@ -14,9 +14,10 @@ namespace GrainWire.Tests.Client;
 
 /// <summary>
 /// What a client published: the topic, the JSON object, the MQTT QoS (0, 1 or 2) it was published with, and when it
-/// arrived (a <see cref="Stopwatch"/> timestamp).
+/// arrived (a <see cref="Stopwatch"/> timestamp). <paramref name="MessagePack"/> says whether the object came as
+/// MessagePack, from a connection that has it.
 /// </summary>
-public sealed record Published(string Topic, JsonElement Body, int QoS, long At)
+public sealed record Published(string Topic, JsonElement Body, int QoS, long At, bool MessagePack = false)
 {
     public string CommandId => Body.GetProperty("cmd").GetString()!;
 }
@@ -58,6 +59,25 @@ public sealed class ScriptedGateway : IAsyncDisposable
     {
         get => _script.OffersUserChannel;
         set => _script.OffersUserChannel = value;
+    }
+
+    /// <summary>
+    /// Whether a connection that asks for MessagePack gets it. Changes nothing for one already made, which goes on in
+    /// the format it has; what a test sends and reads here is JSON in either case.
+    /// </summary>
+    public bool GrantsMessagePack
+    {
+        get => _script.GrantsMessagePack;
+        set => _script.GrantsMessagePack = value;
+    }
+
+    /// <summary>The query of each connection a client asked for so far, without the question mark.</summary>
+    public List<string> Queries()
+    {
+        lock (_script.Queries)
+        {
+            return [.. _script.Queries];
+        }
     }
 
     /// <param name="port">The port to listen on; a free one by default.</param>
@@ -134,11 +154,17 @@ public sealed class ScriptedGateway : IAsyncDisposable
     /// Sends a message to a client's inbox, at the QoS its subscription was granted. Like a broker, it sends nothing
     /// to a client that is not connected or has not subscribed to its inbox.
     /// </summary>
-    public Task Send(string clientId, string json)
+    public Task Send(string clientId, string json) =>
+        SendBytes(clientId, messagePack => messagePack ? MessagePackSample.FromJson(json) : Encoding.UTF8.GetBytes(json));
+
+    /// <summary>Sends bytes as they are, whatever the format of the client's connection.</summary>
+    public Task Send(string clientId, byte[] payload) => SendBytes(clientId, _ => payload);
+
+    private Task SendBytes(string clientId, Func<bool, byte[]> payload)
     {
         if (_server.TryGetConnection(clientId, out MqttWireConnection? connection) && connection.State is Session { Inbox: { } inbox } session)
         {
-            connection.TrySend(inbox, Encoding.UTF8.GetBytes(json), session.Granted);
+            connection.TrySend(inbox, payload(session.MessagePack), session.Granted);
         }
 
         return Task.CompletedTask;
@@ -219,12 +245,14 @@ public sealed class ScriptedGateway : IAsyncDisposable
     }
 
     /// <summary>What the script keeps for a connection: its inbox, once the client has subscribed to it.</summary>
-    private sealed class Session
+    private sealed class Session(bool messagePack)
     {
         // Written on the connection's read path and read by the test's thread.
         private volatile bool _subscribed;
         private MqttTopic _inbox;
         private MqttQoS _granted;
+
+        public bool MessagePack => messagePack;
 
         /// <summary>The inbox topic, or null while the client has not subscribed to it.</summary>
         public MqttTopic? Inbox => _subscribed ? _inbox : null;
@@ -246,12 +274,34 @@ public sealed class ScriptedGateway : IAsyncDisposable
 
         public List<Subscribed> Subscriptions { get; } = [];
 
+        public List<string> Queries { get; } = [];
+
         public bool OffersUserChannel { get; set; }
 
-        public ValueTask<MqttConnectResult> OnConnectAsync(MqttConnectRequest request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(OffersUserChannel
-                ? MqttConnectResult.Accept(new Session(), [new MqttWireUserProperty("gw-user-channel", "1")])
-                : MqttConnectResult.Accept(new Session()));
+        public bool GrantsMessagePack { get; set; }
+
+        public ValueTask<MqttConnectResult> OnConnectAsync(MqttConnectRequest request, CancellationToken cancellationToken)
+        {
+            string query = request.HttpContext.Request.QueryString.Value ?? "";
+            lock (Queries)
+            {
+                Queries.Add(query.TrimStart('?'));
+            }
+
+            bool messagePack = GrantsMessagePack && request.HttpContext.Request.Query["gw-format"] == "msgpack";
+            List<MqttWireUserProperty> properties = [];
+            if (OffersUserChannel)
+            {
+                properties.Add(new MqttWireUserProperty("gw-user-channel", "1"));
+            }
+
+            if (messagePack)
+            {
+                properties.Add(new MqttWireUserProperty("gw-format", "msgpack"));
+            }
+
+            return ValueTask.FromResult(MqttConnectResult.Accept(new Session(messagePack), [.. properties]));
+        }
 
         // A client that reconnects with the client id of a connection the server has not noticed is gone takes it over.
         public MqttAdmitResult OnAdmit(MqttWireConnection connection, MqttWireConnection? replaces) => MqttAdmitResult.Accepted;
@@ -280,8 +330,11 @@ public sealed class ScriptedGateway : IAsyncDisposable
         {
             // Like the real gateway: nothing a client publishes is routed to anyone. The payload is valid only during
             // this call, and the parsed element owns a copy of it.
-            Utf8JsonReader reader = new(publish.Payload);
-            Published published = new(publish.GetTopic(), JsonElement.ParseValue(ref reader), (int)publish.QoS, Stopwatch.GetTimestamp());
+            bool messagePack = connection.State is Session { MessagePack: true };
+            Utf8JsonReader reader = messagePack
+                ? new(Encoding.UTF8.GetBytes(MessagePackSample.ToJson(publish.Payload)))
+                : new(publish.Payload);
+            Published published = new(publish.GetTopic(), JsonElement.ParseValue(ref reader), (int)publish.QoS, Stopwatch.GetTimestamp(), messagePack);
             lock (Received)
             {
                 Received.Add(published);

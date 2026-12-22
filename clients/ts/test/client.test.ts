@@ -1,6 +1,7 @@
+import { decode as decodeMessagePack, encode as encodeMessagePack } from "@msgpack/msgpack";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "../src/client.js";
-import type { ConnectOptions, GrainWireClient, Room, RoomDefinition, UserChannel } from "../src/client.js";
+import type { ConnectOptions, GrainWireClient, Room, RoomDefinition, UserChannel, WireFormat } from "../src/client.js";
 import { ConnectError, NotSentError, OutcomeUnknownError, RejectedError } from "../src/errors.js";
 import type { EventEnvelope, ReplyEnvelope, SnapshotEnvelope } from "../src/protocol.js";
 
@@ -27,14 +28,17 @@ interface Published {
   qos: number | undefined;
   /** The whole payload, as the client published it. */
   body: Record<string, unknown>;
+  /** What the payload was: text is JSON, bytes are MessagePack. */
+  format: WireFormat;
 }
 
 /** A gateway the test scripts: it records what the client publishes, and the test decides what comes back. */
 const gateway = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => void>();
-  const published: { topic: string; cmd: string; at: number; qos: number | undefined; body: Record<string, unknown> }[] = [];
+  const published: { topic: string; cmd: string; at: number; qos: number | undefined; body: Record<string, unknown>; format: "json" | "msgpack" }[] = [];
   const subscribed: { topic: string; qos: number | undefined }[] = [];
   const reconnects: number[] = [];
+  const urls: string[] = [];
   const socket = {
     options: {},
     on(event: string, handler: (...args: unknown[]) => void): unknown {
@@ -45,9 +49,10 @@ const gateway = vi.hoisted(() => {
       subscribed.push({ topic, qos: options.qos });
       done(null, [{ qos: options.qos ?? 0 }]);
     },
-    publish(topic: string, payload: string, options?: { qos?: number }): void {
-      const body = JSON.parse(payload) as Record<string, unknown> & { cmd: string };
-      published.push({ topic, cmd: body.cmd, at: Date.now(), qos: options?.qos, body });
+    publish(topic: string, payload: string | Uint8Array, options?: { qos?: number }): void {
+      const text = typeof payload === "string";
+      const body = (text ? JSON.parse(payload) : decodeMessagePack(payload)) as Record<string, unknown> & { cmd: string };
+      published.push({ topic, cmd: body.cmd, at: Date.now(), qos: options?.qos, body, format: text ? "json" : "msgpack" });
     },
     reconnect(): void {
       reconnects.push(Date.now());
@@ -55,10 +60,17 @@ const gateway = vi.hoisted(() => {
     end(): void {},
     endAsync: (): Promise<void> => Promise.resolve(),
   };
-  return { handlers, published, subscribed, reconnects, socket };
+  return { handlers, published, subscribed, reconnects, urls, socket };
 });
 
-vi.mock("mqtt", () => ({ default: { connect: () => gateway.socket } }));
+vi.mock("mqtt", () => ({
+  default: {
+    connect: (url: string) => {
+      gateway.urls.push(url);
+      return gateway.socket;
+    },
+  },
+}));
 
 /** What the client has published to topics ending in `path`, oldest first. */
 function sent(path: string): Published[] {
@@ -120,6 +132,7 @@ beforeEach(() => {
   gateway.published.length = 0;
   gateway.subscribed.length = 0;
   gateway.reconnects.length = 0;
+  gateway.urls.length = 0;
 });
 
 afterEach(async () => {
@@ -634,6 +647,215 @@ describe("the MQTT quality of service", () => {
     await expect(connect(options({ inboxQos: 3 }))).rejects.toThrow(new RangeError("inboxQos must be 0, 1 or 2."));
     await expect(connect(options({ inboxQos: -1 }))).rejects.toThrow(RangeError);
     expect(gateway.subscribed).toEqual([]);
+  });
+});
+
+// Mirrors tests/GrainWire.Tests/Client/ClientFormatTests.cs.
+describe("the wire format", () => {
+  /** The connection's CONNACK. `format` is the value of its gw-format property; undefined for a server that sends none. */
+  async function accept(format: string | string[] | undefined): Promise<void> {
+    const granted = format === undefined ? {} : { "gw-format": format };
+    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice", ...granted } } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  async function open(granted: string | string[] | undefined, options: Partial<ConnectOptions> = {}): Promise<GrainWireClient> {
+    const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1", ...options });
+    await vi.advanceTimersByTimeAsync(0);
+    await accept(granted);
+    client = await connecting;
+    return client;
+  }
+
+  async function reconnect(granted: string | undefined): Promise<void> {
+    gateway.handlers.get("close")?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await accept(granted);
+  }
+
+  /** Delivers bytes to the inbox as they are. */
+  async function deliverBytes(bytes: Uint8Array): Promise<void> {
+    gateway.handlers.get("message")?.("inbox", bytes);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  function bytesOf(envelope: unknown, format: WireFormat): Uint8Array {
+    return format === "msgpack" ? encodeMessagePack(envelope) : new TextEncoder().encode(JSON.stringify(envelope));
+  }
+
+  async function joinedIn(format: WireFormat): Promise<{ client: GrainWireClient; room: Room<Counter> }> {
+    const client = await open(format, { format });
+    const joining = client.join<Counter>("counter", "r1");
+    await deliverBytes(bytesOf(snapshot, format));
+    const join = await untilSent("sys/join", 1);
+    await deliverBytes(bytesOf({ t: "$reply", room: key, cmd: join.cmd, status: "ok", code: "joined" }, format));
+    return { client, room: await joining };
+  }
+
+  it.each([
+    ["ws://gateway.test/mqtt", "ws://gateway.test/mqtt?gw-format=msgpack"],
+    ["ws://gateway.test/mqtt?", "ws://gateway.test/mqtt?gw-format=msgpack"],
+    ["ws://gateway.test/mqtt?tenant=a%20b&x=1", "ws://gateway.test/mqtt?tenant=a%20b&x=1&gw-format=msgpack"],
+    ["ws://gateway.test/mqtt?my-gw-format=1#top", "ws://gateway.test/mqtt?my-gw-format=1&gw-format=msgpack#top"],
+    ["/mqtt", "/mqtt?gw-format=msgpack"],
+    // An address that names a format is the app's own business: a server grants nothing to a client that names two.
+    ["ws://gateway.test/mqtt?gw-format=json", "ws://gateway.test/mqtt?gw-format=json"],
+    ["ws://gateway.test/mqtt?x=1&GW-Format=msgpack", "ws://gateway.test/mqtt?x=1&GW-Format=msgpack"],
+    ["ws://gateway.test/mqtt?gw%2Dformat", "ws://gateway.test/mqtt?gw%2Dformat"],
+  ])("is asked for in the address: %s", async (url, expected) => {
+    await open(undefined, { url, format: "msgpack" });
+    expect(gateway.urls).toEqual([expected]);
+  });
+
+  it("is not asked for unless the app chooses MessagePack", async () => {
+    await open(undefined, { url: "ws://gateway.test/mqtt?x=1" });
+    await client?.close();
+    await open(undefined, { url: "ws://gateway.test/mqtt?x=1", format: "json" });
+    expect(gateway.urls).toEqual(["ws://gateway.test/mqtt?x=1", "ws://gateway.test/mqtt?x=1"]);
+  });
+
+  it.each([
+    [undefined, "json"],
+    ["msgpack", "msgpack"],
+    [["msgpack"], "msgpack"],
+    [["other", "msgpack"], "msgpack"],
+    ["MSGPACK", "json"],
+    ["cbor", "json"],
+    [["cbor", "json"], "json"],
+  ] as const)("is what CONNACK says: %j gives %s", async (granted, expected) => {
+    const client = await open(granted as string | string[] | undefined, { format: "msgpack" });
+    expect(client.format).toBe(expected);
+    void client.join("counter", "r1").catch(() => undefined);
+    expect((await untilSent("sys/join", 1)).format).toBe(expected);
+  });
+
+  it("is what the server granted, also when the app did not ask for it", async () => {
+    const client = await open("msgpack");
+    expect(client.format).toBe("msgpack");
+  });
+
+  it("is json while the client is not connected, and may be another one after a reconnect", async () => {
+    const client = await open("msgpack", { format: "msgpack" });
+    gateway.handlers.get("close")?.();
+    expect(client.format).toBe("json");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await accept(undefined);
+    expect(client.format).toBe("json");
+    await reconnect("msgpack");
+    expect(client.format).toBe("msgpack");
+    await client.close();
+    expect(client.format).toBe("json");
+  });
+
+  it.each(["json", "msgpack"] as const)("carries requests, commands without a reply, events and replies (%s)", async (format) => {
+    const { room } = await joinedIn(format);
+    const seen = watch(room);
+    await deliverBytes(bytesOf(changed(1, 1), format));
+    const adding = room.request<number>("add", { amount: 5, note: "Zürich 🎲", left: undefined, at: new Date(0) });
+    const add = await untilSent("cmd/add", 1);
+    expect(add.body).toEqual({ ri: "i1", d: { amount: 5, note: "Zürich 🎲", at: "1970-01-01T00:00:00.000Z" }, cmd: add.cmd });
+    await deliverBytes(bytesOf({ t: "$reply", room: key, cmd: add.cmd, status: "ok", d: 5 }, format));
+    expect(await adding).toBe(5);
+
+    room.send("add", { amount: 1 });
+    expect(sent("cmd/add")[1]!.body).toMatchObject({ noreply: true, d: { amount: 1 } });
+    expect(new Set(gateway.published.map((p) => p.format))).toEqual(new Set([format]));
+    expect(seen).toEqual(["S0", "E1#1"]);
+  });
+
+  it.each([
+    ["json", "msgpack"],
+    ["msgpack", "json"],
+  ] as const)("changes from %s to %s under a request that waits, which goes out again as the same command", async (before, after) => {
+    const { client, room } = await joinedIn(before);
+    const data = { amount: 5, big: 2 ** 53, fraction: 0.1, text: "Zürich 🎲", list: [null, true, -7] };
+    const adding = room.request<number>("add", data);
+    const first = await untilSent("cmd/add", 1);
+    expect(first.format).toBe(before);
+
+    await reconnect(after === "msgpack" ? after : undefined);
+    expect(client.format).toBe(after);
+    const rejoin = await untilSent("sys/join", 2);
+    expect(rejoin.format).toBe(after);
+    await deliverBytes(bytesOf(snapshot, after));
+    await deliverBytes(bytesOf({ t: "$reply", room: key, cmd: rejoin.cmd, status: "ok", code: "joined" }, after));
+
+    const second = await untilSent("cmd/add", 2);
+    expect(second.format).toBe(after);
+    expect(second.cmd).toBe(first.cmd);
+    expect(second.body).toEqual(first.body);
+
+    // Back in the first format, it is still the same.
+    await reconnect(before === "msgpack" ? before : undefined);
+    const again = await untilSent("sys/join", 3);
+    await deliverBytes(bytesOf({ t: "$reply", room: key, cmd: again.cmd, status: "ok", code: "joined" }, before));
+    const third = await untilSent("cmd/add", 3);
+    expect(third.format).toBe(before);
+    expect(third.body).toEqual(first.body);
+    await deliverBytes(bytesOf({ t: "$reply", room: key, cmd: third.cmd, status: "ok", d: 5 }, before));
+    expect(await adding).toBe(5);
+  });
+
+  it("is the old connection's for a message of it that comes after it has ended", async () => {
+    const { room } = await joinedIn("msgpack");
+    const seen = watch(room);
+    gateway.handlers.get("close")?.();
+    await deliverBytes(bytesOf(changed(1, 1), "msgpack"));
+    expect(seen).toEqual(["S0", "E1#1"]);
+
+    // The next connection is in JSON, and nothing is read as MessagePack any more.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await accept(undefined);
+    await deliverBytes(bytesOf(changed(2, 2), "msgpack"));
+    await deliverBytes(bytesOf(changed(2, 20), "json"));
+    expect(seen).toEqual(["S0", "E1#1", "E20#2"]);
+  });
+
+  it.each(["json", "msgpack"] as const)("drops a message that cannot be read, and goes on with the next (%s)", async (format) => {
+    const { room } = await joinedIn(format);
+    const seen = watch(room);
+    const event = bytesOf(changed(1, 1), format);
+    const other = format === "json" ? "msgpack" : "json";
+    const unreadable: Uint8Array[] = [
+      new Uint8Array(0),
+      event.subarray(0, event.length - 1),
+      Uint8Array.of(...event, 0x7f),
+      bytesOf(changed(1, 1), other),
+      // Values that are no message: null, a number, a list.
+      bytesOf(null, format),
+      bytesOf(7, format),
+      bytesOf([changed(1, 1)], format),
+    ];
+    if (format === "msgpack") {
+      // Well-formed, and nothing JSON has a form for: binary data, a timestamp.
+      unreadable.push(encodeMessagePack({ ...changed(1, 1), d: { value: Uint8Array.of(1) } }), encodeMessagePack({ ...changed(1, 1), d: { value: new Date(0) } }));
+    }
+
+    for (const bytes of unreadable) await deliverBytes(bytes);
+    expect(seen).toEqual(["S0"]);
+    await deliverBytes(event);
+    expect(seen).toEqual(["S0", "E1#1"]);
+  });
+
+  it.each(["json", "msgpack"] as const)("refuses data that JSON has no form for with a TypeError, and sends nothing (%s)", async (format) => {
+    const { client, room } = await joinedIn(format);
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    for (const data of [1n, { amount: 1n }, cycle]) {
+      await expect(room.request("add", data)).rejects.toBeInstanceOf(TypeError);
+      expect(() => room.send("add", data)).toThrow(TypeError);
+      await expect(client.join("counter", "r2", { data })).rejects.toBeInstanceOf(TypeError);
+    }
+
+    // Nothing waits for a reply either, so nothing is sent later.
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(gateway.published.map((p) => p.topic)).toEqual([`rooms/${key}/sys/join`]);
+  });
+
+  it("is checked when the client is created", async () => {
+    const options = { url: "ws://gateway.test/mqtt", clientId: "c1", format: "MessagePack" } as unknown as ConnectOptions;
+    await expect(connect(options)).rejects.toThrow(new RangeError('format must be "json" or "msgpack".'));
+    expect(gateway.urls).toEqual([]);
   });
 });
 

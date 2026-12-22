@@ -10,9 +10,12 @@ namespace GrainWire.Tests.Client;
 /// The real .NET client against a real GrainWire server (a silo with its gateway, in this process), with messages
 /// lost and connections cut on purpose. Mirrors clients/ts/test/integration.test.ts.
 /// </summary>
-public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<ClientServerFixture>, IAsyncLifetime
+public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<ClientServerFixture>, IAsyncLifetime
 {
     private readonly List<GrainWireClient> _clients = [];
+
+    /// <summary>What every client here asks for, and gets.</summary>
+    protected virtual WireFormat Format => WireFormat.Json;
 
     public Task InitializeAsync() => Task.CompletedTask;
 
@@ -32,12 +35,14 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
         {
             Url = new Uri(server.Node.MqttUrl),
             Username = player,
+            Format = Format,
             ReconnectDelay = TimeSpan.FromMilliseconds(100),
             MaxReconnectDelay = TimeSpan.FromMilliseconds(500),
         };
         configure?.Invoke(options);
         GrainWireClient client = await GrainWireClient.ConnectAsync(options);
         _clients.Add(client);
+        Assert.Equal(Format, client.Format);
         return client;
     }
 
@@ -748,4 +753,10 @@ public sealed class ClientIntegrationTests(ClientServerFixture server) : IClassF
         Assert.Equal(1, Assert.Single(second.Events).Position);
         Assert.Equal("g1", second.Events[0].Data.GetProperty("game").GetString());
     }
+}
+
+/// <summary>All of the above with clients that ask for MessagePack.</summary>
+public sealed class ClientIntegrationMessagePackTests(ClientServerFixture server) : ClientIntegrationTests(server)
+{
+    protected override WireFormat Format => WireFormat.MessagePack;
 }

@@ -982,6 +982,7 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         Assert.Equal(QosLevel.AtMostOnce, options.InboxQoS);
         Assert.Equal(1_048_576, options.MaxIncomingMessageBytes);
         Assert.Null(options.ConfigureWebSocket);
+        Assert.Equal(WireFormat.Json, options.Format);
 
         // The levels carry MQTT's own numbers.
         Assert.Equal([0, 1, 2], new[] { (int)QosLevel.AtMostOnce, (int)QosLevel.AtLeastOnce, (int)QosLevel.ExactlyOnce });
@@ -1324,6 +1325,10 @@ public sealed class ClientProtocolTests : IAsyncLifetime
             badKeepAlive.KeepAlive = keepAlive;
             await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => GrainWireClient.ConnectAsync(badKeepAlive));
         }
+
+        GrainWireClientOptions badFormat = Valid();
+        badFormat.Format = (WireFormat)2;
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => GrainWireClient.ConnectAsync(badFormat));
 
         // A command needs an acknowledgement, so it cannot be published at QoS 0.
         foreach (QosLevel level in new[] { QosLevel.AtMostOnce, (QosLevel)3 })

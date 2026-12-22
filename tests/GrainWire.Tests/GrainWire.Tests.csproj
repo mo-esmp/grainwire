@@ -11,6 +11,7 @@
     <PackageReference Include="Microsoft.Orleans.Server" />
     <PackageReference Include="Microsoft.Orleans.Client" />
     <PackageReference Include="Microsoft.Orleans.TestingHost" />
+    <PackageReference Include="MessagePack" />
     <PackageReference Include="MQTTnet" />
     <PackageReference Include="MqttWire.Server" />
     <ProjectReference Include="../../src/GrainWire.Abstractions/GrainWire.Abstractions.csproj" />
@@ -28,6 +29,7 @@
     <ProjectReference Include="../../samples/Chat/Chat.Server/Chat.Server.csproj" />
     <Using Include="Xunit" />
     <None Include="../../docs/protocol-golden/**/*.json" Link="golden/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../docs/protocol-golden/**/*.hex" Link="golden/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../docs/rules-golden/**/*.json" Link="rules-golden/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <!-- What RoomContractTypeScriptTests compares: the test rooms' contract, and the TypeScript the test host's build wrote from it. -->
     <None Include="Support/ContractRooms.cs" Link="contracts/ContractRooms.cs" CopyToOutputDirectory="PreserveNewest" />

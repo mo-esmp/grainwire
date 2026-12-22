@@ -244,7 +244,8 @@ public abstract class Room
     /// <exception cref="RoomClosedException">The room is closed for this client.</exception>
     /// <exception cref="NotConnectedException">There is no connection right now.</exception>
     /// <exception cref="NotSentException">
-    /// The server does not take the command as it is: its MQTT QoS or its size. It was not sent, and nothing changed.
+    /// The server does not take the command as it is: its MQTT QoS, its size, or data that the connection's format cannot
+    /// carry. It was not sent, and nothing changed.
     /// </exception>
     public async Task<TResult> RequestAsync<TResult>(string name, object? data = null, TimeSpan? timeout = null,
         CancellationToken cancellationToken = default)
@@ -261,7 +262,10 @@ public abstract class Room
     /// <summary>Sends a command without waiting for a reply. Nothing reports whether it was applied.</summary>
     /// <exception cref="RoomClosedException">The room is closed for this client.</exception>
     /// <exception cref="NotConnectedException">There is no connection right now.</exception>
-    /// <exception cref="NotSentException">The server does not take the command as it is: its MQTT QoS or its size.</exception>
+    /// <exception cref="NotSentException">
+    /// The server does not take the command as it is: its MQTT QoS, its size, or data that the connection's format cannot
+    /// carry.
+    /// </exception>
     public void Send(string name, object? data = null)
     {
         Wire.EnsureName(name, nameof(name));
@@ -271,10 +275,10 @@ public abstract class Room
             EnsureOpenLocked();
             byte[] payload = ClientPayload.Command(GrainWireClient.NewCommandId(), _engine.Current.Incarnation,
                 dataJson, noReply: true);
-            if (Client.PublishLocked(Wire.RoomTopic(Key, Wire.CommandPrefix + name), payload) is { } refused
-                && Client.NeverSent(refused) is { } notSent)
+            if (!Client.TryPublishLocked(Wire.RoomTopic(Key, Wire.CommandPrefix + name), payload, out NotSentException? never)
+                && never is not null)
             {
-                throw notSent;
+                throw never;
             }
         }
     }
@@ -610,7 +614,8 @@ public abstract class Room
             {
                 if (error is NotSentException)
                 {
-                    // This connection will never take the join: its QoS or its size is more than the server accepts.
+                    // This connection will never take the join: its QoS or its size is more than the server accepts, or
+                    // its data cannot be put into the connection's format.
                     // Another try on it could not succeed, and each one would make a new request only to fail it.
                     // The room stays as it is, and the next connection, whose server may accept more, joins again.
                 }

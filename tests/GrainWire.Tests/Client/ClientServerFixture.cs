@@ -1,5 +1,4 @@
 ﻿using System.Collections.Concurrent;
-using System.Text;
 using GrainWire.Internal;
 using GrainWire.Server;
 using GrainWire.Server.Internal;
@@ -65,7 +64,7 @@ public sealed class ClientServerFixture : IAsyncLifetime
             return true;
         }
 
-        string text = Encoding.UTF8.GetString(payload);
+        string text = OutboundText.Of(payload);
         foreach (string key in _drops.Keys)
         {
             int separator = key.IndexOf('|');

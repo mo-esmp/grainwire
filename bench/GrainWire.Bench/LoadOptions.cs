@@ -25,6 +25,10 @@ namespace GrainWire.Bench;
 /// The directory a heap dump of the silo is written to at the end of every run, after its last workload, with its
 /// report; <see langword="null"/> for none.
 /// </param>
+/// <param name="Format">
+/// The wire format of every client: <c>json</c>, or <c>msgpack</c>, which the gateways are then started to offer. Needs a
+/// version of the repository that has MessagePack (<see cref="MessagePackBuilt"/>).
+/// </param>
 public sealed record LoadOptions(
     int Rooms,
     int Members,
@@ -37,8 +41,15 @@ public sealed record LoadOptions(
     int MaxOutgoingBytes = 0,
     bool Look = false,
     bool Failing = false,
-    string? GcDump = null)
+    string? GcDump = null,
+    string Format = LoadOptions.Json)
 {
+    /// <summary>The default <see cref="Format"/>.</summary>
+    public const string Json = "json";
+
+    /// <summary>The other <see cref="Format"/>, by the name the protocol gives it.</summary>
+    public const string MessagePack = "msgpack";
+
     /// <summary>Milliseconds from an answer of the dashboard to the next question of the same kind.</summary>
     public const int LookPeriodMs = 2000;
 
@@ -59,6 +70,12 @@ public sealed record LoadOptions(
 #endif
 
     /// <summary>
+    /// Whether this build can run with MessagePack: it has the codec (the constant <c>MESSAGEPACK</c>, set when
+    /// <c>src/Shared/MessagePack</c> exists), and the gateway has the option.
+    /// </summary>
+    public static bool MessagePackBuilt => MessagePackWire.Built && MessagePackWire.GatewayOption is not null;
+
+    /// <summary>
     /// An option of <see cref="FromArguments"/> whose value was missing or was the next option, which
     /// <see cref="Problem()"/> refuses; null when every option had its value. The first of them when there are several.
     /// </summary>
@@ -77,7 +94,7 @@ public sealed record LoadOptions(
         LoadOptions options = new(
             Number("--rooms", 5000), Number("--members", 1000), Number("--seconds", 30), Number("--runs", 1), Text("--only"),
             Number("--rate", 1), Number("--inbox-qos", 0), Number("--max-outgoing-queue", 0), Number("--max-outgoing-bytes", 0),
-            Flag("--look"), Flag("--failing"), Text("--gcdump"));
+            Flag("--look"), Flag("--failing"), Text("--gcdump"), Text("--format") ?? Json);
         return options with { MissingValue = missing };
 
         bool Flag(string name) => Array.IndexOf(args, name) >= 0;
@@ -102,6 +119,9 @@ public sealed record LoadOptions(
         int Number(string name, int fallback) => Text(name) is string value ? int.Parse(value, CultureInfo.InvariantCulture) : fallback;
     }
 
+    /// <summary>Whether the clients use MessagePack.</summary>
+    public bool UsesMessagePack => Format == MessagePack;
+
     /// <summary>Whether "many small rooms" runs.</summary>
     public bool SmallRooms => Only is null or "small";
 
@@ -117,10 +137,11 @@ public sealed record LoadOptions(
     /// </summary>
     public int Connections => (SmallRooms ? Rooms * 2 : 0) + (BigRoom ? Members + (Members / 2) : 0);
 
-    /// <summary>The gateway process's arguments for the limits that were asked for; empty when none was.</summary>
+    /// <summary>The gateway process's arguments for the limits and the format that were asked for; empty when none was.</summary>
     public string GatewayArguments =>
         (MaxOutgoingQueue > 0 ? $" --max-outgoing-queue {MaxOutgoingQueue}" : "")
-        + (MaxOutgoingBytes > 0 ? $" --max-outgoing-bytes {MaxOutgoingBytes}" : "");
+        + (MaxOutgoingBytes > 0 ? $" --max-outgoing-bytes {MaxOutgoingBytes}" : "")
+        + (UsesMessagePack ? " --message-pack" : "");
 
     /// <summary>
     /// The file name of the silo's heap dump of a run: the set (<c>failing</c>, <c>look</c>, <c>gc-adaptation-off</c>,
@@ -135,11 +156,12 @@ public sealed record LoadOptions(
     public string FirstGatewayArguments => GatewayArguments + (Look ? " --dashboard" : "");
 
     /// <summary>What is wrong with these options, or <see langword="null"/> when this build of the benchmark can run with them.</summary>
-    public string? Problem() => Problem(DashboardBuilt);
+    public string? Problem() => Problem(DashboardBuilt, MessagePackBuilt);
 
     /// <summary>What is wrong with these options, or <see langword="null"/> when the benchmark can run with them.</summary>
     /// <param name="dashboardBuilt">Whether the build has the dashboard, which <see cref="Look"/> needs.</param>
-    public string? Problem(bool dashboardBuilt)
+    /// <param name="messagePackBuilt">Whether the build has MessagePack, which <see cref="Format"/> may name.</param>
+    public string? Problem(bool dashboardBuilt, bool messagePackBuilt = true)
     {
         if (MissingValue is not null)
         {
@@ -174,6 +196,16 @@ public sealed record LoadOptions(
         if (Look && !dashboardBuilt)
         {
             return "--look needs the dashboard, and this version of the repository has none (src/GrainWire.Dashboard).";
+        }
+
+        if (Format is not (Json or MessagePack))
+        {
+            return $"--format takes '{Json}' or '{MessagePack}', not '{Format}'.";
+        }
+
+        if (UsesMessagePack && !messagePackBuilt)
+        {
+            return "--format msgpack needs MessagePack, and this version of the repository has none (src/Shared/MessagePack and GrainWireGatewayOptions.MessagePack).";
         }
 
         if (GcDump is "")

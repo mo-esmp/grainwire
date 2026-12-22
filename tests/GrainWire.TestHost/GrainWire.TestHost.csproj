@@ -15,6 +15,7 @@
     <Compile Include="../GrainWire.Tests/Support/TestRooms.cs" Link="TestRooms.cs" />
     <Compile Include="../GrainWire.Tests/Support/ContractRooms.cs" Link="ContractRooms.cs" />
     <Compile Include="../GrainWire.Tests/Support/ExpiringAuthenticator.cs" Link="ExpiringAuthenticator.cs" />
+    <Compile Include="../GrainWire.Tests/Support/OutboundText.cs" Link="OutboundText.cs" />
   </ItemGroup>
   <!-- The package imports this by itself. -->
   <Import Project="../../src/GrainWire.Contracts/build/GrainWire.Contracts.targets" />

@@ -218,7 +218,7 @@ public sealed class UnreadablePayloadTests(ClusterFixture fixture)
         RoomReply reply = await gateway.Command(room, "alice", "a1", command, payload);
 
         AssertBadPayload(reply);
-        Assert.InRange(Envelopes.Reply(room.ToString(), "c1", reply).Length, 1, 4096);
+        Assert.InRange(Envelopes.Reply(room.ToString(), "c1", reply, WireFormat.Json).Length, 1, 4096);
         // Declared handlers do not log what they could not read.
         Assert.Equal(command == "hostile" ? 1 : 0, LoggedBy(room).Count);
     }

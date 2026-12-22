@@ -109,6 +109,18 @@ public sealed class GrainWireClientOptions
     public int MaxIncomingMessageBytes { get; set; } = DefaultMaxIncomingMessageBytes;
 
     /// <summary>
+    /// The format to ask the server for. Default <see cref="WireFormat.Json"/>. The client asks and the server decides,
+    /// anew for every connection: a server that does not offer MessagePack (<c>GrainWireGatewayOptions.MessagePack</c>
+    /// is off there) leaves the connection on JSON, and everything works as it does with it.
+    /// <see cref="GrainWireClient.Format"/> says what the current connection has.
+    /// </summary>
+    /// <remarks>
+    /// The client asks with <c>gw-format=msgpack</c> in the query of <see cref="Url"/>. A URL that has a <c>gw-format</c>
+    /// of its own is left as it is.
+    /// </remarks>
+    public WireFormat Format { get; set; } = WireFormat.Json;
+
+    /// <summary>
     /// How command data, join data, views, events and results are converted to and from JSON. Defaults to
     /// <see cref="JsonSerializerDefaults.Web"/> (camelCase names), which matches a server that uses its default serializer.
     /// </summary>
@@ -182,6 +194,11 @@ public sealed class GrainWireClientOptions
         if (copy.InboxQoS is not (QosLevel.AtMostOnce or QosLevel.AtLeastOnce or QosLevel.ExactlyOnce))
         {
             throw new ArgumentOutOfRangeException(nameof(InboxQoS), "Must be AtMostOnce, AtLeastOnce or ExactlyOnce.");
+        }
+
+        if (copy.Format is not (WireFormat.Json or WireFormat.MessagePack))
+        {
+            throw new ArgumentOutOfRangeException(nameof(Format), "Must be Json or MessagePack.");
         }
 
         ArgumentOutOfRangeException.ThrowIfLessThan(copy.MaxIncomingMessageBytes, MinIncomingMessageBytes, nameof(MaxIncomingMessageBytes));

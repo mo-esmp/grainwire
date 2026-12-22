@@ -5,8 +5,12 @@
     <Description>GrainWire client for .NET: join rooms on a GrainWire gateway over MQTT 5 and WebSockets. Ordered events, catching up by snapshot, reconnecting with back-off, and safe request retries.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <DefineConstants>$(DefineConstants);GRAINWIRE_CLIENT</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Source shared with GrainWire.Server: the two packages have no assembly in common that could hold it.
+         GRAINWIRE_CLIENT puts it in this package's namespace. -->
+    <Compile Include="../Shared/MessagePack/*.cs" Link="Internal/MessagePack/%(Filename)%(Extension)" />
     <PackageReference Include="MqttWire" />
     <!-- PrivateAssets="none" lets the contract generator and analyzer, and the target that writes TypeScript, reach
          projects that reference this package. -->

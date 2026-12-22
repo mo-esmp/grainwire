@@ -44,6 +44,7 @@ public class GatewayOptionsTests
         Assert.Equal(1000, options.MaxOutgoingQueue);
         Assert.Null(options.MaxConnections);
         Assert.Null(options.MaxTotalOutgoingBytes);
+        Assert.False(options.MessagePack);
         Assert.Equal(TimeSpan.FromSeconds(5), options.ExpirySpread);
     }
 

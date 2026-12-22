@@ -126,6 +126,10 @@ public class ClientGoldenTests
 
     private static string Golden(string name) => File.ReadAllText(Path.Combine(s_directory, name)).Trim();
 
+    /// <summary>The same example in MessagePack, which <c>docs/protocol-golden/msgpack</c> has as hex.</summary>
+    private static byte[] MessagePack(string name) =>
+        Convert.FromHexString(Golden(Path.Combine("msgpack", Path.ChangeExtension(name, ".hex"))));
+
     private static byte[] Json(string json) => Encoding.UTF8.GetBytes(json);
 
     /// <summary>Runs for every file in the directory, so a new example fails here until the client covers it.</summary>
@@ -137,11 +141,16 @@ public class ClientGoldenTests
         {
             Assert.True(s_clientMessages.TryGetValue(name, out Func<byte[]>? produce), $"No client payload is checked against {name}.");
             Assert.Equal(Golden(name), Encoding.UTF8.GetString(produce()));
+            Assert.Equal(Convert.ToHexStringLower(MessagePack(name)), Convert.ToHexStringLower(JsonToMessagePack.Convert(produce())));
         }
         else
         {
             Assert.True(s_serverMessages.TryGetValue(name, out Action<InboxEnvelope>? check), $"Nothing checks how the client reads {name}.");
             Assert.True(InboxEnvelope.TryParse(Json(Golden(name)), out InboxEnvelope? envelope), $"The client could not read {name}.");
+            check(envelope);
+
+            ConnectionInbox inbox = new(64 * 1024, _ => { }) { Format = WireFormat.MessagePack };
+            Assert.True(inbox.TryRead(MessagePack(name), out envelope), $"The client could not read {name} in MessagePack.");
             check(envelope);
         }
     }

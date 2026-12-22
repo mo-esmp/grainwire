@@ -619,5 +619,34 @@ A persistent room with no members stays in storage, with its kept events, until 
 ## The payload format
 
 Payloads are JSON, written with System.Text.Json and camelCase names. Pass your own
-`JsonSerializerOptions` with `gw.UseJson(options)`. In v1 the envelope is always JSON, so a custom
-`IRoomSerializer` must also produce JSON.
+`JsonSerializerOptions` with `gw.UseJson(options)`. A custom `IRoomSerializer` must also produce
+JSON.
+
+**MessagePack on the wire.** A client can have its messages in MessagePack, which is smaller, when
+the gateway offers it:
+
+```csharp
+builder.Services.AddGrainWireGateway(options => options.MessagePack = true);
+```
+
+The client asks for it with `Format = WireFormat.MessagePack` (.NET) or `format: "msgpack"`
+(TypeScript). A room does not notice. It reads and writes JSON as before, `RoomPayload.Raw` is JSON
+whatever the client sent, and the gateway converts at the edge, so clients of both formats share a
+room. What you should know when you turn it on:
+
+- **It saves bytes, not work.** Small messages shrink the most: the `moved` event of the chess
+  example in [the protocol](protocol.md#96-example) is 96 bytes in JSON and 65 in MessagePack.
+  Payloads that are mostly long text shrink little, and payloads that are mostly fractions can
+  grow, because every fraction takes 9 bytes. The gateway converts each event once, however many members
+  get it, and each reply and snapshot once.
+- **Numbers.** A number with a fraction or an exponent, or a whole number beyond 64 bits, travels as a
+  double. Send a `decimal` with more than about 15 significant digits, or a 128-bit number, as a
+  string.
+- **The JSON must be valid.** JSON clients are sent what a serializer wrote as it is. When it is not
+  valid JSON, or holds a number no double can hold (`1e400`) or an escape for half of a surrogate pair,
+  it cannot be converted. The gateway then does not send that message to its MessagePack clients
+  and logs an error with the room and the type of the message; the JSON clients still get it. After a
+  lost event a client sees a gap and asks for a snapshot. A command whose reply is lost in this way
+  was done, and its client reports the outcome as unknown. A kept event that cannot be converted does
+  not hold up the others: a catch-up starts after it and tells of a gap, a page of history leaves out that
+  event alone, and the error in the log names its type and history position.
