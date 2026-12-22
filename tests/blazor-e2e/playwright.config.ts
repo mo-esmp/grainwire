@@ -5,11 +5,13 @@ import type { Site } from "./e2e/sites";
 import { chat, chess } from "./e2e/sites";
 
 const samples = "../../samples";
+// The projects are built for net10.0 and net11.0, and "dotnet run" has to be told which to run.
+const framework = process.env.GRAINWIRE_TEST_FRAMEWORK ?? "net11.0";
 
 // `npm run e2e` builds the four projects first, one after another, so the servers below only have to start. Nothing
 // here then depends on how four builds that share GrainWire's libraries get on when they run side by side.
 function run(project: string, url: string, settings: string = ""): string {
-  return `dotnet run --project ${samples}/${project} --no-build --no-launch-profile -- --urls ${url} ${settings}`;
+  return `dotnet run -f ${framework} --project ${samples}/${project} --no-build --no-launch-profile -- --urls ${url} ${settings}`;
 }
 
 function orleans(site: Site): string {

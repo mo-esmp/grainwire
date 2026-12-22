@@ -37,7 +37,7 @@ exactly the first: whoever opens it reads what it holds.
 
 ## Run it
 
-You need the .NET 10 SDK and Node.js. Run the commands from the repository root.
+You need the .NET 11 SDK and Node.js. Run the commands from the repository root.
 
 Build the TypeScript client once, then the page, which is written into the server's `wwwroot`:
 
@@ -49,7 +49,7 @@ cd samples/Feed/Feed.WebClient && npm ci && npm run build && cd ../../..
 Start the server:
 
 ```bash
-dotnet run --project samples/Feed/Feed.Server
+dotnet run -f net11.0 --project samples/Feed/Feed.Server
 ```
 
 Open <http://localhost:5400>, pick a feed (`releases`, say) and open it. Your name is made up for you and kept in

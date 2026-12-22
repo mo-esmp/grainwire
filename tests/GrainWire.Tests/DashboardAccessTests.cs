@@ -128,8 +128,9 @@ public sealed class DashboardAccessTests
     }
 
     /// <summary>
-    /// ASP.NET Core refuses an endpoint with <c>[Authorize]</c> data when the app has no authorization middleware, but not
-    /// one with a raw policy or the data of a requirement: in such an app those would let anyone in, so they open nothing.
+    /// ASP.NET Core 10 refuses an endpoint with <c>[Authorize]</c> data when the app has no authorization middleware, but
+    /// not one with a raw policy or the data of a requirement: in such an app those would let anyone in, so they open
+    /// nothing. ASP.NET Core 11 refuses all three itself, with an exception, before the dashboard is asked.
     /// </summary>
     [Fact]
     public async Task A_policy_or_the_data_of_a_requirement_alone_leaves_it_closed()
@@ -140,10 +141,15 @@ public sealed class DashboardAccessTests
             app.MapGroup("/policy").MapGrainWireDashboard().WithMetadata(new AuthorizationPolicyBuilder().RequireRole("staff").Build());
             app.MapGroup("/data").MapGrainWireDashboard().WithMetadata(new StaffRequirement());
         });
+#if NET11_0_OR_GREATER
+        const HttpStatusCode Refused = HttpStatusCode.InternalServerError;
+#else
+        const HttpStatusCode Refused = HttpStatusCode.Forbidden;
+#endif
 
         foreach ((string path, _) in Paths("/policy").Concat(Paths("/data")))
         {
-            Assert.Equal((path, HttpStatusCode.Forbidden), (path, await StatusAsync(host.Client, path, role: null)));
+            Assert.Equal((path, Refused), (path, await StatusAsync(host.Client, path, role: null)));
         }
 
         Assert.Equal(0, inspector.Calls);

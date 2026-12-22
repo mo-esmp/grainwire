@@ -103,7 +103,8 @@ await room.request("move", { from: "e2", to: "e4" });  // resolves once committe
 
 ## 5. Constraints
 
-- **Server:** .NET 10 (LTS), latest stable Orleans and MQTTnet 5.x (`MQTTnet.Server` +
+- **Server:** .NET 10 (LTS) and, since 2026-12-22, .NET 11
+  ([amendment](2026-12-22-net11-target-amendment-design.md)), latest stable Orleans and MQTTnet 5.x (`MQTTnet.Server` +
   `MQTTnet.AspNetCore`) at time of build. ASP.NET Core hosts the WebSocket endpoint.
 - **Client:** TypeScript, browser-first, built on MQTT.js (`mqtt` npm package), MQTT 5 over
   WebSockets. Ships ESM + type declarations.

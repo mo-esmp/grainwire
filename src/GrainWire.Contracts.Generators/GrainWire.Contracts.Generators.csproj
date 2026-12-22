@@ -1,7 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- The compiler loads generators and analyzers as netstandard2.0, also when it compiles for net10.0. -->
-    <TargetFramework>netstandard2.0</TargetFramework>
+    <!-- The compiler loads generators and analyzers as netstandard2.0, whatever framework it compiles for. This
+         replaces the list of Directory.Build.props. -->
+    <TargetFrameworks>netstandard2.0</TargetFrameworks>
     <RootNamespace>GrainWire.Contracts.Generators</RootNamespace>
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>

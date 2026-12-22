@@ -1,7 +1,7 @@
 # Getting started
 
 Build a small chat room: a server with one room class, and a web page that talks to it.
-It takes about fifteen minutes. You need the .NET 10 SDK.
+It takes about fifteen minutes. You need the .NET 10 or the .NET 11 SDK.
 
 > GrainWire is in preview and its packages are not on NuGet or npm yet. Until they are, build
 > them from this repository: `dotnet pack -c Release -o artifacts`, and `npm run build && npm pack`

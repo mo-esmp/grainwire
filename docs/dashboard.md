@@ -59,7 +59,9 @@ These do not open it:
   dashboard's endpoints.
 - **An `AuthorizationPolicy` or an `IAuthorizationRequirementData` added as raw metadata** (`WithMetadata(...)`).
   Only `IAuthorizeData` counts, because ASP.NET Core refuses to run an endpoint that has it when no authorization
-  middleware ran. With only a policy as metadata, an app without that middleware would let anyone in.
+  middleware ran. With only a policy as metadata, an app on .NET 10 without that middleware would let anyone in. On
+  .NET 11 ASP.NET Core refuses such an endpoint too: the request fails with a `500` that names the missing middleware,
+  before the dashboard answers its `403`.
 - **A requirement voided by `AllowAnonymous`.** `AllowAnonymous` on the endpoints, or on a group around them,
   lets anyone through the middleware, so the dashboard stays closed.
 

@@ -484,3 +484,13 @@ First preview.
   - `@grainwire/client`: fixed: a message that is the JSON value `null` threw inside the client. It is now dropped.
   - Chess sample: the server offers MessagePack, and the browser client asks for it when the page's address has
     `?wire=msgpack`.
+- .NET 11: every package is built for .NET 11 as well as .NET 10. NuGet gives an application the build for its framework.
+  - Both come from one source. The protocol, the public API, the guarantees and the defaults are the same, and every
+    test runs on both runtimes. A .NET 10 application still builds with the .NET 10 SDK.
+  - Building this repository now needs the .NET 11 SDK, and the .NET 10 runtime for its tests. `dotnet run` needs `-f`.
+  - `GrainWire.Contracts`: a contract project that builds for several frameworks writes its TypeScript file from each of
+    them side by side, and tries again when two write at the same moment.
+  - `GrainWire.Dashboard`: on .NET 11, a dashboard whose endpoints have only an `AuthorizationPolicy` or an
+    `IAuthorizationRequirementData` as raw metadata, in an app without authorization middleware, answers `500` where it
+    answers `403` on .NET 10: ASP.NET Core 11 refuses the request first. It is closed on both. See
+    [Who may open it](docs/dashboard.md#who-may-open-it).

@@ -8,6 +8,10 @@
     A source generator may add C# sources and nothing else. So the generator adds the TypeScript as a source that
     holds only comments, the compiler writes its generated sources to disk (EmitCompilerGeneratedFiles), and the
     target below copies the text out.
+
+    A project that builds for several frameworks compiles once for each, side by side, and every compilation writes
+    the same file. So each prepares the text in its own obj folder and copies it over, trying again when another has
+    the file open.
   -->
   <ItemGroup>
     <CompilerVisibleProperty Include="GrainWireTypeScriptFile" />
@@ -43,11 +47,28 @@
     <Warning Condition="'$(_GrainWireHasTypeScript)' == 'False'"
              Code="GW1001"
              Text="GrainWireTypeScriptFile is set, but this project declares no [RoomContract] interface, so no TypeScript was written." />
+    <PropertyGroup Condition="'$(_GrainWireHasTypeScript)' == 'True'">
+      <_GrainWireTypeScriptPrepared>$(IntermediateOutputPath)GrainWire.Contracts.ts</_GrainWireTypeScriptPrepared>
+    </PropertyGroup>
     <!-- Escaped, so that MSBuild takes the text as one item and does not split it at its semicolons. -->
     <WriteLinesToFile Condition="'$(_GrainWireHasTypeScript)' == 'True'"
-                      File="$(GrainWireTypeScriptFile)"
+                      File="$(_GrainWireTypeScriptPrepared)"
                       Lines="$([MSBuild]::Escape($(_GrainWireTypeScript)))"
                       Overwrite="true"
                       WriteOnlyWhenDifferent="true" />
+    <!-- By hash and not with SkipUnchangedFiles, which compares times: a file whose text is the same stays untouched,
+         so that nothing that watches it runs for no reason. If another compilation is writing it at this moment it
+         may not be readable: then it counts as different. -->
+    <GetFileHash Condition="'$(_GrainWireHasTypeScript)' == 'True'" Files="$(_GrainWireTypeScriptPrepared)">
+      <Output TaskParameter="Hash" PropertyName="_GrainWirePreparedHash" />
+    </GetFileHash>
+    <GetFileHash Condition="'$(_GrainWireHasTypeScript)' == 'True' and Exists('$(GrainWireTypeScriptFile)')" Files="$(GrainWireTypeScriptFile)" ContinueOnError="true">
+      <Output TaskParameter="Hash" PropertyName="_GrainWireWrittenHash" />
+    </GetFileHash>
+    <Copy Condition="'$(_GrainWireHasTypeScript)' == 'True' and '$(_GrainWirePreparedHash)' != '$(_GrainWireWrittenHash)'"
+          SourceFiles="$(_GrainWireTypeScriptPrepared)"
+          DestinationFiles="$(GrainWireTypeScriptFile)"
+          Retries="10"
+          RetryDelayMilliseconds="100" />
   </Target>
 </Project>

@@ -11,7 +11,7 @@ using GrainWire.Tests.Support;
 // failing storage). A token "expires-in-ms:N" expires N milliseconds after the client connects with it
 // (ExpiringAuthenticator), and the connection is closed at most 200 ms after that. Never deploy this.
 //
-//   dotnet run --project tests/GrainWire.TestHost -- --port 5080
+//   dotnet run -f net11.0 --project tests/GrainWire.TestHost -- --port 5080
 
 int port = 5080;
 for (int i = 0; i < args.Length - 1; i++)

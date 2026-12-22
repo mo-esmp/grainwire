@@ -19,19 +19,24 @@ Thanks for your interest in GrainWire. Issues and pull requests are welcome.
 
 ## Build and test
 
-You need the .NET 10 SDK and Node.js 20 or later. `global.json` selects the .NET 10 SDK even when a
-newer one is installed, and the language version is fixed at C# 14, so code that only a newer
-compiler accepts fails on your machine the same way it would for anyone else.
+You need the .NET 11 SDK, the .NET 10 runtime with its ASP.NET Core (the .NET 10 SDK has both), and
+Node.js 20 or later. `global.json` selects the .NET 11 SDK, which builds every project for .NET 10
+and for .NET 11. The language version is fixed at C# 14, the newest that .NET 10 supports.
 
 ```bash
 dotnet test
 ```
+
+It runs every test on .NET 10 and then on .NET 11. `-f net11.0` runs them on one of the two.
 
 The TypeScript tests start `tests/GrainWire.TestHost` themselves (and build it if needed):
 
 ```bash
 cd clients/ts && npm ci && npm test
 ```
+
+The host they start runs on .NET 11, and so do the servers of the browser tests below. Set
+`GRAINWIRE_TEST_FRAMEWORK=net10.0` to run them on .NET 10.
 
 The chess sample's browser test needs Playwright's Chromium once
 (`npx playwright install chromium`):

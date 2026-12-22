@@ -1,6 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
 const port = 5210;
+// The projects are built for net10.0 and net11.0, and "dotnet run" has to be told which to run.
+const framework = process.env.GRAINWIRE_TEST_FRAMEWORK ?? "net11.0";
 
 // `npm run e2e` builds the site into ../Chess.Server/wwwroot first, then this starts the chess server and drives it
 // with real browsers.
@@ -10,7 +12,7 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   use: { baseURL: `http://127.0.0.1:${port}` },
   webServer: {
-    command: `dotnet run --project ../Chess.Server --no-launch-profile -- --urls http://127.0.0.1:${port} --Orleans:SiloPort=11511 --Orleans:GatewayPort=30511`,
+    command: `dotnet run -f ${framework} --project ../Chess.Server --no-launch-profile -- --urls http://127.0.0.1:${port} --Orleans:SiloPort=11511 --Orleans:GatewayPort=30511`,
     url: `http://127.0.0.1:${port}/`,
     env: { ASPNETCORE_ENVIRONMENT: "Development" },
     reuseExistingServer: false,

@@ -5,17 +5,18 @@ a capacity promise, so this page states the workloads, the machine, and what was
 Run it yourself:
 
 ```bash
-dotnet run -c Release --project bench/GrainWire.Bench -- run --rooms 5000 --members 1000 --seconds 30
-dotnet run -c Release --project bench/GrainWire.Bench -- run --runs 3
-dotnet run -c Release --project bench/GrainWire.Bench -- idle
-dotnet run -c Release --project bench/GrainWire.Bench -- floor-run
-dotnet run -c Release --project bench/GrainWire.Bench -- drops --members 50 --rooms-per-player 5 --runs 3
+dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- run --rooms 5000 --members 1000 --seconds 30
+dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- run --runs 3
+dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- idle
+dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- floor-run
+dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- drops --members 50 --rooms-per-player 5 --runs 3
 ```
 
 The benchmark starts one Orleans silo and two standalone gateways as separate processes, and
 drives them with real MQTT clients over WebSockets. `run --runs 3` repeats the workloads in fresh
 processes and prints every run with the medians; `idle` and `floor-run` measure what an idle
 connection costs. The remarks at the top of `bench/GrainWire.Bench/Program.cs` list every option.
+`-f` chooses the runtime, `net10.0` or `net11.0`. The measurements on this page are on .NET 10 unless they say otherwise.
 
 `drops` measures what a connection that drops for a few seconds costs: players lose their link with no DISCONNECT,
 come back, and rejoin their rooms from their place, against a control run without drops.
@@ -23,6 +24,78 @@ come back, and rejoin their rooms from their place, against a control run withou
 5-second drop costs a `Detach` and a `Join` grain call, a `reconnecting` and an `online` presence event to every
 other member, and a snapshot. The gateways spend 13 to 33 ms of CPU time per drop in rooms of 50. In rooms of 50
 at 25 commands a second, a drop loses 27 events beyond what the catch-up holds.
+
+## Measured (2026-12-22): .NET 11
+
+Every package now has a `net11.0` build beside its `net10.0` one, and the .NET 11 SDK's compiler makes both
+([the design](specs/2026-12-22-net11-target-amendment-design.md)). This measures two things: that a .NET 10 server costs
+what it did when the .NET 10 SDK built it, and what the same server does on .NET 11.
+
+- **On .NET 10 nothing costs measurably more, with one figure left open.** Bytes allocated are the same to 0.4 MB, and
+  CPU time stays in `main`'s range or within its width. The p99 latencies of the many small rooms lean higher: 8.9 to
+  13.1 ms from request to reply, against 8.4 to 11.3 ms. By the rule below that is not a result, except in three of the
+  small rooms' 36 latency medians, two of them in one set. The set with dynamic adaptation off does not show it (9.5 ms
+  against 10.3 ms). The big room's p99 looked worse still, but it is one slow request of 75. Twenty more runs of
+  that room alone on each side gave medians of 40.9 ms, and 40.3 ms for `main`.
+- **On .NET 11 the big room answers sooner:** a request in 3.3 to 3.4 ms at the median, against 4.1 to 4.7 ms on
+  .NET 10, and an event reaches a member in 3.9 to 4.0 ms against 4.5 to 5.0 ms. The small rooms' latencies are
+  level, except for one p95 of 18 medians.
+- **On .NET 11 a gateway holds about 2.5 KB more for each connection:** 17.4 to 17.6 KB against 14.8 to 15.2 KB. The code
+  is the same, and MqttWire measured about 2,000 bytes more for an idle WebSocket connection in ASP.NET Core 11 itself
+  ([its report](https://github.com/mo-esmp/mqttwire/blob/main/docs/bench/2026-11-net11.md)). What the rest is was not
+  measured.
+- **Bytes allocated are the same on .NET 11,** to 0.8 MB in 144.
+
+What this does not measure: the clients, Blazor WebAssembly, and a network. The load generator runs on the same runtime
+and the same four cores as the servers, so part of a difference between the runtimes is its own.
+
+- **Commits:** `main` at `4c2e3db`, built with the .NET SDK 10.0.405; the branch, built from that commit and the files of
+  this change with the .NET SDK 11.0.101, so its reports print `4c2e3db` as well. The benchmark's code is the same.
+- **Machine:** a cloud container, as the benchmark reports it: Ubuntu 24.04.5 LTS, 4 logical cores, 10 GB RAM, .NET
+  10.0.16 and 11.0.1, MqttWire 0.1.0-preview.7. It runs the silo, both gateways and the load generator.
+- **Workload:** `run --rooms 1000 --members 200 --seconds 15 --runs 3`, as in the measurement of MessagePack below.
+- **Runs:** 22 December 2026, one set at a time, with no build or test running. With the default collector: `main` A and B,
+  `net10.0` A, `net11.0` A, `main` C, `net10.0` B, `net11.0` B, `main` D, `net10.0` C, `net11.0` C (21:07 to 21:28 UTC).
+  Then, with `DOTNET_GCDynamicAdaptationMode=0`, for bytes allocated: `main`, `net10.0`, `net11.0` (21:28 to 21:35).
+  Because the p99 of `net10.0` was open, six more with the default collector: `net10.0` D, `main` E, `net10.0` E,
+  `main` F, `net10.0` F, `main` G (21:43 to 21:57). Then the big room alone (`--only big --runs 5`), four sets of each in
+  the order `main`, `net10.0`, `net10.0`, `main`, `main`, `net10.0`, `net10.0`, `main` (21:57 to 22:12); a process that
+  has not run the small rooms first is colder, so its p99 is higher on both sides. No set failed, and none was discarded.
+  No command failed, and no delivery was missing or duplicated.
+- **The rule** is that of the measurement below: a median above `main`'s range by more than the range's width is a
+  result, and is in bold; one above it by less is in italics.
+
+| Median of three runs | `main`, seven sets | `main`, range and width | `net10.0` build, six sets | `net11.0` build, three sets |
+|---|---:|---:|---:|---:|
+| Many small rooms: request to reply, p50 (ms) | 1.2, 1.3, 1.2, 1.4, 1.4, 1.4, 1.3 | 1.2 to 1.4, 0.2 | 1.2, 1.3, 1.3, *1.5*, 1.4, 1.4 | 1.2, 1.4, 1.4 |
+| Many small rooms: request to reply, p95 (ms) | 4.0, 3.7, 4.1, 4.3, 4.1, 4.1, 3.7 | 3.7 to 4.3, 0.6 | 3.8, 3.6, 4.2, **5.1**, 4.0, 4.1 | 3.6, 4.0, *4.6* |
+| Many small rooms: request to reply, p99 (ms) | 9.1, 10.3, 9.1, 9.8, 11.3, 10.3, 8.4 | 8.4 to 11.3, 2.9 | *12.5*, *12.1*, 10.6, *13.1*, *12.1*, 8.9 | 7.7, 8.1, 9.0 |
+| Many small rooms: command to event, p50 (ms) | 1.2, 1.3, 1.2, 1.4, 1.4, 1.4, 1.3 | 1.2 to 1.4, 0.2 | 1.2, 1.3, 1.3, *1.5*, 1.4, 1.4 | 1.2, 1.3, 1.4 |
+| Many small rooms: command to event, p95 (ms) | 4.1, 3.8, 4.1, 4.0, 4.0, 4.1, 3.8 | 3.8 to 4.1, 0.3 | 3.8, 3.7, *4.3*, **5.2**, 4.1, *4.2* | 3.5, 3.8, **4.5** |
+| Many small rooms: command to event, p99 (ms) | 10.0, 11.3, 9.5, 10.0, 11.2, 9.3, 9.3 | 9.3 to 11.3, 2.0 | *13.2*, *12.1*, *12.2*, *13.2*, **13.9**, 8.8 | 8.8, 8.2, 8.8 |
+| Many small rooms: gateways, CPU time (s) | 8.0, 8.3, 8.1, 8.6, 9.0, 8.5, 8.3 | 8.0 to 9.0, 1.0 | 8.1, 8.2, 7.9, 8.4, 8.6, 8.4 | 8.1, 8.5, 9.0 |
+| Many small rooms: silo, CPU time (s) | 5.5, 5.3, 5.0, 5.2, 5.8, 5.4, 5.5 | 5.0 to 5.8, 0.8 | 5.2, 5.2, 5.3, 5.6, 5.6, 5.4 | 5.1, 5.6, 5.6 |
+| Many small rooms: gateways, memory per connection (KB) | 14.9, 14.9, 14.8, 14.9, 14.8, 15.0, 15.0 | 14.8 to 15.0, 0.2 | *15.1*, *15.2*, *15.1*, 15.0, *15.1*, 15.0 | **17.6**, **17.4**, **17.5** |
+| Many small rooms: silo, memory per room (KB) | 11.3, 11.4, 11.6, 11.4, 11.4, 11.5, 11.4 | 11.3 to 11.6, 0.3 | 11.4, 11.4, 11.5, 11.4, 11.4, 11.5 | 11.3, 11.4, 11.2 |
+| Big room: request to reply, p50 (ms) | 4.1, 4.6, 4.2, 4.4, 4.7, 4.4, 4.6 | 4.1 to 4.7, 0.6 | 4.5, 4.5, 4.7, 4.5, 4.5, 4.6 | 3.4, 3.3, 3.4 |
+| Big room: request to reply, p95 (ms) | 7.2, 8.0, 8.9, 7.3, 7.2, 7.4, 8.5 | 7.2 to 8.9, 1.7 | 7.8, 7.8, 7.3, 7.5, 7.4, 7.7 | 6.3, 6.1, 6.3 |
+| Big room: request to reply, p99 (ms) | 12.8, 13.2, 11.0, 11.1, 11.0, 24.4, 12.0 | 11.0 to 24.4, 13.4 | *24.8*, *24.5*, 17.8, 24.3, 19.8, 18.6 | 11.0, 8.4, 9.6 |
+| Big room: command to event, p50 (ms) | 4.5, 4.9, 4.5, 4.6, 4.8, 4.6, 5.0 | 4.5 to 5.0, 0.5 | 4.6, 4.6, 4.9, 4.7, 4.6, 4.7 | 3.9, 3.9, 4.0 |
+| Big room: command to event, p95 (ms) | 7.5, 8.3, 8.2, 7.5, 7.9, 8.1, 7.8 | 7.5 to 8.3, 0.8 | 8.1, 7.8, 7.7, *8.9*, 7.7, 8.0 | 7.1, 6.0, 7.6 |
+| Big room: command to event, p99 (ms) | 12.8, 13.0, 10.5, 11.8, 10.6, 15.7, 24.4 | 10.5 to 24.4, 13.9 | *24.6*, 24.3, 11.4, *24.6*, 19.9, 20.1 | 15.7, 10.5, 12.1 |
+| Big room: gateways while the events ran, CPU time (s) | 2.3, 2.2, 2.0, 2.3, 2.2, 2.2, 2.2 | 2.0 to 2.3, 0.3 | 1.9, 2.0, *2.4*, 1.9, 2.2, *2.4* | *2.5*, *2.4*, *2.4* |
+| Big room: silo while the events ran, CPU time (s) | 0.8, 0.7, 0.7, 0.8, 0.8, 0.8, 0.7 | 0.7 to 0.8, 0.1 | 0.8, 0.7, 0.7, 0.7, 0.8, 0.7 | 0.8, 0.7, 0.8 |
+| Big room: gateways while the members joined, CPU time (s) | 0.4, 0.3, 0.3, 0.3, 0.4, 0.3, 0.5 | 0.3 to 0.5, 0.2 | 0.4, 0.4, 0.5, 0.3, 0.4, 0.4 | 0.4, 0.3, 0.3 |
+| Big room: silo while the members joined, CPU time (s) | 0.3, 0.3, 0.3, 0.4, 0.3, 0.3, 0.4 | 0.3 to 0.4, 0.1 | 0.3, 0.4, 0.4, 0.3, 0.3, 0.4 | 0.3, 0.3, 0.3 |
+
+| Allocated (MB), dynamic adaptation off | `main` | `net10.0` build | `net11.0` build |
+|---|---:|---:|---:|
+| Many small rooms: gateways while the commands ran | 38.9 | 39.2 | 39.0 |
+| Many small rooms: silo while the commands ran | 129.0 | 128.9 | 128.7 |
+| Big room: gateways while the members joined | 66.3 | 66.1 | 66.7 |
+| Big room: silo while the members joined | 143.8 | 143.4 | 143.0 |
+| Big room: gateways while the events ran | 12.4 | 12.4 | 12.4 |
+| Big room: silo while the events ran | 59.6 | 59.5 | 59.5 |
 
 ## Measured (2026-12-22): MessagePack
 

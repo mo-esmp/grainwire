@@ -3,6 +3,8 @@ import { defineConfig } from "@playwright/test";
 const port = 5211;
 const rulesPort = 5311;
 const python = process.env.PYTHON ?? "python";
+// The projects are built for net10.0 and net11.0, and "dotnet run" has to be told which to run.
+const framework = process.env.GRAINWIRE_TEST_FRAMEWORK ?? "net11.0";
 // Both sides get the same secret, so the games run with signed requests: the room signs every call and
 // server.py refuses one whose signature is missing or wrong. A test secret, for this run only.
 const secret = "e2e-only-secret-for-the-rules-service-0123456789";
@@ -26,7 +28,7 @@ export default defineConfig({
     },
     {
       command:
-        `dotnet run --project ../Chess.BridgeServer --no-launch-profile -- --urls http://127.0.0.1:${port} ` +
+        `dotnet run -f ${framework} --project ../Chess.BridgeServer --no-launch-profile -- --urls http://127.0.0.1:${port} ` +
         `--Orleans:SiloPort=11512 --Orleans:GatewayPort=30512 --Rules:Url=http://127.0.0.1:${rulesPort}/decide --Rules:Secret=${secret}`,
       url: `http://127.0.0.1:${port}/`,
       env: { ASPNETCORE_ENVIRONMENT: "Development" },

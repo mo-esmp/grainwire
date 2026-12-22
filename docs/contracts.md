@@ -162,8 +162,9 @@ Set one property in the project that declares the contracts:
 ```
 
 Every build of that project writes the file (and leaves it alone when its text has not changed, so a watching
-dev server is not woken). It holds an interface for every payload type the contracts reach, and for each
-contract a type and a constant of the same name, taken from the interface's name without its `I`:
+dev server is not woken). A project that builds for several frameworks writes the same file from each. It holds
+an interface for every payload type the contracts reach, and for each contract a type and a constant of the same
+name, taken from the interface's name without its `I`:
 
 ```ts
 import { ChessRoom } from "./chess.contract";
