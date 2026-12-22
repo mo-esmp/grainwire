@@ -468,6 +468,10 @@ From MessagePack to JSON (what a gateway does to the payloads of a client):
 - A `float 64` becomes the shortest number that reads back as the same double, and a `float 32` the
   shortest that reads back as the same `float 32`: `0.1` in a `float 32` is `0.1` in the room.
 
+**A client sends a whole number as an integer.** In a `float 64`, `1700000000000000000` reaches the room as
+`1.7E+18`, and a handler that reads a whole-number type refuses that. Some MessagePack libraries for
+JavaScript write a whole number beyond 2^53 as a `float 64`; `@grainwire/client` writes the integer.
+
 So a number that a double cannot hold exactly is rounded on a connection in MessagePack: a decimal with
 more than about 15 significant digits, or a whole number beyond 64 bits. Its spelling is not kept either:
 `0.10` arrives as `0.1`. **Send a value that must arrive digit for digit, such as an amount of money
@@ -496,9 +500,17 @@ ignored. Send binary data as a string, in Base64 for example.
 
 **A payload MessagePack cannot carry.** A room can write JSON that has no MessagePack form: a number
 beyond the range of a double (`1e400`), or an escape for half of a surrogate pair. A connection in
-JSON gets such a message, and one in MessagePack does not. An event is then missing from the sequence, a
-snapshot does not arrive, or a reply stays out. Sections 5 and 6 already say what a client does about
-each. The gateway logs an error that names the room.
+JSON gets such a payload, and one in MessagePack does not:
+
+- An event is missing from the sequence.
+- A snapshot whose `d` cannot be carried does not arrive, and neither does a reply whose `d` cannot be.
+- A snapshot with such an event in its catch-up arrives without that event and all older ones, and with
+  `gap`: `missed` starts after the last event that cannot be carried, and is absent when that is the newest.
+- A page of history arrives without the events that cannot be carried. The others stay, and `next` is there as
+  always, so a client that pages back passes them. The page can be empty and still name a `next`.
+
+Sections 5 and 6 already say what a client does about each. The gateway logs an error that names the room,
+and for a kept event its type and history position.
 
 ### 9.5 Limits
 

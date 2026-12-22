@@ -900,13 +900,16 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     /// MessagePack. The command has been done. The client gets no reply, as when one is lost on the way, and sends the
     /// request again with the same command id; the room answers with the recorded outcome and does nothing twice; and
     /// in the end the client reports the outcome as unknown, which is what is true for it. An error in the reply's
-    /// place would say that the command had failed.
+    /// place would say that the command had failed. A page of history is made without the events that cannot be put into
+    /// the format, with an error logged.
     /// </summary>
     private byte[]? ReplyFor(GatewayConnection connection, string roomKey, string? commandId, RoomReply reply, int budget)
     {
         try
         {
-            return Envelopes.Reply(roomKey, commandId, reply, connection.Format, budget);
+            byte[] message = Envelopes.Reply(roomKey, commandId, reply, connection.Format, budget, out UnconvertibleEvents leftOut);
+            LogLeftOut(leftOut, Wire.Types.Reply, roomKey);
+            return message;
         }
         catch (JsonException ex)
         {
@@ -916,15 +919,18 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     }
 
     /// <summary>
-    /// Makes a snapshot in the connection's format, or gives null, with an error logged, when the room's view or an
-    /// event of its catch-up cannot be put into it: see <see cref="ReplyFor"/>. For the client the snapshot is lost: the
-    /// reply names it all the same, and the client asks for another with a sync.
+    /// Makes a snapshot in the connection's format, or gives null, with an error logged, when the room's view cannot
+    /// be put into it: see <see cref="ReplyFor"/>. For the client the snapshot is lost: the reply names it all the same,
+    /// and the client asks for another with a sync. When it is an event of the catch-up that cannot be, the snapshot is
+    /// made without that one and the older ones, with an error logged.
     /// </summary>
     private byte[]? SnapshotFor(GatewayConnection connection, string roomKey, SnapshotData snapshot, int budget = int.MaxValue)
     {
         try
         {
-            return Envelopes.Snapshot(roomKey, snapshot, connection.Format, budget);
+            byte[] message = Envelopes.Snapshot(roomKey, snapshot, connection.Format, budget, out UnconvertibleEvents leftOut);
+            LogLeftOut(leftOut, Wire.Types.Snapshot, roomKey);
+            return message;
         }
         catch (JsonException ex)
         {
@@ -939,6 +945,21 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
             exception,
             "A message of type {Type} from room {Room} was not sent to the connections that use MessagePack: the room's serializer wrote a payload that is not valid JSON, or that MessagePack cannot carry.",
             type, room);
+
+    /// <summary>
+    /// Says which kept event a message had to go without. Nothing is logged when there was none. It stays in the room's
+    /// history, so this comes again for each client that asks for it.
+    /// </summary>
+    private void LogLeftOut(UnconvertibleEvents leftOut, string type, string room)
+    {
+        if (leftOut.Count > 0)
+        {
+            _log.LogError(
+                leftOut.Exception,
+                "A message of type {Type} from room {Room} was sent to a connection that uses MessagePack without {Count} of its kept events: the room's serializer wrote a payload for the event {Event} at history position {History} that is not valid JSON, or that MessagePack cannot carry.",
+                type, room, leftOut.Count, leftOut.Newest.Type, leftOut.Newest.History);
+        }
+    }
 
     private bool RoomTypeExists(string roomType)
     {

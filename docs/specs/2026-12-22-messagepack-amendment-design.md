@@ -30,10 +30,12 @@ with the same fields, names, order and values. JSON stays the default, and clien
     form for (binary data, extension types, keys that are not strings, NaN, the infinities, too many levels) is
     answered `bad-payload` before a room is asked. Malformed MessagePack is dropped, as malformed JSON is;
   - a payload that a room wrote and that cannot be converted (not valid JSON, a number no double holds, half of a
-    surrogate pair) is lost for the MessagePack connections only, with an error in the log.
+    surrogate pair) is lost for the MessagePack connections only, with an error in the log. A kept event of this kind
+    does not hold up the others: a catch-up starts after it, with `gap`, and a page of history leaves out that event alone.
 
 - **Numbers.** On a connection in MessagePack a number with a fraction or an exponent, or a whole number beyond 64
-  bits, travels as a double.
+  bits, travels as a double. The browser client writes the integer that `JSON.stringify` would spell when it fits 64
+  bits, so that a room can read it as a `long` in either format.
 
 - **`docs/protocol.md`** has the whole of it in section 9, and `docs/protocol-golden/msgpack/` the example files that
   the tests of the gateway and both clients read.

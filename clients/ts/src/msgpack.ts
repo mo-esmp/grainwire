@@ -4,6 +4,8 @@
 // `JSON.parse`, `encode` for `JSON.stringify`.
 
 const TWO_POW_32 = 0x1_0000_0000;
+const TWO_POW_63 = 2 ** 63;
+const TWO_POW_64 = 2 ** 64;
 
 // Not fatal, like the decoder of the JSON path: a broken string shows U+FFFD. ignoreBOM keeps a U+FEFF at the start of
 // a string, which JSON.parse keeps too.
@@ -27,7 +29,9 @@ export function decode(bytes: Uint8Array): unknown {
 /**
  * Writes a value as MessagePack by the rules of `JSON.stringify`: `toJSON` is called, boxed primitives are unwrapped,
  * `undefined`, functions and symbols are left out of objects and are nil in arrays, and so are NaN and the infinities
- * anywhere. A safe integer becomes an integer in its smallest form, any other number a float 64.
+ * anywhere. Getters and `toJSON` run in the same order: a value is written before the next one is read. A number that
+ * `JSON.stringify` spells as a whole number of up to 64 bits becomes that integer in its smallest form, any other number a
+ * float 64.
  *
  * @throws TypeError for a bigint, a cycle, and a value `JSON.stringify` returns `undefined` for.
  */
@@ -298,38 +302,56 @@ class Encoder {
     this.open.add(value);
     if (Array.isArray(value)) {
       const count = value.length;
-      this.writeHeader(count, 0x90, 0xdc);
+      this.writeArrayHeader(count);
       for (let i = 0; i < count; i++) {
         this.write(resolve(value[i], String(i)));
       }
     } else {
-      // The number of entries comes first, and what toJSON returns decides which there are. It may be called only
-      // once, so all of them are resolved before any is written.
-      const entries: [string, unknown][] = [];
+      // The number of entries comes first, and what the values turn out to be decides which there are. They cannot all
+      // be read before any is written: a getter can change an object that an earlier one returned. So this is room
+      // for the header of up to 15 entries, whose number is known at the end.
+      const start = this.reserve(1);
+      let count = 0;
       for (const key of Object.keys(value)) {
         const resolved = resolve((value as Record<string, unknown>)[key], key);
         if (!isLeftOut(resolved)) {
-          entries.push([key, resolved]);
+          this.writeText(key);
+          this.write(resolved);
+          count++;
         }
       }
-
-      this.writeHeader(entries.length, 0x80, 0xde);
-      for (const [key, entry] of entries) {
-        this.writeText(key);
-        this.write(entry);
-      }
+      this.closeMap(start, count);
     }
     this.open.delete(value);
   }
 
-  /** The header of a map or an array: `fix` holds a count of up to 15, `wide` is the 16-bit form and the next the 32-bit. */
-  private writeHeader(count: number, fix: number, wide: number): void {
+  /** Writes the header of a finished map at `start`, and moves its entries up when the header needs more than a byte. */
+  private closeMap(start: number, count: number): void {
     if (count <= 15) {
-      this.writeByte(fix | count);
-    } else if (count <= 0xffff) {
-      this.writeUint16(wide, count);
+      this.view.setUint8(start, 0x80 | count);
+      return;
+    }
+
+    const end = this.length;
+    const extra = count <= 0xffff ? 2 : 4;
+    this.reserve(extra);
+    this.bytes.copyWithin(start + 1 + extra, start + 1, end);
+    if (extra === 2) {
+      this.view.setUint8(start, 0xde);
+      this.view.setUint16(start + 1, count);
     } else {
-      this.writeUint32(wide + 1, count);
+      this.view.setUint8(start, 0xdf);
+      this.view.setUint32(start + 1, count);
+    }
+  }
+
+  private writeArrayHeader(count: number): void {
+    if (count <= 15) {
+      this.writeByte(0x90 | count);
+    } else if (count <= 0xffff) {
+      this.writeUint16(0xdc, count);
+    } else {
+      this.writeUint32(0xdd, count);
     }
   }
 
@@ -338,8 +360,22 @@ class Encoder {
       this.writeByte(0xc0);
     } else if (!Number.isSafeInteger(value)) {
       const start = this.reserve(9);
-      this.view.setUint8(start, 0xcb);
-      this.view.setFloat64(start + 1, value);
+      if (Number.isInteger(value) && value > -TWO_POW_63 && value < TWO_POW_64) {
+        // JSON.stringify writes digits here, and a room that reads a long takes nothing else: a gateway gives it the
+        // 1.7E+18 of a float. The digits count, not the number's exact value, which they can differ from: 2^63 is
+        // spelled 9223372036854776000. So -(2^63) itself, whose digits are below what an int 64 holds, stays a float.
+        const integer = BigInt(String(value));
+        if (value < 0) {
+          this.view.setUint8(start, 0xd3);
+          this.view.setBigInt64(start + 1, integer);
+        } else {
+          this.view.setUint8(start, 0xcf);
+          this.view.setBigUint64(start + 1, integer);
+        }
+      } else {
+        this.view.setUint8(start, 0xcb);
+        this.view.setFloat64(start + 1, value);
+      }
     } else if (value >= 0) {
       if (value <= 0x7f) {
         this.writeByte(value);

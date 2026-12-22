@@ -54,6 +54,12 @@ What this does not measure: the clients, and a network. The load generator runs 
 the gateways, and in MessagePack it converts every message it sends and receives with the same codec, so its own work
 is in the latencies too.
 
+**Waived, not measured:** how much of the gateway's and the clients' time and bytes goes to JSON itself. Issue #51
+asked for that first, as the gate for building a binary format at all. The owner skipped the gate (2026-12-21) and
+waived this attribution with it (2026-12-22), so #51 closes without it. Nothing here stands in for it: these runs
+compare whole processes in the two formats and attribute no time to serialization, and the load generator's own
+conversions are not the cost of either client.
+
 - **Commits:** the branch at `3e8b8bf`, against `main` at `6ca6b4c`, with the benchmark source of `3e8b8bf` on both
   sides. That source builds against a version without MessagePack, where `--format msgpack` is refused. The branch's
   binaries were built from the files of `3e8b8bf` before the commit was made, so its reports print `6ca6b4c` as well.

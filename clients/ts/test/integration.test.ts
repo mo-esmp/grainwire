@@ -153,6 +153,15 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(await bob.join("counter", id)).toBe(bobRoom);
   });
 
+  it("sends a whole number beyond 2^53 that a handler reads as a long", async () => {
+    const alice = await open("alice");
+    const room = await alice.join<CounterView>("counter", newId(), { create: true });
+    // Nanoseconds since 1970. JSON.stringify writes digits, and the handler takes nothing else.
+    for (const at of [1_700_000_000_000_000_000, -1_700_000_000_000_000_000, 2 ** 53, 0]) {
+      expect(await room.request<number>("stamp", { at })).toBe(at);
+    }
+  });
+
   it("resolves join() only once the room has its first snapshot, even when that snapshot is lost", async () => {
     const id = newId();
     const alice = await open("alice");

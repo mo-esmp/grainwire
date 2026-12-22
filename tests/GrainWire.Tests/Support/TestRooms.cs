@@ -19,6 +19,7 @@ public sealed record JoinOptions(bool Deny = false, string? Role = null);
 public sealed record AddRequest(int Amount);
 
 public sealed record BlobRequest(int Size);
+public sealed record StampRequest(long At);
 public sealed record WhisperRequest(string To, string Text);
 public sealed record TargetRequest(string Player, string? Role = null);
 public sealed record DelayRequest(int Ms);
@@ -171,6 +172,10 @@ public abstract class CounterRoomBase : RoomGrain<CounterState>
         State.Value++;
         return new string('x', request.Size);
     }
+
+    /// <summary>Returns a number it reads as a <c>long</c>, which takes digits only: no fraction and no exponent.</summary>
+    [OnMessage("stamp")]
+    public long Stamp(PlayerId player, StampRequest request) => request.At;
 
     [OnMessage("add-then-reject")]
     public void AddThenReject(PlayerId player, AddRequest request)

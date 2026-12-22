@@ -445,7 +445,8 @@ First preview.
     both directions, and the gateway converts to and from the rooms' JSON, each event once. What a client sends that
     JSON has no form for (binary data, extension types, keys that are not strings, NaN and the infinities, too many
     levels), and a payload larger than `MaxPayloadBytes` as JSON, is rejected with `bad-payload` before a room is asked.
-    A payload of a room that cannot be converted is not sent to the clients in MessagePack, and an error is logged.
+    A payload of a room that cannot be converted is not sent to the clients in MessagePack, and an error is logged. When
+    it is a kept event, a catch-up starts after it and tells of a gap, and a page of history leaves out that event alone.
   - `GrainWire.Server`: fixed: a client's JSON message with bytes that are not UTF-8, or with half of a surrogate pair
     escaped in `cmd`, `ri`, `se` or a field name, could throw inside the gateway. It is now dropped and counted as
     `bad_payload`, as any other malformed message.
@@ -454,7 +455,8 @@ First preview.
     number with a fraction or beyond 64 bits travels as a double, and a request with a number no double can hold fails
     with `NotSentException`. A message whose JSON would be larger than 8 times `MaxIncomingMessageBytes` is dropped.
   - `@grainwire/client`: new option `format` (`"json"`, the default, or `"msgpack"`), new `client.format`, and the type
-    `WireFormat`. No dependency is added.
+    `WireFormat`. No dependency is added. In MessagePack a payload is written as `JSON.stringify` would write it, whole
+    numbers of up to 64 bits as integers.
   - `@grainwire/client`: fixed: a message that is the JSON value `null` threw inside the client. It is now dropped.
   - Chess sample: the server offers MessagePack, and the browser client asks for it when the page's address has
     `?wire=msgpack`.

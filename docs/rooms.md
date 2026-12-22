@@ -647,4 +647,6 @@ room. What you should know when you turn it on:
   it cannot be converted. The gateway then does not send that message to its MessagePack clients
   and logs an error with the room and the type of the message; the JSON clients still get it. After a
   lost event a client sees a gap and asks for a snapshot. A command whose reply is lost in this way
-  was done, and its client reports the outcome as unknown.
+  was done, and its client reports the outcome as unknown. A kept event that cannot be converted does
+  not hold up the others: a catch-up starts after it and tells of a gap, a page of history leaves out that
+  event alone, and the error in the log names its type and history position.

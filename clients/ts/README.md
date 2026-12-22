@@ -151,7 +151,8 @@ the option `MessagePack` on, and without it the client carries on in JSON.
 - **What it costs.** The messages are read and written in JavaScript here, and not by the browser's
   built-in `JSON`. They are also harder to read in the browser's network tools.
 - **Numbers** are what they are with JSON: a whole number beyond 2^53 arrives as the nearest number
-  JavaScript has, as with `JSON.parse`. Have the server send such a value as a string.
+  JavaScript has, as with `JSON.parse`. Have the server send such a value as a string. A whole number you
+  send arrives with the digits `JSON.stringify` gives it, up to 64 bits, so a handler can read it as a `long`.
 - **Text.** Half of a surrogate pair in a string is sent as U+FFFD.
 
 The client asks with `gw-format=msgpack` in the query of `url`. A `url` that has a `gw-format` of its own

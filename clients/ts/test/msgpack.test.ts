@@ -66,15 +66,16 @@ describe("the example files", () => {
 
   it("have values that are written as their bytes, as far as a number of JavaScript tells them apart", () => {
     // JSON.parse has forgotten how a number was spelled, that a key came twice, and what is beyond 2^53. Those are
-    // written as what is left of them.
+    // written as what is left of them: 2^63 as the 9223372036854776000 that JSON.stringify makes of it, and -(2^63) and
+    // 2^64 as floats, since what JSON.stringify makes of them is just outside of 64 bits.
     const written = new Map([
       ["1.0", "01"],
       ["1e2", "64"],
       ["1E2", "64"],
       ["-0.0", "00"],
       ["-9223372036854775808", "cbc3e0000000000000"],
-      ["9223372036854775807", "cb43e0000000000000"],
-      ["9223372036854775808", "cb43e0000000000000"],
+      ["9223372036854775807", "cf80000000000000c0"],
+      ["9223372036854775808", "cf80000000000000c0"],
       ["18446744073709551615", "cb43f0000000000000"],
       ['{"a":1,"a":2}', "81a16102"],
     ]);
@@ -222,6 +223,143 @@ describe("encode", () => {
     }
   });
 
+  it("reads and writes a property before it reads the next one, as JSON.stringify does", () => {
+    // Both getters change and return the same object.
+    const make = (): unknown => {
+      const point = { x: 0 };
+      const next = (): unknown => {
+        point.x++;
+        return point;
+      };
+      return {
+        get start() {
+          return next();
+        },
+        get end() {
+          return next();
+        },
+      };
+    };
+    expect(decode(encode(make()))).toEqual(JSON.parse(JSON.stringify(make())));
+    expect(decode(encode(make()))).toEqual({ start: { x: 1 }, end: { x: 2 } });
+
+    // A getter that changes, adds and removes what comes after it. The names are those there were at the start.
+    const changing = (): unknown => {
+      const value: Record<string, unknown> = {
+        get first() {
+          value["second"] = "changed";
+          value["added"] = "never seen";
+          delete value["third"];
+          return 1;
+        },
+        second: "as it was",
+        third: "removed",
+      };
+      return value;
+    };
+    expect(decode(encode(changing()))).toEqual(JSON.parse(JSON.stringify(changing())));
+    expect(decode(encode(changing()))).toEqual({ first: 1, second: "changed" });
+  });
+
+  it("reads and writes an element before it reads the next one, and the length once, as JSON.stringify does", () => {
+    const make = (change: (array: unknown[]) => void): unknown => {
+      const array: unknown[] = [0, { x: 1 }, "last"];
+      Object.defineProperty(array, 0, {
+        enumerable: true,
+        get: () => {
+          change(array);
+          return "first";
+        },
+      });
+      return array;
+    };
+    for (const change of [
+      (array: unknown[]) => void ((array[1] as { x: number }).x = 2),
+      (array: unknown[]) => void (array[2] = { toJSON: () => "changed" }),
+      (array: unknown[]) => void array.push("never seen"),
+      (array: unknown[]) => void (array.length = 1),
+    ]) {
+      expect(decode(encode(make(change)))).toEqual(JSON.parse(JSON.stringify(make(change))));
+    }
+  });
+
+  it("calls getters and toJSON in the order JSON.stringify does, each once", () => {
+    const record = (write: (value: unknown) => unknown): string[] => {
+      const calls: string[] = [];
+      const node = (name: string, inner: Record<string, unknown> | unknown[] | undefined): object => ({
+        toJSON(key: string) {
+          calls.push(`toJSON of ${name} under ${key}`);
+          return inner;
+        },
+      });
+      const watched = (name: string, values: Record<string, unknown>): Record<string, unknown> => {
+        const object = {};
+        for (const [key, value] of Object.entries(values)) {
+          Object.defineProperty(object, key, {
+            enumerable: true,
+            get: () => {
+              calls.push(`${name}.${key}`);
+              return value;
+            },
+          });
+        }
+        return object;
+      };
+      write(
+        watched("root", {
+          a: node("a", watched("a", { x: node("x", undefined), y: [node("y0", {}), node("y1", watched("y1", { z: 1 }))] })),
+          b: undefined,
+          c: node("c", [node("c0", undefined), watched("c1", { d: node("d", {}) })]),
+        }),
+      );
+      return calls;
+    };
+    const expected = record(JSON.stringify);
+    expect(expected).toHaveLength(14);
+    expect(record(encode)).toEqual(expected);
+  });
+
+  it("lets the error of a getter or a toJSON through", () => {
+    const fails = (): never => {
+      throw new RangeError("not today");
+    };
+    for (const value of [{ a: 1, get b() { return fails(); } }, { a: { toJSON: fails } }, [{ toJSON: fails }]]) {
+      expect(() => JSON.stringify(value)).toThrow(RangeError);
+      expect(() => encode(value)).toThrow(RangeError);
+    }
+  });
+
+  it("counts only the entries it writes, in maps of every header and maps inside them", () => {
+    // Entries are left out in between, the last one often too, so the count is known only at the end.
+    const make = (written: number, inner: (i: number) => unknown): Record<string, unknown> => {
+      const map: Record<string, unknown> = {};
+      for (let i = 0; i < written; i++) {
+        map[`k${i}`] = inner(i);
+        if (i % 2 === 0) map[`left out ${i}`] = i % 4 === 0 ? undefined : { toJSON: () => () => 1 };
+      }
+      return map;
+    };
+    const check = (value: Record<string, unknown>, written: number, header: string): void => {
+      const encoded = encode(value);
+      const expected = JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+      expect(Object.keys(expected)).toHaveLength(written);
+      expect(hex(encoded.subarray(0, header.length / 2))).toBe(header);
+      // Whole bytes against the reference, which is given only what is left.
+      expect(hex(encoded) === hex(reference.encode(expected))).toBe(true);
+      expect(reference.decode(encoded)).toEqual(expected);
+      expect(decode(encoded)).toEqual(expected);
+    };
+    check(make(0, () => 1), 0, "80");
+    check(make(15, (i) => i), 15, "8f");
+    check(make(16, (i) => i), 16, "de0010");
+    check(make(65_535, (i) => i), 65_535, "deffff");
+    check(make(65_536, (i) => i), 65_536, "df00010000");
+
+    // Each map moves the wider headers of the ones inside it.
+    check(make(20, () => make(17, () => make(16, (i) => `text ${i}`))), 20, "de0014");
+    check(make(16, (i) => [make(i, () => i)]), 16, "de0010");
+  });
+
   it("throws a TypeError for a cycle, and none for an object that comes twice", () => {
     const array: unknown[] = [];
     array.push({ array });
@@ -252,6 +390,57 @@ describe("encode", () => {
     }
   });
 
+  it("writes a whole number beyond 2^53 as the integer JSON.stringify spells, as far as 64 bits go", () => {
+    const written = (value: number): string => {
+      expect(decode(encode(value))).toBe(value);
+      return hex(encode(value));
+    };
+    const digits = (value: bigint): string => BigInt.asUintN(64, value).toString(16).padStart(16, "0");
+    expect(written(2 ** 53 - 1)).toBe("cf001fffffffffffff");
+    expect(written(2 ** 53)).toBe("cf0020000000000000");
+    expect(written(2 ** 53 + 2)).toBe("cf0020000000000002");
+    expect(written(-(2 ** 53))).toBe("d3ffe0000000000000");
+    expect(written(1_700_000_000_000_000_000)).toBe("cf17979cfe362a0000");
+    expect(written(2 ** 63)).toBe(`cf${digits(9223372036854776000n)}`);
+    expect(written(2 ** 64 - 2048)).toBe(`cf${digits(18446744073709550000n)}`);
+    expect(written(-(2 ** 63) + 1024)).toBe(`d3${digits(-9223372036854775000n)}`);
+    // Spelled -9223372036854776000, 18446744073709552000 and so on, which 64 bits do not hold.
+    expect(written(-(2 ** 63))).toBe("cbc3e0000000000000");
+    expect(written(2 ** 64)).toBe("cb43f0000000000000");
+    expect(written(1e21)).toBe("cb444b1ae4d6e2ef50");
+    expect(written(-1e21)).toBe("cbc44b1ae4d6e2ef50");
+    expect(hex(encode(-0))).toBe("00");
+  });
+
+  it("writes an integer for exactly the whole numbers that JSON.stringify spells as a 64-bit integer, with that value", () => {
+    const whole = fc.oneof(
+      fc.bigInt(-(2n ** 65n), 2n ** 65n).map(Number),
+      fc.maxSafeInteger(),
+      fc.double({ noNaN: true, noDefaultInfinity: true }).map(Math.trunc),
+      fc.tuple(fc.integer({ min: 50, max: 71 }), fc.integer({ min: -4, max: 4 }), fc.constantFrom(1, -1)).map(([power, steps, sign]) => sign * (2 ** power + steps * 2 ** (power - 52))),
+    );
+    fc.assert(
+      fc.property(whole, (value) => {
+        const text = JSON.stringify(value);
+        const spelled = /^-?\d+$/.test(text) ? BigInt(text) : undefined;
+        const bytes = encode(value);
+        if (spelled !== undefined && spelled >= -(2n ** 63n) && spelled < 2n ** 64n) {
+          expect(bytes[0]).not.toBe(0xcb);
+          expect(BigInt(reference.decode(bytes, { useBigInt64: true }) as number | bigint)).toBe(spelled);
+        } else {
+          expect(bytes[0]).toBe(0xcb);
+        }
+        expect(decode(bytes)).toBe(JSON.parse(text));
+      }),
+      { numRuns: 5000 },
+    );
+  });
+
+  it("writes a nanosecond timestamp as the integer a room reads as a long", () => {
+    // GatewayMessagePackTests.cs sends these bytes to a handler that takes a long.
+    expect(hex(encode({ cmd: "ts", d: { at: 1_700_000_000_000_000_000 } }))).toBe("82a3636d64a27473a16481a26174cf17979cfe362a0000");
+  });
+
   it("agrees with @msgpack/msgpack on JSON values, both ways", () => {
     fc.assert(
       fc.property(fc.jsonValue(), (generated) => {
@@ -260,7 +449,10 @@ describe("encode", () => {
         const value = JSON.parse(text) as unknown;
         expect(reference.decode(encode(value))).toEqual(value);
         expect(decode(reference.encode(value))).toEqual(value);
-        expect(hex(encode(value))).toBe(hex(reference.encode(value)));
+
+        // The reference writes a whole number beyond 2^53 as a float, on purpose. This encoder does not.
+        const small = JSON.parse(text, (_, inner: unknown) => (Number.isInteger(inner) && !Number.isSafeInteger(inner) ? 0.5 : inner)) as unknown;
+        expect(hex(encode(small))).toBe(hex(reference.encode(small)));
       }),
       { numRuns: 500 },
     );

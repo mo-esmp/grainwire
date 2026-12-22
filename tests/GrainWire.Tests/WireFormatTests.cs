@@ -284,6 +284,87 @@ public class WireFormatTests
         Assert.EndsWith("\"events\":[],\"next\":140}", OutboundText.Of(Envelopes.Reply(Room, "0b6e", Page(0), WireFormat.MessagePack, 90)));
     }
 
+    /// <summary>
+    /// What MessagePack cannot carry is taken out before a message is cut to its size: a catch-up starts after the last
+    /// such event, a page loses that event alone, and neither has fewer events than its size asks for.
+    /// </summary>
+    [Theory]
+    [InlineData("1e400")]
+    [InlineData("\"\\ud83d\"")]
+    [InlineData("nonsense")]
+    [InlineData(" ")]
+    [InlineData("levels")]
+    public void A_kept_event_that_MessagePack_cannot_carry_is_left_out_before_the_message_is_cut_to_its_size(string payload)
+    {
+        // 510 levels are fine on their own, and one too many inside the three of the message around them.
+        byte[] bad = Json(payload == "levels" ? new string('[', 510) + new string(']', 510) : payload);
+        byte[] good = Json("\"" + new string('m', 100) + "\"");
+        MemberInfo alice = new() { Player = "alice", Status = PresenceStatus.Online };
+
+        // Events 1 to 6, of which 2 and 4 cannot be carried.
+        List<KeptEvent> events = [.. Enumerable.Range(1, 6).Select(i => new KeptEvent { Type = "said", History = i, Data = i is 2 or 4 ? bad : good })];
+        List<KeptEvent> Only(params int[] positions) => [.. positions.Select(position => events[position - 1])];
+        byte[] Snapshot(List<KeptEvent> missed, bool gap, int maxBytes = int.MaxValue) => Envelopes.Snapshot(
+            Room,
+            new SnapshotData { Members = [alice], You = alice, History = 6, View = Json("7"), CatchUp = new KeptCatchUp { Missed = missed, Gap = gap } },
+            WireFormat.MessagePack,
+            maxBytes);
+        byte[] Page(List<KeptEvent> page, long? next, int maxBytes = int.MaxValue)
+        {
+            RoomReply reply = RoomReply.Ok(Wire.Codes.History);
+            reply.Page = new KeptPage { Events = page, Next = next };
+            return Envelopes.Reply(Room, "0b6e", reply, WireFormat.MessagePack, maxBytes);
+        }
+
+        static void AssertSame(byte[] expected, byte[] actual) => Assert.Equal(OutboundText.Of(expected), OutboundText.Of(actual));
+
+        // Room for everything: only what cannot be carried decides.
+        AssertSame(Snapshot(Only(5, 6), gap: true), Snapshot(events, gap: false));
+        AssertSame(Snapshot([], gap: true), Snapshot(events[..4], gap: false));
+        AssertSame(Page(Only(1, 3, 5, 6), next: null), Page(events, next: null));
+        AssertSame(Page(Only(1, 3, 5, 6), next: 1), Page(events, next: 1));
+
+        // The oldest and the newest of a page: the next page is where it was.
+        AssertSame(Page(Only(3), next: 2), Page(events[1..4], next: 2));
+        AssertSame(Page([], next: 4), Page(Only(4), next: 4));
+        AssertSame(Page([], next: null), Page(Only(4), next: null));
+
+        // Less room than the rest takes: the size decides from there on.
+        byte[] smaller = Snapshot(Only(6), gap: true);
+        AssertSame(smaller, Snapshot(events, gap: false, smaller.Length));
+        AssertSame(Snapshot([], gap: true), Snapshot(events, gap: false, smaller.Length - 1));
+
+        // A page goes on from its first event that is left, over the ones that cannot be carried.
+        foreach (int[] left in new int[][] { [3, 5, 6], [5, 6], [6] })
+        {
+            byte[] cut = Page(Only(left), next: left[0]);
+            AssertSame(cut, Page(events, next: null, cut.Length));
+        }
+
+        // Not even the newest fits: the page before this one ends before it, so that the client passes it.
+        AssertSame(Page([], next: 6), Page(events, next: null, Page(Only(6), next: 6).Length - 1));
+        AssertSame(Page([], next: 3), Page(events[1..4], next: 2, 90));
+    }
+
+    /// <summary>
+    /// The text of this payload makes the message around it valid, so that the whole can be converted and the payload
+    /// alone cannot. To cut the message to its size must not throw for it.
+    /// </summary>
+    [Fact]
+    public void A_kept_event_that_only_the_message_around_it_makes_valid_does_not_stop_the_cut()
+    {
+        KeptEvent odd = new() { Type = "said", History = 1, Data = Json("1,\"x\":2") };
+        KeptEvent good = new() { Type = "said", History = 2, Data = Json("\"" + new string('m', 100) + "\"") };
+        RoomReply reply = RoomReply.Ok(Wire.Codes.History);
+        reply.Page = new KeptPage { Events = [odd, good] };
+
+        int whole = Envelopes.Reply(Room, "0b6e", reply, WireFormat.MessagePack).Length;
+        string cut = OutboundText.Of(Envelopes.Reply(Room, "0b6e", reply, WireFormat.MessagePack, whole - 1));
+
+        Assert.Contains("\"events\":[{\"t\":\"said\",\"h\":2,", cut);
+        Assert.EndsWith("],\"next\":2}", cut);
+    }
+
     /// <summary>Everything the gateway renders says in MessagePack what it says in JSON, whatever the texts and payloads hold.</summary>
     [Fact]
     public void Every_envelope_in_MessagePack_is_the_conversion_of_the_one_in_JSON()

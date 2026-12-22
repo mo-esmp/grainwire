@@ -2,6 +2,8 @@
 
 **Issue:** [#51](https://github.com/mo-esmp/grainwire/issues/51). The measurement gate of the issue is skipped on
 the owner's decision (2026-12-21): the format is built as an opt-in feature, and measured afterwards for the report.
+The measurement the gate asked for, how much of the gateway's and the clients' time and bytes goes to JSON itself,
+was waived with it (2026-12-22) and was not made.
 
 **Status:** built in the pull request for the issue. The plan was written by Fable on 2026-12-21 and implemented by
 sub-agents on Opus, reviewed by Fable. [Deviations from the plan](#deviations-from-the-plan) lists where the code
@@ -191,7 +193,8 @@ only). The tests see the internals of both, so the namespace follows the assembl
     prototype. `bin`, `ext` and non-string keys throw, and the message is dropped.
   * `encode` follows `JSON.stringify` step by step (`toJSON`, boxed primitives, `undefined`, functions and symbols
     left out of objects and `null` in arrays, non-finite numbers `null`, `BigInt` and cycles a `TypeError`), so a
-    payload means the same in both formats. A safe integer becomes an integer, any other number float 64.
+    payload means the same in both formats. A number that `JSON.stringify` spells as a whole number of up to 64 bits
+    becomes that integer, any other number float 64.
 * `ConnectOptions.format`, `client.format`; the URL gets the parameter; the CONNACK decides.
 * A pending request keeps its payload in the format it was first sent in and is converted if a reconnect changes
   the format.
@@ -280,6 +283,11 @@ this plan as built (`docs/plans/2026-12-22-messagepack.md`); `docs/rooms.md` (th
   with its outcome unknown, which is true for it, where an error would say that the command had failed. A close notice
   that cannot be converted still takes the connection out of the room. Half of a surrogate pair, escaped in the JSON,
   cannot be converted either.
+* **Kept events, one by one.** At first one kept event that cannot be converted kept back the whole snapshot or page it
+  was in, and every retry met it again. Now a catch-up starts after the last such event, with `gap`, and a page leaves
+  out that event alone and keeps its `next`. This comes before the cut to `MaxOutgoingBytes`. The gateway logs an error
+  for each message it makes this way, with how many events are missing and the type and history position of the newest
+  that cannot be converted. The events are looked at one by one only after the conversion of the whole message has failed.
 * **`MaxOutgoingBytes`.** An event can be over the limit in one format only. Each connection is judged by the bytes of its
   own format.
 * **The bug the plan suspected was there.** A JSON message with bytes that are not UTF-8, or with half of a surrogate pair
@@ -308,6 +316,11 @@ this plan as built (`docs/plans/2026-12-22-messagepack.md`); `docs/rooms.md` (th
   other format; the original is kept.
 * A URL that names `gw-format` itself is left as it is. A `path` in the `mqtt` option replaces the URL's path and query,
   this parameter too. A `format` that is neither value makes `connect` reject with `RangeError`.
+* **Whole numbers beyond 2^53.** The plan had only safe integers become integers. A larger one, such as a timestamp in
+  nanoseconds, then reached the room as `1.7E+18`, which a handler that takes a `long` cannot read. `encode` now writes
+  the integer that `JSON.stringify` spells when it fits 64 bits.
+* **The order of getters and `toJSON`.** `encode` writes each value before it reads the next one, as `JSON.stringify`
+  does, and moves a map's entries up when its header turns out to need more than a byte.
 * `decode` reads text and depth as the JSON path of the browser does: it shows U+FFFD for bytes that are not UTF-8, and
   has no limit of 64 levels.
 * Fixed on the way: a message that is the JSON value `null` threw inside the MQTT library's event handler. It is dropped.

@@ -361,8 +361,9 @@ MessagePack, which are smaller. The app's data and handlers stay the same.
   query, this parameter included.
 - In .NET, numbers with a fraction or an exponent, or beyond 64 bits, travel as doubles: send a `decimal` with more
   than about 15 significant digits as a string. A request with a number no double can hold, such as
-  `1e400`, fails with `NotSentException`. In TypeScript numbers are what they are with JSON, and half of a
-  surrogate pair in a string is sent as U+FFFD.
+  `1e400`, fails with `NotSentException`. In TypeScript numbers are what they are with JSON: one that
+  `JSON.stringify` spells as a whole number of up to 64 bits is sent as that integer, which a handler can read as a
+  `long`, and any other as a double. Half of a surrogate pair in a string is sent as U+FFFD.
 - In .NET, a message whose JSON form would be larger than 8 times `MaxIncomingMessageBytes` is dropped.
 - Any other value of `format` in TypeScript makes `connect` reject with `RangeError`.
 

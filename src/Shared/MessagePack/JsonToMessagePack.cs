@@ -1,4 +1,5 @@
 ﻿using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Unicode;
 
@@ -27,7 +28,37 @@ internal static class JsonToMessagePack
     /// The input is not exactly one JSON value in valid UTF-8, is deeper than <see cref="MaxDepth"/>, or holds what
     /// MessagePack cannot carry: half of a surrogate pair, or a number that no finite double is near.
     /// </exception>
-    public static void Convert(ReadOnlySpan<byte> utf8Json, ref PooledBytes output)
+    public static void Convert(ReadOnlySpan<byte> utf8Json, ref PooledBytes output) => Convert(utf8Json, MaxDepth, ref output);
+
+    /// <summary>
+    /// Does what <see cref="Convert(ReadOnlySpan{byte}, ref PooledBytes)"/> does for a value that has a place inside a
+    /// larger document, and returns false where that one throws.
+    /// </summary>
+    /// <remarks>
+    /// The reader has no way to refuse a text without an exception, so one is thrown and caught here. This is for finding
+    /// the value that made a whole message fail, not for a check of each value on the way.
+    /// </remarks>
+    /// <param name="utf8Json">The input. It must not be a span of <paramref name="output"/>.</param>
+    /// <param name="levelsAround">How many objects and arrays of the document the value is in. They count to <see cref="MaxDepth"/>.</param>
+    /// <param name="output">Gets the MessagePack. When the conversion fails it is left with what it held before.</param>
+    /// <param name="exception">What <see cref="Convert(ReadOnlySpan{byte}, ref PooledBytes)"/> would have thrown.</param>
+    public static bool TryConvert(
+        ReadOnlySpan<byte> utf8Json, int levelsAround, ref PooledBytes output, [NotNullWhen(false)] out JsonException? exception)
+    {
+        try
+        {
+            Convert(utf8Json, MaxDepth - levelsAround, ref output);
+            exception = null;
+            return true;
+        }
+        catch (JsonException thrown)
+        {
+            exception = thrown;
+            return false;
+        }
+    }
+
+    private static void Convert(ReadOnlySpan<byte> utf8Json, int maxDepth, ref PooledBytes output)
     {
         // Once for the whole input, so that strings can be copied without a look at each. The reader does not check.
         if (!Utf8.IsValid(utf8Json))
@@ -42,7 +73,7 @@ internal static class JsonToMessagePack
         {
             Span<OpenContainer> open = stackalloc OpenContainer[LevelsOnStack];
             int depth = 0;
-            Utf8JsonReader reader = new(utf8Json, new JsonReaderOptions { MaxDepth = MaxDepth });
+            Utf8JsonReader reader = new(utf8Json, new JsonReaderOptions { MaxDepth = maxDepth });
             while (reader.Read())
             {
                 switch (reader.TokenType)

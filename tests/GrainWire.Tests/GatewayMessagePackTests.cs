@@ -415,13 +415,180 @@ public sealed class GatewayMessagePackTests(GatewayClusterFixture cluster, Messa
         Assert.True(messagePack.IsConnected);
     }
 
+    /// <summary>Joins a new room over JSON and keeps the texts in it, one event each, at the history positions from 1.</summary>
+    private static async Task<string> Keep(TestClient json, string room, params string[] texts)
+    {
+        string ri = (await json.Join(room)).Str("ri")!;
+        foreach (string text in texts)
+        {
+            Assert.Equal("ok", (await json.Command(room, "say", new { text })).Status());
+        }
+
+        return ri;
+    }
+
+    private static List<long> Positions(JsonElement message, string name) =>
+        [.. message.GetProperty(name).EnumerateArray().Select(kept => kept.Num("h"))];
+
+    [Fact]
+    public async Task A_kept_event_that_MessagePack_cannot_carry_does_not_keep_a_client_from_the_snapshot_and_the_newer_ones()
+    {
+        string room = NewRoom();
+        await using TestClient json = await Connect(own.Node, "alice", messagePack: false);
+        await using TestClient messagePack = await Connect(own.Node, "alice", messagePack: true);
+        string ri = await Keep(json, room, "one", MessagePackGatewayFixture.TooLarge, "three");
+        Dictionary<string, object?> back() => new() { ["create"] = false, ["ri"] = ri, ["h"] = 1 };
+        Assert.Equal("ok", (await json.Request(room, "sys/join", back())).Status());
+        Assert.Equal("ok", (await messagePack.Request(room, "sys/join", back())).Status());
+
+        // JSON carries both, and nothing is missing.
+        JsonElement whole = json.Of(room, "$snapshot")[^1];
+        Assert.Equal([2, 3], Positions(whole, "missed"));
+        Assert.Contains("1e400", whole.GetProperty("missed")[0].GetRawText());
+        Assert.False(whole.TryGetProperty("gap", out _));
+
+        // The reply comes after the snapshot it names, so that one is here. What it has is what the other one has.
+        JsonElement cut = Assert.Single(messagePack.Of(room, "$snapshot"));
+        Assert.Equal([3], Positions(cut, "missed"));
+        Assert.Equal("three", cut.GetProperty("missed")[0].GetProperty("d").Str("text"));
+        Assert.True(cut.GetProperty("gap").GetBoolean());
+        Assert.Equal((3L, 1L), (cut.Num("h"), cut.Num("after")));
+        MessagePackSample.AssertSame(whole.GetProperty("d").GetRawText(), cut.GetProperty("d").GetRawText());
+        MessagePackSample.AssertSame(whole.GetProperty("members").GetRawText(), cut.GetProperty("members").GetRawText());
+
+        // The operator is told which event it is, once for the one message.
+        LogEntry logged = Assert.Single(ErrorsOf(room));
+        Assert.Contains("$snapshot", logged.Message);
+        Assert.Contains("without 1 of its kept events", logged.Message);
+        Assert.Contains("said at history position 2", logged.Message);
+        Assert.IsAssignableFrom<JsonException>(logged.Exception);
+
+        // The same for a sync from a client that is behind.
+        JsonElement synced = await messagePack.Request(room, "sys/sync", new() { ["ri"] = ri, ["se"] = cut.Str("se"), ["seq"] = -1, ["h"] = 0 });
+        Assert.Equal("resynced", synced.Code());
+        Assert.Equal([3], Positions(messagePack.Of(room, "$snapshot")[1], "missed"));
+        Assert.Contains("without 2 of its kept events", ErrorsOf(room)[^1].Message);
+        Assert.Empty(messagePack.Unreadable());
+    }
+
+    [Fact]
+    public async Task A_snapshot_has_no_catch_up_and_tells_of_a_gap_when_MessagePack_cannot_carry_the_newest_kept_event()
+    {
+        string room = NewRoom();
+        await using TestClient json = await Connect(own.Node, "alice", messagePack: false);
+        await using TestClient messagePack = await Connect(own.Node, "alice", messagePack: true);
+        string ri = await Keep(json, room, "one", "two", MessagePackGatewayFixture.TooLarge);
+
+        Assert.Equal("ok", (await messagePack.Request(room, "sys/join", new() { ["create"] = false, ["ri"] = ri, ["h"] = 1 })).Status());
+
+        JsonElement cut = Assert.Single(messagePack.Of(room, "$snapshot"));
+        Assert.False(cut.TryGetProperty("missed", out _));
+        Assert.True(cut.GetProperty("gap").GetBoolean());
+        Assert.Equal(3, cut.Num("h"));
+        Assert.Equal("alice", cut.GetProperty("d").Str("viewer"));
+
+        // A client then pages back from the snapshot's place, and finds what it was not given.
+        JsonElement page = await messagePack.Request(room, "sys/history", new() { ["ri"] = ri, ["before"] = 4 });
+        Assert.Equal([1, 2], Positions(page, "events"));
+        Assert.False(page.TryGetProperty("next", out _));
+    }
+
+    [Fact]
+    public async Task A_page_of_history_leaves_out_only_the_event_that_MessagePack_cannot_carry_and_paging_goes_past_it()
+    {
+        string room = NewRoom();
+        await using TestClient json = await Connect(own.Node, "alice", messagePack: false);
+        await using TestClient messagePack = await Connect(own.Node, "alice", messagePack: true);
+        string ri = await Keep(json, room, "one", MessagePackGatewayFixture.TooLarge, "three");
+        await messagePack.Join(room, create: false);
+
+        JsonElement page = await messagePack.Request(room, "sys/history");
+        Assert.Equal("history", page.Code());
+        Assert.Equal([1, 3], Positions(page, "events"));
+        Assert.False(page.TryGetProperty("next", out _));
+        LogEntry logged = Assert.Single(ErrorsOf(room));
+        Assert.Contains("$reply", logged.Message);
+        Assert.Contains("without 1 of its kept events", logged.Message);
+        Assert.Contains("said at history position 2", logged.Message);
+
+        // One at a time: the page that would hold the event is empty and says where to go on.
+        Assert.Equal(["3 next 3", " next 2", "1 end"], await PageThrough(messagePack));
+        Assert.Equal(["3 next 3", "2 next 2", "1 end"], await PageThrough(json));
+        Assert.Equal([1, 2, 3], Positions(await json.Request(room, "sys/history"), "events"));
+        Assert.Equal(2, ErrorsOf(room).Count);
+
+        async Task<List<string>> PageThrough(TestClient client)
+        {
+            List<string> pages = [];
+            long? before = null;
+            do
+            {
+                Dictionary<string, object?> body = new() { ["ri"] = ri, ["limit"] = 1 };
+                if (before is { } position)
+                {
+                    body["before"] = position;
+                }
+
+                JsonElement one = await client.Request(room, "sys/history", body);
+                before = one.TryGetProperty("next", out JsonElement next) ? next.GetInt64() : null;
+                pages.Add($"{string.Join(',', Positions(one, "events"))} {(before is null ? "end" : "next " + before)}");
+            }
+            while (before is not null && pages.Count < 10);
+
+            return pages;
+        }
+    }
+
+    [Fact]
+    public async Task A_kept_notice_that_MessagePack_cannot_carry_does_not_keep_a_user_from_the_other_notices()
+    {
+        const string Channel = "$user/me";
+        string player = "user-" + Guid.NewGuid().ToString("N");
+        await using TestClient json = await Connect(own.Node, player, messagePack: false);
+        await json.Join(Channel);
+        IRoomCommands commands = own.Node.App.Services.GetRequiredService<IRoomCommands>();
+        foreach (string game in new[] { "g1", MessagePackGatewayFixture.TooLarge, "g3" })
+        {
+            Assert.Equal(UserNoticeOutcome.Sent, await commands.SendToUserAsync(new PlayerId(player), "invite", new { game }, keep: true));
+        }
+
+        await using TestClient messagePack = await Connect(own.Node, player, messagePack: true);
+        Assert.Equal("ok", (await messagePack.Request(Channel, "sys/join", new() { ["h"] = 0 })).Status());
+
+        JsonElement cut = Assert.Single(messagePack.Of(Channel, "$snapshot"));
+        Assert.Equal([3], Positions(cut, "missed"));
+        Assert.True(cut.GetProperty("gap").GetBoolean());
+        Assert.Equal([1, 3], Positions(await messagePack.Request(Channel, "sys/history"), "events"));
+    }
+
+    // ---------------------------------------------------------------- numbers of the browser client
+
+    /// <summary>
+    /// The bytes that clients/ts writes for this command: its test "writes a nanosecond timestamp as the integer a
+    /// room reads as a long" has the same ones.
+    /// </summary>
+    [Fact]
+    public async Task A_whole_number_beyond_2_to_the_53_from_the_browser_client_reaches_a_handler_that_takes_a_long()
+    {
+        string room = NewRoom();
+        await using TestClient client = await Connect(cluster.NodeA, "alice", messagePack: true);
+        await client.Join(room);
+
+        await client.PublishBytes($"rooms/{room}/cmd/stamp", Hex("82 a3636d64 a27473 a164 81 a26174 cf17979cfe362a0000"));
+
+        JsonElement reply = (await client.WaitFor(all => all.Any(m => m.Str("cmd") == "ts"))).Single(m => m.Str("cmd") == "ts");
+        Assert.Equal("ok", reply.Status());
+        Assert.Equal(1_700_000_000_000_000_000, reply.Num("d"));
+    }
+
     private List<LogEntry> ErrorsOf(string room) =>
         [.. own.Log.Entries().Where(e => e.Level == LogLevel.Error && e.Message.Contains(room, StringComparison.Ordinal))];
 }
 
 /// <summary>
 /// A silo with a gateway that has user channels and small limits, and a serializer that writes for a few texts what a
-/// test wants on the wire: payloads of very different size in the two formats, and one that is no JSON.
+/// test wants on the wire: payloads of very different size in the two formats, one that is no JSON, and one that only
+/// JSON can carry.
 /// </summary>
 public sealed class MessagePackGatewayFixture : IAsyncLifetime
 {
@@ -430,6 +597,9 @@ public sealed class MessagePackGatewayFixture : IAsyncLifetime
     public const string Halves = "write-halves";
     public const string FewerHalves = "write-fewer-halves";
     public const string Nonsense = "write-nonsense";
+
+    /// <summary>Written as <c>1e400</c>: valid JSON, and a number no double holds.</summary>
+    public const string TooLarge = "write-too-large";
 
     public TestNode Node { get; private set; } = null!;
 
@@ -463,6 +633,7 @@ public sealed class MessagePackGatewayFixture : IAsyncLifetime
                 .Replace($"\"{Halves}\"", Repeated("0.5", 12_000), StringComparison.Ordinal)
                 .Replace($"\"{FewerHalves}\"", Repeated("0.5", 3_900), StringComparison.Ordinal)
                 .Replace($"\"{Nonsense}\"", "nonsense", StringComparison.Ordinal)
+                .Replace($"\"{TooLarge}\"", "1e400", StringComparison.Ordinal)
                 .Replace("\"xxxx\"", "nonsense", StringComparison.Ordinal))
             : null;
 
