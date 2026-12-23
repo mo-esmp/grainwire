@@ -1,5 +1,5 @@
 ---
-// The chess sample to try out: two boards that are connected to one room. src/match.ts plays it.
+// The chess sample to try out: two boards that are connected to one room. src/match.ts runs it.
 ---
 <svg width="0" height="0" style="position: absolute" aria-hidden="true">
   <symbol id="piece-k" viewBox="0 0 45 45"><path d="M22.5 13V5M19 8h7" class="cross"/><path d="M22.5 13c3 0 4.5 2.5 4 5 4-3.5 11-2 11 4 0 4.5-4 6.5-5 10l.5 7h-21l.5-7c-1-3.5-5-5.5-5-10 0-6 7-7.5 11-4-.5-2.5 1-5 4-5Z"/><path class="in" d="M12.5 32h20M22.5 20v7"/></symbol>
@@ -10,11 +10,11 @@
   <symbol id="piece-p" viewBox="0 0 45 45"><path d="M22.5 9a5.6 5.6 0 0 1 3.6 9.9c3 1.5 4.3 4 3.2 6.6-.6 1.3-1.6 2-2.3 2.7.6 3.4 2.5 5.3 5 7.3 1 .8 1 3.5-.5 3.5h-18c-1.5 0-1.5-2.7-.5-3.5 2.5-2 4.4-3.9 5-7.3-.7-.7-1.7-1.4-2.3-2.7-1.1-2.6.2-5.1 3.2-6.6A5.6 5.6 0 0 1 22.5 9Z"/></symbol>
 </svg>
 <div class="match" id="match">
-  <section class="stage" aria-label="Two chess boards connected to one room">
+  <section class="stage" data-side="ada" aria-label="Two chess boards connected to one room">
     <svg class="wires" aria-hidden="true"></svg>
     <div class="player ada">
       <p><b>Ada</b> <span></span></p>
-      <div class="board" role="img" aria-label="Ada’s chess board. The buttons below play the game; you can also click a piece, then a square."></div>
+      <div class="board" role="application" tabindex="0" aria-label="Ada’s chess board. Choose a square with the arrow keys, then press Enter to pick a piece or to move it there."></div>
     </div>
     <div class="log">
       <p><b>The room</b><span>Ada</span><span>Ben</span></p>
@@ -22,16 +22,24 @@
     </div>
     <div class="player ben">
       <p><b>Ben</b> <span></span></p>
-      <div class="board" role="img" aria-label="Ben’s chess board, seen from the other side"></div>
+      <div class="board" role="application" tabindex="0" aria-label="Ben’s chess board, seen from the other side. Choose a square with the arrow keys, then press Enter to pick a piece or to move it there."></div>
     </div>
   </section>
+  <p class="spoken" aria-live="polite"></p>
+  <div class="promotion" role="group" aria-label="The pawn becomes a" hidden></div>
   <div class="desk">
-    <p class="told" aria-live="polite">Two players, one room. Cut Ben’s connection, play a move, then bring him back.</p>
+    <p class="told" aria-live="polite">Two players, one room. You play Ada: drag a piece, or click it and then a square.</p>
+    <fieldset class="side">
+      <legend>You play</legend>
+      <label><input type="radio" name="side" value="ada" checked disabled><span>Ada</span></label>
+      <label><input type="radio" name="side" value="ben" disabled><span>Ben</span></label>
+      <label><input type="radio" name="side" value="both" disabled><span>Both</span></label>
+    </fieldset>
     <div class="keys">
       <button type="button" class="cut" disabled>Cut Ben’s connection</button>
-      <button type="button" class="play" disabled>Play the next move</button>
+      <button type="button" class="play" disabled>Play a move for me</button>
       <button type="button" class="cheat" disabled>Try an illegal move</button>
-      <button type="button" class="again" disabled>Start again</button>
+      <button type="button" class="again" disabled>New game</button>
     </div>
     <small>The demo runs in this page and follows the room’s rules. It doesn’t connect to a server.</small>
   </div>

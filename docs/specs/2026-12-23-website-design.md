@@ -20,10 +20,11 @@ Someone who already uses it should find the docs, with search.
 * **The code sample runs.** A visitor sends a message to a chat room, and the lines of the room's class, or of the page
   that uses it, light up as they run, up to the commit and the event. An empty message shows a rejection. It is marked as
   a simulation. The room is the one from the getting started guide, shortened.
-* **The chess sample is there to try, in place of a picture of it.** Two boards are connected to one room by wires. A
-  visitor plays a move, tries an illegal one, or cuts a player's connection and brings them back with one snapshot. It
-  runs in the page, with the rules from chess.js, and says that it connects to no server. The sample's own clients
-  draw the same board and pieces.
+* **The chess sample is there to play, in place of a picture of it.** Two boards are connected to one room by wires. A
+  visitor plays one side, by dragging, clicking or with the keyboard, and the page answers for the other; or they play
+  both. They try an illegal move, or cut a player's connection and bring them back with one snapshot. It runs in the
+  page, with the rules from chess.js and an opponent that looks two moves ahead, and says that it connects to no
+  server. The sample's own clients draw the same board and pieces.
 * **The page works without the field.** Each page starts with a still picture of its first view, which stays when the
   browser has no WebGL. With reduced motion set, the camera jumps instead of travelling. A slow device gets fewer pixels.
 * **The site is dark only; the docs are dark or light**, as the reader's system asks.

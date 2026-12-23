@@ -87,48 +87,138 @@ test("the room refuses an empty message, and can be reset", async ({ page }) => 
   await expect(room.locator(".now")).toHaveCount(0);
 });
 
-async function openChess(page: Page) {
-  // Without motion the demo waits for the visitor, and does not play a move by itself.
+async function openChess(page: Page, side: "Ada" | "Ben" | "Both" = "Both") {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/built-with/");
   const demo = page.locator("#match");
-  await expect(demo.getByRole("button", { name: "Play the next move" })).toBeEnabled();
+  await expect(demo.getByRole("button", { name: "New game" })).toBeEnabled();
+  await demo.getByRole("radio", { name: side }).check();
   const press = (name: string) => demo.getByRole("button", { name }).click();
-  return { demo, press, told: demo.locator(".told"), events: demo.locator(".event"), ben: demo.locator(".ben p span") };
+  /** The middle of a square of a player's board, in the window. */
+  const at = async (player: "ada" | "ben", square: string) => {
+    const box = (await demo.locator(`.${player} .board`).boundingBox())!;
+    const file = square.charCodeAt(0) - 97;
+    const rank = Number(square[1]) - 1;
+    const [x, y] = player === "ada" ? [file, 7 - rank] : [7 - file, rank];
+    return { x: box.x + ((x + 0.5) * box.width) / 8, y: box.y + ((y + 0.5) * box.height) / 8 };
+  };
+  const click = async (player: "ada" | "ben", ...squares: string[]) => {
+    for (const square of squares) {
+      const { x, y } = await at(player, square);
+      await page.mouse.click(x, y);
+    }
+  };
+  const drag = async (player: "ada" | "ben", from: string, to: string) => {
+    await demo.locator(".stage").scrollIntoViewIfNeeded();
+    const a = await at(player, from);
+    const z = await at(player, to);
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    await page.mouse.move((a.x + z.x) / 2, (a.y + z.y) / 2, { steps: 4 });
+    await page.mouse.move(z.x, z.y, { steps: 4 });
+    await page.mouse.up();
+  };
+  await demo.locator(".stage").evaluate((stage) => stage.scrollIntoView({ block: "start" }));
+  return { demo, press, click, drag, told: demo.locator(".told"), events: demo.locator(".event"), bad: demo.locator(".bad"), state: (name: string) => demo.locator(`.${name} p span`) };
 }
 
 test("a player who was cut off gets the game back with one snapshot", async ({ page }) => {
-  const { press, told, events, ben } = await openChess(page);
+  const { press, drag, told, events, state } = await openChess(page);
   await press("Cut Ben’s connection");
   await expect(told).toContainText("Ben is reconnecting, and keeps his seat");
-  await press("Play the next move");
+  await drag("ada", "d1", "f3");
   await expect(told).toContainText("Ada has Qxf3. Ben is offline");
-  await expect(ben).toHaveText("1 behind");
+  await expect(state("ben")).toHaveText("1 behind");
   await expect(events.last().locator(".has")).toHaveCount(1);
   await press("Reconnect Ben");
   await expect(told).toContainText("One snapshot of the game brought his board up to date");
-  await expect(ben).toHaveText("to move");
+  await expect(state("ben")).toHaveText("your move");
   await expect(events.last().locator(".has")).toHaveCount(2);
 });
 
 test("the chess room refuses an illegal move, and plays a legal one that is clicked", async ({ page }) => {
-  const { demo, press, told, events } = await openChess(page);
+  const { demo, press, click, told, events, bad } = await openChess(page);
   await press("Try an illegal move");
   await expect(told).toContainText("“That move is not legal.” Nothing changed");
-  await expect(demo.locator(".bad")).toContainText("rejected");
+  await expect(bad).toContainText("rejected");
   await expect(events.last()).toContainText("Bxf3");
 
-  const board = demo.locator(".ada .board");
-  const box = (await board.boundingBox())!;
-  const click = (file: number, rank: number) => board.click({ position: { x: ((file + 0.5) * box.width) / 8, y: ((8.5 - rank) * box.height) / 8 } });
-  await click(6, 2);
+  await click("ada", "g2");
   await expect(told).toContainText("Ada picks g2");
   await expect(demo.locator(".goal")).toHaveCount(3);
-  await click(5, 3);
+  await click("ada", "f3");
   await expect(told).toContainText("Both players have event 9, gxf3");
-  await expect(demo.locator(".bad")).toHaveCount(0);
-  await press("Start again");
-  await expect(events.last()).toContainText("Bxf3");
+  await expect(bad).toHaveCount(0);
+  await press("New game");
+  await expect(events).toHaveCount(0);
+  await expect(demo.locator(".ada .board svg")).toHaveCount(32);
+});
+
+test("a visitor plays Ada by dragging, and the page answers for Ben", async ({ page }) => {
+  const { press, click, drag, told, events, state } = await openChess(page, "Ada");
+  await press("New game");
+  await drag("ada", "e2", "e4");
+  await expect(events).toHaveCount(2);
+  await expect(events.first()).toContainText("e4");
+  await expect(state("ada")).toHaveText("your move");
+
+  await click("ben", "a7");
+  await expect(told).toContainText("The page plays Ben");
+  await drag("ada", "f1", "f5");
+  await expect(told).toContainText("“That move is not legal.”");
+  await expect(events).toHaveCount(2);
+
+  // The bishop is back on its square, so it can still go from there.
+  await drag("ada", "f1", "e2");
+  await expect(events).toHaveCount(4);
+});
+
+test("a visitor who plays Ben gets a move from Ada first, and she plays on alone only until it is his turn", async ({ page }) => {
+  const { press, events, state } = await openChess(page, "Ben");
+  await expect(events.last()).toContainText("9");
+  await expect(state("ben")).toHaveText("your move");
+  await press("Cut Ben’s connection");
+  await expect(state("ben")).toHaveText("offline");
+  await expect(events.last()).toContainText("9");
+  await press("Reconnect Ben");
+  await expect(state("ben")).toHaveText("your move");
+});
+
+test("both sides play to checkmate, and a pawn becomes the piece the visitor chooses", async ({ page }) => {
+  const { demo, press, click, drag, told, state } = await openChess(page);
+  await press("New game");
+  const play = async (player: "ada" | "ben", from: string, to: string) => {
+    await click(player, from, to);
+    await expect(state(player)).not.toHaveText("your move");
+  };
+  for (const [from, to] of [["a2", "a4"], ["b7", "b5"], ["a4", "b5"], ["a7", "a6"], ["b5", "a6"], ["b8", "c6"], ["a6", "a7"], ["f7", "f6"]] as const) {
+    await play((await state("ada").textContent()) === "your move" ? "ada" : "ben", from, to);
+  }
+  await drag("ada", "a7", "b8");
+  await expect(told).toContainText("not legal");
+  await click("ada", "a7", "a8");
+  await expect(told).toContainText("not legal");
+  await click("ada", "e2", "e3");
+  await expect(state("ben")).toHaveText("your move");
+  await click("ben", "a8", "b8");
+  await expect(state("ada")).toHaveText("your move");
+  await click("ada", "a7", "b8");
+  await demo.getByRole("button", { name: "Rook" }).click();
+  await expect(told).toContainText("axb8=R");
+  await play("ben", "g7", "g5");
+  await play("ada", "d1", "h5");
+  await expect(told).toContainText("Checkmate, Ada wins.");
+  await expect(state("ben")).toHaveText("checkmate");
+  await expect(demo.getByRole("button", { name: "Play a move for me" })).toBeDisabled();
+});
+
+test("the chess boards can be played with the keyboard", async ({ page }) => {
+  const { demo, press, told, events } = await openChess(page);
+  await press("New game");
+  await demo.locator(".ada .board").focus();
+  for (const key of ["Enter", "ArrowUp", "ArrowUp", "Enter"]) await page.keyboard.press(key);
+  await expect(told).toContainText("Both players have event 1, e4");
+  await expect(events).toHaveCount(1);
 });
 
 test("a server is down while the visitor reads what happens then", async ({ page }) => {

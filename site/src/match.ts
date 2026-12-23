@@ -1,8 +1,9 @@
-// Plays the chess sample on the page about apps: both players, and the room between them. The room takes one command at
-// a time, sends nothing before the commit, and brings a player who was away up to date with one snapshot. It is a
-// picture of what GrainWire does; no server is involved.
+// The chess sample to play on the page about apps: two players, and the room between them. The visitor plays one of them,
+// and src/opponent.ts the other. The room takes one command at a time, sends nothing before the commit, and brings a
+// player who was away up to date with one snapshot. It is a picture of what GrainWire does; no server is involved.
 
-import type { Chess, Color, Square } from "chess.js";
+import type { Chess, Color, PieceSymbol, Square } from "chess.js";
+import { answer } from "./opponent";
 
 declare global {
   interface DocumentEventMap {
@@ -29,6 +30,9 @@ interface Player {
   /** The squares of the last move, and those that show which piece is picked and where it can go. */
   last: HTMLElement[];
   marks: HTMLElement[];
+  /** The square the keyboard is on, and the frame that shows it. */
+  cursor: string;
+  frame: HTMLElement;
   /** How many events this player has. */
   seen: number;
   /** How far the plug is out of its socket, from 0 to 1. */
@@ -38,12 +42,12 @@ interface Player {
 
 type Point = [x: number, y: number];
 
-/** Morphy's game at the opera, Paris 1858. The demo starts after eight moves. */
-const OPERA = "e4 e5 Nf3 d6 d4 Bg4 dxe5 Bxf3 Qxf3 dxe5 Bc4 Nf6 Qb3 Qe7 Nc3 c6 Bg5 b5 Nxb5 cxb5 Bxb5+ Nbd7 O-O-O Rd8 Rxd7 Rxd7 Rd1 Qe6 Bxd7+ Nxd7 Qb8+ Nxb8 Rd8#".split(" ");
-const START = 8;
+/** The first eight moves of Morphy's game at the opera, Paris 1858. The visitor takes over from there. */
+const OPERA = "e4 e5 Nf3 d6 d4 Bg4 dxe5 Bxf3".split(" ");
 const START_FEN = "rn1qkbnr/ppp2ppp/3p4/4P3/4P3/5b2/PPP2PPP/RNBQKB1R w KQkq - 0 5";
 const REFUSED = "#ff7b71";
 const FILES = "abcdefgh";
+const NAMES: Record<PieceSymbol, string> = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, calm.matches ? 0 : ms));
@@ -109,6 +113,15 @@ function read(fen: string): Map<string, string> {
   return men;
 }
 
+/** The square under a point of the window, or none outside the board. */
+function squareAt(player: Player, clientX: number, clientY: number): string | undefined {
+  const box = player.board.getBoundingClientRect();
+  const x = Math.floor(((clientX - box.left) / box.width) * 8);
+  const y = Math.floor(((clientY - box.top) / box.height) * 8);
+  if (x < 0 || y < 0 || x > 7 || y > 7) return undefined;
+  return player.color === "w" ? `${FILES[x]}${8 - y}` : `${FILES[7 - x]}${y + 1}`;
+}
+
 /** Brings a board to a position. A piece that is missing somewhere slides there from where there is one too many. */
 function show(player: Player, fen: string, last: readonly string[]): void {
   const wanted = read(fen);
@@ -164,7 +177,11 @@ export async function match(root: HTMLElement): Promise<void> {
     make("rect", { x: -14, y: -9, width: 15, height: 18, rx: 5, fill: paint }, wire.plug);
     make("path", { d: "M3-4h7M3 4h7", stroke: paint, style: "stroke-width: 3.5" }, wire.plug);
     make("rect", { x: 1, y: -9, width: 15, height: 18, rx: 5, fill: "#060b1c", stroke: paint, "stroke-width": 4 }, wire.socket);
-    return { color, name, paint, root: seat, board: seat.querySelector<HTMLElement>(".board")!, state: seat.querySelector<HTMLElement>("p span")!, online: true, men: new Map(), last: [], marks: [], seen: 0, out: 0, wire };
+    const board = seat.querySelector<HTMLElement>(".board")!;
+    const frame = document.createElement("i");
+    frame.className = "cursor";
+    board.append(frame);
+    return { color, name, paint, root: seat, board, cursor: color === "w" ? "e2" : "e7", frame, state: seat.querySelector<HTMLElement>("p span")!, online: true, men: new Map(), last: [], marks: [], seen: 0, out: 0, wire };
   };
   const ada = player("w", "Ada", "#3fe0cf");
   const ben = player("b", "Ben", "#6aabf8");
@@ -179,17 +196,20 @@ export async function match(root: HTMLElement): Promise<void> {
       const from = seat.getBoundingClientRect();
       const left = seat === ada.root;
       const side = left ? 1 : -1;
-      const a: Point = beside ? [(left ? from.right : from.left) - box.left, from.top - box.top + from.height * 0.62] : [from.left - box.left + from.width / 2, from.bottom - box.top];
-      const z: Point = beside ? [(left ? middle.left : middle.right) - box.left, middle.top - box.top + middle.height * 0.4] : [middle.left - box.left + middle.width * (left ? 0.2 : 0.8), middle.top - box.top];
-      const way: Point = beside ? [side, 0] : [0, 1];
+      // On a narrow page a board is above the room, or below it.
+      const below = from.top > middle.top;
+      const down = below ? -1 : 1;
+      const a: Point = beside ? [(left ? from.right : from.left) - box.left, from.top - box.top + from.height * 0.62] : [from.left - box.left + from.width / 2, (below ? from.top : from.bottom) - box.top];
+      const z: Point = beside ? [(left ? middle.left : middle.right) - box.left, middle.top - box.top + middle.height * 0.4] : [middle.left - box.left + middle.width * (left ? 0.2 : 0.8), (below ? middle.bottom : middle.top) - box.top];
+      const way: Point = beside ? [side, 0] : [0, down];
       const bend = beside ? 30 : 16;
       const half: Point = [(a[0] + z[0]) / 2, (a[1] + z[1]) / 2];
-      const end: Point = beside ? [half[0] - side * 16 * out, half[1] + 34 * out] : [half[0] - side * 16 * out, half[1] - 9 * out];
+      const end: Point = beside ? [half[0] - side * 16 * out, half[1] + 34 * out] : [half[0] - side * 16 * out, half[1] - down * 9 * out];
       const curve = (p: Point, q: Point) => `C${p[0] + way[0] * bend} ${p[1] + way[1] * bend} ${q[0] - way[0] * bend} ${q[1] - way[1] * bend} ${q[0]} ${q[1]}`;
       wire.near.setAttribute("d", `M${a}${curve(a, end)}`);
       wire.far.setAttribute("d", `M${half}${curve(half, z)}`);
       wire.whole.setAttribute("d", `M${a}${curve(a, half)}${curve(half, z)}`);
-      const turn = beside ? (left ? 0 : 180) : 90;
+      const turn = beside ? (left ? 0 : 180) : 90 * down;
       const scale = beside ? 1 : 0.8;
       wire.plug.setAttribute("transform", `translate(${end}) rotate(${turn + side * 28 * out}) scale(${scale})`);
       wire.socket.setAttribute("transform", `translate(${half}) rotate(${turn}) scale(${scale})`);
@@ -203,7 +223,7 @@ export async function match(root: HTMLElement): Promise<void> {
     make("circle", { r: size * 2.1, opacity: 0.28 }, light);
     make("circle", { r: size }, light);
     const length = player.wire.whole.getTotalLength();
-    await tween(430, (k) => {
+    await tween(320, (k) => {
       const { x, y } = player.wire.whole.getPointAtLength(length * (toRoom ? k : 1 - k));
       light.setAttribute("transform", `translate(${x},${y})`);
     });
@@ -238,28 +258,38 @@ export async function match(root: HTMLElement): Promise<void> {
   };
   const flash = async (kind: "on" | "no") => {
     room.classList.add(kind);
-    await wait(300);
+    await wait(220);
     room.classList.remove(kind);
   };
 
-  for (const [i, san] of OPERA.slice(0, START).entries()) row("event", i + 1, san);
+  for (const [i, san] of OPERA.entries()) row("event", i + 1, san);
   for (const player of players) {
     show(player, START_FEN, ["g4", "f3"]);
     receive(player);
   }
-  new ResizeObserver(lay).observe(stage);
+  const resized = new ResizeObserver(lay);
+  for (const element of [stage, ada.root, ben.root]) resized.observe(element);
 
   let game: Chess;
+  let Rules: typeof Chess;
   try {
-    game = new (await import("chess.js")).Chess();
+    ({ Chess: Rules } = await import("chess.js"));
+    game = new Rules();
   } catch {
     tell("The demo couldn’t load. The rest of the page works without it.");
     return;
   }
 
   const buttons = { cut: find<HTMLButtonElement>(".cut"), play: find<HTMLButtonElement>(".play"), cheat: find<HTMLButtonElement>(".cheat"), again: find<HTMLButtonElement>(".again") };
+  const sides = [...root.querySelectorAll<HTMLInputElement>("input[name=side]")];
+  const promotion = find(".promotion");
+  const spoken = find(".spoken");
   let busy = false;
-  let touched = false;
+  /** The players the visitor moves. The page moves the others. */
+  let mine: readonly Player[] = [ada];
+  /** Goes up when the page's own player has to stop thinking. */
+  let thought = 0;
+  let thinking = false;
   let picked: { player: Player; square: string } | undefined;
   let last: string[] = [];
   const seatOf = (color: Color) => (color === "w" ? ada : ben);
@@ -270,13 +300,22 @@ export async function match(root: HTMLElement): Promise<void> {
     const turn = seatOf(game.turn());
     for (const player of players) {
       const behind = count() - player.seen;
+      const moves = !over && turn === player;
       player.root.classList.toggle("off", !player.online);
-      player.state.textContent = !player.online ? (behind ? `${behind} behind` : "offline") : over ? "game over" : turn === player ? "to move" : "waiting";
+      player.board.classList.toggle("ready", moves && player.online && !busy && mine.includes(player));
+      player.state.textContent = !player.online ? (behind ? `${behind} behind` : "offline")
+        : over ? (game.isCheckmate() ? (turn === player ? "checkmate" : "won") : "draw")
+        : !moves ? "waiting" : thinking ? "thinking" : mine.includes(player) ? "your move" : "to move";
     }
-    buttons.play.disabled = buttons.cheat.disabled = busy || over || !turn.online;
+    buttons.play.disabled = buttons.cheat.disabled = busy || over || !turn.online || !mine.includes(turn);
     buttons.cut.disabled = buttons.again.disabled = busy;
+    for (const side of sides) side.disabled = busy;
     buttons.cut.textContent = ben.online ? "Cut Ben’s connection" : "Reconnect Ben";
   };
+
+  /** How the game ended, or nothing while it goes on. */
+  const ending = () => (game.isCheckmate() ? ` Checkmate, ${seatOf(game.turn()) === ada ? "Ben" : "Ada"} wins.`
+    : game.isStalemate() ? " Stalemate, so it’s a draw." : game.isGameOver() ? " It’s a draw." : game.isCheck() ? " Check." : "");
 
   const pick = (player: Player, square?: string) => {
     for (const element of player.marks) element.remove();
@@ -293,19 +332,35 @@ export async function match(root: HTMLElement): Promise<void> {
   const run = async (work: () => Promise<void>) => {
     if (busy) return;
     busy = true;
+    thought++;
+    thinking = false;
     refresh();
     try {
       await work();
     } finally {
       busy = false;
       refresh();
+      void respond();
     }
   };
   const clear = () => {
     for (const line of events.querySelectorAll(".bad")) line.remove();
   };
 
-  const command = (player: Player, from: string, to: string) => run(async () => {
+  /** Lets the page's own player move when it is their turn and they are connected. */
+  const respond = async () => {
+    const player = seatOf(game.turn());
+    if (busy || game.isGameOver() || !player.online || mine.includes(player)) return;
+    const turn = ++thought;
+    const stopped = () => turn !== thought;
+    thinking = true;
+    refresh();
+    const [move] = await Promise.all([answer(new Rules(game.fen()), stopped), wait(600)]);
+    if (stopped() || !move) return;
+    await command(player, move.from, move.to, move.promotion);
+  };
+
+  const command = (player: Player, from: string, to: string, promoted: PieceSymbol = "q") => run(async () => {
     pick(player);
     clear();
     tell(`${player.name} asks the room: move ${from} to ${to}.`);
@@ -316,7 +371,7 @@ export async function match(root: HTMLElement): Promise<void> {
     if (game.turn() === player.color) {
       reason = "That move is not legal";
       try {
-        san = game.move({ from, to, promotion: "q" }).san;
+        san = game.move({ from, to, promotion: promoted }).san;
       } catch {
         // The room refuses it below.
       }
@@ -324,6 +379,9 @@ export async function match(root: HTMLElement): Promise<void> {
     await flash(san ? "on" : "no");
     ask.remove();
     if (!san) {
+      // A piece that was dropped goes back to where it was.
+      const man = player.men.get(from);
+      if (man) put(player, man.element, from);
       row("bad", "×", `${from} to ${to}, rejected`);
       await pulse(player, false, REFUSED);
       tell(`“${reason}.” Nothing changed, and ${player === ada ? "Ben" : "Ada"} never heard of it.`, "bad");
@@ -339,19 +397,18 @@ export async function match(root: HTMLElement): Promise<void> {
       to.seen = count();
       receive(to, [line]);
     }));
-    await wait(420);
-    const end = game.isCheckmate() ? " Checkmate." : "";
+    await wait(240);
+    const end = ending();
     if (ben.online) tell(`Committed, then sent. Both players have event ${count()}, ${san}.${end}`, "good");
     else tell(`Ada has ${san}. Ben is offline, so his board is out of date.${end}`);
   });
 
-  /** The next move of the opera game or, when the visitor has left it, checkmate or any legal move. */
+  /** Plays a move for the visitor. */
   const next = async () => {
-    const played = game.history();
-    const moves = game.moves({ verbose: true });
-    const known = played.every((san, i) => san === OPERA[i]) ? OPERA[played.length] : undefined;
-    const move = moves.find(({ san }) => san === known) ?? moves.find(({ san }) => san.endsWith("#")) ?? moves[Math.floor(Math.random() * moves.length)];
-    if (move) await command(seatOf(move.color), move.from, move.to);
+    const player = seatOf(game.turn());
+    const turn = ++thought;
+    const move = await answer(new Rules(game.fen()), () => turn !== thought);
+    if (move && turn === thought) await command(player, move.from, move.to, move.promotion);
   };
 
   /** Asks for a move that is not legal: a pawn, if there is one, goes three or four squares. */
@@ -378,7 +435,7 @@ export async function match(root: HTMLElement): Promise<void> {
       refresh();
       await done;
       await pulse(ada, false, ada.paint);
-      const then = game.isGameOver() ? "" : game.turn() === "w" ? " Play a move while he’s away." : " It’s his turn, so reconnect him to go on.";
+      const then = game.isGameOver() ? "" : game.turn() === "b" ? " It’s his turn, so reconnect him to go on." : mine.includes(ada) ? " Play a move while he’s away." : " Ada plays on without him.";
       tell(`The room tells Ada that Ben is reconnecting, and keeps his seat.${then}`);
       return;
     }
@@ -391,15 +448,16 @@ export async function match(root: HTMLElement): Promise<void> {
     ben.seen = count();
     receive(ben);
     refresh();
-    await wait(420);
+    await wait(240);
     tell(behind ? "Ben is back. One snapshot of the game brought his board up to date." : "Ben is back, and he missed nothing.", "good");
   });
 
-  const reset = () => {
+  const reset = (moves: readonly string[]) => {
     for (const player of players) pick(player);
     game.reset();
+    last = [];
     events.replaceChildren();
-    for (const [i, san] of OPERA.slice(0, START).entries()) {
+    for (const [i, san] of moves.entries()) {
       const move = game.move(san);
       last = [move.from, move.to];
       row("event", i + 1, san);
@@ -411,50 +469,180 @@ export async function match(root: HTMLElement): Promise<void> {
     }
   };
 
+  const invite = () => {
+    const [player] = mine;
+    if (mine.length === 2) return "You play both sides. Drag a piece, or click it and then a square.";
+    const other = player === ada ? "Ben" : "Ada";
+    return `You play ${player!.name}. Drag a piece, or click it and then a square: the room decides, and ${other} answers.`;
+  };
+
   buttons.cut.onclick = () => void cut();
   buttons.play.onclick = () => void next();
   buttons.cheat.onclick = () => void cheat();
   buttons.again.onclick = () => void run(async () => {
+    clear();
     if (!ben.online) await plug(ben, true);
-    reset();
-    tell("A fresh game. Click a piece to move it, or let the page play.");
+    reset([]);
+    tell(`A new game. ${invite()}`);
   });
-  for (const player of players) {
-    player.board.addEventListener("click", (event) => {
-      if (busy) return;
-      if (!player.online) {
-        tell("Ben is offline. Reconnect him first.");
-        return;
-      }
-      const box = player.board.getBoundingClientRect();
-      const x = Math.min(7, Math.floor(((event.clientX - box.left) / box.width) * 8));
-      const y = Math.min(7, Math.floor(((event.clientY - box.top) / box.height) * 8));
-      const square = player === ada ? `${FILES[x]}${8 - y}` : `${FILES[7 - x]}${y + 1}`;
-      const mine = player.men.get(square)?.kind[0] === player.color;
-      const from = picked?.player === player ? picked.square : undefined;
-      if (from && !mine) {
-        void command(player, from, square);
-        return;
-      }
+  for (const side of sides) {
+    side.onchange = () => void run(async () => {
+      stage.dataset["side"] = side.value;
+      mine = side.value === "both" ? players : side.value === "ada" ? [ada] : [ben];
       for (const each of players) pick(each);
-      if (!mine || from === square) return;
-      pick(player, square);
-      tell(`${player.name} picks ${square}. Click any square: the room decides if the move is legal.`);
+      tell(invite());
+      lay();
     });
   }
 
-  reset();
-  refresh();
+  // ---- the visitor's hands
 
-  // One move by itself when the boards come into view, so that the first thing people see is the room at work.
-  root.addEventListener("pointerdown", () => (touched = true), { once: true });
-  root.addEventListener("keydown", () => (touched = true), { once: true });
-  const seen = new IntersectionObserver((entries) => {
-    if (!entries.some((entry) => entry.isIntersecting)) return;
-    seen.disconnect();
-    setTimeout(() => {
-      if (!touched && !busy) void next();
-    }, 1200);
-  }, { threshold: 0.6 });
-  if (!calm.matches) seen.observe(stage);
+  /** Asks which piece a pawn becomes. Returns nothing when the visitor changes their mind. */
+  const choose = (player: Player) => new Promise<PieceSymbol | undefined>((resolve) => {
+    const done = (kind?: PieceSymbol) => {
+      promotion.hidden = true;
+      promotion.replaceChildren();
+      removeEventListener("pointerdown", away, true);
+      removeEventListener("keydown", escape, true);
+      resolve(kind);
+    };
+    const away = (event: Event) => {
+      if (!promotion.contains(event.target as Node)) done();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") done();
+    };
+    for (const [kind, name] of [["q", "Queen"], ["r", "Rook"], ["b", "Bishop"], ["n", "Knight"]] as const) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("aria-label", name);
+      make("use", { href: `#piece-${kind}` }, make("svg", { class: player.color, viewBox: "0 0 45 45" }, button));
+      button.onclick = () => done(kind);
+      promotion.append(button);
+    }
+    player.root.append(promotion);
+    promotion.hidden = false;
+    promotion.querySelector("button")!.focus({ preventScroll: true });
+    addEventListener("pointerdown", away, true);
+    addEventListener("keydown", escape, true);
+  });
+
+  const ask = async (player: Player, from: string, to: string) => {
+    const legal = game.moves({ verbose: true }).some((move) => move.from === from && move.to === to && move.promotion);
+    const kind = legal ? await choose(player) : "q";
+    const man = player.men.get(from);
+    if (kind) await command(player, from, to, kind);
+    else if (man) put(player, man.element, from);
+  };
+
+  /** True when the visitor may touch a board now. Says why when not. */
+  const free = (player: Player) => {
+    if (busy) return false;
+    if (!player.online) tell("Ben is offline. Reconnect him first.");
+    else if (!mine.includes(player)) tell(`The page plays ${player.name}. Choose “Both” to move ${player === ada ? "her" : "his"} pieces too.`);
+    else return true;
+    return false;
+  };
+
+  /** A click on a square, or Enter on it: the first picks a piece, the second says where it goes. */
+  const touch = (player: Player, square: string) => {
+    const own = player.men.get(square)?.kind[0] === player.color;
+    const from = picked?.player === player ? picked.square : undefined;
+    if (from && !own) {
+      void ask(player, from, square);
+      return;
+    }
+    for (const each of players) pick(each);
+    if (!own || from === square) return;
+    pick(player, square);
+    tell(`${player.name} picks ${square}. Any square will do: the room decides if the move is legal.`);
+  };
+
+  for (const player of players) {
+    const { board } = player;
+    let drag: { pointer: number; from: string; man: Man; x: number; y: number; moved: boolean; over?: HTMLElement } | undefined;
+    let dragged = false;
+
+    /** Ends a drag. Without a square the piece goes back. */
+    const drop = (square?: string) => {
+      if (!drag) return;
+      const { from, man, over, moved } = drag;
+      drag = undefined;
+      over?.remove();
+      man.element.classList.remove("held");
+      if (!moved) return;
+      put(player, man.element, square && square !== from ? square : from);
+      if (square && square !== from) void ask(player, from, square);
+    };
+
+    board.addEventListener("pointerdown", (event) => {
+      const square = squareAt(player, event.clientX, event.clientY);
+      const man = square && player.men.get(square);
+      board.classList.remove("keys-on");
+      if (event.button !== 0 || !square || !man || man.kind[0] !== player.color || busy || !player.online || !mine.includes(player)) return;
+      drag = { pointer: event.pointerId, from: square, man, x: event.clientX, y: event.clientY, moved: false };
+      board.setPointerCapture(event.pointerId);
+    });
+    board.addEventListener("pointermove", (event) => {
+      if (drag?.pointer !== event.pointerId) return;
+      if (!drag.moved) {
+        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+        drag.moved = true;
+        for (const each of players) pick(each);
+        pick(player, drag.from);
+        drag.man.element.classList.add("held");
+        drag.over = mark(player, drag.from, "over-square");
+      }
+      const box = board.getBoundingClientRect();
+      const size = box.width / 8;
+      drag.man.element.style.transform = `translate(${event.clientX - box.left - size / 2}px, ${event.clientY - box.top - size / 2}px) scale(1.18)`;
+      const over = squareAt(player, event.clientX, event.clientY);
+      drag.over!.hidden = !over;
+      if (over) put(player, drag.over!, over);
+    });
+    board.addEventListener("pointerup", (event) => {
+      if (drag?.pointer !== event.pointerId) return;
+      const { moved } = drag;
+      const square = squareAt(player, event.clientX, event.clientY);
+      // While a piece was in the air, the room may have been given something else to do.
+      drop(busy ? undefined : square);
+      if (moved) {
+        pick(player);
+        // The click that may follow belongs to the drag.
+        dragged = true;
+        setTimeout(() => (dragged = false));
+      }
+    });
+    board.addEventListener("pointercancel", () => drop());
+    board.addEventListener("click", (event) => {
+      const square = squareAt(player, event.clientX, event.clientY);
+      if (square && !dragged && free(player)) touch(player, square);
+    });
+    board.addEventListener("keydown", (event) => {
+      const [dx, dy] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key] ?? [];
+      if (dx !== undefined && dy !== undefined) {
+        const [x, y] = place(player, player.cursor);
+        const column = Math.min(7, Math.max(0, x + dx));
+        const line = Math.min(7, Math.max(0, y + dy));
+        player.cursor = player.color === "w" ? `${FILES[column]}${8 - line}` : `${FILES[7 - column]}${line + 1}`;
+        put(player, player.frame, player.cursor);
+        board.classList.add("keys-on");
+        const kind = player.men.get(player.cursor)?.kind;
+        spoken.textContent = kind ? `${player.cursor}, ${kind[0] === "w" ? "white" : "black"} ${NAMES[kind[1] as PieceSymbol]}` : `${player.cursor}, empty`;
+      } else if (event.key === "Enter" || event.key === " ") {
+        board.classList.add("keys-on");
+        if (free(player)) touch(player, player.cursor);
+      } else if (event.key === "Escape") {
+        pick(player);
+      } else {
+        return;
+      }
+      event.preventDefault();
+    });
+    put(player, player.frame, player.cursor);
+  }
+
+  reset(OPERA);
+  refresh();
+  tell(invite());
 }

@@ -144,7 +144,7 @@ main { position: relative; z-index: 2; overflow-x: clip; pointer-events: none; }
 .stage { position: relative; display: grid; grid-template-columns: minmax(0, 346px) minmax(0, 300px) minmax(0, 346px); justify-content: space-between; align-items: center; }
 .wires { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; filter: drop-shadow(0 0 5px var(--night)) drop-shadow(0 0 2px var(--night)); }
 .wires path { fill: none; stroke-width: 5; stroke-linecap: round; }
-.player { padding: 0 12px 12px; border: 4px solid var(--frame); border-radius: 26px; background: rgb(4 8 22 / 0.95); box-shadow: 0 0 34px -8px var(--frame); transition: border-color 0.3s, box-shadow 0.3s; }
+.player { position: relative; padding: 0 12px 12px; border: 4px solid var(--frame); border-radius: 26px; background: rgb(4 8 22 / 0.95); box-shadow: 0 0 34px -8px var(--frame); transition: border-color 0.3s, box-shadow 0.3s; }
 .ada { --frame: #3fe0cf; --light: #dcf6f2; --dark: #58bdb1; }
 .ben { --frame: #6aabf8; --light: #e0ecfd; --dark: #6f9fe0; }
 .player p { display: flex; justify-content: space-between; align-items: center; padding: 8px 6px; font-size: 20px; }
@@ -155,6 +155,22 @@ main { position: relative; z-index: 2; overflow-x: clip; pointer-events: none; }
 .board svg { --inner: #0e1525; z-index: 1; overflow: visible; fill: #fff; stroke: #0e1525; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; transition: transform 0.42s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.25s; }
 .board .b { --inner: #9fb4d8; fill: #17223c; }
 .board .up { z-index: 2; }
+.board svg.held { z-index: 3; transition: none; filter: drop-shadow(0 7px 5px rgb(3 5 15 / 0.45)); cursor: grabbing; }
+/* The visitor's own pieces can be dragged also with a finger; the page still scrolls from everywhere else on the board. */
+.ada .ready .w, .ben .ready .b { cursor: grab; touch-action: none; }
+.board.ready { animation: your-move 2.4s ease-in-out infinite; }
+@keyframes your-move { 50% { box-shadow: 0 0 0 3px var(--frame), 0 0 26px var(--frame); } }
+.over-square { box-shadow: inset 0 0 0 3px #fff; background: rgb(255 255 255 / 0.35); }
+.cursor { z-index: 4; visibility: hidden; border: 3px solid #ff4fa3; border-radius: 6px; pointer-events: none; }
+.board.keys-on:focus .cursor { visibility: visible; }
+.board:focus-visible { outline: 3px solid var(--cream); outline-offset: 3px; }
+.match .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.promotion { position: absolute; z-index: 5; left: 50%; top: 50%; display: flex; gap: 6px; padding: 10px; border: 2px solid var(--frame); border-radius: 16px; background: rgb(4 8 22 / 0.96); transform: translate(-50%, -50%); }
+.promotion[hidden] { display: none; }
+.promotion button { width: 62px; height: 62px; min-height: 0; padding: 4px; border: 0; border-radius: 10px; background: var(--light); cursor: pointer; }
+.promotion button:hover, .promotion button:focus-visible { background: #ffd76a; }
+.promotion svg { --inner: #0e1525; width: 100%; height: 100%; fill: #fff; stroke: #0e1525; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.promotion .b { --inner: #9fb4d8; fill: #17223c; }
 symbol .in { fill: none; stroke: var(--inner); stroke-width: 1.5; }
 symbol .eye { fill: var(--inner); stroke: none; }
 symbol .cross { fill: none; stroke-width: 3; }
@@ -185,6 +201,15 @@ symbol .cross { fill: none; stroke-width: 3; }
 .match .told { display: grid; align-content: center; min-height: 3.6em; margin: 0; font-size: 19px; text-align: center; text-wrap: balance; }
 .told[data-tone="good"] { color: #7cf0e2; }
 .told[data-tone="bad"] { color: #ffb3ac; }
+.side { display: flex; justify-content: center; align-items: center; gap: 0; margin: 0 0 14px; padding: 0; border: 0; }
+.side legend { float: left; padding: 0 14px 0 0; color: var(--soft); font-size: 16px; }
+.side label { position: relative; cursor: pointer; }
+.side input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.side span { display: block; padding: 7px 20px; border: 1px solid #45608f; margin-left: -1px; font-size: 16px; font-weight: 600; }
+.side label:first-of-type span { border-radius: 4px 0 0 4px; }
+.side label:last-of-type span { border-radius: 0 4px 4px 0; }
+.side input:checked + span { background: var(--cream); color: var(--night); }
+.side input:focus-visible + span { outline: 3px solid var(--lamp); outline-offset: 2px; }
 .keys { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 .keys button:not(.cut) { border: 1px solid #45608f; background: rgb(4 8 22 / 0.8); color: var(--cream); }
 .keys button:not(.cut):enabled:hover { border-color: var(--lamp); }
@@ -324,6 +349,11 @@ footer .mark { color: var(--cream); }
   .points { grid-template-columns: minmax(0, 1fr); gap: 22px; }
   .links { margin-left: 0; }
   .about ul { grid-template-columns: minmax(0, 1fr); }
+  /* The visitor's own board is as wide as the page, so that a finger can hit a square. The other one is below the room. */
+  .stage { grid-template-columns: minmax(0, 1fr); gap: 40px; }
+  .stage .log { order: 2; }
+  .stage[data-side="ada"] .ben, .stage[data-side="ben"] .ada { order: 3; justify-self: center; width: 60%; }
+  .stage[data-side="both"] .ben { order: 3; }
   .player { padding: 0 5px 5px; border-width: 3px; border-radius: 18px; }
   .player p { padding: 6px 5px; font-size: 17px; }
   .player span { font-size: 14px; }
