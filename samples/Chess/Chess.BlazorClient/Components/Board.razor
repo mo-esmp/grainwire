@@ -55,6 +55,17 @@
             </div>
         }
     }
+    @if (LastFrom is not null && LastTo is not null)
+    {
+        @* The way the last piece came, from the middle of one square to the middle of the other. *@
+        string x1 = $"{Array.IndexOf(columns, LastFrom[0])}.5";
+        string y1 = $"{Array.IndexOf(ranks, LastFrom[1] - '0')}.5";
+
+        <svg class="trail" viewBox="0 0 8 8" aria-hidden="true">
+            <line x1="@x1" y1="@y1" x2="@(Array.IndexOf(columns, LastTo[0])).5" y2="@(Array.IndexOf(ranks, LastTo[1] - '0')).5" />
+            <circle cx="@x1" cy="@y1" r="0.17" />
+        </svg>
+    }
 </div>
 
 @code {
@@ -139,11 +150,6 @@
         if (square == Selected)
         {
             classes += " selected";
-        }
-
-        if (square == LastFrom || square == LastTo)
-        {
-            classes += " last";
         }
 
         if (_dragFrom is not null)

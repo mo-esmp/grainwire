@@ -88,7 +88,6 @@ export function renderBoard(container: HTMLElement, position: Map<string, Piece>
       const dark = (files.indexOf(file) + rank) % 2 === 1;
       const classes = ["square", dark ? "dark" : "light"];
       if (options.selected === square) classes.push("selected");
-      if (options.lastMove?.includes(square)) classes.push("last");
       const label = piece ? `${square}, ${piece.color} ${names[piece.kind]}` : `${square}, empty`;
       const from = motion?.slides.get(square);
       const slide = from
@@ -107,6 +106,13 @@ export function renderBoard(container: HTMLElement, position: Map<string, Piece>
     }
   }
 
-  container.innerHTML = squares.join("");
+  let trail = "";
+  if (options.lastMove) {
+    // The way the last piece came, from the middle of one square to the middle of the other.
+    const [x1, y1, x2, y2] = options.lastMove.flatMap((square) => [columns.indexOf(square[0] as (typeof files)[number]) + 0.5, ranks.indexOf(Number(square[1])) + 0.5]);
+    trail = `<svg class="trail" viewBox="0 0 8 8" aria-hidden="true"><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" /><circle cx="${x1}" cy="${y1}" r="0.17" /></svg>`;
+  }
+
+  container.innerHTML = squares.join("") + trail;
   container.classList.toggle("interactive", options.interactive);
 }

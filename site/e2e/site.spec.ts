@@ -122,6 +122,20 @@ async function openChess(page: Page, side: "Ada" | "Ben" | "Both" = "Both") {
   return { demo, press, click, drag, told: demo.locator(".told"), events: demo.locator(".event"), bad: demo.locator(".bad"), state: (name: string) => demo.locator(`.${name} p span`) };
 }
 
+test("the board shows how the last piece came, and yellow is only for the piece the visitor picks", async ({ page }) => {
+  const { demo, click, told, state } = await openChess(page, "Ada");
+  await expect(state("ada")).toHaveText("your move");
+  await expect(demo.locator(".picked")).toHaveCount(0);
+  // From the middle of g4 to the middle of f3, and the other way around on Ben's board.
+  await expect(demo.locator(".ada .trail path")).toHaveAttribute("d", "M6.5 4.5L5.5 5.5");
+  await expect(demo.locator(".ben .trail path")).toHaveAttribute("d", "M1.5 3.5L2.5 2.5");
+  await click("ada", "g2");
+  await expect(demo.locator(".picked")).toHaveCount(1);
+  await click("ada", "f3");
+  await expect(told).toContainText(/^Ben played .+: event 10, and both players have it\. Your move, Ada\.$/);
+  await expect(demo.locator(".picked")).toHaveCount(0);
+});
+
 test("a player who was cut off gets the game back with one snapshot", async ({ page }) => {
   const { press, drag, told, events, state } = await openChess(page);
   await press("Cut Ben’s connection");

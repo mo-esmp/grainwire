@@ -27,8 +27,9 @@ interface Player {
   state: HTMLElement;
   online: boolean;
   men: Map<string, Man>;
-  /** The squares of the last move, and those that show which piece is picked and where it can go. */
-  last: HTMLElement[];
+  /** The trail that the last move left. */
+  trail: SVGElement | undefined;
+  /** The squares that show which piece is picked and where it can go. */
   marks: HTMLElement[];
   /** The square the keyboard is on, and the frame that shows it. */
   cursor: string;
@@ -147,8 +148,14 @@ function show(player: Player, fen: string, last: readonly string[]): void {
     element.style.opacity = "0";
     setTimeout(() => element.remove(), 260);
   }
-  for (const element of player.last) element.remove();
-  player.last = last.map((square) => mark(player, square, "hit"));
+  player.trail?.remove();
+  player.trail = undefined;
+  if (last.length === 2) {
+    const [[ax, ay], [bx, by]] = [place(player, last[0]!), place(player, last[1]!)];
+    player.trail = make("svg", { class: "trail", viewBox: "0 0 8 8" }, player.board);
+    make("path", { d: `M${ax + 0.5} ${ay + 0.5}L${bx + 0.5} ${by + 0.5}`, pathLength: 1 }, player.trail);
+    make("circle", { cx: ax + 0.5, cy: ay + 0.5, r: 0.17 }, player.trail);
+  }
 }
 
 // ---------------------------------------------------------------- the demo
@@ -181,7 +188,7 @@ export async function match(root: HTMLElement): Promise<void> {
     const frame = document.createElement("i");
     frame.className = "cursor";
     board.append(frame);
-    return { color, name, paint, root: seat, board, cursor: color === "w" ? "e2" : "e7", frame, state: seat.querySelector<HTMLElement>("p span")!, online: true, men: new Map(), last: [], marks: [], seen: 0, out: 0, wire };
+    return { color, name, paint, root: seat, board, cursor: color === "w" ? "e2" : "e7", frame, state: seat.querySelector<HTMLElement>("p span")!, online: true, men: new Map(), trail: undefined, marks: [], seen: 0, out: 0, wire };
   };
   const ada = player("w", "Ada", "#3fe0cf");
   const ben = player("b", "Ben", "#6aabf8");
@@ -399,7 +406,10 @@ export async function match(root: HTMLElement): Promise<void> {
     }));
     await wait(240);
     const end = ending();
-    if (ben.online) tell(`Committed, then sent. Both players have event ${count()}, ${san}.${end}`, "good");
+    const now = seatOf(game.turn());
+    const yours = !end && !mine.includes(player) && mine.includes(now) && now.online ? ` Your move, ${now.name}.` : "";
+    if (yours) tell(`${player.name} played ${san}: event ${count()}, and both players have it.${yours}`, "good");
+    else if (ben.online) tell(`Committed, then sent. Both players have event ${count()}, ${san}.${end}`, "good");
     else tell(`Ada has ${san}. Ben is offline, so his board is out of date.${end}`);
   });
 
@@ -644,5 +654,5 @@ export async function match(root: HTMLElement): Promise<void> {
 
   reset(OPERA);
   refresh();
-  tell(invite());
+  tell(`Ben just played Bxf3. ${invite()}`);
 }

@@ -174,8 +174,12 @@ main { position: relative; z-index: 2; overflow-x: clip; pointer-events: none; }
 symbol .in { fill: none; stroke: var(--inner); stroke-width: 1.5; }
 symbol .eye { fill: var(--inner); stroke: none; }
 symbol .cross { fill: none; stroke-width: 3; }
-.hit { background: #ffd76a; opacity: 0.62; }
-.picked { box-shadow: inset 0 0 0 3px #0e1525; }
+/* The way the last piece came. Yellow is only for the piece that the visitor picks. */
+.board .trail { z-index: 0; width: 100%; height: 100%; fill: #0e1525; stroke-width: 0.13; opacity: 0.42; pointer-events: none; }
+.trail path { stroke-dasharray: 1; animation: trail 0.42s cubic-bezier(0.4, 0, 0.2, 1); }
+.trail circle { stroke: none; }
+@keyframes trail { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.picked { background: #ffd76a; box-shadow: inset 0 0 0 3px #0e1525; }
 .goal::after { content: ""; position: absolute; inset: 36%; border-radius: 50%; background: #0e1525; opacity: 0.5; }
 .player.off { --frame: #46536e; }
 .off span { color: #ff9f97; }

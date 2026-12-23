@@ -262,6 +262,7 @@ aside {
     }
 
 .board {
+    position: relative;
     display: grid;
     grid-template-columns: repeat(8, 1fr);
     aspect-ratio: 1;
@@ -298,13 +299,25 @@ aside {
     background: var(--dark);
 }
 
-.square.last::before,
-.square.drop::before {
-    content: "";
+/* The way the last piece came. Yellow is only for the piece that the player picks. */
+.trail {
     position: absolute;
     inset: 0;
-    background: rgba(255, 215, 106, 0.62);
+    width: 100%;
+    height: 100%;
+    fill: var(--ink);
+    opacity: 0.42;
     pointer-events: none;
+}
+
+    .trail line {
+        stroke: var(--ink);
+        stroke-width: 0.13;
+        stroke-linecap: round;
+    }
+
+.square.selected::before {
+    background: #ffd76a;
 }
 
 .square.drop::before {
