@@ -17,6 +17,7 @@ npm run e2e        # builds, then runs the browser tests (npx playwright install
 |---|---|
 | `src/pages` | The home page and the pages about features, MqttWire, apps, fit, benchmarks and status |
 | `src/scene` | The 3D field behind every page, on Three.js: rooms are circles of light, servers are silos. `world.ts` plays what happens in it, `views.ts` says where the camera stands at each `data-stop` of a page. No server is involved |
+| `src/trial.ts`, `src/components/Trial.astro` | The chat room to try on the home page: its code, and a message that runs through it. The field follows it |
 | `src/assets/scene`, `public/og.png` | Pictures of the field: the first view of each page until the scene runs, the banner of the docs, and the picture for shared links |
 | `scripts/pictures.mjs` | Takes those pictures. After a change to the scene: `npm run build && npm run pictures && npm run build` |
 | `src/content/docs/docs.md` | The start page of the docs |

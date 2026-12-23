@@ -138,7 +138,7 @@ function people(rooms: readonly Room[]) {
 }
 
 /** The grain inside the struck silo: a ball of light that keeps one room. */
-function core(): THREE.Points {
+function core() {
   const next = random(33);
   const count = 1500;
   const places = new Float32Array(count * 3);
@@ -148,24 +148,27 @@ function core(): THREE.Points {
     const out = Math.sqrt(1 - height * height);
     places.set([Math.cos(turn) * out, height, Math.sin(turn) * out].map((v) => v * (next() < 0.8 ? 1 : 0.4 + next() * 0.5)), i * 3);
   }
+  const uniforms = { ...shared, uDot: { value: softDot() }, uRun: { value: 0 }, uSend: { value: 0 }, uRefuse: { value: 0 } };
   const points = new THREE.Points(
     new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(places, 3)),
     new THREE.ShaderMaterial({
-      uniforms: { ...shared, uDot: { value: softDot() } },
+      uniforms,
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       vertexShader: `${common}
+        uniform float uRun, uSend, uRefuse; // the grain at work, sending an event, and refusing a command
         varying vec3 vColour;
         void main() {
           float turn = uTime * .25, beat = pow(.5 + .5 * sin(uTime * 2.2), 6.);
           vec3 p = position;
           p.xz = mat2(cos(turn), -sin(turn), sin(turn), cos(turn)) * p.xz;
           float swell = sin(p.x * 4. + uTime) * sin(p.y * 5. - uTime * 1.3) * sin(p.z * 4. + uTime * .7);
-          p *= 1.25 + swell * .22 + beat * .07;
+          p *= 1.25 + swell * (.22 + uRun * .3) + beat * .07 - uRun * .16 + uSend * (.3 + .5 * fract(position.x * 91.7 + position.y * 57.3));
           vec4 view = modelViewMatrix * vec4(p, 1.);
           float d = -view.z, front = smoothstep(-1.6, 1.4, dot(normalize(cameraPosition - modelMatrix[3].xyz), p));
           vColour = mix(vec3(.05, .9, .45), vec3(.75, 1., .9), swell * .8 + beat * .5 + .15) * (.18 + front * .95) * smoothstep(.3, 1.2, d);
+          vColour = mix(vColour * (1. + uRun * .8 + uSend * 1.4), vec3(1., .16, .10) * (.3 + front), uRefuse);
           gl_PointSize = clamp(uScale * (.075 + max(swell, 0.) * .10) / d, 2., 60.);
           gl_Position = projectionMatrix * view;
         }`,
@@ -176,7 +179,7 @@ function core(): THREE.Points {
     }),
   );
   points.renderOrder = 5;
-  return points;
+  return { points, uniforms };
 }
 
 export class DataField implements World {
@@ -196,6 +199,7 @@ export class DataField implements World {
   readonly packet = new THREE.Vector3();
 
   private readonly bolt = new Bolt();
+  private readonly grain: ReturnType<typeof core>;
   private readonly cableOn: { value: number };
   private time = 0;
   private struckAt = -99;
@@ -217,9 +221,9 @@ export class DataField implements World {
     yard.position.set(0, ground(0, YARD, 0) - 0.3, YARD);
     const wire = cable();
     this.cableOn = wire.on;
-    const grain = core();
-    grain.position.set(SILOS[STRUCK].x - 0.6, 7, YARD);
-    scene.add(grain);
+    this.grain = core();
+    this.grain.points.position.set(SILOS[STRUCK].x - 0.6, 7, YARD);
+    scene.add(this.grain.points);
     scene.add(night(), field(small), motes(small ? 260 : 520), yard, wire.mesh, this.bolt.mesh, ...this.silos.map((silo) => silo.root), ...people(this.rooms));
 
     // The trunk line, from the visitor to the silos, and a stream from each room to its server.
@@ -243,6 +247,12 @@ export class DataField implements World {
     this.sent = this.time;
     this.count++;
     this.enter("command");
+  }
+
+  /** Shows on the grain in the silo what it does with a command. */
+  work(what: "run" | "send" | "refuse"): void {
+    const { uRun, uSend, uRefuse } = this.grain.uniforms;
+    ({ run: uRun, send: uSend, refuse: uRefuse })[what].value = 1;
   }
 
   /** Sends a wave over the field. */
@@ -311,6 +321,10 @@ export class DataField implements World {
       for (const [silo, line] of room.streams) line.uniforms.uOn.value = near(line.uniforms.uOn.value, silo === server && !lost ? 1 : 0, 4, dt);
     }
     this.cableOn.value = 1;
+    const { uRun, uSend, uRefuse } = this.grain.uniforms;
+    uRun.value = near(uRun.value, 0, 1.6, dt);
+    uSend.value = near(uSend.value, 0, 1.9, dt);
+    uRefuse.value = near(uRefuse.value, 0, 0.9, dt);
     this.travel();
   }
 

@@ -71,6 +71,11 @@ function home(stage: Stage, field: DataField): HTMLButtonElement[] {
       back: "Server 2 is back, and takes its rooms again.",
     }[state]);
   };
+  document.addEventListener("trial", ({ detail }) => {
+    if (detail === "check" || detail === "change") field.work("run");
+    if (detail === "commit") field.work("send");
+    if (detail === "reject") field.work("refuse");
+  });
   send.onclick = () => field.send();
   strike.onclick = () => field.strike();
   field.siloTapped = () => {

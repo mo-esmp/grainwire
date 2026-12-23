@@ -1,0 +1,59 @@
+---
+// A room to try out: the code of a chat room, and a message that runs through it. src/trial.ts plays it.
+import { Code } from "astro:components";
+
+const server = `[RoomType("chat")]
+public class ChatRoom : RoomGrain<ChatState>
+{
+    [OnMessage("say")]
+    public void Say(PlayerId player, SayRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Text))
+            Reject("Say something first.");
+
+        State.Lines.Add(request.Text.Trim());
+        Broadcast("said", request.Text.Trim());
+    }
+}`;
+const browser = `const room = await client.join("chat", "lobby");
+
+// after joining or reconnecting: the whole state
+room.onSnapshot((view) => render(view));
+
+// in order, each exactly once
+room.on("said", (line) => show(line));
+
+try {
+    await room.request("say", { text });
+} catch (error) {
+    if (error instanceof RejectedError) warn(error.reason);
+}`;
+---
+<div class="trial" id="trial">
+  <div class="files">
+    <label><input type="radio" name="side" value="server" checked /><span>ChatRoom.cs</span></label>
+    <label><input type="radio" name="side" value="browser" /><span>chat.ts</span></label>
+  </div>
+  <p class="title"><b>chat / lobby</b><i>simulation</i></p>
+  <div class="source" data-side="server"><Code code={server} lang="csharp" theme="night-owl" /></div>
+  <div class="source" data-side="browser"><Code code={browser} lang="ts" theme="night-owl" /></div>
+  <form class="try">
+    <div class="path" aria-hidden="true">
+      <svg viewBox="0 0 60 60"><circle class="ring" cx="30" cy="30" r="27" /><circle class="dot" cx="30" cy="30" r="6" /></svg>
+      <span class="hop"><b></b></span>
+      <svg viewBox="0 0 60 60"><circle class="ring" cx="30" cy="30" r="27" /><g class="dot"><circle cx="30" cy="30" r="5" />{[...Array(18).keys()].map((i) => <circle cx={(30 + Math.cos(i * 2.4) * Math.sqrt(i + 3) * 3.9).toFixed(1)} cy={(30 + Math.sin(i * 2.4) * Math.sqrt(i + 3) * 3.9).toFixed(1)} r={i % 3 === 0 ? 2.1 : 1.4} />)}</g></svg>
+      <span class="hop"><b></b></span>
+      <svg viewBox="0 0 60 60"><circle class="ring" cx="30" cy="30" r="27" /><path class="link" d="M30 17 18 38M30 17l12 21M18 38h24" /><circle class="dot" cx="30" cy="17" r="5" /><circle class="dot" cx="18" cy="38" r="5" /><circle class="dot" cx="42" cy="38" r="5" /></svg>
+      <span>You</span><span>The grain</span><span>Members</span>
+    </div>
+    <label for="message">Send a message to run the handler.</label>
+    <div class="line"><input id="message" type="text" maxlength="60" value="Hello, room!" autocomplete="off" /><button type="submit" disabled>Send</button></div>
+    <p class="more"><button type="button" class="empty" disabled>Try an empty message</button><button type="button" class="reset" disabled>Reset</button></p>
+    <p class="status" aria-live="polite"></p>
+  </form>
+</div>
+
+<script>
+  import { trial } from "../trial";
+  trial(document.getElementById("trial")!);
+</script>

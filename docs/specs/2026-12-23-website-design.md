@@ -17,6 +17,9 @@ Someone who already uses it should find the docs, with search.
   light is a room, the lights in it are its people, a silo is a server, and the streams between them are the MQTT
   connections. Scrolling moves the camera through it, into the wire and into a silo. Visitors can send a move through a
   room and strike a server. It runs in the page and needs no server.
+* **The code sample runs.** A visitor sends a message to a chat room, and the lines of the room's class, or of the page
+  that uses it, light up as they run, up to the commit and the event. An empty message shows a rejection. It is marked as
+  a simulation. The room is the one from the getting started guide, shortened.
 * **The page works without the field.** Each page starts with a still picture of its first view, which stays when the
   browser has no WebGL. With reduced motion set, the camera jumps instead of travelling. A slow device gets fewer pixels.
 * **The site is dark only; the docs are dark or light**, as the reader's system asks.

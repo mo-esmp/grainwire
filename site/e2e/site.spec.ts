@@ -59,6 +59,34 @@ test("a server can be struck by clicking its silo", async ({ page }) => {
   await expect(page.locator("#strike")).toHaveText("Bring it back");
 });
 
+test("a message runs through the code of the room, line by line", async ({ page }) => {
+  await openHome(page);
+  const room = page.locator("#trial");
+  const status = room.locator(".status");
+  const running = room.locator('[data-side="server"] .now');
+  await room.getByRole("textbox").fill("Good evening");
+  await room.getByRole("button", { name: "Send" }).click();
+  await expect(running).toContainText('[OnMessage("say")]');
+  await expect(running).toContainText("IsNullOrWhiteSpace");
+  await expect(running).toContainText('Broadcast("said"');
+  await expect(status).toHaveText("All 3 members have “Good evening”.");
+
+  await room.getByText("chat.ts").click();
+  await expect(room.locator('[data-side="browser"] .now')).toContainText('room.on("said"');
+  await expect(running).toBeHidden();
+});
+
+test("the room refuses an empty message, and can be reset", async ({ page }) => {
+  await openHome(page);
+  const room = page.locator("#trial");
+  await room.getByRole("button", { name: "Try an empty message" }).click();
+  await expect(room.locator(".status")).toContainText("Rejected: “Say something first.”");
+  await expect(room.locator('[data-side="server"] .now')).toContainText("Reject(");
+  await room.getByRole("button", { name: "Reset" }).click();
+  await expect(room.getByRole("textbox")).toHaveValue("Hello, room!");
+  await expect(room.locator(".now")).toHaveCount(0);
+});
+
 test("a server is down while the visitor reads what happens then", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/features/#test");
@@ -79,6 +107,8 @@ test("the pages work when the scene cannot start", async ({ page }) => {
   await expect(page.locator("#send")).toBeHidden();
   await expect(page.locator(".scene img")).toBeVisible();
   await expect(page.getByRole("heading", { name: "A grain is one C# class" })).toBeVisible();
+  await page.locator("#trial").getByRole("button", { name: "Send" }).click();
+  await expect(page.locator("#trial .status")).toContainText("All 3 members have");
 });
 
 test("the menu opens on a phone", async ({ page }) => {

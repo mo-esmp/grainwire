@@ -1,32 +1,7 @@
 ---
-import { Code } from "astro:components";
+import Trial from "../components/Trial.astro";
 import Page from "../layouts/Page.astro";
 import { repo } from "../links";
-
-const server = `[RoomType("chess")]
-public class ChessGameGrain : RoomGrain<GameState>
-{
-    [OnMessage("move", Roles = "white,black")]
-    public void Move(PlayerId player, MoveRequest move)
-    {
-        if (!State.IsLegal(player, move))
-            Reject("That move is not legal.");
-
-        State.Apply(move);
-        Broadcast("moved", move);
-    }
-}`;
-const browser = `const client = await connect({ url, token });
-const room = await client.join("chess", gameId);
-
-// after joining, reconnecting or catching up
-room.onSnapshot((view) => render(view));
-
-// in order, each exactly once
-room.on("moved", (move) => applyMove(move));
-
-// resolves once the move is committed
-await room.request("move", { from: "e2", to: "e4" });`;
 ---
 <Page scene="home" title="GrainWire: real-time rooms for .NET" description="Write one C# class with your room's rules. GrainWire keeps every player in step, brings them back after a dropped connection, and recovers when a server fails.">
   <Fragment slot="pins">
@@ -60,15 +35,10 @@ await room.request("move", { from: "e2", to: "e4" });`;
     <p><a href="/mqttwire/">More about MqttWire</a></p>
   </div></section>
 
-  <section class="over right" id="class" data-stop><div>
+  <section class="over sample" id="class" data-stop><div>
     <h2>A grain is one C# class</h2>
-    <p>It keeps the room’s state and handles one command at a time, so your code needs no locks.</p>
-    <div class="tabs">
-      <label><input type="radio" name="side" value="server" checked /><span>Server, C#</span></label>
-      <label><input type="radio" name="side" value="browser" /><span>Browser, TypeScript</span></label>
-      <div class="code" data-side="server"><Code code={server} lang="csharp" theme="night-owl" /></div>
-      <div class="code" data-side="browser"><Code code={browser} lang="ts" theme="night-owl" /></div>
-    </div>
+    <p>It keeps the room’s state and handles one command at a time, so your code needs no locks. Send it a message and watch your code run.</p>
+    <Trial />
   </div></section>
 
   <section class="over" id="start" data-stop><div>
