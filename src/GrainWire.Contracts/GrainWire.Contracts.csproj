@@ -12,8 +12,9 @@
     <ProjectReference Include="../GrainWire.Contracts.Generators/GrainWire.Contracts.Generators.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
     <None Include="../GrainWire.Contracts.Generators/bin/$(Configuration)/netstandard2.0/GrainWire.Contracts.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
     <!-- build: for the project that references the package. buildTransitive: for one that gets it through
-         GrainWire.Abstractions or GrainWire.Client. -->
-    <None Include="build/GrainWire.Contracts.targets" Pack="true" PackagePath="build;buildTransitive" />
+         GrainWire.Abstractions or GrainWire.Client. buildMultiTargeting: for the build that starts the one of each
+         framework, in a project that has several. -->
+    <None Include="build/GrainWire.Contracts.targets" Pack="true" PackagePath="build;buildTransitive;buildMultiTargeting" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

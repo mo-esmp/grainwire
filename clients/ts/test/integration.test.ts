@@ -22,7 +22,9 @@ interface CounterView {
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const hostProject = `${repoRoot}tests/GrainWire.TestHost`;
-const hostDll = `${hostProject}/bin/Debug/net10.0/GrainWire.TestHost.dll`;
+/** The runtime the server runs on: the test host is built for net10.0 and net11.0. */
+const framework = process.env.GRAINWIRE_TEST_FRAMEWORK ?? "net11.0";
+const hostDll = `${hostProject}/bin/Debug/${framework}/GrainWire.TestHost.dll`;
 
 let server: ChildProcess;
 let port: number;
@@ -89,7 +91,7 @@ function watch(room: Room<CounterView>): { values: number[]; seqs: number[]; sna
 
 beforeAll(async () => {
   if (!existsSync(hostDll)) {
-    const build = spawnSync("dotnet", ["build", hostProject, "-v", "q"], { stdio: "inherit" });
+    const build = spawnSync("dotnet", ["build", hostProject, "-f", framework, "-v", "q"], { stdio: "inherit" });
     if (build.status !== 0) throw new Error("Could not build tests/GrainWire.TestHost");
   }
 

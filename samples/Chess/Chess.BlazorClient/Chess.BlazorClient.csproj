@@ -4,6 +4,9 @@
     <AssemblyName>ChessFromScratch.BlazorClient</AssemblyName>
     <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- BL0016 (new in .NET 11) asks for a try/catch around every JavaScript call. The only calls here read and
+         write local storage, in the page itself and over no connection, and the sample lets an error show. -->
+    <NoWarn>$(NoWarn);BL0016</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" />

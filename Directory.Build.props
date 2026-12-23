@@ -1,6 +1,10 @@
 <Project>
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- Every project builds for both, except the contract generator (netstandard2.0). -->
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <!-- "dotnet test" runs a project on one framework after the other. Side by side they take as long, and the gateway
+         tests, which depend on real time, fail now and then on a machine that runs two of them. -->
+    <TestTfmsInParallel>false</TestTfmsInParallel>
     <LangVersion>14.0</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

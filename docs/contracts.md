@@ -178,6 +178,22 @@ room.view;                                               // a GameView
 `on` take only the names the contract declares, with its payload, result and event types. Everything else on
 the room is as it was. Commit the generated file, so that the page builds without building the server first.
 
+### A contract project for several frameworks
+
+A project with `<TargetFrameworks>net10.0;net11.0</TargetFrameworks>` compiles its contracts once for each framework,
+and one of them writes the file: the first in the list. A build of all of them fails with `GW1003` when the contracts
+make different TypeScript, because of an `#if` for example, and says which frameworks differ.
+
+`GrainWireTypeScriptFramework` names the framework that writes the file instead:
+
+```xml
+<GrainWireTypeScriptFramework>net11.0</GrainWireTypeScriptFramework>
+```
+
+Set it in two cases. The contracts differ on purpose, and the file is to hold those of one framework; they are then not
+compared. Or you often build for one framework alone (`dotnet run -f net11.0`, or a server for one framework that
+references the project): such a build writes the file only when it is for that framework, and compares nothing.
+
 ### How .NET types are written
 
 The types are written as the default serializer writes them (`System.Text.Json` with the web defaults, which is
@@ -238,6 +254,14 @@ Warnings:
 | `GW0019` | Two .NET types would be written as one TypeScript type. Only the first is written. |
 | `GW1001` | `GrainWireTypeScriptFile` is set in a project that declares no contract. Nothing is written. |
 | `GW1002` | `GrainWireTypeScriptFile` is set in a project where the generator did not run. Nothing is written. |
+
+Errors of the build that writes the TypeScript file, in a project for
+[several frameworks](#a-contract-project-for-several-frameworks):
+
+| Id | Reported when |
+|---|---|
+| `GW1003` | The contracts make different TypeScript for two frameworks, and `GrainWireTypeScriptFramework` names none. |
+| `GW1004` | `GrainWireTypeScriptFramework` names a framework the project does not build for. |
 
 ## What a contract does not cover
 

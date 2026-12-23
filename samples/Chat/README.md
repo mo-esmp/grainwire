@@ -37,12 +37,12 @@ both the API and the GrainWire connection accept.
 
 ## Run it
 
-You need the .NET 10 SDK. There is nothing else to set up: the database is SQLite, created on first start.
+You need the .NET 11 SDK. There is nothing else to set up: the database is SQLite, created on first start.
 
 Run the commands from the repository root. Start the server:
 
 ```bash
-dotnet run --project samples/Chat/Chat.Server
+dotnet run -f net11.0 --project samples/Chat/Chat.Server
 ```
 
 It listens on <http://localhost:5300> and keeps its data in `chat.db` next to the server project (git ignores
@@ -52,7 +52,7 @@ it). The development signing key for the JWT is in
 In a second terminal, start the client:
 
 ```bash
-dotnet run --project samples/Chat/Chat.BlazorClient
+dotnet run -f net11.0 --project samples/Chat/Chat.BlazorClient
 ```
 
 Open <http://localhost:5302> and sign up. Then open it again as a second user. The sign-in is kept in local

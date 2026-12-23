@@ -5,6 +5,8 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     <!-- Every build writes the contract as TypeScript types for the browser client. -->
     <GrainWireTypeScriptFile>../Feed.WebClient/src/feed.contract.ts</GrainWireTypeScriptFile>
+    <!-- The framework of the commands in the docs (dotnet run -f net11.0), so that they write the file too. -->
+    <GrainWireTypeScriptFramework>net11.0</GrainWireTypeScriptFramework>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../../src/GrainWire.Contracts/GrainWire.Contracts.csproj" />

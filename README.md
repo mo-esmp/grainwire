@@ -91,8 +91,8 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
 | `GrainWire.Dashboard` (NuGet) | A live page of the active rooms of a cluster, and its HTTP API, for operators. In any host that is a silo or an Orleans client of the cluster. |
 | `GrainWire.Rules` (NuGet) | [Rules rooms](docs/rules-services.md): a room whose rules run as an HTTP service in any language. One line of C# per room type. |
 
-Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
-[MqttWire](https://github.com/mo-esmp/mqttwire), a connection server over WebSockets; the
+Requires .NET 10 or .NET 11, and Orleans 10. Each package has a build for both. The gateway's MQTT 5
+layer is [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server over WebSockets; the
 [decision record](docs/adr/0003-mqttwire.md) says why, and what changed with it.
 
 ## Documentation
@@ -127,11 +127,11 @@ Requires .NET 10 and Orleans 10. The gateway's MQTT 5 layer is
 ## Building
 
 ```bash
-dotnet test
+cd clients/ts && npm ci && npm run build && npm test && cd ../..
 ```
 
 ```bash
-cd clients/ts && npm ci && npm test
+dotnet test
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).

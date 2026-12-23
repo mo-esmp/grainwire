@@ -50,9 +50,9 @@ internal sealed class DashboardAccess(IHostEnvironment environment, IOptions<Gra
     /// <summary>
     /// Whether the endpoint carries an authorization requirement: <see cref="IAuthorizeData"/>, as <c>[Authorize]</c> and
     /// every <c>RequireAuthorization</c> add, and no <see cref="IAllowAnonymous"/>, which makes the middleware let anyone
-    /// in. Only <see cref="IAuthorizeData"/> counts: ASP.NET Core refuses to run an endpoint that has it when no
-    /// authorization middleware ran, but not one with only a policy or the data of a requirement, which an app without
-    /// that middleware would let anyone through.
+    /// in. Only <see cref="IAuthorizeData"/> counts: every version of ASP.NET Core refuses to run an endpoint that has it
+    /// when no authorization middleware ran. ASP.NET Core 10 runs one with only a policy or the data of a requirement, so
+    /// an app without that middleware would let anyone through; ASP.NET Core 11 refuses those as well.
     /// </summary>
     private static bool HasRequirement(EndpointMetadataCollection? metadata) =>
         metadata is not null

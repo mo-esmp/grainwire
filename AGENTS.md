@@ -1,6 +1,6 @@
 # Agent Guidelines
 
-GrainWire is real-time rooms for .NET 10 (C# 14): MQTT 5 over WebSockets carries the
+GrainWire is real-time rooms for .NET 10 and .NET 11 (C# 14): MQTT 5 over WebSockets carries the
 connections, and an Orleans 10 grain owns each room's state. A room developer writes one
 `RoomGrain<TState>` with the room's rules; GrainWire handles topics, delivery across servers,
 ordering, presence, reconnecting and recovery. [The design](docs/specs/2026-11-15-grainwire-design.md)
@@ -34,10 +34,13 @@ differs from it.
 
 ## Commands
 
+The solution holds the chess sample's page, which is compiled against the TypeScript client: in a fresh clone, build
+that first (`cd clients/ts && npm ci && npm run build`).
+
 ```
 dotnet build -c Release
 dotnet test -c Release
-dotnet test tests/GrainWire.Tests -c Release --filter "FullyQualifiedName~RoomCoreTests"
+dotnet test tests/GrainWire.Tests -c Release -f net11.0 --filter "FullyQualifiedName~RoomCoreTests"
 dotnet pack -c Release -o artifacts
 ```
 
@@ -78,22 +81,26 @@ cd tests/blazor-e2e && npm ci && npm run e2e
 The benchmarks (the remarks at the top of `bench/GrainWire.Bench/Program.cs` list every option):
 
 ```
-dotnet run -c Release --project bench/GrainWire.Bench -- run --rooms 5000 --members 1000 --seconds 30
-dotnet run -c Release --project bench/GrainWire.Bench -- run --runs 3
-dotnet run -c Release --project bench/GrainWire.Bench -- idle --connections 3000
-dotnet run -c Release --project bench/GrainWire.Bench -- floor-run --connections 3000
+dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- run --rooms 5000 --members 1000 --seconds 30
+dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- run --runs 3
+dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- idle --connections 3000
+dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- floor-run --connections 3000
 ```
 
-Every project builds for `net10.0` with the .NET 10 SDK (`global.json`), in C# 14
-(`Directory.Build.props`). The build treats warnings as errors, and the Security category of the
-.NET analyzers is an error. Code style in `.editorconfig` is not enforced by the build, so follow
-it by hand; the IDE shows it.
+Every project builds for `net10.0` and `net11.0` with the .NET 11 SDK (`global.json`), in C# 14
+(`Directory.Build.props`), except the contract generator (`netstandard2.0`). `dotnet test` runs every test on
+both runtimes, one after the other, so the .NET 10 runtime is needed too; `dotnet run` needs `-f`. The server
+that the TypeScript tests and the browser tests start runs on `net11.0`, or on what `GRAINWIRE_TEST_FRAMEWORK`
+names. The build treats warnings as errors, and the Security category of the .NET analyzers is an error. Code
+style in `.editorconfig` is not enforced by the build, so follow it by hand; the IDE shows it.
 
 ## Design
 
 * Follow the .NET Framework Design Guidelines and library-design best practices.
 * `internal` by default; a type becomes public only when a consumer needs it. Tests, the test host and `GrainWire.Server` reach internals through `InternalsVisibleTo`.
 * Classes are `sealed` unless designed for inheritance. A change to a public API is a breaking change once it ships; until then, say it in `CHANGELOG.md`.
+* **Both frameworks are built from one source** ([the design](docs/specs/2026-12-22-net11-target-amendment-design.md)). A code path for one framework only (`#if NET11_0_OR_GREATER`) in a package is a design decision: say so in a design, measure it on both runtimes and keep both paths tested. Runtime-async stays off: it does not work in Blazor WebAssembly, where the .NET client runs.
+* **The contract generator stays on Roslyn 5.0.0**, the compiler of the first .NET 10 SDK. An older compiler does not load a generator built on a newer one, so raising it breaks the build of users with an older SDK.
 * No new package dependency in the packages without the owner's approval; versions are pinned centrally in `Directory.Packages.props`.
 * **A room processes one operation at a time.** `RoomGrain` is non-reentrant and refuses `[Reentrant]`, `[MayInterleave]`, `[AlwaysInterleave]` and `[ReadOnly]` at startup; framework timers do not interleave. Never weaken this: handlers rely on it to need no locks.
 * **Commit, then publish.** A room sends nothing until its state is committed: a rejection, an exception or a failed save drops the outbox. Any new way for a room to send must go through the outbox. An event sent with `keep: true` joins the room's history in the same commit, so it is kept exactly when its command commits ([the design](docs/specs/2026-11-30-message-retention-design.md)). Restoring the state is automatic only in the default `RollbackMode.Copy`. With `RollbackMode.None` a rejection is trusted to have changed nothing (except the one `RoomPayload.As<T>()` throws for a payload it cannot read), so the handler must validate before it changes anything. After an exception, a room with storage reloads its last saved state, and an in-memory room keeps whatever the handler changed.
@@ -149,7 +156,7 @@ Follow `.editorconfig`; these supplement it:
 ## Build, CI & Docs
 
 * Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too. For a change to a sample, a client, the gateway or the dashboard, run the chess sample's browser tests, the feed sample's and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
-* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack; and the TypeScript typecheck, build, tests and pack. The browser tests run only locally. A green run on Windows is not enough, since timing differs; check CI after every push.
+* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack, for both frameworks; and the TypeScript typecheck, build, tests and pack, with the test host on each runtime. The browser tests run only locally. A green run on Windows is not enough, since timing differs; check CI after every push.
 * `docs/specs` is the authority. Code that has to diverge from a spec records it in `docs/adr` (or updates the spec) in the same pull request. A change to an approved design is written as a dated amendment design that names the section it amends.
 * Keep these in step with the code in the same pull request:
   * `CHANGELOG.md`: an entry for every change a user can see, by package.

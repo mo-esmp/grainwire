@@ -4,6 +4,8 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     <!-- The contracts of the test rooms as TypeScript, for the tests of clients/ts. -->
     <GrainWireTypeScriptFile>../../clients/ts/test/generated/contracts.ts</GrainWireTypeScriptFile>
+    <!-- The framework of the commands in the docs (dotnet run -f net11.0), so that they write the file too. -->
+    <GrainWireTypeScriptFramework>net11.0</GrainWireTypeScriptFramework>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Orleans.Server" />

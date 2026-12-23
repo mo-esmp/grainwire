@@ -4,6 +4,9 @@
     <OrleansVersion>10.4.2</OrleansVersion>
     <MqttNetVersion>5.2.0.1603</MqttNetVersion>
     <MqttWireVersion>0.1.0-preview.7</MqttWireVersion>
+    <!-- The packages that follow the framework. Only the samples use them. -->
+    <AspNetCoreVersion>11.0.1</AspNetCoreVersion>
+    <AspNetCoreVersion Condition="'$(TargetFramework)' == 'net10.0'">10.0.16</AspNetCoreVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Microsoft.Orleans.Sdk" Version="$(OrleansVersion)" />
@@ -14,17 +17,19 @@
     <PackageVersion Include="MQTTnet" Version="$(MqttNetVersion)" />
     <PackageVersion Include="MqttWire" Version="[$(MqttWireVersion)]" />
     <PackageVersion Include="MqttWire.Server" Version="[$(MqttWireVersion)]" />
-    <!-- The compiler of the .NET 10 SDK. A reference of GrainWire.Contracts.Generators at build time, and of the
-         tests that run the generator; nothing of it is in a package. -->
+    <!-- The compiler of the first .NET 10 SDK, and not a newer one: a compiler does not load a generator built on a
+         later version than its own, so this version decides the oldest SDK the generator works in. A reference of
+         GrainWire.Contracts.Generators at build time, and of the tests that run the generator; nothing of it is in
+         a package. -->
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <PackageVersion Include="Gera.Chess" Version="1.2.0" />
-    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="$(AspNetCoreVersion)" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="$(AspNetCoreVersion)" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="$(AspNetCoreVersion)" />
+    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="$(AspNetCoreVersion)" />
     <!-- Not used directly: lifts what JwtBearer brings in through Microsoft.IdentityModel.Tokens (10.0.2) above
          GHSA-jhxf-6qff-p2jg. Remove once IdentityModel depends on 10.0.16 or later. -->
-    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="$(AspNetCoreVersion)" />
     <!-- MessagePack-CSharp: a reference implementation for the tests only, which checks the codec of src/Shared. No
          package depends on it. -->
     <PackageVersion Include="MessagePack" Version="3.1.12" />

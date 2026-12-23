@@ -18,7 +18,7 @@ using GrainWire.Server;
 
 // GrainWire benchmark. See docs/benchmarks.md.
 //
-//   dotnet run -c Release --project bench/GrainWire.Bench -- run [--rooms 5000] [--members 1000] [--seconds 30] [--out docs/benchmarks-latest.md]
+//   dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- run [--rooms 5000] [--members 1000] [--seconds 30] [--out docs/benchmarks-latest.md]
 //       [--runs 1] [--only small|big] [--rate 1] [--inbox-qos 0] [--max-outgoing-queue <n>] [--max-outgoing-bytes <n>]
 //       [--look] [--failing] [--gcdump <directory>] [--format json|msgpack]
 //
@@ -48,7 +48,7 @@ using GrainWire.Server;
 // which the dump does not attribute to them, so beside the count it prints an upper bound: every character a problem may hold and a
 // string's header for each of its string fields, from RoomProblem itself.
 //
-//   dotnet run -c Release --project bench/GrainWire.Bench -- idle [--connections 3000] [--factor 4] [--rooms-per-connection 1] [--inbox-qos 0] [--churn-wait 25]
+//   dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- idle [--connections 3000] [--factor 4] [--rooms-per-connection 1] [--inbox-qos 0] [--churn-wait 25]
 //       [--out <file>] [--gcdump <directory> [--gcdump-state 2]]
 //
 // "idle" measures what an idle connection costs the gateways, as the slope between two connection counts, each in
@@ -57,7 +57,7 @@ using GrainWire.Server;
 // The files are gateway-<connections>-state<n>.gcdump and .txt, so the dumps of several states fit in one directory.
 // --churn-wait is how many seconds after everyone has gone state 4 is sampled. See docs/specs/2026-11-19-grainwire-on-mqttwire-design.md, section 6.
 //
-//   dotnet run -c Release --project bench/GrainWire.Bench -- drops [--players 2000] [--members 2] [--rooms-per-player 1] [--drop-seconds 5]
+//   dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- drops [--players 2000] [--members 2] [--rooms-per-player 1] [--drop-seconds 5]
 //       [--drop-fraction 0.1] [--seconds 60] [--period-ms 5000] [--runs 3] [--gc-adaptation-off] [--out <file>]
 //
 // "drops" measures what a dropped connection costs: players in kept rooms, of whom --drop-fraction drop their link once
@@ -65,7 +65,7 @@ using GrainWire.Server;
 // --gc-adaptation-off starts the servers with DOTNET_GCDynamicAdaptationMode=0, for bytes allocated. See
 // docs/specs/2026-12-16-drops-benchmark-design.md.
 //
-//   dotnet run -c Release --project bench/GrainWire.Bench -- floor-run [--connections 3000] [--factor 4] [--tls] [--out <file>]
+//   dotnet run -c Release -f net10.0 --project bench/GrainWire.Bench -- floor-run [--connections 3000] [--factor 4] [--tls] [--out <file>]
 //
 // "floor-run" measures the same idle connections against a bare WebSocket endpoint, the "floor" mode.
 

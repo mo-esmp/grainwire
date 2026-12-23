@@ -18,7 +18,8 @@ Everything else (connections, ordering, presence, reconnecting, saving) is Grain
 
 ## Run it
 
-You need the .NET 10 SDK and Node.js 20 or later.
+You need the .NET 11 SDK and Node.js 20 or later. The projects are also built for .NET 10: with its runtime installed,
+`-f net10.0` in the commands below runs them on it.
 
 Build the browser client once (it is written into `Chess.Server/wwwroot`):
 
@@ -33,7 +34,7 @@ cd samples/Chess/Chess.WebClient && npm ci && npm run build
 Start the server:
 
 ```bash
-dotnet run --project samples/Chess/Chess.Server
+dotnet run -f net11.0 --project samples/Chess/Chess.Server
 ```
 
 Open <http://localhost:5200>, create a game, and open the invite link in a second browser (or a
@@ -56,7 +57,7 @@ the whole state of every game; an app that keeps it in Production maps it with `
 With the server running, start it in a second terminal:
 
 ```bash
-dotnet run --project samples/Chess/Chess.BlazorClient
+dotnet run -f net11.0 --project samples/Chess/Chess.BlazorClient
 ```
 
 Open <http://localhost:5202>. A game created in one client can be joined from the other: the invite id is
@@ -86,7 +87,7 @@ Run it (after building the browser client as above). Start the rules service as 
 [`rules-python/README.md`](rules-python/README.md#run-it), then:
 
 ```bash
-dotnet run --project samples/Chess/Chess.BridgeServer
+dotnet run -f net11.0 --project samples/Chess/Chess.BridgeServer
 ```
 
 Open <http://localhost:5300>. It serves the same browser client. The Blazor client can use it too: set `Chess:ServerUrl`
