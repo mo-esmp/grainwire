@@ -161,6 +161,8 @@ First preview.
     message. A message with anything but white space after its JSON object is now refused, as the browser
     client refuses it.
 - The chess sample, the wire protocol, benchmarks and documentation.
+  - Chess sample: both browser clients have a new board. White's side is teal and black's is blue, the pieces are
+    drawn, a piece slides to its new square, and the board fades while the connection is lost.
 - A second chess server whose rules are written in Python: a bridge grain hands every room operation to an
   external rules service over HTTP and applies its decision.
   - It now uses `GrainWire.Rules` (below): `ChessRoom : RulesRoomGrain` and `AddRules("chess", ...)`, and its own

@@ -7,16 +7,6 @@ namespace ChessFromScratch.BlazorClient.Game;
 /// </summary>
 public readonly record struct Piece(string Color, char Kind)
 {
-    public string Glyph => Kind switch
-    {
-        'k' => "♚",
-        'q' => "♛",
-        'r' => "♜",
-        'b' => "♝",
-        'n' => "♞",
-        _ => "♟",
-    };
-
     public string Name => Kind switch
     {
         'k' => "king",
