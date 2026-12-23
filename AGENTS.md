@@ -34,6 +34,9 @@ differs from it.
 
 ## Commands
 
+The solution holds the chess sample's page, which is compiled against the TypeScript client: in a fresh clone, build
+that first (`cd clients/ts && npm ci && npm run build`).
+
 ```
 dotnet build -c Release
 dotnet test -c Release

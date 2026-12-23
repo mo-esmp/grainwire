@@ -488,8 +488,10 @@ First preview.
   - Both come from one source. The protocol, the public API, the guarantees and the defaults are the same, and every
     test runs on both runtimes. A .NET 10 application still builds with the .NET 10 SDK.
   - Building this repository now needs the .NET 11 SDK, and the .NET 10 runtime for its tests. `dotnet run` needs `-f`.
-  - `GrainWire.Contracts`: a contract project that builds for several frameworks writes its TypeScript file from each of
-    them side by side, and tries again when two write at the same moment.
+  - `GrainWire.Contracts`: in a contract project that builds for several frameworks, one of them writes the TypeScript
+    file: the first, or the one the new property `GrainWireTypeScriptFramework` names. When it names none and the
+    contracts make different TypeScript, the build fails with `GW1003`. See
+    [Room contracts](docs/contracts.md#a-contract-project-for-several-frameworks).
   - `GrainWire.Dashboard`: on .NET 11, a dashboard whose endpoints have only an `AuthorizationPolicy` or an
     `IAuthorizationRequirementData` as raw metadata, in an app without authorization middleware, answers `500` where it
     answers `403` on .NET 10: ASP.NET Core 11 refuses the request first. It is closed on both. See

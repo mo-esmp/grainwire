@@ -40,9 +40,11 @@ The protocol, the public API, the guarantees, the limits and the defaults are th
    the first difference between the two builds.
 4. **The contract generator stays on Roslyn 5.0.0**, the compiler of the first .NET 10 SDK. A compiler does not load a
    generator built on a newer version than its own.
-5. **A contract project may build for both.** Its compilations run side by side and write the same TypeScript file. Each
-   now prepares the text in its own `obj` folder and copies it over only when it differs, and tries again while another
-   has the file open. On Windows one of the two could otherwise fail the build.
+5. **A contract project may build for both, and one compilation writes the TypeScript file.** If each wrote it, a
+   contract with an `#if` would leave in the file whatever the last one made. The first framework writes it, or the one
+   `GrainWireTypeScriptFramework` names. When none is named, the build of all frameworks compares what each made, and
+   fails with `GW1003` when they differ. The projects of this repository name `net11.0`, the framework of the commands in
+   the docs: a build of one framework alone writes the file only when it is that one.
 6. **Tests run on one runtime after the other** (`TestTfmsInParallel`). The gateway tests depend on real time, and two
    suites on one machine made one of them fail.
 

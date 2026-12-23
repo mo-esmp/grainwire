@@ -127,11 +127,11 @@ layer is [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server ov
 ## Building
 
 ```bash
-dotnet test
+cd clients/ts && npm ci && npm run build && npm test && cd ../..
 ```
 
 ```bash
-cd clients/ts && npm ci && npm test
+dotnet test
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -23,11 +23,21 @@ You need the .NET 11 SDK, the .NET 10 runtime with its ASP.NET Core (the .NET 10
 Node.js 20 or later. `global.json` selects the .NET 11 SDK, which builds every project for .NET 10
 and for .NET 11. The language version is fixed at C# 14, the newest that .NET 10 supports.
 
+Build the TypeScript client once first: the chess sample's page, which is part of the solution, is compiled against it.
+
+```bash
+cd clients/ts && npm ci && npm run build && cd ../..
+```
+
+```bash
+dotnet build -c Release
+```
+
 ```bash
 dotnet test
 ```
 
-It runs every test on .NET 10 and then on .NET 11. `-f net11.0` runs them on one of the two.
+This runs every test on .NET 10 and then on .NET 11. `-f net11.0` runs them on one of the two.
 
 The TypeScript tests start `tests/GrainWire.TestHost` themselves (and build it if needed):
 

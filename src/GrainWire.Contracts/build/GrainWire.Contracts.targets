@@ -9,10 +9,17 @@
     holds only comments, the compiler writes its generated sources to disk (EmitCompilerGeneratedFiles), and the
     target below copies the text out.
 
-    A project that builds for several frameworks compiles once for each, side by side, and every compilation writes
-    the same file. So each prepares the text in its own obj folder and copies it over, trying again when another has
-    the file open.
+    A project that builds for several frameworks compiles once for each, side by side. One of them writes the file: the
+    one GrainWireTypeScriptFramework names, or the first of TargetFrameworks. So what the file holds never depends on
+    which compilation ends last. When none is named, a build of all of them compares what each would have written, and
+    fails when they differ (GrainWireCompareTypeScript, below).
   -->
+  <PropertyGroup>
+    <_GrainWireFrameworks>$([System.Text.RegularExpressions.Regex]::Replace('$(TargetFrameworks)', '\s', ''))</_GrainWireFrameworks>
+    <_GrainWireFrameworks Condition="'$(_GrainWireFrameworks)' == ''">$(TargetFramework)</_GrainWireFrameworks>
+    <_GrainWireWritingFramework>$(GrainWireTypeScriptFramework)</_GrainWireWritingFramework>
+    <_GrainWireWritingFramework Condition="'$(_GrainWireWritingFramework)' == ''">$([System.Text.RegularExpressions.Regex]::Match('$(_GrainWireFrameworks)', '[^;]+'))</_GrainWireWritingFramework>
+  </PropertyGroup>
   <ItemGroup>
     <CompilerVisibleProperty Include="GrainWireTypeScriptFile" />
   </ItemGroup>
@@ -47,28 +54,51 @@
     <Warning Condition="'$(_GrainWireHasTypeScript)' == 'False'"
              Code="GW1001"
              Text="GrainWireTypeScriptFile is set, but this project declares no [RoomContract] interface, so no TypeScript was written." />
-    <PropertyGroup Condition="'$(_GrainWireHasTypeScript)' == 'True'">
-      <_GrainWireTypeScriptPrepared>$(IntermediateOutputPath)GrainWire.Contracts.ts</_GrainWireTypeScriptPrepared>
-    </PropertyGroup>
+    <Error Condition="!$([System.String]::new(';$(_GrainWireFrameworks);').Contains(';$(_GrainWireWritingFramework);'))"
+           Code="GW1004"
+           Text="GrainWireTypeScriptFramework is '$(GrainWireTypeScriptFramework)', which this project does not build for ($(_GrainWireFrameworks)), so nothing would write the TypeScript." />
     <!-- Escaped, so that MSBuild takes the text as one item and does not split it at its semicolons. -->
-    <WriteLinesToFile Condition="'$(_GrainWireHasTypeScript)' == 'True'"
-                      File="$(_GrainWireTypeScriptPrepared)"
+    <WriteLinesToFile Condition="'$(_GrainWireHasTypeScript)' == 'True' and '$(TargetFramework)' == '$(_GrainWireWritingFramework)'"
+                      File="$(GrainWireTypeScriptFile)"
                       Lines="$([MSBuild]::Escape($(_GrainWireTypeScript)))"
                       Overwrite="true"
                       WriteOnlyWhenDifferent="true" />
-    <!-- By hash and not with SkipUnchangedFiles, which compares times: a file whose text is the same stays untouched,
-         so that nothing that watches it runs for no reason. If another compilation is writing it at this moment it
-         may not be readable: then it counts as different. -->
-    <GetFileHash Condition="'$(_GrainWireHasTypeScript)' == 'True'" Files="$(_GrainWireTypeScriptPrepared)">
-      <Output TaskParameter="Hash" PropertyName="_GrainWirePreparedHash" />
-    </GetFileHash>
-    <GetFileHash Condition="'$(_GrainWireHasTypeScript)' == 'True' and Exists('$(GrainWireTypeScriptFile)')" Files="$(GrainWireTypeScriptFile)" ContinueOnError="true">
-      <Output TaskParameter="Hash" PropertyName="_GrainWireWrittenHash" />
-    </GetFileHash>
-    <Copy Condition="'$(_GrainWireHasTypeScript)' == 'True' and '$(_GrainWirePreparedHash)' != '$(_GrainWireWrittenHash)'"
-          SourceFiles="$(_GrainWireTypeScriptPrepared)"
-          DestinationFiles="$(GrainWireTypeScriptFile)"
-          Retries="10"
-          RetryDelayMilliseconds="100" />
+  </Target>
+
+  <!-- What the compilation for one framework made, for the comparison: its source, or nothing when it has no contract. -->
+  <Target Name="GrainWireGetTypeScript" Returns="@(_GrainWireTypeScriptOfFramework)">
+    <ItemGroup>
+      <_GrainWireTypeScriptOfFramework Include="$(TargetFramework)">
+        <Hash>none</Hash>
+        <Hash Condition="'$(_GrainWireHasTypeScript)' == 'True'">$([MSBuild]::StableStringHash($(_GrainWireTypeScript), 'Sha256'))</Hash>
+      </_GrainWireTypeScriptOfFramework>
+    </ItemGroup>
+  </Target>
+
+  <!--
+    Runs in the build of all frameworks, after each has compiled, and asks the same builds what they made. A build of one
+    framework alone (-f, or for a project that references this one) has nothing to compare.
+  -->
+  <Target Name="GrainWireCompareTypeScript" AfterTargets="DispatchToInnerBuilds"
+          Condition="'$(IsCrossTargetingBuild)' == 'true' and '$(GrainWireTypeScriptFile)' != '' and '$(GrainWireTypeScriptFramework)' == '' and '$(NoBuild)' != 'true'">
+    <ItemGroup>
+      <_GrainWireFramework Include="$(TargetFrameworks)" />
+      <_GrainWireFrameworkBuild Include="$(MSBuildProjectFullPath)" AdditionalProperties="TargetFramework=%(_GrainWireFramework.Identity)" />
+    </ItemGroup>
+    <MSBuild Projects="@(_GrainWireFrameworkBuild)" Targets="GrainWireGetTypeScript" BuildInParallel="$(BuildInParallel)" SkipNonexistentTargets="true">
+      <Output TaskParameter="TargetOutputs" ItemName="_GrainWireTypeScriptOfFrameworks" />
+    </MSBuild>
+    <ItemGroup>
+      <_GrainWireWritten Include="@(_GrainWireTypeScriptOfFrameworks)" Condition="'%(Identity)' == '$(_GrainWireWritingFramework)'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_GrainWireWrittenHash>@(_GrainWireWritten->'%(Hash)')</_GrainWireWrittenHash>
+    </PropertyGroup>
+    <ItemGroup>
+      <_GrainWireDiffering Include="@(_GrainWireTypeScriptOfFrameworks)" Condition="'%(Hash)' != '$(_GrainWireWrittenHash)'" />
+    </ItemGroup>
+    <Error Condition="'@(_GrainWireDiffering)' != ''"
+           Code="GW1003"
+           Text="The room contracts of this project make different TypeScript for $(_GrainWireWritingFramework) and for @(_GrainWireDiffering, ', '), and GrainWireTypeScriptFile is one file. Declare them alike for every framework, or set GrainWireTypeScriptFramework to the framework whose contracts the file is to hold. It now holds those of $(_GrainWireWritingFramework)." />
   </Target>
 </Project>
