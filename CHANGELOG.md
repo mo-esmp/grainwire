@@ -171,6 +171,9 @@ First preview.
     `Rules:MaxConnections` is now `Rules:MaxConcurrentCalls`, and `Rules:Secret` signs the requests. `server.py`
     refuses unsigned requests with `401` when `RULES_SECRET` is set, and `npm run e2e:bridge` runs signed.
     `chess_rules.py` asks for `serverNow` with `"clockField": "serverNow"`.
+- Chat sample: the Blazor client has a new look, dark, with a live picture of the user's chats behind the page. An open
+  chat shows which members have it open now, from the room's presence. A line marks the messages that came while the
+  user was away. A message that could not be sent goes back into the box instead of being lost. A phone shows the list or the chat.
 - The delivery sample ([#23](https://github.com/mo-esmp/grainwire/issues/23)), `samples/Delivery`: dinner by bicycle
   through Amsterdam, live on a 3D night map. An order is a room with a customer, a shop and a courier. It shows
   `keep: true` for the steps next to positions that are not kept, a phone caught up after a tunnel and after it was

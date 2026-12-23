@@ -4,37 +4,46 @@
 @inject ChatApi Api
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
+@inject Field Field
 
 @if (string.IsNullOrEmpty(ChatId))
 {
-    <p class="hint empty">Pick a chat, or search for a user to start one.</p>
+    <section class="pane none">
+        <div id="stage"></div>
+        <p class="hint empty">Pick a chat, or search for a user to start one.</p>
+    </section>
 }
 else if (_session?.Error is { } error)
 {
     <section class="pane">
-        <p class="status" id="chat-error" role="alert">@error</p>
-        <p><a href="">Back to your chats</a></p>
+        <div class="pane-head">
+            <div>
+                <p class="status" id="chat-error" role="alert">@error</p>
+                <p><a href="">Back to your chats</a></p>
+            </div>
+        </div>
+        <div id="stage"></div>
     </section>
 }
 else if (_session?.Chat is not { } chat)
 {
     <section class="pane">
-        <p class="status">Connecting…</p>
+        <div class="pane-head"><p class="status">Connecting…</p></div>
+        <div id="stage"></div>
     </section>
 }
 else
 {
     ChatSession session = _session;
     bool group = chat.Kind == "group";
+    IReadOnlyDictionary<string, string> colours = Palette.ForAll(chat.Members, Session.Username);
 
     <section class="pane">
         <header class="pane-head">
+            <a class="back" href="" aria-label="Back to your chats">‹</a>
             <div>
                 <h2 id="chat-title">@(group ? $"# {chat.Title}" : DirectTitle(chat))</h2>
-                @if (group)
-                {
-                    <p class="members" id="members">@string.Join(", ", chat.Members)</p>
-                }
+                <p class="members" id="members">@Presence(session, chat)</p>
             </div>
             @if (group)
             {
@@ -44,6 +53,21 @@ else
                 </div>
             }
         </header>
+        <div id="stage">
+            @* Behind this is the room. js/field.js puts each name where its light is; without it, this is a list. *@
+            <ul id="seats" aria-label="Members of this chat">
+                @foreach (string member in chat.Members)
+                {
+                    <li @key="member" data-seat="@member" class="@State(session, member)" style="--who: @colours[member]">
+                        <b>@(member == Session.Username ? "You" : member)</b>
+                        @if (Where(session, member) is { } where)
+                        {
+                            <small>@where</small>
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
         @if (group && _adding)
         {
             <UserSearch Placeholder="Add a member…" Exclude="chat.Members.ToArray()" OnPicked="AddMemberAsync" />
@@ -57,17 +81,35 @@ else
             {
                 <button id="load-older" class="older" type="button" @onclick="session.LoadOlderAsync">Load older</button>
             }
+            @{ MessageDto? before = null; }
             @foreach (MessageDto message in session.Messages)
             {
-                <p class="message @(message.Sender == Session.Username ? "mine" : "")">
+                bool day = before is null || Day(before) != Day(message);
+                bool missed = message.Id == session.MissedFrom;
+                bool next = !day && !missed && before!.Sender == message.Sender && message.SentAt - before.SentAt < TimeSpan.FromMinutes(5);
+                before = message;
+                @if (day)
+                {
+                    <p class="day">@DayName(message)</p>
+                }
+                @if (missed)
+                {
+                    <p class="missed" id="missed">While you were away</p>
+                }
+                <p @key="message.Id" class="message @(message.Sender == Session.Username ? "mine" : "") @(next ? "next" : "")"
+                   style="--who: @(colours.GetValueOrDefault(message.Sender) ?? Palette.For(message.Sender, Session.Username))">
                     <span class="sender">@message.Sender</span>
                     <span class="text">@message.Text</span>
                     <time datetime="@message.SentAt.ToString("O")">@message.SentAt.ToLocalTime().ToString("HH:mm")</time>
                 </p>
             }
+            @foreach (OutgoingMessage sending in session.Outgoing)
+            {
+                <p @key="@($"out-{sending.Key}")" class="sending"><span>@sending.Text</span> <small>Sending…</small></p>
+            }
         </div>
         <form class="send" @onsubmit="SendAsync" @onsubmit:preventDefault>
-            <input id="message" maxlength="2000" placeholder="Type a message…" autocomplete="off"
+            <input id="message" maxlength="2000" placeholder="Type a message…" aria-label="Message" autocomplete="off"
                    @bind="_text" @bind:event="oninput" />
             <button id="send" class="primary" type="submit">Send</button>
         </form>
@@ -79,7 +121,7 @@ else
     private ChatSession? _session;
     private ElementReference _list;
     private string? _openId;
-    private long _scrolledTo;
+    private (long Newest, int Outgoing) _scrolledTo;
     private string _text = "";
     private bool _adding;
     private bool _disposed;
@@ -102,7 +144,7 @@ else
 
             await CloseSessionAsync();
             _openId = ChatId;
-            _scrolledTo = 0;
+            _scrolledTo = default;
             _text = "";
             _adding = false;
             if (string.IsNullOrEmpty(ChatId))
@@ -124,6 +166,8 @@ else
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        await Field.ShowRoomAsync(Picture());
+
         // Show the newest message, but not when older ones were loaded above.
         // The list exists only while a chat is shown without an error; before that the reference is stale or empty.
         if (_session is not { Chat: not null, Error: null } shown || string.IsNullOrEmpty(ChatId))
@@ -131,7 +175,7 @@ else
             return;
         }
 
-        long newest = shown.Messages is { Count: > 0 } messages ? messages[^1].Id : 0;
+        (long, int) newest = (shown.Messages is { Count: > 0 } messages ? messages[^1].Id : 0, shown.Outgoing.Count);
         if (newest != _scrolledTo)
         {
             _scrolledTo = newest;
@@ -149,13 +193,78 @@ else
     private string DirectTitle(ChatView chat) =>
         chat.Members.FirstOrDefault(member => member != Session.Username) ?? "Chat";
 
+    private string State(ChatSession session, string member) => session.StatusOf(member) switch
+    {
+        MemberStatus.Online => "here",
+        MemberStatus.Reconnecting => "lost",
+        _ => "out",
+    };
+
+    private string? Where(ChatSession session, string member) => State(session, member) switch
+    {
+        "here" => null,
+        "lost" => "connection lost",
+        _ => "not here",
+    };
+
+    private string Presence(ChatSession session, ChatView chat)
+    {
+        if (session.IsAway)
+        {
+            return "Waiting for the connection";
+        }
+
+        if (chat.Kind != "group")
+        {
+            return State(session, DirectTitle(chat)) switch
+            {
+                "here" => "Has this chat open now",
+                "lost" => "Connection lost, coming back",
+                _ => "Not here now. Messages wait in their list.",
+            };
+        }
+
+        int here = chat.Members.Count(member => session.StatusOf(member) == MemberStatus.Online);
+        return $"{here} of {chat.Members.Count} members here now";
+    }
+
+    private static DateTime Day(MessageDto message) => message.SentAt.ToLocalTime().Date;
+
+    private static string DayName(MessageDto message)
+    {
+        DateTime day = Day(message);
+        return (DateTime.Today - day).Days switch
+        {
+            0 => "Today",
+            1 => "Yesterday",
+            _ => day.ToString(day.Year == DateTime.Today.Year ? "dddd d MMMM" : "d MMMM yyyy"),
+        };
+    }
+
+    /// <summary>What the picture behind the page shows of the open chat, or null when none is open.</summary>
+    private FieldRoom? Picture()
+    {
+        if (_session is not { Chat: { } chat, Error: null } session || Session.Username is not { } me)
+        {
+            return null;
+        }
+
+        IReadOnlyDictionary<string, string> colours = Palette.ForAll(chat.Members, me);
+        return new FieldRoom(
+            chat.Id,
+            me,
+            [.. chat.Members.Select(member => new FieldPerson(member, colours[member], State(session, member)))],
+            [.. session.Messages.TakeLast(24).Select(message => new FieldMessage(message.Id, colours.GetValueOrDefault(message.Sender) ?? Palette.For(message.Sender, me), message.Text.Length))]);
+    }
+
     private async Task SendAsync()
     {
         string text = _text;
         _text = "";
-        if (_session is { } session)
+        if (_session is { } session && !await session.SendAsync(text) && _text.Length == 0 && session == _session)
         {
-            await session.SendAsync(text);
+            // It was not sent: the user gets it back, unless they are already writing something else.
+            _text = text;
         }
     }
 

@@ -12,9 +12,9 @@ const apps = [
   { id: "delivery", name: "Live delivery", shot: delivery, alt: "The delivery sample: a courier rides along the canals of Amsterdam at night, and the customer sees the way and the minutes left", path: "Delivery",
     text: "Dinner comes by bicycle through Amsterdam. The customer, the shop and the courier share one room for each order, and everyone sees it move on a live map of the real streets.",
     shows: ["A phone that comes out of a tunnel gets the steps it missed, in order", "The courier’s position is sent each second and never stored", "A shop that doesn’t answer in time: the room cancels the order by itself", "Ride for the city yourself, or run a kitchen", "The shop’s till answers over plain HTTP and can retry safely"] },
-  { id: "chat", name: "Chat", shot: chat, alt: "The chat sample: a private chat between two people", path: "Chat",
-    text: "Private and group chat in an ordinary ASP.NET app. The database keeps the messages; rooms carry what happens live.",
-    shows: ["Sign-in with a JWT that the API and the live connection share", "Unread counts and invites on each user’s own channel", "A Web API that tells open rooms about changes", "History that survives a server restart"] },
+  { id: "chat", name: "Chat", shot: chat, alt: "The chat sample: a group chat. On the right, three people stand on the circle of the room and one outside it, and a message runs to them", path: "Chat",
+    text: "Private and group chat in an ordinary ASP.NET app. The database keeps the messages, and rooms carry what happens live: you see who has the chat open, and each message on its way to them.",
+    shows: ["Sign-in with a JWT that the API and the live connection share", "Who has the chat open right now, from the room’s own presence", "Unread counts and invites on each user’s own channel", "A Web API that tells open rooms about changes", "History that survives a server restart"] },
 ];
 const run = `git clone https://github.com/mo-esmp/grainwire
 cd grainwire/clients/ts

@@ -4,13 +4,14 @@
 @inject Session Session
 @inject Inbox Inbox
 @inject ChatApi Api
+@inject Field Field
 @inject NavigationManager Navigation
 
 <PageTitle>GrainWire Chat</PageTitle>
 
 @if (Session.IsSignedIn)
 {
-    <main class="chats">
+    <main class="chats @(Id is null ? "" : "open")">
         <aside class="sidebar">
             <UserSearch Placeholder="Search users to chat with…" OnPicked="OpenDirectAsync" />
             <button id="new-group" type="button" @onclick="() => _newGroup = true">+ New group</button>
@@ -56,6 +57,7 @@
         }
 
         Inbox.Changed += OnInboxChanged;
+        Inbox.Arrived += OnArrived;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -64,6 +66,8 @@
         {
             await Inbox.StartAsync();
         }
+
+        await Field.ShowChatsAsync(Inbox.Chats);
     }
 
     private async Task OpenDirectAsync(string user)
@@ -89,5 +93,11 @@
     // The inbox raises its event on whatever thread the news arrived on.
     private void OnInboxChanged() => _ = InvokeAsync(StateHasChanged);
 
-    public void Dispose() => Inbox.Changed -= OnInboxChanged;
+    private void OnArrived(string chatId, MessageDto message) => _ = InvokeAsync(() => Field.HearAsync(chatId, message.Sender));
+
+    public void Dispose()
+    {
+        Inbox.Changed -= OnInboxChanged;
+        Inbox.Arrived -= OnArrived;
+    }
 }

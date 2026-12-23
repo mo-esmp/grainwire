@@ -24,6 +24,12 @@ public sealed class Inbox(ChatConnection connection, ChatApi api, Session sessio
     /// <summary>Called whenever the list or the error changes. It can be called on any thread.</summary>
     public event Action? Changed;
 
+    /// <summary>
+    /// Called for each new message in any of the user's chats, their own too, with the chat's id and the message. It
+    /// can be called on any thread.
+    /// </summary>
+    public event Action<string, MessageDto>? Arrived;
+
     /// <summary>The user's chats, the one with the newest message first.</summary>
     public IReadOnlyList<ChatSummary> Chats
     {
@@ -190,6 +196,11 @@ public sealed class Inbox(ChatConnection connection, ChatApi api, Session sessio
 
     private void OnActivity(InboxEvent activity)
     {
+        if (activity.Message is { } message)
+        {
+            Arrived?.Invoke(activity.ChatId, message);
+        }
+
         bool known;
         lock (_gate)
         {

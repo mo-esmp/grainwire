@@ -8,7 +8,7 @@ namespace ChatSample.BlazorClient.Chat;
 /// messages through the API and adds the new ones that arrive as events. The page only draws what is here, and
 /// disposes the session when it is done.
 /// </summary>
-public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox inbox) : IAsyncDisposable
+public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox inbox, Session user) : IAsyncDisposable
 {
     private const int PageSize = 50; // the server's history page
 
@@ -17,10 +17,14 @@ public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox in
     private readonly object _gate = new();
     private readonly List<IDisposable> _subscriptions = [];
     private IReadOnlyList<MessageDto> _messages = [];
+    private IReadOnlyList<OutgoingMessage> _outgoing = [];
     private Room<ChatView>? _room;
     private string? _chatId;
     private long _markedRead;   // the read position the server has confirmed
     private long _markingRead;  // the read position being sent now, or 0
+    private int _sent;          // numbers the messages the user sends
+    private int _unread;        // how many messages were unread when the chat was opened
+    private long? _awayAfter;   // the newest message shown when the connection dropped, until the chat has caught up
     private bool _hasOlder;
     private bool _disposed;
     private bool _retryWhenConnected;
@@ -43,6 +47,27 @@ public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox in
         }
     }
 
+    /// <summary>The user's messages that the server has not answered yet, oldest first.</summary>
+    public IReadOnlyList<OutgoingMessage> Outgoing
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _outgoing;
+            }
+        }
+    }
+
+    /// <summary>True while the connection is lost: who is in the chat is then not known.</summary>
+    public bool IsAway => connection.State != ConnectionState.Connected;
+
+    /// <summary>
+    /// The first message that came while the user was away, or null: unread when the chat was opened, or sent while
+    /// the connection was lost.
+    /// </summary>
+    public long? MissedFrom { get; private set; }
+
     /// <summary>True when there may be older messages than the ones loaded.</summary>
     public bool HasOlder
     {
@@ -62,6 +87,13 @@ public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox in
     public string? Error { get; private set; }
 
     /// <summary>
+    /// Whether a member of the chat has it open now: online, reconnecting, or left when they do not have it open. A
+    /// member of the chat is a member of its room only while they do.
+    /// </summary>
+    public MemberStatus StatusOf(string username) =>
+        _room?.Members.FirstOrDefault(member => member.Player == username)?.Status ?? MemberStatus.Left;
+
+    /// <summary>
     /// Joins the chat room. The chat and its messages arrive with the first snapshot.
     /// </summary>
     /// <returns>False when the chat could not be opened; <see cref="Error"/> then says why.</returns>
@@ -70,6 +102,7 @@ public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox in
         _chatId = chatId;
 
         // From now on the user sees this chat, so its new messages are not unread.
+        _unread = inbox.Chats.FirstOrDefault(chat => chat.Id == chatId)?.Unread ?? 0;
         inbox.OpenChatId = chatId;
         return await JoinAsync();
     }
@@ -78,31 +111,50 @@ public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox in
     /// Sends a message. A message the server did not answer is never sent again: the newest messages are loaded
     /// instead, to see whether it arrived.
     /// </summary>
-    public async Task SendAsync(string text)
+    /// <returns>False when the message was certainly not sent, so that the user can have the text back.</returns>
+    public async Task<bool> SendAsync(string text)
     {
         if (_room is not { } room || string.IsNullOrWhiteSpace(text))
         {
-            return;
+            return false;
         }
 
+        OutgoingMessage outgoing;
+        lock (_gate)
+        {
+            outgoing = new OutgoingMessage(++_sent, text.Trim());
+            _outgoing = [.. _outgoing, outgoing];
+            MissedFrom = null;
+        }
+
+        Notify();
         try
         {
             MessageDto sent = await room.RequestAsync<MessageDto>("send", new SendRequest(text));
             Merge([sent], older: false);
+            RemoveOutgoing(outgoing);
             await MarkNewestReadAsync();
+            return true;
         }
         catch (OutcomeUnknownException)
         {
             Flash("No answer from the server. Checking…");
             await LoadNewestAsync();
+            return true;
         }
         catch (RejectedException error) when (error.Code == "not-member")
         {
             Fail(NoLongerMember);
+            return false;
         }
         catch (GrainWireClientException error)
         {
             Flash(Describe(error, "That did not work."));
+            return false;
+        }
+        finally
+        {
+            RemoveOutgoing(outgoing);
         }
     }
 
@@ -217,6 +269,12 @@ public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox in
             _subscriptions.Add(room.On<MessageDto>("message", message =>
             {
                 Merge([message], older: false);
+                if (message.Sender == user.Username && Outgoing.FirstOrDefault(sent => sent.Text == message.Text) is { } outgoing)
+                {
+                    // The room's event can be here before the answer to the command. The message is shown once.
+                    RemoveOutgoing(outgoing);
+                }
+
                 _ = MarkNewestReadAsync();
             }));
 
@@ -238,10 +296,12 @@ public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox in
                 }
             }));
 
+            // Who has the chat open: the members of the room, which are not the members of the chat.
+            _subscriptions.Add(room.OnPresence(_ => Notify()));
             _subscriptions.Add(room.OnClosed(OnClosed));
         }
 
-        connection.StateChanged += Notify;
+        connection.StateChanged += OnConnectionChanged;
         Error = null;
         Notify();
         return true;
@@ -257,6 +317,19 @@ public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox in
         connection.StateChanged -= RetryWhenConnected;
         _retryWhenConnected = false;
         _ = JoinAsync();
+    }
+
+    private void OnConnectionChanged()
+    {
+        if (connection.State != ConnectionState.Connected)
+        {
+            lock (_gate)
+            {
+                _awayAfter ??= _messages.Count > 0 ? _messages[^1].Id : 0;
+            }
+        }
+
+        Notify();
     }
 
     private void OnClosed(ClosedInfo closed)
@@ -304,7 +377,7 @@ public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox in
         _subscriptions.Clear();
         Room<ChatView>? room = _room;
         _room = null;
-        connection.StateChanged -= Notify;
+        connection.StateChanged -= OnConnectionChanged;
         return room;
     }
 
@@ -327,12 +400,46 @@ public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox in
         {
             IReadOnlyList<MessageDto> page = await api.GetMessagesAsync(chatId, null);
             Merge(page, older: false, shownBefore);
+            MarkUnread(page);
             await MarkNewestReadAsync();
         }
         catch (ApiException error)
         {
             OnApiError(error);
         }
+    }
+
+    /// <summary>
+    /// The newest page is here. The first time, this finds the first message that was unread when the chat was opened;
+    /// after a lost connection, the chat has caught up.
+    /// </summary>
+    private void MarkUnread(IReadOnlyList<MessageDto> page)
+    {
+        lock (_gate)
+        {
+            if (_unread > 0)
+            {
+                MissedFrom = page.Where(message => message.Sender != user.Username).TakeLast(_unread).FirstOrDefault()?.Id;
+                _unread = 0;
+            }
+
+            if (connection.State == ConnectionState.Connected)
+            {
+                _awayAfter = null;
+            }
+        }
+
+        Notify();
+    }
+
+    private void RemoveOutgoing(OutgoingMessage message)
+    {
+        lock (_gate)
+        {
+            _outgoing = [.. _outgoing.Where(other => other.Key != message.Key)];
+        }
+
+        Notify();
     }
 
     /// <summary>
@@ -344,6 +451,13 @@ public sealed class ChatSession(ChatConnection connection, ChatApi api, Inbox in
     {
         lock (_gate)
         {
+            if (!older && _awayAfter is { } seen
+                && incoming.FirstOrDefault(message => message.Id > seen && message.Sender != user.Username) is { } missed
+                && (MissedFrom is not { } first || first <= seen || missed.Id < first))
+            {
+                MissedFrom = missed.Id;
+            }
+
             if (!older && shownBefore is { } shown && incoming.Count >= PageSize && incoming[0].Id > shown)
             {
                 // A full newest page that starts after what was shown: messages in between may be missing, and
