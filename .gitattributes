@@ -3,5 +3,7 @@
 *.json text eol=lf
 *.md text eol=lf
 *.ts text eol=lf
+# A copy from another repository (site/scripts/mqttwire.mjs), folded in the diff of a pull request.
+site/mqttwire/** linguist-generated
 *.png binary
 *.gcdump binary

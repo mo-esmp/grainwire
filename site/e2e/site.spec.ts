@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-const pages = ["/", "/features/", "/mqttwire/", "/built-with/", "/is-it-for-you/", "/benchmarks/", "/status/", "/docs/", "/docs/getting-started/", "/docs/rooms/", "/404.html"];
+const pages = ["/", "/features/", "/mqttwire/", "/built-with/", "/is-it-for-you/", "/benchmarks/", "/status/", "/docs/", "/docs/getting-started/", "/docs/rooms/", "/docs/mqttwire/", "/docs/mqttwire/mqtt-support/", "/404.html"];
 
 async function openHome(page: Page): Promise<void> {
   // Without motion a change is there at once, and a browser without a graphics card is slow to draw it.
@@ -267,6 +267,30 @@ test("the menu opens on a phone", async ({ page }) => {
   await page.getByRole("button", { name: "Menu" }).click();
   await link.click();
   await expect(page).toHaveURL(/built-with/);
+});
+
+test("the docs of MqttWire have a menu of their own, one step from the docs of GrainWire", async ({ page }) => {
+  await page.goto("/docs/metrics/");
+  const menu = page.getByRole("navigation", { name: "Main" });
+  const products = page.getByRole("navigation", { name: "Docs of" });
+  await expect(products.locator("[aria-current]")).toHaveText("GrainWire");
+  await expect(menu.getByRole("link", { name: "Room contracts" })).toBeVisible();
+
+  await products.getByRole("link", { name: "MqttWire" }).click();
+  await expect(page).toHaveURL(/\/docs\/mqttwire\/$/);
+  await expect(page.locator("main")).toContainText("These pages describe MqttWire 0.1.0-preview.");
+  await expect(menu.getByRole("link", { name: "Room contracts" })).toHaveCount(0);
+  await menu.getByRole("link", { name: "Metrics" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("MqttWire metrics");
+  await expect(products.locator("[aria-current]")).toHaveText("MqttWire");
+
+  // The pages of one product follow each other, and the last one does not lead into the other product.
+  await page.goto("/docs/changelog/");
+  await expect(page.locator("a[rel=prev]")).toHaveCount(1);
+  await expect(page.locator("a[rel=next]")).toHaveCount(0);
+  await page.goto("/docs/mqttwire/");
+  await expect(page.locator("a[rel=prev]")).toHaveCount(0);
+  await expect(page.locator("a[rel=next]")).toHaveAttribute("href", "/docs/mqttwire/getting-started/");
 });
 
 test("the docs can be searched", async ({ page }) => {

@@ -46,3 +46,4 @@ starlight-toc a[aria-current="true"]::before {
 }
 
 .banner img { width: 100%; border-radius: 5px; }
+.banner.wide img { aspect-ratio: 3; object-fit: cover; }

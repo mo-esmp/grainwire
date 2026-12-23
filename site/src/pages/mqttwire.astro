@@ -5,7 +5,7 @@ import Points from "../components/Points.astro";
 import Page from "../layouts/Page.astro";
 import { mqttwire } from "../links";
 
-const doc = (name: string) => `${mqttwire}/blob/main/docs/${name}.md`;
+const doc = (name: string) => `/docs/mqttwire/${name}/`;
 const code = `builder.Services.AddMqttWireServer<ChatHandler>();
 
 WebApplication app = builder.Build();
@@ -42,7 +42,7 @@ const parts: { title: string; colour: string; items: [string, string, string][] 
       <p class="also">Measured on one noisy virtual machine with 10 cores, so read them as good to a few percent. <a href={doc("performance")}>Every run and its method</a></p>
     </section>
     <section class="band two">
-      <div class="prose"><h2>A connection server, not a broker</h2><p>MqttWire speaks MQTT 5 with each client: connecting, QoS 0, 1 and 2, limits and shutdown. It doesn’t route messages by itself. Your app does, through a handler, so nothing is delivered that your code didn’t send.</p><p><a href={doc("getting-started")}>Getting started</a> builds a running chat in about ten minutes.</p></div>
+      <div class="prose"><h2>A connection server, not a broker</h2><p>MqttWire speaks MQTT 5 with each client: connecting, QoS 0, 1 and 2, limits and shutdown. It doesn’t route messages by itself. Your app does, through a handler, so nothing is delivered that your code didn’t send.</p><p><a href={doc("getting-started")}>Getting started</a> builds a running chat in about ten minutes. <a href="/docs/mqttwire/">All the MqttWire docs</a></p></div>
       <div class="code"><Code code={code} lang="csharp" theme="night-owl" /></div>
     </section>
     {parts.map((part) => (

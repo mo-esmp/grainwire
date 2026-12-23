@@ -21,14 +21,28 @@ npm run e2e        # builds, then runs the browser tests (npx playwright install
 | `src/match.ts`, `src/opponent.ts`, `src/components/Match.astro` | The chess sample to play on the page about apps: two boards and the room between them, drawn like the sample's own board. `src/opponent.ts` answers for the player the visitor does not play. The rules come from [chess.js](https://github.com/jhlywa/chess.js) |
 | `src/assets/scene`, `public/og.png` | Pictures of the field: the first view of each page until the scene runs, the banner of the docs, and the picture for shared links |
 | `scripts/pictures.mjs` | Takes those pictures. After a change to the scene: `npm run build && npm run pictures && npm run build` |
-| `src/content/docs/docs.md` | The start page of the docs |
-| `scripts/docs-pages.mjs` | Which files of `/docs` are pages of the site, with their titles and order |
-| `scripts/docs.mjs` | Writes those pages from `/docs` and `CHANGELOG.md` before each build. Edit the files in `/docs`, not what it writes |
+| `src/content/docs/docs.md`, `src/content/mqttwire.md` | The start pages of the docs, of GrainWire and of MqttWire |
+| `scripts/docs-pages.mjs` | Which files of `/docs`, and of MqttWire's docs, are pages of the site, with their titles and order |
+| `mqttwire` | A copy of MqttWire's docs at one of its releases. Edit them in [their own repository](https://github.com/mo-esmp/mqttwire), not here |
+| `scripts/mqttwire.mjs` | Makes that copy |
+| `src/docs-menu.ts`, `src/components/DocsMenu.astro` | The menu beside the docs: one for each of the two products, and the way between them |
+| `scripts/docs.mjs` | Writes those pages from `/docs`, `CHANGELOG.md` and `site/mqttwire` before each build. Edit the files in `/docs`, not what it writes |
 | `scripts/check-links.mjs` | Fails the build on a link, a picture or an anchor that does not exist |
 
 A link in `/docs` to another docs page becomes a link inside the site; a link to any other file becomes a link to
 GitHub. The pictures in `src/assets/shots` are of the samples and the dashboard, running; `heist.jpg` is of a design
 study.
+
+## MqttWire's docs
+
+The site shows the docs of one release of MqttWire: the one that the gateway and the .NET client run on
+(`Directory.Packages.props`), which is also what `dotnet add package` installs. When GrainWire moves to a newer release,
+copy its docs and commit what changed:
+
+```bash
+npm run mqttwire -- v0.1.0-preview.7
+npm run build      # fails if a page was renamed or a link no longer leads anywhere
+```
 
 ## Publishing
 

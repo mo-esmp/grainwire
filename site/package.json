@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "docs": "node scripts/docs.mjs",
+    "mqttwire": "node scripts/mqttwire.mjs",
     "dev": "npm run docs && astro dev",
     "typecheck": "npm run docs && astro check",
     "build": "npm run docs && astro build && node scripts/check-links.mjs",

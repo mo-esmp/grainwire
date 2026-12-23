@@ -29,7 +29,7 @@ differs from it.
 | `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). It names no type of the MQTT server, so that it also builds against the last gateway on MQTTnet. |
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
 | `docs` | The user docs, the wire protocol (`protocol.md`) and its example messages (`protocol-golden/`), the rules protocol (`rules-protocol.md`) and its example messages (`rules-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
-| `site` | The website, grainwire.dev, on Astro and Starlight ([its README](site/README.md)): the home page and its 3D field of rooms and servers (`src/scene`, Three.js, no server), which is behind the other pages too, the pages about features, MqttWire, apps, fit, benchmarks and status, and the docs, which `scripts/docs.mjs` writes from `docs/*.md` and `CHANGELOG.md` at each build. `scripts/docs-pages.mjs` lists the docs pages. |
+| `site` | The website, grainwire.dev, on Astro and Starlight ([its README](site/README.md)): the home page and its 3D field of rooms and servers (`src/scene`, Three.js, no server), which is behind the other pages too, the pages about features, MqttWire, apps, fit, benchmarks and status, and the docs, which `scripts/docs.mjs` writes from `docs/*.md` and `CHANGELOG.md` at each build, and from the copy of MqttWire's docs in `mqttwire/` (made by `npm run mqttwire`, never edited here). `scripts/docs-pages.mjs` lists the docs pages. |
 | `docs/specs`, `docs/plans`, `docs/adr` | Designs, implementation plans, decision records. [GrainWire on MqttWire](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md) sets the next releases and the order of work. |
 | `.github` | CI (`workflows/ci.yml`) and the issue templates. |
 
@@ -176,7 +176,7 @@ Follow `.editorconfig`; these supplement it:
   * `docs/security.md`: whenever a limit, a default or a check changes.
   * `docs/dashboard.md`: whenever the dashboard's page, its API or who may open it changes.
   * `README.md` and `clients/ts/README.md`: whenever usage changes.
-  * `site`: whenever what a page there says changes, such as a feature, a limit, a benchmark figure, the state of the packages or a sample. A new page in `docs` for users is added to `site/scripts/docs-pages.mjs`.
+  * `site`: whenever what a page there says changes, such as a feature, a limit, a benchmark figure, the state of the packages or a sample. A new page in `docs` for users is added to `site/scripts/docs-pages.mjs`. A new version of MqttWire in `Directory.Packages.props` brings its docs along (`site/README.md`).
 
 ## Branches, Commits & Pull Requests
 

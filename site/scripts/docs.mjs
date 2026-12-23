@@ -1,31 +1,56 @@
-// Writes the site's docs pages from the Markdown files in /docs and the changelog, which stay the only source.
+// Writes the site's docs pages from Markdown files, which stay the only source: the ones of GrainWire in /docs and its
+// changelog, and the ones of MqttWire, copied into site/mqttwire (scripts/mqttwire.mjs).
 // Runs before every dev, typecheck and build. What it writes is ignored by git.
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { pages } from "./docs-pages.mjs";
+import { pages, wirePages } from "./docs-pages.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const out = path.join(root, "site/src/content/docs/docs");
-const github = "https://github.com/mo-esmp/grainwire";
-const bySource = new Map(pages.map((page) => [page.source, page]));
+const site = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const root = path.dirname(site);
+const out = path.join(site, "src/content/docs/docs");
+const copy = path.join(site, "mqttwire");
+const { ref, files } = JSON.parse(await readFile(path.join(copy, "source.json"), "utf8"));
 
-/** A link of a file in the repository, as a page of the site when there is one, and as a file on GitHub otherwise. */
-function rewrite(target, source) {
-  if (/^([a-z]+:|#|\/)/i.test(target)) return target;
-  const [file, anchor] = target.split("#");
-  const repoPath = path.posix.normalize(path.posix.join(path.posix.dirname(source), file));
-  const suffix = anchor ? `#${anchor}` : "";
-  const page = bySource.get(repoPath);
-  if (page) return `/docs/${page.slug}/${suffix}`;
+/** Whether a path of the repository is a file or a folder: "blob" or "tree" in GitHub's addresses, or null. */
+const kinds = {
+  grainwire: (file) => (existsSync(path.join(root, file)) ? (statSync(path.join(root, file)).isDirectory() ? "tree" : "blob") : null),
+  mqttwire: (file) => (files.includes(file) ? "blob" : files.some((other) => other.startsWith(`${file}/`)) ? "tree" : null),
+};
+const products = [
+  { github: "https://github.com/mo-esmp/grainwire", from: root, at: "/docs/", branch: "main", pages, kind: kinds.grainwire },
+  { github: "https://github.com/mo-esmp/mqttwire", from: copy, at: "/docs/mqttwire/", branch: ref, pages: wirePages, kind: kinds.mqttwire },
+];
 
-  const onDisk = path.join(root, repoPath);
-  if (repoPath.startsWith("..") || !existsSync(onDisk)) throw new Error(`${source} links to ${target}, which does not exist.`);
-  return `${github}/${statSync(onDisk).isDirectory() ? "tree" : "blob"}/main/${repoPath.replace(/\/$/, "")}${suffix}`;
+/** The page of the site that a file of a repository is, or undefined. */
+function pageOf(product, file) {
+  const page = product.pages.find((other) => other.source === file);
+  return page && `${product.at}${page.slug}/`;
 }
 
-function convert(markdown, page) {
+/** A link of a file in a repository, as a page of the site when there is one, and as a file on GitHub otherwise. */
+function rewrite(target, source, product) {
+  for (const other of products) {
+    // The two repositories link to each other's files on GitHub.
+    const [, file, suffix = ""] = new RegExp(`^${other.github}/blob/main/([^#]+)(#.*)?$`, "i").exec(target) ?? [];
+    const page = file && pageOf(other, file);
+    if (page) return page + suffix;
+  }
+
+  if (/^([a-z]+:|#|\/)/i.test(target)) return target;
+  const [file, anchor] = target.split("#");
+  const repoPath = path.posix.normalize(path.posix.join(path.posix.dirname(source), file)).replace(/\/$/, "");
+  const suffix = anchor ? `#${anchor}` : "";
+  const page = pageOf(product, repoPath);
+  if (page) return page + suffix;
+
+  const kind = repoPath.startsWith("..") ? null : product.kind(repoPath);
+  if (!kind) throw new Error(`${source} links to ${target}, which does not exist.`);
+  return `${product.github}/${kind}/${product.branch}/${repoPath}${suffix}`;
+}
+
+function convert(markdown, page, product) {
   const lines = markdown.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n").split("\n");
   if (!lines[0].startsWith("# ")) throw new Error(`${page.source} does not start with a heading.`);
   let fence = "";
@@ -35,23 +60,30 @@ function convert(markdown, page) {
     else if (mark && mark.startsWith(fence)) fence = "";
     if (mark || fence) return line;
     // Inline code is left alone: a link in it is an example.
-    return line.replace(/(`+)(?!`).*?[^`]\1(?!`)|\]\(([^)\s]+)\)/g, (all, _ticks, target) => (target ? `](${rewrite(target, page.source)})` : all));
+    return line.replace(/(`+)(?!`).*?[^`]\1(?!`)|\]\(([^)\s]+)\)/g, (all, _ticks, target) => (target ? `](${rewrite(target, page.source, product)})` : all));
   });
 
   const front = [
     "---",
     `title: ${JSON.stringify(page.title)}`,
     `description: ${JSON.stringify(page.description)}`,
-    `editUrl: ${github}/edit/main/${page.source}`,
+    `editUrl: ${product.github}/edit/main/${page.source}`,
     "---",
   ];
   return `${front.join("\n")}\n${body.join("\n")}`;
 }
 
 await rm(out, { recursive: true, force: true });
-await mkdir(out, { recursive: true });
-for (const page of pages) {
-  const markdown = await readFile(path.join(root, page.source), "utf8");
-  await writeFile(path.join(out, `${page.slug}.md`), convert(markdown, page));
+for (const product of products) {
+  const folder = path.join(out, product.at.replace(/^\/docs\//, ""));
+  await mkdir(folder, { recursive: true });
+  for (const page of product.pages) {
+    const markdown = await readFile(path.join(product.from, page.source), "utf8");
+    await writeFile(path.join(folder, `${page.slug}.md`), convert(markdown, page, product));
+  }
 }
-console.log(`Wrote ${pages.length} docs pages.`);
+
+// The start page of MqttWire's docs is written here, and says which version they are of.
+const start = await readFile(path.join(site, "src/content/mqttwire.md"), "utf8");
+await writeFile(path.join(out, "mqttwire/index.md"), start.replaceAll("{version}", ref.replace(/^v/, "")).replaceAll("{ref}", ref));
+console.log(`Wrote ${pages.length} docs pages of GrainWire and ${wirePages.length} of MqttWire ${ref}.`);

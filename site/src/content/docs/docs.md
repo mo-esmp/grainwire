@@ -33,4 +33,8 @@ New to GrainWire? [Getting started](/docs/getting-started/) builds a chat room i
 - [Benchmark reports](/docs/benchmarks/): every run, with its method. The [short version](/benchmarks/) is one page.
 - [Changelog](/docs/changelog/)
 
+## MqttWire
+
+GrainWire's connections run on MqttWire, an MQTT 5 server and client that also works alone. [Its docs](/docs/mqttwire/) are here too.
+
 These pages come from the [docs folder](https://github.com/mo-esmp/grainwire/tree/main/docs) of the repository and describe its main branch.
