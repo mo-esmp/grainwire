@@ -162,7 +162,8 @@ First preview.
     client refuses it.
 - The chess sample, the wire protocol, benchmarks and documentation.
   - Chess sample: both browser clients have a new board. White's side is teal and black's is blue, the pieces are
-    drawn, a piece slides to its new square, and the board fades while the connection is lost.
+    drawn, a piece slides to its new square and leaves a trail that shows the last move, and the board fades while the
+    connection is lost.
 - A second chess server whose rules are written in Python: a bridge grain hands every room operation to an
   external rules service over HTTP and applies its decision.
   - It now uses `GrainWire.Rules` (below): `ChessRoom : RulesRoomGrain` and `AddRules("chess", ...)`, and its own
@@ -170,12 +171,13 @@ First preview.
     `Rules:MaxConnections` is now `Rules:MaxConcurrentCalls`, and `Rules:Secret` signs the requests. `server.py`
     refuses unsigned requests with `401` when `RULES_SECRET` is set, and `npm run e2e:bridge` runs signed.
     `chess_rules.py` asks for `serverNow` with `"clockField": "serverNow"`.
-- The feed sample ([#23](https://github.com/mo-esmp/grainwire/issues/23)), `samples/Feed`: notice feeds whose rooms
-  keep what is posted. It shows `keep: true` next to an event that is not kept, a client caught up after a dropped
-  connection and after it was removed, `historyGap` and paging back with `history()`, a private kept event for a
-  player who is not in the room (`@name` mentions), a storage provider so that a feed outlives its readers, and an
-  HTTP endpoint that posts with `IRoomCommands` and an idempotency key. A TypeScript browser client with Playwright
-  tests. The chat sample keeps its own history, and its README says why.
+- The delivery sample ([#23](https://github.com/mo-esmp/grainwire/issues/23)), `samples/Delivery`: dinner by bicycle
+  through Amsterdam, live on a 3D night map. An order is a room with a customer, a shop and a courier. It shows
+  `keep: true` for the steps next to positions that are not kept, a phone caught up after a tunnel and after it was
+  removed, history read after a reload, private kept notes, a view for each member, deadlines, two kinds of rooms that
+  talk to each other, notices to a person, and tills that answer over HTTP with `IRoomCommands` and an idempotency
+  key. The couriers, shops and customers are simulated with the .NET client, and a visitor can take the place of each.
+  The streets are an extract of OpenStreetMap in the repository. A TypeScript browser client with Playwright tests.
 - **Room ids are kept out of the logs** ([#44](https://github.com/mo-esmp/grainwire/issues/44)): GrainWire's log lines
   name a room by its type and a value that stands for its id, `chess/#3f9a1c0e7b2d4a65`, so that whoever reads the
   logs does not learn the ids of private rooms ([Logs](docs/security.md#logs)).

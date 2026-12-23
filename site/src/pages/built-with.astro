@@ -4,17 +4,17 @@ import Page from "../layouts/Page.astro";
 import Heist from "../components/Heist.astro";
 import Match from "../components/Match.astro";
 import chat from "../assets/shots/chat.jpg";
-import feed from "../assets/shots/feed.jpg";
+import delivery from "../assets/shots/delivery.jpg";
 import { repo } from "../links";
 
 const chess = ["The server refuses an illegal move, and the board doesn’t change", "The clock runs out on the server, even with nobody connected", "A player who is gone for more than a minute forfeits", "One contract shared by the server, a TypeScript page and a Blazor app", "The same game with its rules in Python"];
 const apps = [
+  { id: "delivery", name: "Live delivery", shot: delivery, alt: "The delivery sample: a courier rides along the canals of Amsterdam at night, and the customer sees the way and the minutes left", path: "Delivery",
+    text: "Dinner comes by bicycle through Amsterdam. The customer, the shop and the courier share one room for each order, and everyone sees it move on a live map of the real streets.",
+    shows: ["A phone that comes out of a tunnel gets the steps it missed, in order", "The courier’s position is sent each second and never stored", "A shop that doesn’t answer in time: the room cancels the order by itself", "Ride for the city yourself, or run a kitchen", "The shop’s till answers over plain HTTP and can retry safely"] },
   { id: "chat", name: "Chat", shot: chat, alt: "The chat sample: a private chat between two people", path: "Chat",
     text: "Private and group chat in an ordinary ASP.NET app. The database keeps the messages; rooms carry what happens live.",
     shows: ["Sign-in with a JWT that the API and the live connection share", "Unread counts and invites on each user’s own channel", "A Web API that tells open rooms about changes", "History that survives a server restart"] },
-  { id: "feed", name: "Feed", shot: feed, alt: "The feed sample: notices under a line that says While you were away", path: "Feed",
-    text: "Notice boards for a team: releases, incidents, deploys. There is no database and no history API, because the room keeps what is posted.",
-    shows: ["Readers who were away are caught up, in order", "Older notices load page by page", "A mention that only one person can read", "Another system can post through an HTTP endpoint and retry safely"] },
 ];
 const run = `git clone https://github.com/mo-esmp/grainwire
 cd grainwire/clients/ts
@@ -24,7 +24,7 @@ npm ci && npm run build
 cd ../../..
 dotnet run -f net11.0 --project samples/Chess/Chess.Server`;
 ---
-<Page scene="built-with" title="Built with GrainWire" heading="Look inside three rooms" description="Games and apps built on GrainWire: online chess, private and group chat, and team notice feeds, each with its full source.">
+<Page scene="built-with" title="Built with GrainWire" heading="Look inside three rooms" description="Games and apps built on GrainWire: online chess, live delivery tracking on a map, and private and group chat, each with its full source.">
   <p slot="lead">Each of these is a complete app that runs on your machine. Read the source, or start from the one closest to your idea.</p>
   <section class="over sample" id="chess" data-stop>
     <div>

@@ -1,7 +1,8 @@
 # A sample that shows message retention (design)
 
 Date: 2026-12-22
-Status: proposed in the pull request for [#23](https://github.com/mo-esmp/grainwire/issues/23); the owner decides there.
+Status: built for [#23](https://github.com/mo-esmp/grainwire/issues/23), and replaced a day later by
+[the delivery sample](2026-12-23-delivery-sample-design.md), which shows the same with an app from the real world.
 Builds on: [message retention](2026-11-30-message-retention-design.md), whose non-goals name this sample.
 
 ## 1. Intent

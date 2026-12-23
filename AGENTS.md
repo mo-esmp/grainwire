@@ -24,7 +24,7 @@ differs from it.
 | `tests/GrainWire.TestHost` | A server with fault injection that the TypeScript tests start. It compiles `tests/GrainWire.Tests/Support/TestRooms.cs` and `ContractRooms.cs` as linked files, and its build writes the contract of the test rooms to `clients/ts/test/generated/contracts.ts`, which is committed and which a .NET test compares with what the generator writes. |
 | `tests/blazor-e2e` | The browser tests of the two Blazor WebAssembly clients (Playwright, a Node package outside the solution): they start the chess and chat servers and each client's development server, on ports of their own ([the design](docs/specs/2026-11-30-blazor-browser-test-design.md)). |
 | `samples/Chess` | The chess sample: the room's contract (`Chess.Contracts`, whose build writes `Chess.WebClient/src/chess.contract.ts`), the server (`Chess.Server`), a browser client (`Chess.WebClient`) with its Playwright tests, the dashboard's among them, a Blazor WebAssembly client (`Chess.BlazorClient`), tested in `tests/blazor-e2e`, and a second server whose rules room calls a rules service in Python (`Chess.BridgeServer`, `rules-python/`, with its own tests). |
-| `samples/Feed` | The feed sample, which shows kept events (message retention): the room's contract (`Feed.Contracts`, whose build writes `Feed.WebClient/src/feed.contract.ts`), the server with the announcements endpoint (`Feed.Server`), and a browser client (`Feed.WebClient`) with its Playwright tests. Its feeds have a storage provider, so history outlives the readers. |
+| `samples/Delivery` | The delivery sample, live tracking of an order through Amsterdam, which shows kept events (message retention): the contracts of an order's room and the city's (`Delivery.Contracts`, whose build writes `Delivery.WebClient/src/delivery.contract.ts`), the server with the tills' endpoints and the street map (`Delivery.Server`), the simulated couriers, shops and customers, who use only the .NET client and HTTP (`Delivery.Simulator`), a browser client with a 3D map (`Delivery.WebClient`, Three.js) with its Playwright tests, and the map data from OpenStreetMap with the scripts that make it (`map/`, its own licence). |
 | `samples/Chat` | The chat sample: GrainWire inside an ordinary ASP.NET app with a database, a Web API, JWT sign-in and, in Development, the dashboard (`Chat.Server`), and a Blazor client (`Chat.BlazorClient`), tested in `tests/blazor-e2e`. |
 | `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). It names no type of the MQTT server, so that it also builds against the last gateway on MQTTnet. |
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
@@ -66,10 +66,11 @@ cd samples/Chess/Chess.WebClient && PYTHON=<venv>/bin/python npm run e2e:bridge
 cd samples/Chess/rules-python && python -m unittest
 ```
 
-The feed sample's browser tests (readers who drop, are removed and page back) need the same:
+The delivery sample's browser tests (a customer in a tunnel, a kitchen run by hand, a visitor who rides, the map) need
+the same:
 
 ```
-cd samples/Feed/Feed.WebClient && npm ci && npm run e2e
+cd samples/Delivery/Delivery.WebClient && npm ci && npm run e2e
 ```
 
 The browser tests of the Blazor clients build the two samples' servers and clients themselves, and use the
@@ -163,7 +164,7 @@ Follow `.editorconfig`; these supplement it:
 
 ## Build, CI & Docs
 
-* Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too. For a change to a sample, a client, the gateway or the dashboard, run the chess sample's browser tests, the feed sample's and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
+* Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too. For a change to a sample, a client, the gateway or the dashboard, run the chess sample's browser tests, the delivery sample's and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
 * CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack, for both frameworks; and the TypeScript typecheck, build, tests and pack, with the test host on each runtime. The browser tests run only locally. A change in `site`, `docs` or `CHANGELOG.md` runs `site.yml`, which builds the website and checks its links. A green run on Windows is not enough, since timing differs; check CI after every push.
 * `docs/specs` is the authority. Code that has to diverge from a spec records it in `docs/adr` (or updates the spec) in the same pull request. A change to an approved design is written as a dated amendment design that names the section it amends.
 * Keep these in step with the code in the same pull request:

@@ -103,7 +103,7 @@ only in Development, where it needs no sign-in; see [`ChatServerHost.cs`](Chat.S
 - **GrainWire's kept events.** A room can keep its events, catch up a client that was away and page back
   ([Keeping events](../../docs/rooms.md#keeping-events)), but this sample keeps its messages in its database: a member
   reads every public event a room kept, also those from before they joined, where a chat member sees only what was
-  sent after they were added; and the messages are searched. The [feed sample](../Feed/README.md) shows kept events.
+  sent after they were added; and the messages are searched. The [delivery sample](../Delivery/README.md) shows kept events.
 - **Message history for people who were out.** The server has no per-user copy. Someone who leaves a group and
   is added again sees only what is said after they come back, not what they saw before. A phone app would keep
   the old messages on the device.

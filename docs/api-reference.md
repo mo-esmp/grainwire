@@ -556,7 +556,7 @@ for (const kept of page.events) showEarlier(kept.name, kept.h, kept.data);
 ```
 
 The messages behind this are in [Wire protocol](protocol.md). The browser client of the
-[feed sample](../samples/Feed/README.md) uses each of them.
+[delivery sample](../samples/Delivery/README.md) uses each of them.
 
 ### Values
 

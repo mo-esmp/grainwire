@@ -112,7 +112,7 @@ layer is [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server ov
 - [Benchmarks](docs/benchmarks.md)
 - [Chess sample](samples/Chess/README.md): a complete small game with a browser client
 - [Chat sample](samples/Chat/README.md): private and group chat with a database, a Web API and a Blazor client
-- [Feed sample](samples/Feed/README.md): notice feeds whose rooms keep what is posted, so a reader who was away is caught up
+- [Delivery sample](samples/Delivery/README.md): dinner by bicycle through Amsterdam, live on a map, with a customer, a shop and a courier in one room
 
 ## Limits of v1
 
