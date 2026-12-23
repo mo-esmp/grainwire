@@ -24,6 +24,8 @@ export async function start(name: string): Promise<void> {
   const field = new DataField(stage);
   const buttons = name === "home" ? home(stage, field) : [];
   if (name === "features") trouble(stage, field);
+  // Each move of the chess demo sends a wave over the field, from the room behind the boards.
+  if (name === "built-with") document.addEventListener("match", () => field.ripple(9, -13, 26));
   field.stopped = name === "is-it-for-you";
   field.asleep = name === "404";
   stage.start(field);

@@ -1,0 +1,43 @@
+---
+// The chess sample to try out: two boards that are connected to one room. src/match.ts plays it.
+---
+<svg width="0" height="0" style="position: absolute" aria-hidden="true">
+  <symbol id="piece-k" viewBox="0 0 45 45"><path d="M22.5 13V5M19 8h7" class="cross"/><path d="M22.5 13c3 0 4.5 2.5 4 5 4-3.5 11-2 11 4 0 4.5-4 6.5-5 10l.5 7h-21l.5-7c-1-3.5-5-5.5-5-10 0-6 7-7.5 11-4-.5-2.5 1-5 4-5Z"/><path class="in" d="M12.5 32h20M22.5 20v7"/></symbol>
+  <symbol id="piece-q" viewBox="0 0 45 45"><path d="M7 13.5l6.5 9 2.5-12.5 6.5 11.5L29 10l2.5 12.5 6.5-9L34 32l.5 7h-24l.5-7Z"/><circle cx="7" cy="12" r="2.3"/><circle cx="16" cy="8.5" r="2.3"/><circle cx="29" cy="8.5" r="2.3"/><circle cx="38" cy="12" r="2.3"/><path class="in" d="M11.5 32h22"/></symbol>
+  <symbol id="piece-r" viewBox="0 0 45 45"><path d="M11 9h5v3.5h4V9h5v3.5h4V9h5v8.5l-3.5 3V31l3.5 3.5V39H11v-4.5l3.5-3.5V20.5l-3.5-3Z"/><path class="in" d="M15 20.5h15M15 31h15"/></symbol>
+  <symbol id="piece-b" viewBox="0 0 45 45"><circle cx="22.5" cy="7.5" r="2.5"/><path d="M22.5 10c5 3.5 8.5 8 8.5 13 0 3-1.5 5-3.5 6.5l1 4c2.5.5 5 1 5 3.5v2h-22v-2c0-2.5 2.5-3 5-3.5l1-4C15.5 28 14 26 14 23c0-5 3.5-9.5 8.5-13Z"/><path class="in" d="M22.5 16v8M18.5 20h8M17.5 29.5h10"/></symbol>
+  <symbol id="piece-n" viewBox="0 0 45 45"><path d="M13.5 39c-1-9 8-12 8.5-19-2.5 2-4.5 4.5-8 5.5-3 .8-5.5-2-4-5 1.5-2.7 3.5-5 5-8.5L15.5 6.5 20.5 10C30 10 35.5 19 34.5 39Z"/><circle class="eye" cx="18.5" cy="15.5" r="1.5"/></symbol>
+  <symbol id="piece-p" viewBox="0 0 45 45"><path d="M22.5 9a5.6 5.6 0 0 1 3.6 9.9c3 1.5 4.3 4 3.2 6.6-.6 1.3-1.6 2-2.3 2.7.6 3.4 2.5 5.3 5 7.3 1 .8 1 3.5-.5 3.5h-18c-1.5 0-1.5-2.7-.5-3.5 2.5-2 4.4-3.9 5-7.3-.7-.7-1.7-1.4-2.3-2.7-1.1-2.6.2-5.1 3.2-6.6A5.6 5.6 0 0 1 22.5 9Z"/></symbol>
+</svg>
+<div class="match" id="match">
+  <section class="stage" aria-label="Two chess boards connected to one room">
+    <svg class="wires" aria-hidden="true"></svg>
+    <div class="player ada">
+      <p><b>Ada</b> <span></span></p>
+      <div class="board" role="img" aria-label="Ada’s chess board. The buttons below play the game; you can also click a piece, then a square."></div>
+    </div>
+    <div class="log">
+      <p><b>The room</b><span>Ada</span><span>Ben</span></p>
+      <ol></ol>
+    </div>
+    <div class="player ben">
+      <p><b>Ben</b> <span></span></p>
+      <div class="board" role="img" aria-label="Ben’s chess board, seen from the other side"></div>
+    </div>
+  </section>
+  <div class="desk">
+    <p class="told" aria-live="polite">Two players, one room. Cut Ben’s connection, play a move, then bring him back.</p>
+    <div class="keys">
+      <button type="button" class="cut" disabled>Cut Ben’s connection</button>
+      <button type="button" class="play" disabled>Play the next move</button>
+      <button type="button" class="cheat" disabled>Try an illegal move</button>
+      <button type="button" class="again" disabled>Start again</button>
+    </div>
+    <small>The demo runs in this page and follows the room’s rules. It doesn’t connect to a server.</small>
+  </div>
+</div>
+
+<script>
+  import { match } from "../match";
+  void match(document.getElementById("match")!);
+</script>

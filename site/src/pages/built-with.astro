@@ -2,15 +2,13 @@
 import { Image } from "astro:assets";
 import Page from "../layouts/Page.astro";
 import Heist from "../components/Heist.astro";
-import chess from "../assets/shots/chess.jpg";
+import Match from "../components/Match.astro";
 import chat from "../assets/shots/chat.jpg";
 import feed from "../assets/shots/feed.jpg";
 import { repo } from "../links";
 
+const chess = ["The server refuses an illegal move, and the board doesn’t change", "The clock runs out on the server, even with nobody connected", "A player who is gone for more than a minute forfeits", "One contract shared by the server, a TypeScript page and a Blazor app", "The same game with its rules in Python"];
 const apps = [
-  { id: "chess", name: "Chess", shot: chess, alt: "The chess sample: a game after nine moves, with clocks and the move list", path: "Chess",
-    text: "An online game for two, with any number of people watching. The room holds the seats, the turns and the clocks.",
-    shows: ["The server refuses an illegal move, and the board doesn’t change", "The clock runs out on the server, even with nobody connected", "A player who is gone for more than a minute forfeits", "One contract shared by the server, a TypeScript page and a Blazor app", "The same game with its rules in Python"] },
   { id: "chat", name: "Chat", shot: chat, alt: "The chat sample: a private chat between two people", path: "Chat",
     text: "Private and group chat in an ordinary ASP.NET app. The database keeps the messages; rooms carry what happens live.",
     shows: ["Sign-in with a JWT that the API and the live connection share", "Unread counts and invites on each user’s own channel", "A Web API that tells open rooms about changes", "History that survives a server restart"] },
@@ -28,6 +26,16 @@ dotnet run -f net11.0 --project samples/Chess/Chess.Server`;
 ---
 <Page scene="built-with" title="Built with GrainWire" heading="Look inside three rooms" description="Games and apps built on GrainWire: online chess, private and group chat, and team notice feeds, each with its full source.">
   <p slot="lead">Each of these is a complete app that runs on your machine. Read the source, or start from the one closest to your idea.</p>
+  <section class="over sample" id="chess" data-stop>
+    <div>
+      <h2>Chess</h2><p>An online game for two, with any number of people watching. The room holds the seats, the turns and the clocks.</p>
+      <Match />
+      <div class="about">
+        <ul>{chess.map((line) => <li>{line}</li>)}</ul>
+        <p><a href={`${repo}/tree/main/samples/Chess`}>Source, and how to run it</a></p>
+      </div>
+    </div>
+  </section>
   {apps.map((app) => (
     <article class="over visit" id={app.id} data-stop>
       <div class="panel">

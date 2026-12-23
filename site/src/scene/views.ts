@@ -47,7 +47,7 @@ export const views: Record<string, Views> = {
   mqttwire: (portrait) => [insideTheWire(portrait)],
   "built-with": (portrait) => [
     portrait ? { from: [10, 11, 4], to: [9, 4, -40], angle: 62, focus: 26 } : { from: [4, 11, 6], to: [-1, 3, -30], angle: 48, focus: 26 },
-    besideRoom(portrait, 9, -13),
+    portrait ? besideRoom(true, 9, -13) : { from: [9, 7.4, 0], to: [9, 1.4, -13], angle: 50, focus: 14 },
     besideRoom(portrait, 17.5, -25),
     besideRoom(portrait, -13, -31),
   ],

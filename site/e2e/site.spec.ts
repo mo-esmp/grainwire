@@ -87,6 +87,50 @@ test("the room refuses an empty message, and can be reset", async ({ page }) => 
   await expect(room.locator(".now")).toHaveCount(0);
 });
 
+async function openChess(page: Page) {
+  // Without motion the demo waits for the visitor, and does not play a move by itself.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/built-with/");
+  const demo = page.locator("#match");
+  await expect(demo.getByRole("button", { name: "Play the next move" })).toBeEnabled();
+  const press = (name: string) => demo.getByRole("button", { name }).click();
+  return { demo, press, told: demo.locator(".told"), events: demo.locator(".event"), ben: demo.locator(".ben p span") };
+}
+
+test("a player who was cut off gets the game back with one snapshot", async ({ page }) => {
+  const { press, told, events, ben } = await openChess(page);
+  await press("Cut Ben’s connection");
+  await expect(told).toContainText("Ben is reconnecting, and keeps his seat");
+  await press("Play the next move");
+  await expect(told).toContainText("Ada has Qxf3. Ben is offline");
+  await expect(ben).toHaveText("1 behind");
+  await expect(events.last().locator(".has")).toHaveCount(1);
+  await press("Reconnect Ben");
+  await expect(told).toContainText("One snapshot of the game brought his board up to date");
+  await expect(ben).toHaveText("to move");
+  await expect(events.last().locator(".has")).toHaveCount(2);
+});
+
+test("the chess room refuses an illegal move, and plays a legal one that is clicked", async ({ page }) => {
+  const { demo, press, told, events } = await openChess(page);
+  await press("Try an illegal move");
+  await expect(told).toContainText("“That move is not legal.” Nothing changed");
+  await expect(demo.locator(".bad")).toContainText("rejected");
+  await expect(events.last()).toContainText("Bxf3");
+
+  const board = demo.locator(".ada .board");
+  const box = (await board.boundingBox())!;
+  const click = (file: number, rank: number) => board.click({ position: { x: ((file + 0.5) * box.width) / 8, y: ((8.5 - rank) * box.height) / 8 } });
+  await click(6, 2);
+  await expect(told).toContainText("Ada picks g2");
+  await expect(demo.locator(".goal")).toHaveCount(3);
+  await click(5, 3);
+  await expect(told).toContainText("Both players have event 9, gxf3");
+  await expect(demo.locator(".bad")).toHaveCount(0);
+  await press("Start again");
+  await expect(events.last()).toContainText("Bxf3");
+});
+
 test("a server is down while the visitor reads what happens then", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/features/#test");
