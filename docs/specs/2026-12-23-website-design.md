@@ -28,7 +28,10 @@ Someone who already uses it should find the docs, with search.
 * **The page works without the field.** Each page starts with a still picture of its first view, which stays when the
   browser has no WebGL. With reduced motion set, the camera jumps instead of travelling. A slow device gets fewer pixels.
 * **The site is dark only; the docs are dark or light**, as the reader's system asks.
-* **MqttWire has one page**, which links to its own repository for the rest.
+* **MqttWire has one page, and its docs are beside GrainWire's.** They are nine pages under `/docs/mqttwire/` with a menu
+  of their own. The site is built from a copy of them (`site/mqttwire`) at the release that GrainWire runs on, so that they
+  describe what people install, and so that a build needs no other repository. (Until 2026-12-23 the page linked to
+  MqttWire's repository for the rest.)
 * **It says what GrainWire is not for**, and that the packages are not published yet.
 * **The build fails on a broken link**, to a page, an anchor or a file of the repository.
 * **GitHub Pages serves it.** `site.yml` publishes from `main` only when the repository variable `PUBLISH_SITE` is
