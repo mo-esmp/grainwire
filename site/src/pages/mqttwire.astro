@@ -1,0 +1,56 @@
+---
+import { Code } from "astro:components";
+import Page from "../layouts/Page.astro";
+import { mqttwire } from "../links";
+
+const doc = (name: string) => `${mqttwire}/blob/main/docs/${name}.md`;
+const code = `builder.Services.AddMqttWireServer<ChatHandler>();
+
+WebApplication app = builder.Build();
+app.UseWebSockets();
+app.MapMqttWire("/mqtt");
+app.Run();`;
+const parts = [
+  { title: "The server", items: [
+    ["Your rules", "One small handler decides who connects, what a subscription is granted and what happens to each message.", doc("server")],
+    ["Bounded connections", "Each connection is limited in bytes and time. One that falls too far behind is closed without delaying the others.", doc("server")],
+    ["An optional router", "Exact topics, shared subscriptions and retained messages, for apps that do want topics shared between clients.", doc("router")],
+    ["Sessions", "Keep a client’s subscriptions and unfinished messages in memory across a reconnect, if you turn it on.", doc("server")],
+    ["Enhanced authentication", "Run a challenge and response of your own when a client connects.", doc("server")],
+    ["Metrics", "Connections, refusals, messages, bytes and queues, through .NET’s own metrics.", doc("metrics")],
+  ] },
+  { title: "The client", items: [
+    ["No dependencies", "It runs in console apps, services and Blazor WebAssembly.", doc("client")],
+    ["Reconnecting, if you want it", "A second client keeps the connection up and subscribes again after a drop.", doc("client")],
+    ["Backpressure you can see", "A full send queue is reported to the caller instead of growing without end.", doc("client")],
+    ["MQTT 5 properties", "Message lifetimes, content types, response topics and user properties, in both directions.", doc("client")],
+  ] },
+];
+---
+<Page title="MqttWire: an MQTT 5 connection server and client for .NET" heading="MqttWire" description="A lean MQTT 5 connection server and client for .NET, over WebSockets. Your app decides who connects, what a subscription means and where each message goes.">
+  <p slot="lead">A lean MQTT 5 connection server and client for .NET, over WebSockets. It carries every GrainWire connection, and it works just as well without GrainWire.</p>
+  <section class="band">
+    <div class="two">
+      <div class="prose"><h2>A connection server, not a broker</h2><p>MqttWire speaks MQTT 5 with each client: connecting, QoS 0, 1 and 2, limits and shutdown. It doesn’t route messages by itself. Your app does, through a handler, so nothing is delivered that your code didn’t send.</p><p><a href={doc("getting-started")}>Getting started</a> builds a running chat in about ten minutes.</p></div>
+      <div class="code"><Code code={code} lang="csharp" theme="night-owl" /></div>
+    </div>
+  </section>
+  <section class="band blue">
+    <h2>Small and quick</h2>
+    <div class="figs">
+      <p><b>About 600 bytes</b>added to an idle connection, on top of about 10.8 KB for the WebSocket itself (.NET 10).</p>
+      <p><b>Half the time</b>of MQTTnet’s client for a burst of 50 messages, and 8 to 11% less for a single round trip (.NET 10).</p>
+      <p><b>Nothing allocated</b>on the hot paths: reading a message, receiving it, and encoding a delivery.</p>
+    </div>
+    <p class="also">Measured on one noisy virtual machine with 10 cores, so read them as good to a few percent. <a href={doc("performance")}>Every run and its method</a></p>
+  </section>
+  <section class="band parts">
+    {parts.map((part) => <div class="part"><h2>{part.title}</h2><ul>{part.items.map(([name, text, href]) => <li><b><a href={href}>{name}</a></b>{text}</li>)}</ul></div>)}
+  </section>
+  <section class="band tint">
+    <div class="two">
+      <div class="prose"><h2>MqttWire or GrainWire?</h2><p><b>Take GrainWire</b> when people share something with rules: a game, a chat, a board. It gives you state, order, presence and recovery.</p><p><b>Take MqttWire alone</b> when you want MQTT 5 connections in your ASP.NET Core app and will decide the rest yourself.</p><p>What it leaves out: Will messages, topic aliases, raw TCP and MQTT 3. <a href={doc("mqtt-support")}>The full list</a></p></div>
+      <div class="prose"><h2>Install it</h2><p>MqttWire is on NuGet as a preview, for .NET 10 and .NET 11. The API may still change before 1.0.</p><pre class="code"><code>{"dotnet add package MqttWire.Server --prerelease\ndotnet add package MqttWire --prerelease"}</code></pre><p>The first is for the server, the second for a client. <a href={mqttwire}>MqttWire on GitHub</a></p></div>
+    </div>
+  </section>
+</Page>

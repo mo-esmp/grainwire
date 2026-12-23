@@ -29,6 +29,7 @@ differs from it.
 | `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). It names no type of the MQTT server, so that it also builds against the last gateway on MQTTnet. |
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
 | `docs` | The user docs, the wire protocol (`protocol.md`) and its example messages (`protocol-golden/`), the rules protocol (`rules-protocol.md`) and its example messages (`rules-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
+| `site` | The website, grainwire.dev, on Astro and Starlight ([its README](site/README.md)): the home page with the chess demo (`src/demo`, Three.js, no server), the pages about features, MqttWire, apps, fit, benchmarks and status, and the docs, which `scripts/docs.mjs` writes from `docs/*.md` and `CHANGELOG.md` at each build. `scripts/docs-pages.mjs` lists the docs pages. |
 | `docs/specs`, `docs/plans`, `docs/adr` | Designs, implementation plans, decision records. [GrainWire on MqttWire](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md) sets the next releases and the order of work. |
 | `.github` | CI (`workflows/ci.yml`) and the issue templates. |
 
@@ -76,6 +77,13 @@ same Chromium (`npm test` runs the tests alone, once the projects are built):
 
 ```
 cd tests/blazor-e2e && npm ci && npm run e2e
+```
+
+The website (the build checks every link; its browser tests need Playwright's Chromium):
+
+```
+cd site && npm ci && npm run typecheck && npm run build
+cd site && npm run e2e
 ```
 
 The benchmarks (the remarks at the top of `bench/GrainWire.Bench/Program.cs` list every option):
@@ -156,7 +164,7 @@ Follow `.editorconfig`; these supplement it:
 ## Build, CI & Docs
 
 * Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too. For a change to a sample, a client, the gateway or the dashboard, run the chess sample's browser tests, the feed sample's and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
-* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack, for both frameworks; and the TypeScript typecheck, build, tests and pack, with the test host on each runtime. The browser tests run only locally. A green run on Windows is not enough, since timing differs; check CI after every push.
+* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack, for both frameworks; and the TypeScript typecheck, build, tests and pack, with the test host on each runtime. The browser tests run only locally. A change in `site`, `docs` or `CHANGELOG.md` runs `site.yml`, which builds the website and checks its links. A green run on Windows is not enough, since timing differs; check CI after every push.
 * `docs/specs` is the authority. Code that has to diverge from a spec records it in `docs/adr` (or updates the spec) in the same pull request. A change to an approved design is written as a dated amendment design that names the section it amends.
 * Keep these in step with the code in the same pull request:
   * `CHANGELOG.md`: an entry for every change a user can see, by package.
@@ -167,6 +175,7 @@ Follow `.editorconfig`; these supplement it:
   * `docs/security.md`: whenever a limit, a default or a check changes.
   * `docs/dashboard.md`: whenever the dashboard's page, its API or who may open it changes.
   * `README.md` and `clients/ts/README.md`: whenever usage changes.
+  * `site`: whenever what a page there says changes, such as a feature, a limit, a benchmark figure, the state of the packages or a sample. A new page in `docs` for users is added to `site/scripts/docs-pages.mjs`.
 
 ## Branches, Commits & Pull Requests
 

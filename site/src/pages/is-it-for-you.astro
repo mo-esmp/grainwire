@@ -1,0 +1,34 @@
+---
+import Page from "../layouts/Page.astro";
+
+const rows = [
+  ["Shared state", "Owned by the room, saved if you want", "Yours to design and store"],
+  ["After a reconnect", "Back in the room with the current state", "Groups must be joined again. Stateful reconnect can cover short drops"],
+  ["More than one server", "An Orleans cluster, no sticky sessions", "A backplane or Azure SignalR. With a backplane, sticky sessions in most setups"],
+  ["What you run", "ASP.NET Core and Orleans", "ASP.NET Core, and Redis or Azure SignalR to scale out"],
+  ["Best at", "Games and apps built around rooms", "Notifications, live updates and calls between client and server"],
+  ["Maturity", "Preview", "Stable, part of ASP.NET Core"],
+];
+---
+<Page title="Is GrainWire for you?" heading="Is GrainWire for you?" description="Where GrainWire fits, where it doesn't, its limits today, and how it compares with SignalR.">
+  <p slot="lead">It does one thing: rooms where a group shares a live state and the server decides what happens. Here is where that helps, and where it doesn’t.</p>
+  <section class="band">
+    <div class="two fit">
+      <div><h3>A good fit</h3><ul><li>Board, card and other turn-based games</li><li>Chat, live feeds and collaborative tools</li><li>Rooms of up to about 1,000 people</li><li>Apps where a wrong or repeated move must never count</li><li>Teams on .NET 10 or .NET 11 who are happy to run Orleans</li></ul></div>
+      <div><h3>Choose something else</h3><ul><li>Fast action games with many updates a second</li><li>An unlimited message log. A room keeps 1,000 events and 1 MiB by default</li><li>Clients outside the browser and .NET, unless you write one from <a href="/docs/protocol/">the protocol</a></li><li>Anything that needs a stable API today: this is a preview</li></ul></div>
+    </div>
+    <h2>Next to SignalR</h2>
+    <p class="intro">SignalR sends messages between a server and its clients. GrainWire gives you the room those messages are about. If you would end up writing rooms, turns and catch-up on top of SignalR, that is the part GrainWire does.</p>
+    <table class="stack">
+      <thead><tr><th></th><th>GrainWire</th><th>SignalR</th></tr></thead>
+      <tbody>{rows.map(([what, ours, theirs]) => <tr><th>{what}</th><td data-l="GrainWire">{ours}</td><td data-l="SignalR">{theirs}</td></tr>)}</tbody>
+    </table>
+    <p class="also">SignalR facts from Microsoft’s pages on <a href="https://learn.microsoft.com/en-us/aspnet/core/signalr/scale?view=aspnetcore-10.0">scaling</a> and <a href="https://learn.microsoft.com/en-us/aspnet/core/signalr/groups?view=aspnetcore-9.0">groups</a>, read in December 2026.</p>
+  </section>
+  <section class="band tint">
+    <div class="two">
+      <div class="prose"><h2>What you take on</h2><p>GrainWire runs on Orleans. For one server that is a few lines in <code>Program.cs</code>. For several you need a clustering provider, such as Redis or Azure Table storage, and a load balancer that supports WebSockets.</p><p><a href="/docs/hosting/">Hosting</a> shows each setup.</p></div>
+      <div class="prose"><h2>What it won’t promise</h2><p>Around a failure, a client may miss single events and get the current state instead. Mark the events that must arrive, such as chat messages, and the room keeps them.</p><p><a href="/docs/guarantees/">The guarantees</a> list every promise and its limits.</p></div>
+    </div>
+  </section>
+</Page>

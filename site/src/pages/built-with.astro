@@ -1,0 +1,37 @@
+---
+import { Image } from "astro:assets";
+import Page from "../layouts/Page.astro";
+import Heist from "../components/Heist.astro";
+import chess from "../assets/shots/chess.jpg";
+import chat from "../assets/shots/chat.jpg";
+import feed from "../assets/shots/feed.jpg";
+import { repo } from "../links";
+
+const apps = [
+  { id: "chess", name: "Chess", shot: chess, alt: "The chess sample: a game after nine moves, with clocks and the move list", path: "Chess",
+    text: "An online game for two, with any number of people watching. The room holds the seats, the turns and the clocks.",
+    shows: ["The server refuses an illegal move, and the board doesn’t change", "The clock runs out on the server, even with nobody connected", "A player who is gone for more than a minute forfeits", "One contract shared by the server, a TypeScript page and a Blazor app", "The same game with its rules in Python"] },
+  { id: "chat", name: "Chat", shot: chat, alt: "The chat sample: a private chat between two people", path: "Chat",
+    text: "Private and group chat in an ordinary ASP.NET app. The database keeps the messages; rooms carry what happens live.",
+    shows: ["Sign-in with a JWT that the API and the live connection share", "Unread counts and invites on each user’s own channel", "A Web API that tells open rooms about changes", "History that survives a server restart"] },
+  { id: "feed", name: "Feed", shot: feed, alt: "The feed sample: notices under a line that says While you were away", path: "Feed",
+    text: "Notice boards for a team: releases, incidents, deploys. There is no database and no history API, because the room keeps what is posted.",
+    shows: ["Readers who were away are caught up, in order", "Older notices load page by page", "A mention that only one person can read", "Another system can post through an HTTP endpoint and retry safely"] },
+];
+---
+<Page title="Built with GrainWire" heading="Built with GrainWire" description="Games and apps built on GrainWire: online chess, private and group chat, and team notice feeds, each with its full source.">
+  <p slot="lead">Each app here is complete and runs on your machine. Read the source, or start from the one closest to your idea.</p>
+  <section class="band">
+    {apps.map((app) => (
+      <article class="app" id={app.id}>
+        <div class="shot"><Image src={app.shot} alt={app.alt} /></div>
+        <div><h2>{app.name}</h2><p>{app.text}</p><ul>{app.shows.map((line) => <li>{line}</li>)}</ul><p><a href={`${repo}/tree/main/samples/${app.path}`}>Source, and how to run it</a></p></div>
+      </article>
+    ))}
+  </section>
+  <Heist />
+  <section class="band mint">
+    <h2>Have you built something?</h2>
+    <p class="intro">Card games, quiz nights, planning boards, support chats: anything where a group shares a live state fits a room. <a href={`${repo}/issues`}>Open an issue</a> with a link, and it can be shown here.</p>
+  </section>
+</Page>

@@ -1,0 +1,6 @@
+{
+  "extends": "astro/tsconfigs/strictest",
+  "compilerOptions": { "allowJs": true, "exactOptionalPropertyTypes": false },
+  "include": [".astro/types.d.ts", "src", "e2e", "playwright.config.ts"],
+  "exclude": ["dist"]
+}

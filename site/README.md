@@ -1,0 +1,44 @@
+# The GrainWire website
+
+The source of grainwire.dev: a static site on [Astro](https://astro.build) and
+[Starlight](https://starlight.astro.build). It needs Node.js 22.23 or later.
+
+```bash
+cd site && npm ci
+npm run dev        # http://localhost:4321, without search
+npm run build      # writes dist/ and checks every link
+npm run typecheck
+npm run e2e        # builds, then runs the browser tests (npx playwright install chromium once first)
+```
+
+## Where things are
+
+| Path | What it holds |
+|---|---|
+| `src/pages` | The home page and the pages about features, MqttWire, apps, fit, benchmarks and status |
+| `src/demo` | The chess demo of the home page. `demo.ts` plays the room and both players, `scene.ts` draws them. No server is involved |
+| `src/content/docs/docs.md` | The start page of the docs |
+| `scripts/docs-pages.mjs` | Which files of `/docs` are pages of the site, with their titles and order |
+| `scripts/docs.mjs` | Writes those pages from `/docs` and `CHANGELOG.md` before each build. Edit the files in `/docs`, not what it writes |
+| `scripts/check-links.mjs` | Fails the build on a link, a picture or an anchor that does not exist |
+
+A link in `/docs` to another docs page becomes a link inside the site; a link to any other file becomes a link to
+GitHub. The pictures in `src/assets/shots` are of the samples and the dashboard, running; `heist.jpg` is of a design
+study.
+
+## Publishing
+
+`.github/workflows/site.yml` builds the site for every pull request that changes it. It publishes nothing until these
+steps are done once:
+
+1. In the settings of the GitHub account, under Pages, verify the domain `grainwire.dev`.
+2. In the settings of the repository, under Pages, choose **GitHub Actions** as the source and enter `grainwire.dev` as
+   the custom domain.
+3. At the domain's registrar, point `grainwire.dev` to GitHub Pages with four `A` records: `185.199.108.153`,
+   `185.199.109.153`, `185.199.110.153` and `185.199.111.153`. Add a `CNAME` record from `www` to
+   `mo-esmp.github.io`.
+4. In the settings of the repository, under Secrets and variables, Actions, Variables, add `PUBLISH_SITE` with the
+   value `true`.
+5. Run the **Site** workflow on `main`. When GitHub has issued the certificate, turn on **Enforce HTTPS** under Pages.
+
+After that, each merge to `main` that changes `site`, `docs` or the changelog publishes the site.

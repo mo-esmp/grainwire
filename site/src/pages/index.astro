@@ -1,0 +1,163 @@
+---
+import { Image } from "astro:assets";
+import { Code } from "astro:components";
+import Page from "../layouts/Page.astro";
+import Heist from "../components/Heist.astro";
+import chess from "../assets/shots/chess.jpg";
+import chat from "../assets/shots/chat.jpg";
+import feed from "../assets/shots/feed.jpg";
+
+const server = `[RoomType("chess")]
+public class ChessGameGrain : RoomGrain<GameState>
+{
+    [OnMessage("move", Roles = "white,black")]
+    public void Move(PlayerId player, MoveRequest request)
+    {
+        if (!State.IsLegal(player, request))
+            Reject("That move is not legal.");
+
+        State.Apply(request);
+
+        // sent only after the move is committed
+        Broadcast("moved", request);
+    }
+}`;
+const browser = `const client = await connect({ url, token });
+const room = await client.join("chess", gameId);
+
+// after joining, reconnecting or catching up
+room.onSnapshot((view) => render(view));
+
+// in order, each exactly once
+room.on("moved", (move) => applyMove(move));
+
+// "online" | "reconnecting" | "left"
+room.onPresence((p) => showStatus(p.player, p.status));
+
+// resolves once the move is committed
+await room.request("move", { from: "e2", to: "e4" });`;
+const run = `git clone https://github.com/mo-esmp/grainwire
+cd grainwire/clients/ts
+npm ci && npm run build
+cd ../../samples/Chess/Chess.WebClient
+npm ci && npm run build
+cd ../../..
+dotnet run -f net11.0 --project samples/Chess/Chess.Server`;
+const troubles = [
+  ["A player’s connection drops", "Others see “reconnecting” and the seat is kept for a grace period. The player returns to the current state, even on another server."],
+  ["A reply gets lost", "The client sends the command again with the same id. The room remembers it, so the move isn’t played twice."],
+  ["Saving fails, or your code throws", "The change is undone and nothing is sent. Nobody sees a move the room later forgets."],
+  ["A room’s server dies", "A saved room carries on from another server. Nobody reconnects and nobody loses their seat."],
+  ["The very last event goes missing", "A quiet room is checked against the server every 15 seconds, so no one stays stuck on an old board."],
+  ["One player’s network is too slow", "Only that player is disconnected, then caught up. Everyone else keeps their speed."],
+];
+---
+<Page title="GrainWire: real-time rooms for .NET" description="Write one C# class with your room's rules. GrainWire keeps every player in step, brings them back after a dropped connection, and recovers when a server fails.">
+  <Fragment slot="hero">
+    <div class="lead">
+      <h1>Real-time rooms for .NET</h1>
+      <div>
+        <p>You write one C# class with your room’s rules. GrainWire keeps every player in step, brings them back after a dropped connection, and recovers when a server fails.</p>
+        <p class="go"><a class="btn" href="#start">Get started</a><a href="/docs/">Read the docs</a></p>
+      </div>
+    </div>
+    <section id="stage" aria-label="Demo: two chess boards connected to one room">
+      <canvas id="view" aria-label="Ada’s and Ben’s chess boards, each wired to the room between them. The buttons below play the demo; with a mouse you can also click a piece, then a square."></canvas>
+      <p id="wait">Setting up the boards…</p>
+      <p class="tag" id="tag-w"><b>Ada</b> <span>to move</span></p>
+      <p class="tag" id="tag-b"><b>Ben</b> <span>waiting</span></p>
+    </section>
+    <div class="desk">
+      <p id="say" aria-live="polite">Two players, one room. Cut Ben’s connection, play a move, then bring him back.</p>
+      <div class="keys">
+        <button id="cut" class="main" disabled>Cut Ben’s connection</button><button id="play" disabled>Play the next move</button>
+        <button id="cheat" disabled>Try an illegal move</button><button id="again" disabled>Start again</button>
+      </div>
+      <small>The demo runs in this page and follows the room’s rules; it doesn’t connect to a server.</small>
+    </div>
+  </Fragment>
+
+  <section class="band">
+    <h2>The room is one class</h2>
+    <p class="intro">One Orleans grain owns each room and handles one command at a time, so your code needs no locks. The browser gets the current state first, then every event in order.</p>
+    <div class="two codes">
+      <figure><figcaption>On the server, in C#</figcaption><Code code={server} lang="csharp" theme="night-owl" /></figure>
+      <figure><figcaption>In the browser, in TypeScript</figcaption><Code code={browser} lang="ts" theme="night-owl" /></figure>
+    </div>
+    <p class="also">There is a .NET client too, for Blazor, desktop, mobile, services and bots. <a href="/features/">See everything a room can do</a>.</p>
+  </section>
+
+  <section class="band mint">
+    <h2>What players see when something breaks</h2>
+    <dl>{troubles.map(([what, then]) => <div><dt>{what}</dt><dd>{then}</dd></div>)}</dl>
+    <p class="also">Each of these is written down as a promise, with its limits, in <a href="/docs/guarantees/">the guarantees</a>.</p>
+  </section>
+
+  <section class="band">
+    <h2>Built with GrainWire</h2>
+    <p class="intro">Working apps in the repository, with their full source.</p>
+    <div class="apps">
+      <article class="wide"><Image src={chess} alt="The chess sample: a game after nine moves, with clocks and the move list" /><h3>Chess</h3><p>Seats, turns, clocks and forfeits in one room class. A TypeScript page and a Blazor app can play each other, and a second version runs its rules in Python.</p><a href="/built-with/#chess">How it is built</a></article>
+      <article><Image src={chat} alt="The chat sample: a private chat between two people" /><h3>Chat</h3><p>Private and group chat inside an ordinary ASP.NET app, with a database, sign-in and a Blazor client.</p><a href="/built-with/#chat">How it is built</a></article>
+      <article><Image src={feed} alt="The feed sample: notices under a line that says While you were away" /><h3>Feed</h3><p>Team notices the room remembers. Come back later and what you missed is waiting under “While you were away”.</p><a href="/built-with/#feed">How it is built</a></article>
+    </div>
+  </section>
+
+  <Heist />
+
+  <section class="band blue">
+    <div class="two">
+      <div>
+        <h2>MqttWire carries the connections</h2>
+        <p>GrainWire stands on its own MQTT 5 library, which you can also use by itself. MqttWire is a connection server, not a broker: your app decides who connects, what a subscription means and where each message goes.</p>
+        <p>An idle connection costs it about 600 bytes on top of the WebSocket, and reading or sending a message allocates nothing.</p>
+        <p><a href="/mqttwire/">More about MqttWire</a></p>
+      </div>
+      <div class="stack-art" role="img" aria-label="Layers: your rooms on GrainWire, GrainWire on Orleans and MqttWire, both on .NET">
+        <p class="l1">Your rooms <small>the rules, in one class each</small></p><p class="l2">GrainWire <small>order, presence, reconnecting, recovery</small></p>
+        <p class="l3">Orleans <small>where each room lives</small></p><p class="l4">MqttWire <small>every client’s connection</small></p><p class="l5">.NET and ASP.NET Core</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band">
+    <h2>Is it for you?</h2>
+    <div class="two fit">
+      <div><h3>A good fit</h3><ul><li>Board, card and other turn-based games</li><li>Chat, live feeds and collaborative tools</li><li>Rooms of up to about 1,000 people</li><li>Teams on .NET 10 or .NET 11 who are happy to run Orleans</li></ul></div>
+      <div><h3>Choose something else</h3><ul><li>Fast action games with many updates a second</li><li>An unlimited message log</li><li>Clients outside the browser and .NET, for now</li><li>Anything that needs a stable API today: this is a preview</li></ul></div>
+    </div>
+    <p><a href="/is-it-for-you/">The limits in detail, and how it compares with SignalR</a></p>
+  </section>
+
+  <section id="start" class="band night">
+    <div class="two">
+      <div>
+        <h2>Play a game on your own machine</h2>
+        <p>You need the .NET 11 SDK and Node.js 20 or later. Then open <code>localhost:5200</code> in two browsers.</p>
+        <p>GrainWire is in preview and isn’t on NuGet or npm yet, so for now you run it from the repository. To write your own room, follow <a href="/docs/getting-started/">Getting started</a>: a chat room in about fifteen minutes.</p>
+      </div>
+      <div><button id="copy" type="button">Copy</button><pre><code id="cmds">{run}</code></pre></div>
+    </div>
+  </section>
+</Page>
+
+<script>
+  const copy = document.querySelector<HTMLButtonElement>("#copy")!;
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(document.querySelector("#cmds")!.textContent ?? "");
+      copy.textContent = "Copied";
+    } catch {
+      copy.textContent = "Select the text to copy";
+    }
+  };
+
+  // The demo loads after the page: Three.js is most of its weight.
+  import("../demo/demo")
+    .then(({ start }) => start())
+    .catch((error: unknown) => {
+      console.error(error);
+      document.querySelector("#stage")!.classList.add("failed");
+      document.querySelector("#wait")!.textContent = "The 3D demo couldn’t start in this browser. The rest of the page works without it.";
+    });
+</script>

@@ -16,6 +16,7 @@ Thanks for your interest in GrainWire. Issues and pull requests are welcome.
 | `samples/Chess` | The chess sample and its browser test |
 | `bench/GrainWire.Bench` | The benchmark |
 | `docs` | Documentation, the design, and decision records (`docs/adr`) |
+| `site` | The website, grainwire.dev, which shows the pages of `docs` |
 
 ## Build and test
 

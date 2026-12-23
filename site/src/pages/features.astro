@@ -1,0 +1,50 @@
+---
+import { Image } from "astro:assets";
+import Page from "../layouts/Page.astro";
+import dash from "../assets/shots/dash.jpg";
+
+const parts = [
+  { title: "Rules in one place", items: [
+    ["One command at a time", "A room never runs two handlers at once, so its state needs no locks.", "/docs/rooms/#commands"],
+    ["Roles and seats", "Say who may send a command, such as only white and black. Everyone else can watch.", "/docs/rooms/#commands"],
+    ["Private state", "Each player can see their own view of the room: a hand of cards stays hidden from the others.", "/docs/rooms/#private-state"],
+    ["Deadlines", "A chess clock or a turn timer runs on the server, even when nobody is connected.", "/docs/rooms/#deadlines"],
+    ["A step around every command", "Put logging, checks or timing in one place instead of in each handler.", "/docs/rooms/#a-step-around-every-command"],
+    ["Rules in any language", "Let an HTTP service decide. The chess sample has a version in Python.", "/docs/rules-services/"],
+  ] },
+  { title: "Players who stay in step", items: [
+    ["Commit, then publish", "Events leave the room only after the change is committed. A refused or failed command sends nothing.", "/docs/guarantees/#commands"],
+    ["Events in order", "Each player gets one ordered stream for a room, public and private together, with no duplicates.", "/docs/guarantees/#events"],
+    ["Presence", "Others see who is online, reconnecting or gone, and a dropped player keeps their seat for a while.", "/docs/rooms/#presence-and-the-grace-period"],
+    ["Kept events", "Mark an event to keep it. Whoever was away gets it when they return, and can page back through older ones.", "/docs/rooms/#keeping-events"],
+    ["Safe retries", "A request without an answer is sent again with the same id, and the room won’t run it twice.", "/docs/guarantees/#commands"],
+    ["A channel for each user", "Send someone an invite or a notice wherever they are, outside any room.", "/docs/rooms/#a-channel-for-each-user"],
+  ] },
+  { title: "Clients that can’t drift", items: [
+    ["Browser and .NET", "A TypeScript client for browsers, and a .NET client for Blazor, desktop, mobile, services and bots.", "/docs/api-reference/"],
+    ["Contracts", "Declare commands and events once in C#. A wrong name or payload then fails the build, in both languages.", "/docs/contracts/"],
+    ["JSON or MessagePack", "JSON by default. A client can ask for MessagePack, and both share a room.", "/docs/rooms/#the-payload-format"],
+    ["A documented protocol", "The wire format is written down with example messages, so you can write a client of your own.", "/docs/protocol/"],
+  ] },
+  { title: "Ready to operate", items: [
+    ["Two ways to host", "Run connections and rooms in one process, or keep separate gateways. Your room code stays the same.", "/docs/hosting/"],
+    ["Commands from your server", "An API endpoint or a background job can send a room a command that no client can reach.", "/docs/rooms/#commands-from-the-server"],
+    ["Sign-in that expires", "Your code decides who connects. When a token runs out, the client returns with a fresh one and keeps its seat.", "/docs/security/"],
+    ["Metrics", "Rooms, members, command times and problems, through .NET’s own metrics.", "/docs/metrics/"],
+  ] },
+];
+---
+<Page title="GrainWire features" heading="What a GrainWire room can do" description="Everything GrainWire does for a real-time room: ordered events, presence, kept events, safe retries, contracts, a dashboard, metrics and more.">
+  <p slot="lead">You bring the rules. This is what comes with them, each linked to the page that explains it.</p>
+  <section class="band parts">
+    {parts.map((part) => (
+      <div class="part"><h2>{part.title}</h2><ul>{part.items.map(([name, text, href]) => <li><b><a href={href}>{name}</a></b>{text}</li>)}</ul></div>
+    ))}
+  </section>
+  <section class="band tint">
+    <div class="app">
+      <div class="shot"><Image src={dash} alt="The dashboard: a list of active rooms with members and commands" /></div>
+      <div><h2>A dashboard for the rooms</h2><p>It lists every active room in the cluster, the troubled ones first. Open one to see its state, its members and its latest problems. Outside development it stays closed until you say who may open it.</p><p><a href="/docs/dashboard/">About the dashboard</a></p></div>
+    </div>
+  </section>
+</Page>

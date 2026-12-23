@@ -1,0 +1,35 @@
+/* Starlight's colours and type, in GrainWire's. */
+:root {
+  --sl-font: "Onest Variable", system-ui, sans-serif;
+  --sl-font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --sl-color-accent-low: #06363f;
+  --sl-color-accent: #0fa98a;
+  --sl-color-accent-high: #8ff5d1;
+  --sl-color-white: #fff;
+  --sl-color-gray-1: #e6eefa;
+  --sl-color-gray-2: #c0cfe6;
+  --sl-color-gray-3: #92a8ca;
+  --sl-color-gray-4: #4c658f;
+  --sl-color-gray-5: #223c68;
+  --sl-color-gray-6: #0f2549;
+  --sl-color-black: #071634;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #d3f8ea;
+  --sl-color-accent: #08745f;
+  --sl-color-accent-high: #064a3f;
+  --sl-color-white: #0b1c3d;
+  --sl-color-gray-1: #14284f;
+  --sl-color-gray-2: #22396a;
+  --sl-color-gray-3: #48608a;
+  --sl-color-gray-4: #7f94b8;
+  --sl-color-gray-5: #c3d1e6;
+  --sl-color-gray-6: #eaf2fb;
+  --sl-color-gray-7: #f5f9fd;
+  --sl-color-black: #fff;
+}
+
+code, pre { font-variant-ligatures: none; }
+h1, h2, h3 { letter-spacing: -0.02em; }
+.site-title { color: var(--sl-color-white); font-weight: 800; }

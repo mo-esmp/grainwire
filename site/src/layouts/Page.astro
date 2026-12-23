@@ -1,0 +1,54 @@
+---
+import "../styles/fonts.css";
+import "../styles/site.css";
+import Mark from "../components/Mark.astro";
+import { mqttwire, nav, repo } from "../links";
+
+interface Props {
+  title: string;
+  description: string;
+  /** The heading of the navy band at the top. The home page has its own. */
+  heading?: string;
+}
+const { title, description, heading } = Astro.props;
+const url = new URL(Astro.url.pathname, Astro.site);
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={url} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <meta name="theme-color" content="#071634" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={url} />
+    <meta property="og:image" content={new URL("/og.png", Astro.site)} />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to the content</a>
+    <header class="hero">
+      <nav aria-label="Main">
+        <a class="logo" href="/"><Mark />GrainWire</a>
+        <div class="scroll">{nav.map((link) => <a href={link.href} aria-current={link.href === Astro.url.pathname ? "page" : undefined}>{link.label}</a>)}</div>
+      </nav>
+      {heading && <div class="title"><h1>{heading}</h1><slot name="lead" /></div>}
+      <slot name="hero" />
+    </header>
+    <main id="main"><slot /></main>
+    <footer>
+      <a class="logo" href="/"><Mark size={28} />GrainWire</a>
+      <p>Open source under the <a href={`${repo}/blob/main/LICENSE`}>MIT licence</a>.</p>
+      <div>
+        <a href="/status/">Status</a><a href="/benchmarks/">Benchmarks</a><a href="/docs/changelog/">Changelog</a>
+        <a href="/docs/security/">Security</a><a href={`${repo}/issues`}>Issues</a><a href={mqttwire}>MqttWire</a>
+      </div>
+    </footer>
+  </body>
+</html>
