@@ -16,7 +16,9 @@ npm run e2e        # builds, then runs the browser tests (npx playwright install
 | Path | What it holds |
 |---|---|
 | `src/pages` | The home page and the pages about features, MqttWire, apps, fit, benchmarks and status |
-| `src/demo` | The chess demo of the home page. `demo.ts` plays the room and both players, `scene.ts` draws them. No server is involved |
+| `src/scene` | The 3D field behind every page, on Three.js: rooms are circles of light, servers are silos. `world.ts` plays what happens in it, `views.ts` says where the camera stands at each `data-stop` of a page. No server is involved |
+| `src/assets/scene`, `public/og.png` | Pictures of the field: the first view of each page until the scene runs, the banner of the docs, and the picture for shared links |
+| `scripts/pictures.mjs` | Takes those pictures. After a change to the scene: `npm run build && npm run pictures && npm run build` |
 | `src/content/docs/docs.md` | The start page of the docs |
 | `scripts/docs-pages.mjs` | Which files of `/docs` are pages of the site, with their titles and order |
 | `scripts/docs.mjs` | Writes those pages from `/docs` and `CHANGELOG.md` before each build. Edit the files in `/docs`, not what it writes |

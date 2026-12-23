@@ -10,6 +10,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "GrainWire",
+      disable404Route: true,
       logo: { src: "./src/assets/mark.svg", alt: "" },
       favicon: "/favicon.svg",
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/mo-esmp/grainwire" }],

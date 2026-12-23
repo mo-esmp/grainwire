@@ -7,11 +7,15 @@ import { mqttwire, nav, repo } from "../links";
 interface Props {
   title: string;
   description: string;
-  /** The heading of the navy band at the top. The home page has its own. */
+  /** The scene behind the page: a name in src/scene/views.ts, with its first picture in src/assets/scene. */
+  scene: string;
+  /** The heading over the scene. A page without one places its own sections. */
   heading?: string;
 }
-const { title, description, heading } = Astro.props;
+const { title, description, scene, heading } = Astro.props;
 const url = new URL(Astro.url.pathname, Astro.site);
+const pictures = import.meta.glob<{ default: ImageMetadata }>("../assets/scene/*.webp", { eager: true });
+const picture = (shape: "wide" | "tall") => pictures[`../assets/scene/${scene}-${shape}.webp`]!.default.src;
 ---
 <!doctype html>
 <html lang="en">
@@ -23,7 +27,7 @@ const url = new URL(Astro.url.pathname, Astro.site);
     <link rel="canonical" href={url} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="sitemap" href="/sitemap-index.xml" />
-    <meta name="theme-color" content="#071634" />
+    <meta name="theme-color" content="#03050f" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
@@ -31,24 +35,55 @@ const url = new URL(Astro.url.pathname, Astro.site);
     <meta property="og:image" content={new URL("/og.png", Astro.site)} />
     <meta name="twitter:card" content="summary_large_image" />
   </head>
-  <body>
+  <body data-scene={scene}>
     <a class="skip" href="#main">Skip to the content</a>
-    <header class="hero">
-      <nav aria-label="Main">
-        <a class="logo" href="/"><Mark />GrainWire</a>
-        <div class="scroll">{nav.map((link) => <a href={link.href} aria-current={link.href === Astro.url.pathname ? "page" : undefined}>{link.label}</a>)}</div>
+    <div class="scene" aria-hidden="true">
+      <!-- The first view as a picture: it is there at once, and stays where the browser can't draw the scene. -->
+      <picture><source media="(max-aspect-ratio: 17/20)" srcset={picture("tall")} /><img src={picture("wide")} alt="" /></picture>
+      <canvas id="view"></canvas>
+      <slot name="pins" />
+    </div>
+    <header>
+      <a class="mark" href="/"><Mark />GrainWire</a>
+      <button class="menu" type="button" popovertarget="nav">Menu</button>
+      <nav id="nav" popover aria-label="Main">
+        {nav.map((link) => <a href={link.href} aria-current={link.href === Astro.url.pathname ? "page" : undefined}>{link.label}</a>)}
       </nav>
-      {heading && <div class="title"><h1>{heading}</h1><slot name="lead" /></div>}
-      <slot name="hero" />
     </header>
-    <main id="main"><slot /></main>
+    <main id="main">
+      {heading && <section class="over title" data-stop><div><h1>{heading}</h1><slot name="lead" /></div></section>}
+      <slot />
+    </main>
     <footer>
-      <a class="logo" href="/"><Mark size={28} />GrainWire</a>
-      <p>Open source under the <a href={`${repo}/blob/main/LICENSE`}>MIT licence</a>.</p>
-      <div>
-        <a href="/status/">Status</a><a href="/benchmarks/">Benchmarks</a><a href="/docs/changelog/">Changelog</a>
-        <a href="/docs/security/">Security</a><a href={`${repo}/issues`}>Issues</a><a href={mqttwire}>MqttWire</a>
+      <div class="row">
+        <a class="mark" href="/"><Mark size={28} />GrainWire</a>
+        <p>Open source under the <a href={`${repo}/blob/main/LICENSE`}>MIT licence</a>.</p>
+        <div class="links">
+          <a href="/status/">Status</a><a href="/benchmarks/">Benchmarks</a><a href="/docs/changelog/">Changelog</a>
+          <a href="/docs/security/">Security</a><a href={`${repo}/issues`}>Issues</a><a href={mqttwire}>MqttWire</a>
+        </div>
       </div>
     </footer>
   </body>
 </html>
+
+<script>
+  // The scene loads after the page: Three.js is most of its weight.
+  import("../scene/page")
+    .then(({ start }) => start(document.body.dataset["scene"]!))
+    .catch((error: unknown) => {
+      console.error(error);
+      document.body.classList.add("no-scene");
+    });
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+    button.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(document.getElementById(button.dataset["copy"]!)!.textContent ?? "");
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Select the text to copy";
+      }
+    };
+  }
+</script>

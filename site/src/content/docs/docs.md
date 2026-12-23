@@ -4,6 +4,12 @@ description: "The GrainWire docs: a chat room in fifteen minutes, then rooms, ho
 editUrl: false
 ---
 
+<div class="banner">
+
+![A field of light points and digits at night, with circles of light in it and four silos full of 0s and 1s behind](../../assets/scene/docs.webp)
+
+</div>
+
 New to GrainWire? [Getting started](/docs/getting-started/) builds a chat room in about fifteen minutes. After that, [Rooms](/docs/rooms/) covers everything a room class can do.
 
 ## Build a room

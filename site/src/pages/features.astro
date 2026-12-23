@@ -1,9 +1,10 @@
 ---
 import { Image } from "astro:assets";
+import Points from "../components/Points.astro";
 import Page from "../layouts/Page.astro";
 import dash from "../assets/shots/dash.jpg";
 
-const parts = [
+const parts: { title: string; items: [string, string, string][] }[] = [
   { title: "Rules in one place", items: [
     ["One command at a time", "A room never runs two handlers at once, so its state needs no locks.", "/docs/rooms/#commands"],
     ["Roles and seats", "Say who may send a command, such as only white and black. Everyone else can watch.", "/docs/rooms/#commands"],
@@ -33,18 +34,31 @@ const parts = [
     ["Metrics", "Rooms, members, command times and problems, through .NET’s own metrics.", "/docs/metrics/"],
   ] },
 ];
+const trouble: [string, string][] = [
+  ["A player’s connection drops", "Others see “reconnecting” and the seat is kept for a grace period. The player returns to the current state, even on another server."],
+  ["A reply gets lost", "The client sends the command again with the same id. The room remembers it, so the move isn’t played twice."],
+  ["Saving fails, or your code throws", "The change is undone and nothing is sent. Nobody sees a move the room later forgets."],
+  ["A room’s server dies", "A saved room carries on from another server. With separate gateways nobody reconnects, and nobody loses their seat."],
+  ["The very last event goes missing", "A quiet room is checked against the server every 15 seconds, so no one stays stuck on an old board."],
+  ["One player’s network is too slow", "Only that player is disconnected, then caught up. Everyone else keeps their speed."],
+];
 ---
-<Page title="GrainWire features" heading="What a GrainWire room can do" description="Everything GrainWire does for a real-time room: ordered events, presence, kept events, safe retries, contracts, a dashboard, metrics and more.">
+<Page scene="features" title="GrainWire features" heading="What a room can do" description="Everything GrainWire does for a real-time room: ordered events, presence, kept events, safe retries, contracts, a dashboard, metrics and more.">
   <p slot="lead">You bring the rules. This is what comes with them, each linked to the page that explains it.</p>
-  <section class="band parts">
-    {parts.map((part) => (
-      <div class="part"><h2>{part.title}</h2><ul>{part.items.map(([name, text, href]) => <li><b><a href={href}>{name}</a></b>{text}</li>)}</ul></div>
-    ))}
-  </section>
-  <section class="band tint">
-    <div class="app">
-      <div class="shot"><Image src={dash} alt="The dashboard: a list of active rooms with members and commands" /></div>
-      <div><h2>A dashboard for the rooms</h2><p>It lists every active room in the cluster, the troubled ones first. Open one to see its state, its members and its latest problems. Outside development it stays closed until you say who may open it.</p><p><a href="/docs/dashboard/">About the dashboard</a></p></div>
+  {parts.map((part, i) => (
+    <section class:list={["over visit wide", { left: i % 2 === 1 }]} data-stop><div class="panel"><h2>{part.title}</h2><Points items={part.items} /></div></section>
+  ))}
+  <section class="over visit wide" id="trouble" data-stop>
+    <div class="panel">
+      <h2>What players see when something breaks</h2>
+      <Points items={trouble} />
+      <p>Each of these is written down as a promise, with its limits, in <a href="/docs/guarantees/">the guarantees</a>.</p>
     </div>
   </section>
+  <div class="ground after">
+    <section class="band two">
+      <Image src={dash} alt="The dashboard: a list of active rooms with members and commands" />
+      <div class="prose"><h2>A dashboard for the rooms</h2><p>It lists every active room in the cluster, the troubled ones first. Open one to see its state, its members and its latest problems. Outside development it stays closed until you say who may open it.</p><p><a href="/docs/dashboard/">About the dashboard</a></p></div>
+    </section>
+  </div>
 </Page>

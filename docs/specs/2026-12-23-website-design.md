@@ -1,6 +1,6 @@
 # The website, grainwire.dev
 
-Date: 2026-12-23. Status: the look and the pages approved by the owner; the hosting is proposed here.
+Date: 2026-12-23. Status: the look of the home page approved by the owner; the hosting is proposed here.
 
 ## What it is for
 
@@ -13,9 +13,13 @@ Someone who already uses it should find the docs, with search.
   is one copy of every guide, and a pull request that changes behaviour changes the site with it.
 * **Static, on Astro and Starlight.** Starlight brings the docs navigation, search without a service, and dark mode.
   Its version and every other are pinned in `site/package.json`. Nothing in `site` ships in a package.
-* **The home page shows a room instead of describing one.** Two chess boards share a room: cut a player's connection,
-  play on, and reconnect. It is a demonstration that runs in the page, says so, and needs no server. Without WebGL the
-  page shows a message and the rest works.
+* **The site takes place in a picture of GrainWire's architecture.** A dark field of light points and digits: a circle of
+  light is a room, the lights in it are its people, a silo is a server, and the streams between them are the MQTT
+  connections. Scrolling moves the camera through it, into the wire and into a silo. Visitors can send a move through a
+  room and strike a server. It runs in the page and needs no server.
+* **The page works without the field.** Each page starts with a still picture of its first view, which stays when the
+  browser has no WebGL. With reduced motion set, the camera jumps instead of travelling. A slow device gets fewer pixels.
+* **The site is dark only; the docs are dark or light**, as the reader's system asks.
 * **MqttWire has one page**, which links to its own repository for the rest.
 * **It says what GrainWire is not for**, and that the packages are not published yet.
 * **The build fails on a broken link**, to a page, an anchor or a file of the repository.

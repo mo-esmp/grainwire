@@ -1,83 +1,94 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import type { Chess, Square } from "chess.js";
-import type { Scene } from "../src/demo/scene";
-
-declare global {
-  interface Window {
-    demo: { scene: Scene; game: Chess };
-  }
-}
 
 const pages = ["/", "/features/", "/mqttwire/", "/built-with/", "/is-it-for-you/", "/benchmarks/", "/status/", "/docs/", "/docs/getting-started/", "/docs/rooms/", "/404.html"];
 
-async function openDemo(page: Page): Promise<void> {
-  // Without motion a move takes no time, and a browser without a graphics card is slow to draw it.
+async function openHome(page: Page): Promise<void> {
+  // Without motion a change is there at once, and a browser without a graphics card is slow to draw it.
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/#test");
-  await expect(page.locator("#stage")).toHaveClass(/ready/);
+  await expect(page.locator("body")).toHaveClass(/ready/);
 }
 
-async function click(page: Page, board: "ada" | "ben", square: Square): Promise<void> {
-  const { x, y } = await page.evaluate(([name, target]) => window.demo.scene.where(window.demo.scene[name], target), [board, square] as const);
-  await page.mouse.click(x, y);
-}
-
-const position = (page: Page, board: "ada" | "ben") => page.evaluate((name) => window.demo.scene[name].fen, board);
-
-test("a player who drops misses a move, and catches up when they come back", async ({ page }) => {
-  await openDemo(page);
-  await page.getByRole("button", { name: "Cut Ben’s connection" }).click();
-  await expect(page.locator("#say")).toContainText("Ada is told Ben is reconnecting.");
-  await expect(page.locator("#tag-b")).toHaveText("Ben offline");
-
-  await page.getByRole("button", { name: "Play the next move" }).click();
-  await expect(page.locator("#say")).toHaveText("Committed. Ada sees Qxf3. Ben’s board is now out of date.");
-  expect(await position(page, "ada")).not.toBe(await position(page, "ben"));
-  await expect(page.getByRole("button", { name: "Play the next move" })).toBeDisabled();
-
-  await page.getByRole("button", { name: "Reconnect Ben" }).click();
-  await expect(page.locator("#say")).toContainText("his board caught up");
-  expect(await position(page, "ada")).toBe(await position(page, "ben"));
+test("a move goes to the grain, and only then to everyone in the room", async ({ page }) => {
+  await openHome(page);
+  await page.locator("#room").scrollIntoViewIfNeeded();
+  const button = page.locator("#send");
+  const said = page.locator("#say-room");
+  await button.click();
+  await expect(said).toContainText("goes to the room’s grain as a command");
+  await expect(button).toBeDisabled();
+  await expect(said).toContainText("commits it");
+  await expect(said).toContainText("Everyone in the room has event 42");
+  await expect(button).toBeEnabled();
 });
 
-test("the room refuses an illegal move and a move out of turn, and neither changes a board", async ({ page }) => {
-  await openDemo(page);
-  const before = await position(page, "ada");
-  await page.getByRole("button", { name: "Try an illegal move" }).click();
-  await expect(page.locator("#say")).toContainText("That move is not legal");
+test("the rooms of a struck server carry on from the others, and return", async ({ page }) => {
+  await openHome(page);
+  await page.locator("#servers").scrollIntoViewIfNeeded();
+  const servers = page.locator(".pin.server");
+  await page.locator("#strike").click();
+  await expect(page.locator("#say-servers")).toContainText("Server 2 is gone");
+  await expect(page.locator("#say-servers")).toContainText("Its rooms carry on from the other silos");
+  await expect(servers).toHaveText(["server 1: 4 rooms", "server 2: down", "server 3: 3 rooms", "server 4: 3 rooms"]);
 
-  await click(page, "ben", "a7");
-  await click(page, "ben", "a6");
-  await expect(page.locator("#say")).toContainText("It’s not your turn");
-  expect(await position(page, "ada")).toBe(before);
-  expect(await position(page, "ben")).toBe(before);
+  await page.locator("#strike").click();
+  await expect(servers).toHaveText(["server 1: 2 rooms", "server 2: 3 rooms", "server 3: 2 rooms", "server 4: 3 rooms"]);
 });
 
-test("a piece is moved by clicking it and a square, and the scripted game ends in checkmate", async ({ page }) => {
-  await openDemo(page);
-  await click(page, "ada", "d1");
-  await click(page, "ada", "f3");
-  await expect(page.locator("#say")).toContainText("event 9: Qxf3");
-
-  const play = page.getByRole("button", { name: "Play the next move" });
-  for (let moves = 9; moves < 33; moves++) {
-    await play.click();
-    await expect.poll(() => page.evaluate(() => window.demo.game.history().length)).toBe(moves + 1);
-    if (moves < 32) await expect(play).toBeEnabled();
-  }
-  await expect(page.locator("#say")).toContainText("Checkmate.");
-  await expect(play).toBeDisabled();
-  expect(await position(page, "ada")).toBe(await position(page, "ben"));
+test("a struck server is back when the visitor scrolls on", async ({ page }) => {
+  await openHome(page);
+  await page.locator("#servers").scrollIntoViewIfNeeded();
+  await page.locator("#strike").click();
+  await expect(page.locator("#strike")).toHaveText("Bring it back");
+  await page.locator("#start").scrollIntoViewIfNeeded();
+  await expect(page.locator("#strike")).toHaveText("Strike a silo");
 });
 
-test("the page works when the demo cannot start", async ({ page }) => {
+test("a server can be struck by clicking its silo", async ({ page }) => {
+  await openHome(page);
+  await page.locator("#servers").evaluate((section) => section.scrollIntoView({ block: "center" }));
+  await expect.poll(() => page.evaluate(() => window.scene.stage.at)).toBe(2);
+  const silo = await page.evaluate(() => {
+    const { stage, field } = window.scene;
+    const point = field.silos[1]!.root.position.clone();
+    point.setY(point.y + 6).project(stage.camera);
+    return { x: ((point.x + 1) / 2) * innerWidth, y: ((1 - point.y) / 2) * innerHeight };
+  });
+  await page.mouse.click(silo.x, silo.y);
+  await expect(page.locator("#strike")).toHaveText("Bring it back");
+});
+
+test("a server is down while the visitor reads what happens then", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/features/#test");
+  await expect(page.locator("body")).toHaveClass(/ready/);
+  const stopped = () => page.evaluate(() => window.scene.field.stopped);
+  await page.locator("#trouble").evaluate((section) => section.scrollIntoView({ block: "center" }));
+  await expect.poll(stopped).toBe(true);
+  await page.evaluate(() => scrollTo(0, 0));
+  await expect.poll(stopped).toBe(false);
+});
+
+test("the pages work when the scene cannot start", async ({ page }) => {
   await page.addInitScript(() => {
     HTMLCanvasElement.prototype.getContext = () => null;
   });
   await page.goto("/");
-  await expect(page.locator("#wait")).toContainText("couldn’t start");
-  await expect(page.getByRole("heading", { name: "The room is one class" })).toBeVisible();
+  await expect(page.locator("body")).toHaveClass(/no-scene/);
+  await expect(page.locator("#send")).toBeHidden();
+  await expect(page.locator(".scene img")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "A grain is one C# class" })).toBeVisible();
+});
+
+test("the menu opens on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto("/features/");
+  const link = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Built with it" });
+  await expect(link).toBeHidden();
+  await page.getByRole("button", { name: "Menu" }).click();
+  await link.click();
+  await expect(page).toHaveURL(/built-with/);
 });
 
 test("the docs can be searched", async ({ page }) => {

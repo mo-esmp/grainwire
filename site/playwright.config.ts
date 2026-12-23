@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 const port = 4330;
 
-// `npm run e2e` builds the site first; this serves what was built. The demo needs WebGL, which the flags give a
+// `npm run e2e` builds the site first; this serves what was built. The scene needs WebGL, which the flags give a
 // browser without a graphics card.
 export default defineConfig({
   testDir: "e2e",

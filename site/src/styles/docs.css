@@ -1,35 +1,48 @@
-/* Starlight's colours and type, in GrainWire's. */
+/* Starlight's colours and type, in GrainWire's: the night of the field for the dark theme, and a cold daylight for the light one. */
 :root {
-  --sl-font: "Onest Variable", system-ui, sans-serif;
+  --sl-font: "Saira Variable", system-ui, sans-serif;
   --sl-font-mono: "JetBrains Mono", ui-monospace, monospace;
-  --sl-color-accent-low: #06363f;
-  --sl-color-accent: #0fa98a;
-  --sl-color-accent-high: #8ff5d1;
-  --sl-color-white: #fff;
-  --sl-color-gray-1: #e6eefa;
-  --sl-color-gray-2: #c0cfe6;
-  --sl-color-gray-3: #92a8ca;
-  --sl-color-gray-4: #4c658f;
-  --sl-color-gray-5: #223c68;
-  --sl-color-gray-6: #0f2549;
-  --sl-color-black: #071634;
+  --sl-text-body: 1.0625rem;
+  --sl-color-accent-low: #06301f;
+  --sl-color-accent: #14a86c;
+  --sl-color-accent-high: #2bffa3;
+  --sl-color-text-invert: #02140c;
+  --sl-color-white: #eaf2ff;
+  --sl-color-gray-1: #d9e4f8;
+  --sl-color-gray-2: #b9c7e2;
+  --sl-color-gray-3: #8fa1c4;
+  --sl-color-gray-4: #4c5f85;
+  --sl-color-gray-5: #1d2b4a;
+  --sl-color-gray-6: #0a1228;
+  --sl-color-black: #03050f;
 }
 
 :root[data-theme="light"] {
-  --sl-color-accent-low: #d3f8ea;
-  --sl-color-accent: #08745f;
-  --sl-color-accent-high: #064a3f;
-  --sl-color-white: #0b1c3d;
-  --sl-color-gray-1: #14284f;
-  --sl-color-gray-2: #22396a;
-  --sl-color-gray-3: #48608a;
-  --sl-color-gray-4: #7f94b8;
-  --sl-color-gray-5: #c3d1e6;
-  --sl-color-gray-6: #eaf2fb;
-  --sl-color-gray-7: #f5f9fd;
+  --sl-color-accent-low: #c5f3de;
+  --sl-color-accent: #00744a;
+  --sl-color-accent-high: #00492f;
+  --sl-color-text-invert: #fff;
+  --sl-color-white: #050d22;
+  --sl-color-gray-1: #12203f;
+  --sl-color-gray-2: #26365a;
+  --sl-color-gray-3: #485a80;
+  --sl-color-gray-4: #7d8cac;
+  --sl-color-gray-5: #c3cede;
+  --sl-color-gray-6: #e8eef7;
+  --sl-color-gray-7: #f3f6fb;
   --sl-color-black: #fff;
 }
 
 code, pre { font-variant-ligatures: none; }
-h1, h2, h3 { letter-spacing: -0.02em; }
-.site-title { color: var(--sl-color-white); font-weight: 800; }
+h1, h2, h3, h4 { font-stretch: 112%; letter-spacing: -0.02em; }
+h1 { font-size: clamp(2.4rem, 5vw, 3.4rem) !important; line-height: 1.02 !important; text-wrap: balance; }
+.site-title { color: var(--sl-color-white); font-weight: 700; font-stretch: 108%; letter-spacing: -0.02em; }
+
+/* The part of the page that is being read has a light, as a person in a room does. */
+starlight-toc li a { position: relative; }
+starlight-toc a[aria-current="true"]::before {
+  content: ""; position: absolute; left: calc(-1rem - 5px); top: 50%; width: 9px; height: 9px; margin-top: -4px; border-radius: 50%;
+  background: #2bffa3; box-shadow: 0 0 12px 3px rgb(43 255 163 / 0.6);
+}
+
+.banner img { width: 100%; border-radius: 5px; }
