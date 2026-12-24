@@ -36,6 +36,9 @@ public abstract class Room
     private Member? _you;
     private RoomClosedReason? _closedReason;
     private bool _attached;
+
+    // A snapshot came while the connection was not joined yet: the server has accepted the join, and its reply is next.
+    private bool _accepted;
     private bool _joinedOnce;
     private bool _syncing;
     private TimeSpan _rejoinDelay;
@@ -261,7 +264,11 @@ public abstract class Room
 
     /// <summary>Sends a command without waiting for a reply. Nothing reports whether it was applied.</summary>
     /// <exception cref="RoomClosedException">The room is closed for this client.</exception>
-    /// <exception cref="NotConnectedException">There is no connection right now.</exception>
+    /// <exception cref="NotConnectedException">
+    /// It was not sent: there is no connection right now, or there is a new one and the room has not been joined again
+    /// on it yet. That can be so while <see cref="GrainWireClient.State"/> is <see cref="ConnectionState.Connected"/>,
+    /// also in a handler of <see cref="GrainWireClient.StateChanged"/>. A request waits for the room instead.
+    /// </exception>
     /// <exception cref="NotSentException">
     /// The server does not take the command as it is: its MQTT QoS, its size, or data that the connection's format cannot
     /// carry.
@@ -273,6 +280,13 @@ public abstract class Room
         lock (Client.Gate)
         {
             EnsureOpenLocked();
+
+            // The gateway would refuse it, and nobody would hear of that: there is no reply to a command sent this way.
+            if (!TakesCommandsLocked)
+            {
+                throw Client.QoSRefusedLocked ?? (Exception)new NotConnectedException("The room has not been joined again yet.");
+            }
+
             byte[] payload = ClientPayload.Command(GrainWireClient.NewCommandId(), _engine.Current.Incarnation,
                 dataJson, noReply: true);
             if (!Client.TryPublishLocked(Wire.RoomTopic(Key, Wire.CommandPrefix + name), payload, out NotSentException? never)
@@ -455,6 +469,12 @@ public abstract class Room
     /// <summary>True while the gateway of the current connection knows this connection is in the room.</summary>
     internal bool IsAttachedLocked => _attached;
 
+    /// <summary>
+    /// True when the server takes a command from this connection now, as far as the client knows. A handler that is
+    /// given the snapshot of a join can send at once: the snapshot comes before the reply.
+    /// </summary>
+    private bool TakesCommandsLocked => _attached || _accepted;
+
     internal RoomClosedReason? ClosedReasonLocked => _closedReason;
 
     internal void JoinedLocked(long now)
@@ -553,7 +573,7 @@ public abstract class Room
     internal void DisconnectedLocked()
     {
         _syncOnceJoined = false; // the reconnect joins again, and that join names the place
-        _attached = false;
+        DetachLocked();
         _syncing = false;
         _nextRejoinAt = null; // the reconnect joins again
     }
@@ -661,7 +681,7 @@ public abstract class Room
         if (_closedReason is null)
         {
             // Detached, so that a join which fails for a passing reason is tried again (see RetryRejoinLaterLocked).
-            _attached = false;
+            DetachLocked();
             if (_nextRejoinAt is not null)
             {
                 return;
@@ -684,6 +704,7 @@ public abstract class Room
                 CloseLocked(closed.Reason, closed.Message, notify: true);
                 break;
             case SnapshotEnvelope snapshot:
+                _accepted |= Client.IsConnectedLocked;
                 ApplyLocked(_engine.ReceiveSnapshot(snapshot, now));
                 break;
             case EventEnvelope @event:
@@ -752,14 +773,14 @@ public abstract class Room
             // Every player has a channel, so one that is gone (lost with its silo, say) is joined again, which creates
             // it anew. Its handlers stay. Its place belonged to the channel that is gone: the next join asks for the new
             // one's kept notices from the start.
-            _attached = false;
+            DetachLocked();
             _channelPlaceLost = true;
             RetryRejoinLaterLocked();
             return;
         }
 
         _closedReason = reason;
-        _attached = false;
+        DetachLocked();
         Client.ForgetLocked(this);
         FailWaitersLocked(new RoomClosedException(reason));
         if (notify && reason != RoomClosedReason.Left)
@@ -926,7 +947,7 @@ public abstract class Room
                     }
                     else if (reply.Code == Wire.NotJoined)
                     {
-                        _attached = false;
+                        DetachLocked();
                         RejoinLocked(null);
                     }
                 }
@@ -954,6 +975,12 @@ public abstract class Room
         {
             waiter();
         }
+    }
+
+    private void DetachLocked()
+    {
+        _attached = false;
+        _accepted = false;
     }
 
     /// <summary>Schedules another join, a little later each time (with jitter, so many clients do not all return at once).</summary>

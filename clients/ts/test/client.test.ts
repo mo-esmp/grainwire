@@ -2,7 +2,7 @@ import { decode as decodeMessagePack, encode as encodeMessagePack } from "@msgpa
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "../src/client.js";
 import type { ConnectOptions, GrainWireClient, Room, RoomDefinition, UserChannel, WireFormat } from "../src/client.js";
-import { ConnectError, NotSentError, OutcomeUnknownError, RejectedError } from "../src/errors.js";
+import { ConnectError, NotConnectedError, NotSentError, OutcomeUnknownError, RejectedError } from "../src/errors.js";
 import type { EventEnvelope, ReplyEnvelope, SnapshotEnvelope } from "../src/protocol.js";
 
 const key = "counter/r1";
@@ -281,6 +281,25 @@ describe("a join that fails", () => {
     expect(seen).toEqual(["S0", "E1#1"]);
   });
 
+  it("C36: is not sent a leave of the app's again either, whose reply was lost, once the room is joined anew", async () => {
+    const opened = await joined();
+    const leaving = opened.room.leave();
+    expect(sent("sys/leave").length).toBe(1);
+
+    // The server let the player go, but its reply is lost. The app joins again at once.
+    const joining = opened.client.join<Counter>("counter", "r1");
+    await leaving;
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 2), { status: "ok", code: "joined" });
+    const seen = watch(await joining);
+
+    // A second copy of the leave would take the new membership with it. None is sent, and the room goes on.
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(sent("sys/leave").length).toBe(1);
+    await deliver(changed(1, 1));
+    expect(seen).toEqual(["S0", "E1#1"]);
+  });
+
   it("has nothing to leave when the server refused it", async () => {
     const client = await connected();
     const failed = expect(client.join("counter", "r1")).rejects.toBeInstanceOf(RejectedError);
@@ -485,15 +504,15 @@ describe("the reconnect back-off", () => {
   });
 });
 
-describe("a command that waits for its reply across a reconnect", () => {
-  /** The connection drops and comes back; the client then joins its rooms again. */
-  async function reconnected(): Promise<void> {
-    gateway.handlers.get("close")?.();
-    await vi.advanceTimersByTimeAsync(1_000);
-    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice" } } });
-    await vi.advanceTimersByTimeAsync(0);
-  }
+/** The connection drops and comes back; the client then joins its rooms again. */
+async function reconnected(): Promise<void> {
+  gateway.handlers.get("close")?.();
+  await vi.advanceTimersByTimeAsync(1_000);
+  gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice" } } });
+  await vi.advanceTimersByTimeAsync(0);
+}
 
+describe("a command that waits for its reply across a reconnect", () => {
   it("C29: goes out again once its room is joined again", async () => {
     const opened = await joined();
 
@@ -534,6 +553,79 @@ describe("a command that waits for its reply across a reconnect", () => {
     expect(sent("cmd/add")[1]!.cmd).toBe(first.cmd);
     await reply(sent("cmd/add")[1]!, { status: "ok", d: 5 });
     expect(await adding).toBe(5);
+  });
+});
+
+describe("a command whose time ran out while the device slept", () => {
+  it("C35: is not sent again, and its outcome is unknown", async () => {
+    const opened = await joined();
+    const outcome = opened.room.request("add", { amount: 5 }).catch((error: unknown) => error);
+    await untilSent("cmd/add", 1);
+    gateway.handlers.get("close")?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    // No timer runs meanwhile. The connection and the join come back before the first one does.
+    vi.setSystemTime(Date.now() + 660_000);
+    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice" } } });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    const rejoin = sent("sys/join")[1]!;
+    for (const answer of [snapshot, { t: "$reply", room: key, cmd: rejoin.cmd, status: "ok", code: "joined" }]) {
+      gateway.handlers.get("message")?.("inbox", new TextEncoder().encode(JSON.stringify(answer)));
+    }
+
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(await outcome).toBeInstanceOf(OutcomeUnknownError);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sent("cmd/add").length).toBe(1);
+  });
+});
+
+describe("a command sent without waiting for its reply", () => {
+  it("C37: fails when the app sends it the moment the client is connected again, and works once the room is", async () => {
+    const opened = await joined();
+    const errors: unknown[] = [];
+    opened.client.onStateChange((state) => {
+      if (state !== "connected") return;
+      try {
+        opened.room.send("add");
+      } catch (error) {
+        errors.push(error);
+      }
+    });
+    await reconnected();
+    expect(errors).toEqual([expect.any(NotConnectedError)]);
+    expect(sent("cmd/add").length).toBe(0);
+
+    // The snapshot of the join comes before its reply: a handler that is given it can send.
+    opened.room.onSnapshot((view) => {
+      if (view.value === 1) opened.room.send("add");
+    });
+    await deliver(snapshotAt(1, 1));
+    expect(sent("cmd/add").length).toBe(1);
+    await reply(sent("sys/join")[1]!, { status: "ok", code: "joined" });
+    opened.room.send("add");
+    expect(sent("cmd/add").map((command) => command.body.noreply)).toEqual([true, true]);
+  });
+
+  it("C37: fails while the room could not be joined again yet", async () => {
+    const opened = await joined();
+    await reconnected();
+    await reply(await untilSent("sys/join", 2), { status: "error", code: "unavailable" });
+    expect(opened.client.state).toBe("connected");
+    expect(() => opened.room.send("add")).toThrow(NotConnectedError);
+    const rejoin = await untilSent("sys/join", 3);
+    expect(() => opened.room.send("add")).toThrow(NotConnectedError);
+    await deliver(snapshotAt(1, 1));
+    await reply(rejoin, { status: "ok", code: "joined" });
+    opened.room.send("add");
+    expect(sent("cmd/add").length).toBe(1);
+  });
+
+  it("fails after the gateway said that it does not know the connection is in the room", async () => {
+    const opened = await joined();
+    void opened.room.request("add").catch(() => undefined);
+    await reply(await untilSent("cmd/add", 1), { status: "error", code: "not-joined" });
+    expect(() => opened.room.send("add")).toThrow(NotConnectedError);
   });
 });
 

@@ -513,6 +513,18 @@ First preview.
   - `GrainWire.Client` and `@grainwire/client`: fixed: a client that had seen no kept event, and had followed a late
     snapshot of an epoch it had never seen, could miss kept events without being told of a gap. It now asks the room
     for them first.
+- `GrainWire.Client` and `@grainwire/client`: three faults in what a client does after a reconnect or a rejoin, found
+  while the client for Dart was reviewed ([#74](https://github.com/mo-esmp/grainwire/issues/74)). They have the numbers
+  C35 to C37 in [What every client is tested for](docs/client-conformance.md).
+  - Fixed: a command whose time ran out while the device slept could be sent again after the reconnect, before its
+    deadline was checked. The server remembers a command id for 10 minutes, so after a longer sleep the command could
+    run twice. Its outcome is now reported as unknown. `GrainWire.Client` goes by the time of day here as well: on some
+    systems its own clock stands still while the device sleeps.
+  - Fixed: a leave whose reply was lost was sent again even when the app had joined the same room anew, and ended the
+    new membership without the client noticing. In `GrainWire.Client` this also happened with the leave that cleans up
+    after a join of unknown outcome.
+  - Fixed: a command sent with `Send` / `send` after a reconnect, before the room was joined again, was lost without a
+    word. `NotConnectedException` / `NotConnectedError` is now thrown, as it is while there is no connection.
 - **A client for Flutter and Dart** ([#74](https://github.com/mo-esmp/grainwire/issues/74)): the package `grainwire` in
   [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
   clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a

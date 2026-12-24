@@ -262,6 +262,10 @@ If no reply arrives in time, or no snapshot follows an `ok`, the outcome is unkn
 server may have this connection in the room: publish `sys/leave` before giving up. A gateway
 that never saw the join answers `left` as well.
 
+**Leaving.** A `sys/leave` that has no reply yet is not sent again once the client publishes a new
+`sys/join` for the same room. The server cannot tell which join a leave belongs to, so a second copy
+that arrives after the join would end the new membership.
+
 **Processing the inbox, per room:**
 
 1. A snapshot replaces local state. Set `epoch = se`, `position = at`. Drop buffered events with
@@ -291,10 +295,16 @@ that never saw the join answers `left` as well.
 what catches a lost final event.
 
 **Reconnecting.** After the connection is re-established, publish `sys/join` again for every
-room, and re-send every request that has no reply yet, **with its original `cmd`**. A connection
-the server closed with `0xA0` (section 1) is a planned end: reconnect after the shortest delay,
-with credentials asked for anew, whatever the back-off had reached. The `0xA0` may not arrive
-(section 1), so credentials are asked for anew on every reconnect.
+room, and re-send every request that has no reply yet, **with its original `cmd`**. A command waits
+until its room is joined again. One whose time is up is not sent again: check that at the moment of
+sending, since timers stand still while a device sleeps and the server remembers a `cmd` for only 10
+minutes (section 6). A command with `noreply` cannot be tried again, so it is not sent at all before
+the room's join has been accepted: tell the app at once. The snapshot, which comes before the reply,
+shows that the join was accepted.
+
+A connection the server closed with `0xA0` (section 1) is a planned end: reconnect after the
+shortest delay, with credentials asked for anew, whatever the back-off had reached. The `0xA0` may
+not arrive (section 1), so credentials are asked for anew on every reconnect.
 
 ### 5.1 Kept events
 
