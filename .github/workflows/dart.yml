@@ -60,7 +60,8 @@ jobs:
           git clone --depth 1 --branch 3.50.4 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - run: flutter config --no-analytics && flutter --version
-      - run: dart pub get
+      # The example is a Flutter app. A new Flutter gets the packages it needs from the first `flutter pub get`.
+      - run: dart pub get --no-example
       - run: flutter pub get
         working-directory: clients/dart/example
       - run: dart format --output none --set-exit-if-changed .

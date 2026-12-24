@@ -53,7 +53,7 @@ The Dart client's tests do the same. They need the Dart SDK 3.14 or later, which
 one:
 
 ```bash
-cd clients/dart && dart pub get && dart test && dart test -p chrome test/live_test.dart
+cd clients/dart && dart pub get --no-example && dart test && dart test -p chrome test/live_test.dart
 ```
 
 The chess sample's browser test needs Playwright's Chromium once

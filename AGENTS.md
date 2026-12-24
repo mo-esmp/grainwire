@@ -56,7 +56,7 @@ The Dart client (the Dart SDK comes with Flutter; the live tests start the same 
 `CHROME_EXECUTABLE` can name; the example needs Flutter):
 
 ```
-cd clients/dart && dart pub get && dart format . && dart analyze lib test
+cd clients/dart && dart pub get --no-example && dart format . && dart analyze lib test
 cd clients/dart && dart test --file-reporter json:test-results.jsonl && node ../check-conformance.mjs test-results.jsonl
 cd clients/dart && dart test -p chrome test/live_test.dart
 cd clients/dart/example && flutter pub get && flutter analyze && flutter test
