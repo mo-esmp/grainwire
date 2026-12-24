@@ -21,7 +21,20 @@ public sealed partial class NightjarRoom : RoomGrain<NightjarState>
 
     /// <summary>Walks the agent to a place.</summary>
     [OnMessage("go", Roles = Sides.Agent)]
-    public void Go(PlayerId player, GoRequest request) => Play(game => RejectIf(game.Go(request.X, request.Z)));
+    public void Go(PlayerId player, GoRequest request) => Play(game => RejectIf(game.Go(request.X, request.Z, request.Thing)));
+
+    /// <summary>Uses what the agent stands at.</summary>
+    [OnMessage("use", Roles = Sides.Agent)]
+    public UseResult Use(PlayerId player)
+    {
+        bool right = false;
+        Play(game =>
+        {
+            (right, Refusal? refusal) = game.Use();
+            RejectIf(refusal);
+        });
+        return new UseResult(right);
+    }
 
     /// <summary>Tries the vault's lock.</summary>
     [OnMessage("unlock", Roles = Sides.Agent)]
@@ -39,6 +52,19 @@ public sealed partial class NightjarRoom : RoomGrain<NightjarState>
     /// <summary>Throws a switch on the desk.</summary>
     [OnMessage("flip", Roles = Sides.Hacker)]
     public void Flip(PlayerId player, FlipRequest request) => Play(game => RejectIf(game.Flip(request.Name, request.On)));
+
+    /// <summary>Puts in a breaker, to open a shutter on the way out.</summary>
+    [OnMessage("breaker", Roles = Sides.Hacker)]
+    public UseResult Breaker(PlayerId player, BreakerRequest request)
+    {
+        bool right = false;
+        Play(game =>
+        {
+            (right, Refusal? refusal) = game.Breaker(request.Number);
+            RejectIf(refusal);
+        });
+        return new UseResult(right);
+    }
 
     /// <summary>A player has read how to play. The second one's "ready" begins the heist.</summary>
     [OnMessage("ready")]
@@ -60,22 +86,41 @@ public sealed partial class NightjarRoom : RoomGrain<NightjarState>
         BeginIfReady();
     }
 
-    /// <summary>Starts a new heist once the vault is open.</summary>
+    /// <summary>Starts a new heist once this one is over.</summary>
     [OnMessage("again")]
     public void Again()
     {
-        if (State.Heist.Stage != Stages.Open)
+        if (State.Heist.Stage is not (Stages.Won or Stages.Lost))
         {
             Reject("The heist is not over.", "not-over");
         }
 
-        // The clock starts anew with the codes. Nothing is due in an open vault, so nothing is lost by it.
+        // The clock starts anew with the codes. Nothing is due once a heist is over, so nothing is lost by it.
         if (State.PausedAt is null)
         {
             State.Epoch = Now;
         }
 
         Play(game => game.Begin(0, NewSeed()));
+    }
+
+    /// <summary>Tries the way out once more after the police were faster.</summary>
+    [OnMessage("retry")]
+    public void Retry()
+    {
+        if (State.Heist is not { Stage: Stages.Lost, OverAt: { } overAt })
+        {
+            Reject("The heist is not lost.", "not-lost");
+            return;
+        }
+
+        // The time since then does not count.
+        if (State.PausedAt is null)
+        {
+            State.Epoch = Now - TimeSpan.FromMilliseconds(overAt);
+        }
+
+        Play(game => game.Retry(overAt));
     }
 
     /// <summary>Reads the clock, also while it stands still.</summary>
@@ -238,7 +283,9 @@ public sealed partial class NightjarRoom : RoomGrain<NightjarState>
                 case Walk agent: BroadcastAgent(agent); break;
                 case SwitchedEvent switched: BroadcastSwitched(switched); break;
                 case AlarmView alarm: BroadcastAlarm(alarm); break;
-                case OpenedEvent opened: BroadcastOpened(opened); break;
+                case DoneEvent done: BroadcastDone(done); break;
+                case EscapeView escape: BroadcastEscape(escape); break;
+                case OverEvent over: BroadcastOver(over); break;
                 default: throw new InvalidOperationException($"{notice.Data.GetType().Name} is not for both players.");
             }
 
@@ -257,7 +304,7 @@ public sealed partial class NightjarRoom : RoomGrain<NightjarState>
             case GuardEvent guard: SendGuardTo(player, guard); break;
             case Suspicion suspicion: SendSuspicionTo(player, suspicion); break;
             case RadioEvent radio: SendRadioTo(player, radio); break;
-            case LockEvent seen: SendLockTo(player, seen); break;
+            case HandsView hands: SendHandsTo(player, hands); break;
             default: throw new InvalidOperationException($"{notice.Data.GetType().Name} is not for one player.");
         }
     }

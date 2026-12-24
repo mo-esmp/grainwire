@@ -47,16 +47,7 @@ const WALLS: Wall[] = [
       [9, 1.6],
     ],
   ],
-  [
-    1,
-    8,
-    -6,
-    11.4,
-    [
-      [-0.9, 1.6],
-      [9, 2],
-    ],
-  ],
+  [1, 8, -6, 11.4, [[9, 2]]],
   [
     0,
     6,
@@ -64,8 +55,8 @@ const WALLS: Wall[] = [
     13.8,
     [
       [-13.6, 1.3],
-      [0, 2.6],
-      [11, 1.6],
+      [0, 2],
+      [11, 1.4],
     ],
   ],
   [1, -11.2, -6, 1.7, [[-3, 1.3]]],
@@ -186,33 +177,32 @@ function build() {
   }
   box(0.5, 1.6, 1.1, -10.8, -1.9);
   for (const y of [0, 0.55, 1.1]) box(0.55, 0.45, 3.6, -11.6, 3.8, y);
-  add(new THREE.CylinderGeometry(0.2, 0.32, 1, 18), pale, -9.8, 0.5, 3.4, 0, null);
-  add(new THREE.SphereGeometry(0.24, 14, 12), pale, -9.8, 1.2, 3.4, 0, null);
+  add(new THREE.CylinderGeometry(0.2, 0.32, 1, 18), pale, -10.3, 0.5, 3.6, 0, null);
+  add(new THREE.SphereGeometry(0.24, 14, 12), pale, -10.3, 1.2, 3.6, 0, null);
   box(2.6, 0.8, 1.3, -14.8, 3);
   box(0.6, 1.4, 4, -17, 3);
   box(0.7, 0.5, 0.5, -14.3, 3, 0.8, pale, 0.5);
   box(0.5, 0.3, 0.8, -15.4, 3, 0.8, solid, 0.2);
-  add(new THREE.CylinderGeometry(0.5, 0.5, 0.5, 20), solid, -13, 0.25, 4.9);
+  add(new THREE.CylinderGeometry(0.5, 0.5, 0.5, 20), solid, -16, 0.25, 5.2);
   box(2.6, 0.75, 1.1, -15.3, 8.4);
   box(0.9, 0.6, 0.2, -15.8, 8.3, 0.75, pale);
   box(0.9, 0.6, 0.2, -14.7, 8.3, 0.75, pale);
   box(2.6, 1.5, 0.6, -10.4, 10.8);
   add(new THREE.CylinderGeometry(0.32, 0.32, 0.5, 16), solid, -15.2, 0.25, 9.6);
-  for (const x of [-5.4, 5.4])
-    for (const z of [7.4, 10]) {
+  for (const x of [-5.4, -1.9, 1.9, 5.4])
+    for (const z of [7.5, 10]) {
       add(new THREE.CylinderGeometry(0.42, 0.5, 0.25, 20), solid, x, 0.12, z, 0, null);
       add(new THREE.CylinderGeometry(0.33, 0.33, 1.9, 20), wall, x, 1, z, 0, null);
     }
-  box(1.2, 0.9, 1.2, 2.6, 10.3);
-  box(2.6, 0.5, 0.8, -2, 10.4);
   for (let i = 0; i < 9; i++) box(0.5, 0.19 * (i + 1), 2.6, 9.2 + i * 0.5, -4.3);
   box(1.4, 0.8, 0.7, 11.6, -0.7);
-  for (let i = 0; i < 3; i++) {
-    box(3.6, 0.08, 0.08, 11.2, 2 + i * 1.2, 1.5, solid);
-    for (let k = 0; k < 9; k++) box(0.12, 1, 0.5, 9.6 + k * 0.4, 2 + i * 1.2, 0.5, k % 4 ? solid : pale, 0, null);
+  for (const z of [2, 3.7]) {
+    box(3.3, 0.08, 0.08, 10.85, z, 1.5, solid);
+    for (let k = 0; k < 4; k++) box(0.55, 1, 0.3, 9.65 + k * 0.8, z, 0.5, k % 2 ? solid : pale, 0, null);
   }
-  box(2.8, 1, 0.8, 11, 8.2);
-  box(0.7, 0.4, 0.5, 11.6, 8.2, 1, pale);
+  box(0.8, 0.95, 1.2, 13.1, 5);
+  box(0.8, 1, 2.2, 12.3, 8.9);
+  box(0.4, 0.4, 0.5, 12.4, 8.5, 1, pale);
   const sun = new THREE.DirectionalLight(0xffffff, 3.2);
   sun.position.set(-16, 22, -14);
   sun.castShadow = true;

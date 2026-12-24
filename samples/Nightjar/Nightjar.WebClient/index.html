@@ -8,24 +8,17 @@
   </head>
   <body data-screen="home">
     <main>
-      <section id="agent" aria-label="The gallery">
-        <canvas id="stage" aria-label="A moonlit museum gallery seen from above. Click the floor to walk."></canvas>
-        <nav id="places" aria-label="Walk to">
-          <button data-go="0.9,5.2">Walk to the entrance</button>
-          <button data-go="-1.6,1.2">Walk to the statue</button>
-          <button data-go="4.4,5.4">Walk to the crates</button>
-          <button data-go="-6.35,3.4">Walk to the vault</button>
-        </nav>
+      <section id="agent" aria-label="The museum">
+        <canvas id="stage" aria-label="A museum at night, seen from above. Click the floor to walk, or a thing to walk up to it."></canvas>
+        <nav id="places" aria-label="Walk to"></nav>
         <div id="coach" hidden>
           <p id="tip" role="status"></p>
           <button id="help">How to play</button>
         </div>
-        <form id="lock" hidden>
-          <p>Vault lock</p>
-          <div id="dials"></div>
-          <button id="handle">Turn the handle</button>
-          <small id="told" role="status"></small>
-        </form>
+        <div id="low">
+          <p id="known" hidden></p>
+          <form id="hand" hidden></form>
+        </div>
       </section>
       <section id="hacker" aria-label="The hacker's desk">
         <div class="desk">
@@ -40,7 +33,7 @@
             </figure>
             <figure class="mon">
               <div class="crt"><canvas width="320" height="240"></canvas><time>02:14:00</time></div>
-              <figcaption>2 Vault door</figcaption>
+              <figcaption>2 Main hall</figcaption>
             </figure>
             <figure class="mon">
               <div class="crt"><canvas width="320" height="240"></canvas><time>02:14:00</time></div>
@@ -70,10 +63,13 @@
             <button role="switch" data-flip="lights" aria-checked="true" aria-label="Gallery lights">
               <span></span><b>Gallery lights<small></small></b>
             </button>
+            <button role="switch" data-flip="hall" aria-checked="true" aria-label="Hall lights">
+              <span></span><b>Hall lights<small></small></b>
+            </button>
           </div>
-          <div class="note">
-            <p>Vault symbols</p>
-            <ul id="codes"></ul>
+          <div class="papers">
+            <div id="tabs" role="tablist" aria-label="Papers"></div>
+            <div id="paper"></div>
           </div>
           <div class="radio">
             <canvas id="wave" aria-hidden="true"></canvas>
@@ -82,10 +78,11 @@
         </div>
       </section>
     </main>
+    <p id="countdown" role="timer" hidden></p>
     <p id="banner" role="status" hidden></p>
     <p id="toast" role="status" hidden></p>
     <div id="sheet">
-      <div class="card"><h2>Lighting the gallery…</h2></div>
+      <div class="card"><h2>Lighting the museum…</h2></div>
     </div>
     <pre id="debug" hidden></pre>
     <script type="module" src="/src/main.ts"></script>

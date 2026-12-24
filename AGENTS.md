@@ -83,7 +83,7 @@ The feed sample's browser tests (readers who drop, are removed and page back) ne
 cd samples/Feed/Feed.WebClient && npm ci && npm run e2e
 ```
 
-The heist sample's browser tests (two browsers play a heist, about three minutes without a graphics card) too:
+The heist sample's browser tests (two browsers play a whole heist, about eight minutes without a graphics card) too:
 
 ```
 cd samples/Nightjar/Nightjar.WebClient && npm ci && npm run e2e

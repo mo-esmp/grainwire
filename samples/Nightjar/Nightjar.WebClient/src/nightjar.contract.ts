@@ -7,12 +7,23 @@ import type { RoomDefinition } from "@grainwire/client";
 
 /** An alarm. */
 export interface AlarmView {
-  /** "guard", "camera", "door" or "lock". */
+  /** One of Causes. */
   cause: string;
   /** When it went off. */
   at: number;
   /** When the two start again. */
   until: number;
+}
+
+/** A line of the cloakroom's book. */
+export interface BookLine {
+  name: string;
+  ticket: number;
+}
+
+/** The payload of breaker: its place in the row, from 0 to 7. */
+export interface BreakerRequest {
+  number: number;
 }
 
 /** The two read how to play. */
@@ -35,36 +46,85 @@ export interface CameraView {
 
 /** What only the hacker has. */
 export interface DeskView {
+  /** The cloakroom's book: whose coat has which number. */
+  book: BookLine[];
+  /** The four paintings as they should be. */
+  catalogue: PictureView[];
   /** The note that turns symbols into digits. */
   note: NoteLine[];
+  /** The eight breakers of the shutters, each with its two symbols, once the Lark is taken. Else null. */
+  breakers?: string[][] | null;
   /** How suspicious the guards are. */
   suspicion: Suspicion;
-  /** The last thing the guard said. */
+  /** The last thing a guard said. */
   radio: string;
+}
+
+/** The two got one step further. */
+export interface DoneEvent {
+  /** One of Steps. */
+  step: string;
+  /** When. */
+  at: number;
+}
+
+/** The way out with the Lark, against the clock. */
+export interface EscapeView {
+  /** When the Lark was taken. */
+  at: number;
+  /** When the police are here. */
+  until: number;
+  /** How many of the four shutters are open. */
+  open: number;
+  /** When the breakers work again after a wrong one, or null. */
+  jamUntil?: number | null;
 }
 
 /** The payload of flip. */
 export interface FlipRequest {
-  /** "loop", "door" or "lights". */
+  /** One of Switches. */
   name: string;
   /** Which way. */
   on: boolean;
 }
 
-/** The payload of go. A place that is not on the free floor becomes the nearest one that is. */
+/** The payload of go. A place that is not on the free floor becomes the nearest one the agent can get to. */
 export interface GoRequest {
+  /** Where to, when it is a place. */
   x: number;
+  /** Where to, when it is a place. */
   z: number;
+  /** One of Things, to walk up to it. The place does not count then. */
+  thing?: string | null;
 }
 
-/** What the guard does now, or null when the agent can no longer see it. */
+/** What a guard does now. */
 export interface GuardEvent {
+  /** Which guard: 2 has the gallery, 3 the hall. */
+  post: number;
+  /** Null when the agent can no longer see the guard. */
   walk?: Walk | null;
+}
+
+/** What only the agent sees and knows. */
+export interface HandsView {
+  /** The numbers on the eight coats, in the order of Coat. */
+  tickets: number[];
+  /** The four paintings as they hang, in the order of Picture. */
+  pictures: PictureView[];
+  /** Whose coat has the key card, once the agent has read the memo. */
+  memo?: string | null;
+  /** The three symbols behind the fake painting, once the agent has found them. */
+  symbols?: string[] | null;
+  /** The thing the agent stands at: one of Things, or null. */
+  at?: string | null;
+  /** The two symbols on the shutter the agent stands at, or null. */
+  plate?: string[] | null;
 }
 
 /** The whole heist as one player can know it: in a snapshot, and in a scene. */
 export interface HeistView {
-  /** "waiting", "briefing", "playing", "alarm" or "open". */
+  /** One of Stages. */
   stage: string;
   /** The heist's clock when the server made this. */
   clock: number;
@@ -72,35 +132,36 @@ export interface HeistView {
   paused: boolean;
   /** Where the agent is and goes. */
   agent: Walk;
-  /** What the guard does now. For the agent it is null while the guard is out of the gallery. */
-  guard?: Walk | null;
+  /** What the guards do now. The agent gets those in the same room only. */
+  guards: GuardEvent[];
   /** How the camera in the gallery turns. */
   camera: CameraView;
-  /** How far the guard and the camera see. */
+  /** How far the guards and the camera see. */
   sight: SightView;
   /** The camera plays a loop and sees nothing. */
   loop: SwitchView;
-  /** The door to the corridor is locked. */
+  /** The door from the corridor to the gallery is locked. */
   door: SwitchView;
   /** The gallery's lights are on. */
   lights: SwitchView;
+  /** The hall's lights are on. */
+  hall: SwitchView;
+  /** What the two have done so far: some of Steps, in order. */
+  done: string[];
   /** How many times the alarm has gone off in this heist. */
   tries: number;
   /** The alarm that is going now, or null. */
   alarm?: AlarmView | null;
-  /** When the vault was opened, or null. */
-  openedAt?: number | null;
-  /** The symbols on the lock. For the agent only, once they have stood at it. */
-  lock?: string[] | null;
+  /** The way out, once the Lark is taken. Else null. */
+  escape?: EscapeView | null;
+  /** When the heist was won or lost, or null. */
+  overAt?: number | null;
+  /** What only the agent sees and knows. For the agent only. */
+  hands?: HandsView | null;
   /** What is on the hacker's desk. For the hacker only. */
   desk?: DeskView | null;
   /** The sides that are ready to begin, while the two read how to play. Else null. */
   ready?: string[] | null;
-}
-
-/** The symbols on the lock, from left to right. */
-export interface LockEvent {
-  symbols: string[];
 }
 
 /** A line of the note: the digit a symbol stands for tonight. */
@@ -109,8 +170,11 @@ export interface NoteLine {
   digit: number;
 }
 
-/** The vault is open. */
-export interface OpenedEvent {
+/** The heist is over. */
+export interface OverEvent {
+  /** True when they got out with the Lark. */
+  won: boolean;
+  /** When. */
   at: number;
 }
 
@@ -119,7 +183,15 @@ export interface PausedEvent {
   at: number;
 }
 
-/** The guard on the radio. */
+/** A painting, by what is on it. */
+export interface PictureView {
+  /** "harbour", "lady", "hills" or "fruit". */
+  name: string;
+  /** Three details, each 0, 1 or 2. What they mean depends on the painting. */
+  details: number[];
+}
+
+/** A guard on the radio. */
 export interface RadioEvent {
   text: string;
   at: number;
@@ -127,11 +199,11 @@ export interface RadioEvent {
 
 /** How far they see, for the cones on the hacker's map. */
 export interface SightView {
-  /** Half the angle of the guard's sight. */
+  /** Half the angle of a guard's sight. */
   guardAngle: number;
-  /** How far the guard sees with the lights on. */
+  /** How far a guard sees with the lights on. */
   guardReach: number;
-  /** How far the guard sees with the lights off. */
+  /** How far a guard sees with the lights off. */
   guardReachDark: number;
   /** Half the angle of the camera's beam. */
   cameraAngle: number;
@@ -161,7 +233,7 @@ export interface Suspicion {
 export interface SwitchView {
   /** Whether it is on. */
   on: boolean;
-  /** When a loop that runs ends, or when one that has ended can be started again. Null for the others. */
+  /** When a loop ends or the lights come back, or when that can be done again. Null when it can be, and for the door. */
   until?: number | null;
 }
 
@@ -189,6 +261,11 @@ export interface UnlockResult {
   open: boolean;
 }
 
+/** Whether it was the right one. */
+export interface UseResult {
+  right: boolean;
+}
+
 /** What someone does from a moment on: walk along a path at a steady pace, or stand still. A browser works out from it where they are at any moment, so a walk is sent once and not every step of it. */
 export interface Walk {
   /** The corners of the path, the first where it starts. One alone means standing there. */
@@ -205,20 +282,26 @@ export interface Walk {
   sway: number;
 }
 
-/** One heist: an agent in the gallery and a hacker at the desk. */
+/** One heist: an agent in the museum and a hacker at the desk. */
 export interface NightjarRoom {
   view: HeistView;
   commands: {
-    /** Walks to a place in the gallery. Only the agent may send it. */
+    /** Walks to a place, or up to a thing. Only the agent may send it. */
     "go": { data: GoRequest; result: void };
+    /** Uses what the agent stands at: searches a coat, looks behind a painting, takes the Lark. Only the agent may send it. */
+    "use": { data: void; result: UseResult };
     /** Tries three digits on the vault's lock, standing at it. A wrong try makes a noise. Only the agent may send it. */
     "unlock": { data: UnlockRequest; result: UnlockResult };
     /** Throws a switch on the desk. Only the hacker may send it. */
     "flip": { data: FlipRequest; result: void };
+    /** Puts in one of the eight breakers, which opens the next shutter if it is the one with the shutter's two symbols. Only the hacker may send it, on the way out. */
+    "breaker": { data: BreakerRequest; result: UseResult };
     /** Says that the player has read how to play. The heist begins when both have. */
     "ready": { data: void; result: void };
-    /** Starts a new heist with new codes, once the vault is open. */
+    /** Starts a new heist with new codes, once this one is over. */
     "again": { data: void; result: void };
+    /** Tries the way out once more after it was lost, from the vault and with other breakers. */
+    "retry": { data: void; result: void };
     /** Reads the heist's clock. A browser asks now and then, and sets its own by the quickest answer. */
     "time": { data: void; result: TimeResult };
   };
@@ -227,7 +310,7 @@ export interface NightjarRoom {
     "scene": HeistView;
     /** The agent sets off, or stops. */
     "agent": Walk;
-    /** The guard does the next thing on the round. The hacker gets every one. The agent gets those in the gallery only, and one with no walk when the guard has left it. */
+    /** A guard does the next thing on the round. The hacker gets every one. The agent gets those in the room they are in, and one with no walk when the two are no longer in one room. */
     "guard": GuardEvent;
     /** A switch was thrown, or fell back. */
     "switched": SwitchedEvent;
@@ -235,14 +318,18 @@ export interface NightjarRoom {
     "suspicion": Suspicion;
     /** The guard said something on the radio. For the hacker. */
     "radio": RadioEvent;
-    /** The agent stands at the vault and reads the lock. For the agent. */
-    "lock": LockEvent;
+    /** The agent came to a thing, or knows more about it. For the agent. */
+    "hands": HandsView;
+    /** The two got one step further. */
+    "done": DoneEvent;
+    /** On the way out a shutter opened, or the breakers jammed. */
+    "escape": EscapeView;
     /** The second player is here, or one of the two is ready: who is ready so far. */
     "briefing": BriefingEvent;
-    /** The alarm went off. The two start again from the gallery's door when it is over. */
+    /** The alarm went off. The two start again from the door of the same room when it is over. */
     "alarm": AlarmView;
-    /** The vault is open: the two have done it. */
-    "opened": OpenedEvent;
+    /** The heist is over: they got out with the Lark, or the police were faster. */
+    "over": OverEvent;
     /** A player's connection is gone and the heist stands still. It goes on, with a scene, when they are back. */
     "paused": PausedEvent;
   };
