@@ -46,10 +46,11 @@ final class OutcomeUnknownException extends GrainWireException {
   final String commandId;
 }
 
-/// The request was not sent because there is no connection right now.
+/// The request was not sent because there is no connection right now, or, for a `send()`, because the room has not been
+/// joined again yet after a reconnect.
 final class NotConnectedException extends GrainWireException {
   /// Creates the exception.
-  const NotConnectedException() : super('Not connected.');
+  const NotConnectedException([super.message = 'Not connected.']);
 }
 
 /// The request was not sent, and sending it again at once would not help: the server takes no message at the MQTT QoS

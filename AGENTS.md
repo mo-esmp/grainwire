@@ -52,13 +52,13 @@ The TypeScript client (its integration tests start `tests/GrainWire.TestHost` an
 cd clients/ts && npm ci && npm run typecheck && npm test
 ```
 
-The Dart client (the Dart SDK comes with Flutter; the live tests start the same test host, also for Chrome, whose path
-`CHROME_EXECUTABLE` can name; the example needs Flutter):
+The Dart client (the Dart SDK comes with Flutter; the live tests start the same test host; the tests run on the Dart VM and
+in Chrome, whose path `CHROME_EXECUTABLE` can name; the example needs Flutter):
 
 ```
 cd clients/dart && dart pub get --no-example && dart format . && dart analyze lib test
 cd clients/dart && dart test --file-reporter json:test-results.jsonl && node ../check-conformance.mjs test-results.jsonl
-cd clients/dart && dart test -p chrome test/live_test.dart
+cd clients/dart && dart test -p chrome --file-reporter json:test-results-chrome.jsonl && node ../check-conformance.mjs test-results-chrome.jsonl
 cd clients/dart/example && flutter pub get && flutter analyze && flutter test
 ```
 

@@ -1,22 +1,26 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:grainwire/grainwire.dart';
 import 'package:grainwire/src/ordering.dart';
 import 'package:grainwire/src/protocol.dart';
 import 'package:test/test.dart';
 
+import 'support/golden.dart';
 import 'support/scripted_gateway.dart';
 
 // The same example messages the server's tests are checked against (docs/protocol-golden).
 
-String text(String name) => File('../../docs/protocol-golden/$name.json').readAsStringSync();
+late final Map<String, String> files;
+
+String text(String name) => files['$name.json']!;
 
 T golden<T extends InboxMessage>(String name) => readMessage(utf8.encode(text(name)))! as T;
 
 Json written(String name) => jsonDecode(text(name)) as Json;
 
 void main() {
+  setUpAll(() async => files = await goldenFiles());
+
   test('C34: the messages of a stream flow through the ordering engine', () {
     final engine = OrderingEngine(const OrderingOptions(), 0);
     final first = golden<SnapshotMessage>('snapshot');

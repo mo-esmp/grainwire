@@ -88,7 +88,9 @@ void main() {
       expect(room.isClosed, isFalse);
     });
 
-    scripted('reports an unknown outcome for a request whose time ran out meanwhile', (gateway) {
+    scripted('C35: reports an unknown outcome for a request whose time ran out meanwhile, and never sends it again', (
+      gateway,
+    ) {
       final (:client, :room) = gateway.joined();
       final adding = Outcome(room.request('add'));
       gateway.untilSent('cmd/add', 1);
@@ -96,8 +98,16 @@ void main() {
       gateway.pass(60000);
       expect(adding.value, isNull);
       gateway.resume(client);
-      gateway.pass(100);
       expect(adding.value, isA<OutcomeUnknownException>());
+
+      // The room is joined again before any timer runs. By now the server may have forgotten the command's id: sent again,
+      // the command could run twice.
+      gateway
+        ..connection.accept()
+        ..deliver(snapshot)
+        ..reply(gateway.untilSent('sys/join', 2), joinedReply)
+        ..pass(20000);
+      expect(gateway.sent('cmd/add'), hasLength(1));
     });
 
     scripted('does not wait for the back-off', (gateway) {

@@ -66,12 +66,12 @@ jobs:
         working-directory: clients/dart/example
       - run: dart format --output none --set-exit-if-changed .
       - run: dart analyze --fatal-infos lib test
-      # Without a server, and against the test host on the Dart VM. Then the check that a test ran and passed for every
-      # number in docs/client-conformance.md.
+      # Without a server, and against the test host: on the Dart VM, and then all of it again in a browser. After each,
+      # the check that a test ran and passed there for every number in docs/client-conformance.md.
       - run: dart test --file-reporter json:test-results.jsonl
       - run: node ../check-conformance.mjs test-results.jsonl
-      # Against the test host in a browser.
-      - run: dart test -p chrome test/live_test.dart
+      - run: dart test -p chrome --file-reporter json:test-results-chrome.jsonl
+      - run: node ../check-conformance.mjs test-results-chrome.jsonl
       - run: flutter analyze
         working-directory: clients/dart/example
       - run: flutter test

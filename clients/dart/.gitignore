@@ -1,4 +1,4 @@
 .dart_tool/
 build/
 pubspec.lock
-test-results.jsonl
+test-results*.jsonl

@@ -50,10 +50,10 @@ The host they start runs on .NET 11, and so do the servers of the browser tests 
 `GRAINWIRE_TEST_FRAMEWORK=net10.0` to run them on .NET 10.
 
 The Dart client's tests do the same. They need the Dart SDK 3.14 or later, which Flutter brings, and Chrome for the last
-one:
+command, which runs them again in a browser:
 
 ```bash
-cd clients/dart && dart pub get --no-example && dart test && dart test -p chrome test/live_test.dart
+cd clients/dart && dart pub get --no-example && dart test && dart test -p chrome
 ```
 
 The chess sample's browser test needs Playwright's Chromium once

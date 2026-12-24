@@ -239,13 +239,13 @@ final class GrainWireClient {
   Future<Room> _joinNew(String key, String type, String id, bool create, Object? options, Object? data) async {
     final room = _rooms[key] = Room._(this, type, id, data);
 
-    // A leave that cleans up after an earlier join of this room must not go out again from here on. The server cannot
-    // tell which join a leave belongs to, so a second copy that arrives after this join would end this membership,
-    // while the room here believes it is joined. The copy already sent is ahead of this join and does no harm.
+    // A leave of this room must not go out again from here on, whether the app asked for it or it cleans up after an
+    // earlier join. The server cannot tell which join a leave belongs to, so a second copy that arrives after this join
+    // would end this membership, while the room here believes it is joined. The copy already sent is ahead of this join
+    // and does no harm.
     for (final pending in [..._pending.values]) {
-      if (pending.kind == _RequestKind.cleanup && pending.roomKey == key) {
-        _fail(pending, OutcomeUnknownException(pending.cmd));
-      }
+      final leaves = pending.kind == _RequestKind.leave || pending.kind == _RequestKind.cleanup;
+      if (leaves && pending.roomKey == key) _fail(pending, OutcomeUnknownException(pending.cmd));
     }
 
     try {
@@ -296,6 +296,8 @@ final class GrainWireClient {
   /// when no answer comes within 3 seconds. So it is right to call this whenever the app comes back to the screen or
   /// the network has changed, paused or not. The client does the same by itself when it notices that it was suspended.
   void resume() {
+    // Before anything is sent again: the time of a request may have run out while no timer ran.
+    if (_state != ClientState.disconnected) _expire(_clock());
     switch (_state) {
       case ClientState.disconnected:
         return;
@@ -376,12 +378,15 @@ final class GrainWireClient {
   }
 
   /// Fire-and-forget.
-  void _send(String roomKey, String path, Map<String, Object?> body) {
+  void _send(Room room, String path, Map<String, Object?> body) {
     if (!_isConnected) throw const NotConnectedException();
     final notSent = _neverSent();
     if (notSent != null) throw notSent;
+
+    // The gateway would refuse it, and nobody would hear of that: there is no reply to a command sent this way.
+    if (!room._takesCommands) throw const NotConnectedException('The room has not been joined again yet.');
     final payload = jsonEncode({...body, 'cmd': _newId(), 'noreply': true});
-    _connection?.publish('rooms/$roomKey/$path', payload, _settings.commandQos);
+    _connection?.publish('rooms/${room.key}/$path', payload, _settings.commandQos);
   }
 
   /// Sends the commands that still wait for a reply again, under their original command ids: all of them, or only those
@@ -622,11 +627,17 @@ final class GrainWireClient {
     if (next != null) _wakeBy(max(next, now + 1));
   }
 
-  void _tick(int now) {
+  /// Ends the requests whose time is up.
+  void _expire(int now) {
     for (final pending in [..._pending.values]) {
-      if (now >= pending.deadline) {
-        _fail(pending, OutcomeUnknownException(pending.cmd));
-      } else if (_isConnected && now >= pending.lastSentAt + _settings.retryInterval && !_waitsForRoom(pending)) {
+      if (now >= pending.deadline) _fail(pending, OutcomeUnknownException(pending.cmd));
+    }
+  }
+
+  void _tick(int now) {
+    _expire(now);
+    for (final pending in [..._pending.values]) {
+      if (_isConnected && now >= pending.lastSentAt + _settings.retryInterval && !_waitsForRoom(pending)) {
         _publish(pending);
       }
     }
@@ -666,7 +677,12 @@ final class GrainWireClient {
 
   void _publish(_Pending pending) {
     if (!_isConnected) return; // it stays pending and is sent after the reconnect
-    pending.lastSentAt = _clock();
+    final now = _clock();
+
+    // Timers can be late, so this is checked here too. The server remembers a command id for 10 minutes only: a command
+    // that is sent again long after its time was up could run twice.
+    if (now >= pending.deadline) return _fail(pending, OutcomeUnknownException(pending.cmd));
+    pending.lastSentAt = now;
     final notSent = _neverSent();
     if (notSent == null) {
       _connection?.publish(pending.topic, pending.payload, _settings.commandQos);

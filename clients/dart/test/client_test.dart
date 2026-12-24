@@ -170,6 +170,24 @@ void main() {
       expect(seen, ['S0', 'E1#1']);
     });
 
+    scripted('C36: does not send a leave again once the app has joined the room anew', (gateway) {
+      final (:client, :room) = gateway.joined();
+
+      // The server let the player go, but its reply is lost. The app joins again at once.
+      final leaving = Outcome(room.leave());
+      expect(gateway.sent('sys/leave'), hasLength(1));
+      final again = gateway.join(client);
+      expect(leaving.value, 'done');
+      final seen = watch(again);
+
+      // A second copy of the leave would take the new membership with it. None is sent, and the room goes on.
+      gateway
+        ..pass(6000)
+        ..deliver(changed(1, 1));
+      expect(gateway.sent('sys/leave'), hasLength(1));
+      expect(seen, ['S0', 'E1#1']);
+    });
+
     scripted('has nothing to leave when the server refused it', (gateway) {
       final client = gateway.connected();
       final joining = Outcome(client.join('counter', 'r1'));
@@ -322,6 +340,50 @@ void main() {
         [for (var i = 1; i < joins.length; i++) joins[i] - joins[i - 1]],
         [500, 1000, 2000, 4000, 8000, 15000, 15000],
       );
+    });
+  });
+
+  group('a command sent without waiting for its reply', () {
+    final notJoinedYet = throwsA(isA<NotConnectedException>().having((e) => e.message, 'message', contains('joined')));
+
+    scripted('C37: fails when the app sends it the moment the client is connected again, and works once the room is', (
+      gateway,
+    ) {
+      final (:client, :room) = gateway.joined();
+      var tried = 0;
+      client.onStateChange((state) {
+        if (state != ClientState.connected) return;
+        tried++;
+        expect(() => room.send('add'), notJoinedYet);
+      });
+      gateway.reconnected();
+      expect(tried, 1);
+
+      // The snapshot of the join comes before its reply: a handler that is given it can send.
+      final rejoin = gateway.untilSent('sys/join', 2);
+      room.onSnapshot((view, _) {
+        if (view['value'] == 1) room.send('add');
+      });
+      gateway.deliver(snapshotAt(1, 1));
+      expect(gateway.sent('cmd/add').single.body['noreply'], isTrue);
+      gateway.reply(rejoin, joinedReply);
+      room.send('add');
+      expect(gateway.sent('cmd/add'), hasLength(2));
+    });
+
+    scripted('C37: fails while the room could not be joined again yet', (gateway) {
+      final (:client, :room) = gateway.joined();
+      gateway
+        ..reconnected()
+        ..reply(gateway.untilSent('sys/join', 2), unavailable)
+        ..pass(100);
+      expect(client.state, ClientState.connected);
+      expect(() => room.send('add'), notJoinedYet);
+      gateway
+        ..reply(gateway.untilSent('sys/join', 3), joinedReply)
+        ..deliver(snapshot);
+      room.send('add');
+      expect(gateway.sent('cmd/add'), hasLength(1));
     });
   });
 
@@ -490,6 +552,24 @@ void main() {
       expect(second.at - first.at, inInclusiveRange(3000, 3100));
       gateway.reply(second, {'status': 'ok', 'd': 5});
       expect(adding.value, 5);
+    });
+
+    scripted('C35: is not sent again when its time ran out while the device slept', (gateway) {
+      final (client: _, :room) = gateway.joined();
+      final adding = Outcome(room.request('add', {'amount': 5}));
+      gateway
+        ..untilSent('cmd/add', 1)
+        ..pass(1000)
+        ..connection.end()
+        // The timers stand still meanwhile. The one for the reconnect is the first to go on.
+        ..sleep(660000)
+        ..pass(500)
+        ..connection.accept()
+        ..deliver(snapshot)
+        ..reply(gateway.untilSent('sys/join', 2), joinedReply);
+      expect(adding.value, isA<OutcomeUnknownException>());
+      gateway.pass(20000);
+      expect(gateway.sent('cmd/add'), hasLength(1));
     });
 
     scripted('reports an unknown outcome at its own deadline, with or without a connection', (gateway) {

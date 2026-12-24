@@ -48,6 +48,9 @@ final class Room {
 
   /// True while this connection is joined to the room on the server, as far as the client knows.
   bool _attached = false;
+
+  /// A snapshot came while the connection was not joined yet: the server has accepted the join, and its reply is next.
+  bool _accepted = false;
   bool _joinedOnce = false;
 
   /// The user channel was taken away on the server: its place is no use in the channel that replaces it.
@@ -134,10 +137,13 @@ final class Room {
     );
   }
 
-  /// Sends a command without waiting for a reply. Throws [NotConnectedException] when there is no connection.
+  /// Sends a command without waiting for a reply. Throws [NotConnectedException] when it was not sent: there is no
+  /// connection, or there is a new one and the room has not been joined again on it yet. That can be so while [members]
+  /// and [view] are there and [GrainWireClient.state] is [ClientState.connected], also in a handler of
+  /// [GrainWireClient.onStateChange]. A [request] waits for the room instead.
   void send(String name, [Object? data]) {
     _ensureOpen();
-    _client._send(key, 'cmd/$name', {'ri': ?_engine.current.ri, 'd': ?data});
+    _client._send(this, 'cmd/$name', {'ri': ?_engine.current.ri, 'd': ?data});
   }
 
   /// Reads a page of the events the room keeps (`keep: true` on the server), backwards. A page holds the kept events
@@ -216,6 +222,10 @@ final class Room {
   /// joined on every connection.
   bool get _needsRejoin => !isClosed && !_attached && (_joinedOnce || _permanent);
 
+  /// True when the server takes a command from this connection now, as far as the client knows. A handler that is given
+  /// the snapshot of a join can send at once: the snapshot comes before the reply.
+  bool get _takesCommands => _attached || _accepted;
+
   void _joined(int now) {
     _attached = true;
     _placeLost = false;
@@ -251,8 +261,13 @@ final class Room {
     }
   }
 
-  void _disconnected() {
+  void _detach() {
     _attached = false;
+    _accepted = false;
+  }
+
+  void _disconnected() {
+    _detach();
     _syncing = false;
     _nextRejoinAt = null; // the reconnect joins again
     _syncOnceJoined = false; // and that join names the place
@@ -270,7 +285,7 @@ final class Room {
   Future<void> _notJoined() {
     if (!isClosed) {
       // Detached, so that a join which fails for a passing reason is tried again (see _retryRejoinLater).
-      _attached = false;
+      _detach();
       if (_nextRejoinAt != null) return Future.value();
     }
 
@@ -321,6 +336,7 @@ final class Room {
       case final EventMessage event:
         _apply(_engine.receiveEvent(event, now));
       case final SnapshotMessage snapshot:
+        if (_client._isConnected) _accepted = true;
         _apply(_engine.receiveSnapshot(snapshot, now));
       case ClosedMessage(:final info):
         _close(info);
@@ -375,14 +391,14 @@ final class Room {
       // Every player has a channel, so one that is gone (lost with its silo, say) is joined again, which creates it anew.
       // Its handlers stay. Its place belonged to the channel that is gone: the next join asks for the new one's kept
       // notices from the start.
-      _attached = false;
+      _detach();
       _placeLost = true;
       _retryRejoinLater();
       return;
     }
 
     _closedReason = info.reason;
-    _attached = false;
+    _detach();
     _client._forget(this, info.reason);
     _failReadyWaiters(RoomClosedException(info.reason));
     if (notify) _closedHandlers.call((handler) => handler(info));
@@ -417,7 +433,7 @@ final class Room {
         case 'not-member':
           _close(const ClosedInfo(ClosedReason.removed));
         case 'not-joined':
-          _attached = false;
+          _detach();
           unawaited(_rejoin());
       }
     } on GrainWireException {

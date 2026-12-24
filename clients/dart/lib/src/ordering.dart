@@ -75,7 +75,9 @@ final class OrderingEngine {
   OrderingEngine(this._options, int now) : _lastActivityAt = now;
 
   static const _maxRetired = 16;
-  static const _never = -(1 << 52);
+
+  /// Long before any moment. Written out, because `1 << 52` is 0 in a browser.
+  static const _never = -0x10000000000000;
   static const List<OrderingAction> _nothing = [];
 
   final OrderingOptions _options;

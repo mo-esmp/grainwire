@@ -1,10 +1,11 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:grainwire/src/model.dart';
 import 'package:grainwire/src/ordering.dart';
 import 'package:grainwire/src/protocol.dart';
 import 'package:test/test.dart';
+
+import 'support/golden.dart';
 
 // The ordering traces that every client's tests run (docs/client-conformance.md says how to read them).
 // handler-queue.json is left out: this client calls the app's handlers at once and has no queue.
@@ -12,11 +13,6 @@ import 'package:test/test.dart';
 typedef Json = Map<String, dynamic>;
 
 const tickMs = 10;
-
-List<Json> read(String name) {
-  final file = jsonDecode(File('../../docs/protocol-golden/ordering/$name').readAsStringSync()) as Json;
-  return (file['traces'] as List).cast<Json>();
-}
 
 List<String> shown(List<OrderingAction> actions) => [
   for (final action in actions)
@@ -130,11 +126,16 @@ void run(Json trace) {
 }
 
 void main() {
+  late final Map<String, String> files;
+  setUpAll(() async => files = await goldenFiles());
+
+  List<Json> read(String name) => ((jsonDecode(files['ordering/$name']!) as Json)['traces'] as List).cast<Json>();
+
   for (final file in ['stream.json', 'history.json']) {
-    group('C33: the ordering traces of $file', () {
-      for (final trace in read(file)) {
-        test(trace['name'], () => run(trace));
-      }
+    test('C33: the ordering traces of $file all pass', () {
+      final traces = read(file);
+      expect(traces, isNotEmpty);
+      traces.forEach(run);
     });
   }
 

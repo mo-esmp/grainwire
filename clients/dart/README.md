@@ -52,7 +52,8 @@ It needs Dart 3.14 or later (Flutter 3.50 or later).
 - **The life of a phone app.** `pause()` and `resume()` close and reopen the connection around the time the app is in
   the background. See [Phones](#phones).
 - **No offline queue.** While disconnected, `request()` and `send()` fail fast with `NotConnectedException`, so your UI
-  can say so.
+  can say so. After a reconnect `send()` fails in the same way until its room is joined again; `request()` waits for the
+  room.
 
 Events are not applied to `room.view` for you: `view` is the latest snapshot. Apply events to your own state in the
 `on(...)` handlers, and replace it in `onSnapshot`.
@@ -145,7 +146,7 @@ All of them extend the sealed class `GrainWireException`.
 | `RejectedException` (`code`, `reason`) | The room refused the command. Nothing changed. |
 | `RoomException` (`code`, `reason`) | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
 | `OutcomeUnknownException` (`commandId`) | No reply in time. The command may or may not have been applied. |
-| `NotConnectedException` | Not sent: there is no connection right now. |
+| `NotConnectedException` | Not sent: there is no connection right now, or, for `send()`, the room has not been joined again yet. |
 | `NotSentException` | Not sent, and trying again would not help at once: the server takes no message at `commandQos`, or 1,000 requests are waiting already. Nothing changed. |
 | `RoomClosedException` (`reason`) | The room is closed for this client. |
 | `ConnectException` (`reasonCode`) | The first connection failed. After that the client reconnects by itself. |
