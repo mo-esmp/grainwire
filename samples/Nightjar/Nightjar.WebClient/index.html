@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nightjar</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body data-screen="home">
+    <main>
+      <section id="agent" aria-label="The gallery">
+        <canvas id="stage" aria-label="A moonlit museum gallery seen from above. Click the floor to walk."></canvas>
+        <nav id="places" aria-label="Walk to">
+          <button data-go="0.9,5.2">Walk to the entrance</button>
+          <button data-go="-1.6,1.2">Walk to the statue</button>
+          <button data-go="4.4,5.4">Walk to the crates</button>
+          <button data-go="-6.35,3.4">Walk to the vault</button>
+        </nav>
+        <div id="coach" hidden>
+          <p id="tip" role="status"></p>
+          <button id="help">How to play</button>
+        </div>
+        <form id="lock" hidden>
+          <p>Vault lock</p>
+          <div id="dials"></div>
+          <button id="handle">Turn the handle</button>
+          <small id="told" role="status"></small>
+        </form>
+      </section>
+      <section id="hacker" aria-label="The hacker's desk">
+        <div class="desk">
+          <div class="crt big">
+            <canvas id="map" aria-label="Live map of the floor with the guards, the camera and the agent"></canvas>
+            <div class="bar"><span id="state">All quiet</span><time id="clock">02:14:00</time></div>
+          </div>
+          <div class="mons">
+            <figure class="mon">
+              <div class="crt"><canvas width="320" height="240"></canvas><time>02:14:00</time><i>Looping</i></div>
+              <figcaption>1 Gallery north</figcaption>
+            </figure>
+            <figure class="mon">
+              <div class="crt"><canvas width="320" height="240"></canvas><time>02:14:00</time></div>
+              <figcaption>2 Vault door</figcaption>
+            </figure>
+            <figure class="mon">
+              <div class="crt"><canvas width="320" height="240"></canvas><time>02:14:00</time></div>
+              <figcaption>3 Corridor</figcaption>
+            </figure>
+          </div>
+          <div class="meter">
+            <svg viewBox="0 0 200 124" role="img" aria-label="How suspicious the guards are">
+              <rect x="3" y="3" width="194" height="118" rx="7" fill="#f0e3bd" />
+              <path d="M34 74A92 92 0 0 1 128 42" fill="none" stroke="#2a2418" stroke-width="3" />
+              <path d="M128 42A92 92 0 0 1 166 74" fill="none" stroke="#c2311c" stroke-width="8" />
+              <g id="ticks" stroke="#2a2418" stroke-width="2"></g>
+              <text x="100" y="82">Suspicion</text>
+              <g id="needle"><path d="M100 132V40" stroke="#17130c" stroke-width="2.6" /></g>
+              <path d="M3 101h194v13a7 7 0 0 1-7 7H10a7 7 0 0 1-7-7Z" fill="#1d1b17" />
+              <circle cx="100" cy="110" r="6" fill="#4b473e" />
+            </svg>
+            <span class="lamp"></span>
+          </div>
+          <div class="keys">
+            <button role="switch" data-flip="loop" aria-checked="false" aria-label="Loop camera 1">
+              <span></span><b>Loop camera 1<small></small></b>
+            </button>
+            <button role="switch" data-flip="door" aria-checked="false" aria-label="Lock corridor door">
+              <span></span><b>Lock corridor door<small></small></b>
+            </button>
+            <button role="switch" data-flip="lights" aria-checked="true" aria-label="Gallery lights">
+              <span></span><b>Gallery lights<small></small></b>
+            </button>
+          </div>
+          <div class="note">
+            <p>Vault symbols</p>
+            <ul id="codes"></ul>
+          </div>
+          <div class="radio">
+            <canvas id="wave" aria-hidden="true"></canvas>
+            <p id="heard" aria-live="polite"></p>
+          </div>
+        </div>
+      </section>
+    </main>
+    <p id="banner" role="status" hidden></p>
+    <p id="toast" role="status" hidden></p>
+    <div id="sheet">
+      <div class="card"><h2>Lighting the gallery…</h2></div>
+    </div>
+    <pre id="debug" hidden></pre>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

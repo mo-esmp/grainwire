@@ -192,6 +192,10 @@ First preview.
     room's had no `RoomType`. Client ids are written as before: MqttWire writes them too, and they are not secret.
   - `GrainWire.Dashboard`: a room's page says how the logs name it ("logged as chess/#…"), and the API's answer
     for one room has `logId`.
+- The heist sample, `samples/Nightjar`: a 3D game in the browser for two players who are told different things, an
+  agent in a museum and a hacker with its cameras and the vault's code. It shows private events and views, movement
+  that is sent as one plan and not as a stream of positions, a clock both browsers share and that stops while a player
+  is away, and a seat that belongs to a secret instead of an account.
 - `GrainWire.Rules`, a new package ([#52](https://github.com/mo-esmp/grainwire/issues/52)): a room whose rules run as
   an HTTP service in any language ([Rules services](docs/rules-services.md)). A room class is one line,
   `[RoomType("chess")] public sealed class ChessRoom : RulesRoomGrain;`, and `gw.AddRules("chess", rules => ...)`

@@ -17,6 +17,10 @@
       <Deploy />
     </Project>
   </Folder>
+  <Folder Name="/samples/Nightjar/">
+    <Project Path="samples/Nightjar/Nightjar.Contracts/Nightjar.Contracts.csproj" />
+    <Project Path="samples/Nightjar/Nightjar.Server/Nightjar.Server.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/GrainWire.Abstractions/GrainWire.Abstractions.csproj" />
     <Project Path="src/GrainWire.Client/GrainWire.Client.csproj" />
