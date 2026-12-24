@@ -10,11 +10,14 @@ import { createDesk, secondsLeft } from "./desk";
 import { createHand } from "./hand";
 import { Heist, roomOf, Shutters, Things } from "./heist";
 import type { RoomName, World } from "./heist";
-import { alarms, howItWorks, howToPlay, steps } from "./howto";
+import { alarms, howItWorks, howToPlay, settings, steps } from "./howto";
 import type { Side } from "./howto";
 import { NightjarRoom } from "./nightjar.contract";
 import { createScene } from "./scene";
 import type { Museum } from "./scene";
+import { createSound } from "./sound";
+import { createStory, onShow } from "./story";
+import type { Story } from "./story";
 import "./style.css";
 import { tipFor } from "./tips";
 
@@ -41,6 +44,8 @@ let ended: [title: string, why: string] | undefined;
 let reading = false;
 /** Whether the agent has found out how to walk. */
 let walked = false;
+/** The introduction, while it runs. */
+let story: Story | undefined;
 
 // ---------------------------------------------------------------- who you are
 
@@ -68,19 +73,73 @@ try {
   throw error;
 }
 
+const sound = createSound();
 const desk = createDesk($("#hacker"), museum, {
-  flip: (name, on) => tell((r) => r.request("flip", { name, on })),
-  breaker: (number) => tell((r) => r.request("breaker", { number })),
+  flip(name, on) {
+    sound.cue("press");
+    tell((r) => r.request("flip", { name, on }));
+  },
+  breaker(number) {
+    sound.cue("press");
+    tell((r) => r.request("breaker", { number }));
+  },
 });
 const hand = createHand($("#low"), {
-  use: async () => (await room!.request("use")).right,
-  unlock: async (digits) => (await room!.request("unlock", { digits })).open,
+  async use() {
+    const at = heist.at;
+    const { right } = await room!.request("use");
+    if (!right) sound.cue(at?.startsWith("coat") ? "hangers" : "knock");
+    return right;
+  },
+  async unlock(digits) {
+    const { open } = await room!.request("unlock", { digits });
+    if (!open) sound.cue("stuck");
+    return open;
+  },
   tell: (act) => tell(act),
+  turned: () => sound.cue("dial"),
+});
+
+// ---------------------------------------------------------------- sound and picture
+
+const SIMPLE = "nightjar.simple";
+/** What the player chose for the picture. Without a choice, a computer that is too slow gets the simple one. */
+let simple = localStorage.getItem(SIMPLE) === "yes";
+let chosen = localStorage.getItem(SIMPLE) !== null;
+museum.simplify(simple);
+
+function simplify(on: boolean): void {
+  simple = on;
+  museum.simplify(on);
+  fit(1);
+  showSettings();
+  void museum.warm();
+}
+
+// Any click or key lets the page make a sound: the first one is on the first page, or on the introduction.
+for (const event of ["pointerup", "click", "keydown"]) {
+  addEventListener(event, () => {
+    sound.wake();
+    $("#story small").hidden = sound.isAwake;
+  });
+}
+
+/** Puts the button and the two settings, where they are on the page, in step with what is set. */
+function showSettings(): void {
+  $("#mute").setAttribute("aria-pressed", String(sound.volume > 0));
+  const volume = document.querySelector<HTMLInputElement>("#volume");
+  if (volume) volume.value = String(sound.volume);
+  const picture = document.querySelector<HTMLInputElement>("#simple");
+  if (picture) picture.checked = simple;
+}
+$("#mute").addEventListener("click", () => {
+  sound.toggle();
+  showSettings();
 });
 
 function fit(sharpness?: number): void {
   // The hacker sees the gallery through its cameras only, and the smallest picture is enough for those.
-  if (side === "hacker") museum.resize(320, 240, 1);
+  if (body.dataset.screen === "hacker") museum.resize(320, 240, 1);
   else museum.resize(innerWidth, innerHeight, sharpness);
 }
 
@@ -224,7 +283,7 @@ const minutes = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(
 function words(): string | undefined {
   if (ended !== undefined) return `<h2>${ended[0]}</h2><p>${ended[1]}</p><div class="row"><a class="main" href="#/">New heist</a></div>`;
   if (body.dataset.screen === "home") {
-    if (reading) return `${howItWorks()}<div class="row stay"><button class="main" id="read">Back</button></div>`;
+    if (reading) return `${howItWorks()}${settings}<div class="row stay"><button class="main" id="read">Back</button></div>`;
     return `<h1>Nightjar</h1>
       <p>A museum at night and two thieves. The agent is inside and sees what is there. The hacker has the map, the switches and the papers. Neither gets the golden Lark out alone.</p>
       <p>Call each other: talking is the game.</p>
@@ -240,9 +299,10 @@ function words(): string | undefined {
       <p>Call each other before you start: the game has no voice chat. While you wait, read what you will do.</p>${howToPlay(side!)}`;
   }
 
+  if (story && view.stage === "briefing") return undefined;
   if (view.stage === "briefing") {
     const button = view.ready?.includes(side!) ? "" : `<button class="main" id="ready">I am ready</button>`;
-    return `${howToPlay(side!)}<div class="row stay">${button}<p id="partner" role="status"></p></div>`;
+    return `${howToPlay(side!)}${settings}<div class="row stay">${button}<p id="partner" role="status"></p></div>`;
   }
 
   if (view.paused) return `<h2>Your partner's connection is gone</h2><p>The heist stands still and waits a minute for them.</p>`;
@@ -266,7 +326,7 @@ function words(): string | undefined {
   }
 
   if (reading) {
-    return `${howToPlay(side!)}<div class="row stay"><button class="main" id="read">Back to the heist</button><p>It goes on while you read.</p></div>`;
+    return `${howToPlay(side!)}${settings}<div class="row stay"><button class="main" id="read">Back to the heist</button><p>It goes on while you read.</p></div>`;
   }
 
   return undefined;
@@ -294,8 +354,9 @@ function show(event = ""): void {
     sheet.hidden = !next;
     sheet.classList.toggle("wide", !!next?.includes("steps"));
     sheet.scrollTop = 0;
+    showSettings();
     // An open sheet covers the screen, so nothing under it takes the keyboard.
-    for (const screen of document.querySelectorAll<HTMLElement>("main")) screen.inert = !!next;
+    for (const screen of document.querySelectorAll<HTMLElement>("main")) screen.inert = !!next || !!story;
   }
 
   const banner = $("#banner");
@@ -313,7 +374,7 @@ function show(event = ""): void {
   if (status && status.textContent !== partner()) status.textContent = partner();
   $("#coach").hidden = (view.stage !== "playing" && view.stage !== "escape") || !!next || !side;
   if (side === "agent") hand.show(view);
-  if (side === "agent" || !side) museum.dress(side ? view.hands : undefined);
+  museum.dress(heist.hasBegun ? view.hands : onShow);
   if (side === "hacker") desk.sync(view, clock.time, event);
 }
 
@@ -327,6 +388,23 @@ sheet.addEventListener("click", (e) => {
   if (target.id === "retry") tell((r) => r.request("retry"));
   if (target.id === "copy") void copyLink(target);
 });
+sheet.addEventListener("input", (e) => {
+  const target = e.target as HTMLInputElement;
+  if (target.id === "volume") {
+    sound.volume = target.valueAsNumber;
+    showSettings();
+  }
+
+  if (target.id === "simple") {
+    chosen = true;
+    localStorage.setItem(SIMPLE, target.checked ? "yes" : "no");
+    simplify(target.checked);
+  }
+});
+// A slider that is let go says how loud that is.
+sheet.addEventListener("change", (e) => {
+  if ((e.target as HTMLElement).id === "volume") sound.cue("ready");
+});
 
 /** Opens or closes the instructions, and leaves the keyboard where they were opened. */
 function read(open: boolean): void {
@@ -337,8 +415,26 @@ function read(open: boolean): void {
 
 $("#help").addEventListener("click", () => read(true));
 addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && reading) read(false);
+  if (e.key !== "Escape") return;
+  if (story) story.end();
+  else if (reading) read(false);
 });
+
+/** The introduction, for a player who has not seen it at this link. */
+function tellStory(id: string): void {
+  if (story || heist.view.stage !== "briefing" || sessionStorage.getItem("nightjar.story") === id) return;
+  body.dataset.screen = "story";
+  fit();
+  story = createStory($("#story"), side!, sound.cue, still, () => {
+    sessionStorage.setItem("nightjar.story", id);
+    story = undefined;
+    if (body.dataset.screen !== "story") return; // the page has gone somewhere else
+    body.dataset.screen = side!;
+    fit();
+    show();
+    sheet.querySelector<HTMLElement>("#ready")?.focus({ preventScroll: true });
+  });
+}
 
 async function copyLink(button: HTMLElement): Promise<void> {
   const link = $<HTMLInputElement>("#link");
@@ -368,6 +464,7 @@ async function route(): Promise<void> {
   reading = walked = false;
   heist = new Heist();
   body.dataset.screen = id ? "joining" : "home";
+  story?.end();
   fit();
   show();
   if (old && !old.closed) await old.leave().catch(() => {});
@@ -416,6 +513,8 @@ async function join(id: string, role: Side | undefined): Promise<void> {
       toast(steps[done.at(-1)!]![side!], 5);
       if (side === "hacker") desk.turnTo(shownRoom); // what is asked for next may be on another paper
     }
+    if (event === "briefing") tellStory(id);
+    sound.changed(event, side!, heist.view);
     if (event === "scene" || event === "snapshot") {
       hand.forget();
       const { x, z } = agent.path[0]!;
@@ -425,12 +524,14 @@ async function join(id: string, role: Side | undefined): Promise<void> {
   });
   const { x, z } = heist.view.agent.path[0]!;
   showRoom(roomOf(x, z));
+  tellStory(id);
   show();
 }
 
 function end(title: string, why: string): void {
   ended = [title, why];
   room = undefined;
+  story?.end();
   show();
 }
 
@@ -453,12 +554,18 @@ const times: number[] = [];
 /** Makes the picture less sharp on a computer that is too slow for it, by the usual time of a frame. */
 function tune(now: number, ms: number): void {
   // Neither the start nor one long pause says anything about the computer.
-  if (side === "hacker" || now - began < 4000 || ms > 250) return;
+  if (body.dataset.screen === "hacker" || now - began < 4000 || ms > 250) return;
   times.push(ms);
   if (times.length < 90) return;
   const usual = times.sort((a, b) => a - b)[45]!;
   times.length = 0;
   const sharpness = museum.scale();
+  if (usual > 30 && sharpness <= 0.65 && !simple && !chosen) {
+    simplify(true);
+    if (side) toast("The picture is simpler now, so that it runs smoothly. You can change it under How to play.", 6);
+    return;
+  }
+
   const next = usual > 30 ? Math.max(0.65, sharpness - 0.12) : usual < 14 ? Math.min(1, sharpness + 0.06) : sharpness;
   if (next !== sharpness) fit(next);
 }
@@ -470,9 +577,11 @@ function draw(now: number): void {
   tune(now, ms);
   const dt = Math.min(0.05, ms / 1000);
   const at = performance.timeOrigin + performance.now();
-  const world = heist.world(now / 1000);
+  const calm = heist.world(now / 1000);
+  const world = story?.world(calm) ?? calm;
   museum.update(dt, world);
-  if (side === "hacker") desk.draw(dt, world, heist.view);
+  sound.frame(side, world, heist.view);
+  if (body.dataset.screen === "hacker") desk.draw(dt, world, heist.view);
   else museum.render();
   if (side && heist.hasBegun) {
     if (world.room !== shownRoom || nextShutter() !== shownShutter) showRoom(world.room);
@@ -485,7 +594,16 @@ function draw(now: number): void {
     text.textContent = `clock ${(world.clock / 1000).toFixed(2)} s\nagent ${x.toFixed(2)}, ${z.toFixed(2)}\nframe ${ms.toFixed(0)} ms, sharpness ${museum.scale().toFixed(2)}`;
     // For the tests: what the heist's clock read at which time of day, and who is where.
     const guards = world.guards.map((guard) => guard.room).join(" ");
-    Object.assign(text.dataset, { clock: world.clock, x, z, at, guards, room: world.room, looped: world.looped });
+    Object.assign(text.dataset, {
+      clock: world.clock,
+      x,
+      z,
+      at,
+      guards,
+      room: world.room,
+      looped: world.looped,
+      heard: sound.heard.join(" "),
+    });
   }
 }
 
@@ -496,6 +614,7 @@ function loop(now: number): void {
 }
 
 $("#debug").hidden = !debug;
+showSettings();
 addEventListener("resize", () => fit());
 addEventListener("hashchange", () => void route());
 void route().then(() => museum.warm());

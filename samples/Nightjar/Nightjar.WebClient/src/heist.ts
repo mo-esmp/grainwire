@@ -41,6 +41,18 @@ export interface Guard extends Pose {
   reach: number;
 }
 
+/** A picture from a place of its own, for the introduction. */
+export interface Shot {
+  eye: [x: number, y: number, z: number];
+  at: [x: number, y: number, z: number];
+  /** How much of the room it takes in, in degrees: up and down, or across on a screen that is taller than wide. */
+  angle: number;
+  /** How bright the picture is, 1 as usual. */
+  light: number;
+  /** Which of the pictures it is. Between two of them there is a cut. */
+  number: number;
+}
+
 /** Everything the two screens draw, at one moment. */
 export interface World {
   /** Seconds, for what moves by itself: rain, lamps, dust. It goes on while the heist is paused. */
@@ -70,6 +82,8 @@ export interface World {
   shut: boolean[];
   /** What there is to do in the agent's room, for a mark over it: names as in `pick`. */
   hints: string[];
+  /** Where it is seen from, if not from the agent's own place. */
+  shot?: Shot;
 }
 
 /** What suspicion is at a moment. */

@@ -48,8 +48,8 @@ const ROUTES: Place[][] = [
 const AT: Partial<Record<RoomName, number>> = { gallery: 0, vault: 2, hall: 5, cloakroom: 8 };
 const LOBBY = 9;
 type SwitchName = "loop" | "door" | "lights" | "hall";
-/** The papers on the desk, and the room each is for. */
-const PAPERS = { book: "Cloakroom", catalogue: "Paintings", note: "Vault" } as const;
+/** The papers on the desk, and the room each is for. On a phone the cameras are behind the last tab. */
+const PAPERS = { book: "Cloakroom", catalogue: "Paintings", note: "Vault", cameras: "Cameras" } as const;
 type Paper = keyof typeof PAPERS;
 /** What the wall clock says when a heist begins: 02:14. */
 const NIGHT = (2 * 60 + 14) * 60;
@@ -320,6 +320,7 @@ export function createDesk(root: HTMLElement, museum: Museum, { flip, breaker }:
   }
 
   // ---- monitors. The first keeps a few seconds of picture, and that is what it shows while its camera is looped.
+  const mons = $(".mons");
   const monitors = [...root.querySelectorAll<HTMLCanvasElement>(".mon canvas")].map((canvas) => canvas.getContext("2d")!);
   const tape = Array.from({ length: 20 }, () => {
     const c = Object.assign(document.createElement("canvas"), { width: 320, height: 240 });
@@ -347,6 +348,7 @@ export function createDesk(root: HTMLElement, museum: Museum, { flip, breaker }:
 
   // ---- needle, clocks and switches
   const needle = $<SVGGElement>("#needle"),
+    level = $(".level i"),
     times = [...root.querySelectorAll<HTMLElement>("time")];
   let shown = 0,
     second = "";
@@ -354,6 +356,7 @@ export function createDesk(root: HTMLElement, museum: Museum, { flip, breaker }:
     const suspicion = view.desk ? suspicionAt(view.desk.suspicion, world.clock) : 0;
     shown += ((world.alarm ? 1 + Math.random() * 0.03 : suspicion) - shown) * Math.min(1, dt * 8);
     needle.style.transform = `rotate(${-46 + 92 * Math.min(1.04, shown)}deg)`;
+    level.style.transform = `scaleX(${Math.min(1, shown)})`;
 
     // The rest changes once a second at most.
     const at = NIGHT + Math.floor(world.clock / 1000);
@@ -441,8 +444,14 @@ export function createDesk(root: HTMLElement, museum: Museum, { flip, breaker }:
         line.innerHTML = `${icon(symbol)}<b>${digit}</b>`;
         return line;
       }),
+    cameras: () => [],
   };
-  const titles: Record<Paper, string> = { book: "Whose coat is whose", catalogue: "How they should look", note: "Vault symbols" };
+  const titles: Record<Paper, string> = {
+    book: "Whose coat is whose",
+    catalogue: "How they should look",
+    note: "Vault symbols",
+    cameras: "",
+  };
 
   let shownView: HeistView | undefined;
   function showPaper(view: HeistView): void {
@@ -450,6 +459,7 @@ export function createDesk(root: HTMLElement, museum: Museum, { flip, breaker }:
     if (!desk) return;
     const escape = view.stage === "escape" && !!desk.breakers;
     root.classList.toggle("escape", escape);
+    root.dataset.paper = onTop;
     const key = escape ? JSON.stringify(desk.breakers) : JSON.stringify([onTop, desk.book, desk.catalogue, desk.note]);
     for (const tab of tabs.querySelectorAll<HTMLElement>("button")) tab.setAttribute("aria-selected", String(tab.dataset.paper === onTop));
     if (key === shownPaper) return;
@@ -518,7 +528,7 @@ export function createDesk(root: HTMLElement, museum: Museum, { flip, breaker }:
     draw(dt: number, world: World, view: HeistView) {
       dpr = Math.min(devicePixelRatio || 1, 2);
       // One camera in every second picture is enough for a screen of 320 by 240, and it is what costs the most here.
-      if (++turn % 2 === 0) drawFeed((turn / 2) % 3, world.looped);
+      if (++turn % 2 === 0 && mons.clientWidth > 0) drawFeed((turn / 2) % 3, world.looped);
       drawMap(world.time, world, view.sight);
       drawRadio(world.time, dt, world.alarm);
       drawPanel(dt, world, view);

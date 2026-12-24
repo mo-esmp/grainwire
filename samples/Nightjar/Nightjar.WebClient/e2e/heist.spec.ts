@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { Browser, BrowserContext, Page, WebSocketRoute } from "@playwright/test";
+import type { Browser, BrowserContext, Page, ViewportSize, WebSocketRoute } from "@playwright/test";
 
 // A test's pages go on drawing until they are closed, and would slow down the next one.
 const contexts: BrowserContext[] = [];
@@ -16,8 +16,8 @@ interface Player {
 }
 
 /** A player in their own browser context, with a switch that cuts their connection like a network failure. */
-async function player(browser: Browser): Promise<Player> {
-  const context = await browser.newContext();
+async function player(browser: Browser, viewport?: ViewportSize): Promise<Player> {
+  const context = await browser.newContext(viewport && { viewport });
   contexts.push(context);
   // Two pictures a second. Without a graphics card one takes long, and two browsers that draw all the time leave
   // nothing of the processor for the heist.
@@ -60,16 +60,24 @@ async function player(browser: Browser): Promise<Player> {
   };
 }
 
-/** Two browsers in one heist: the first makes it as the agent, the second opens the link. Both read how to play. */
-async function heist(browser: Browser): Promise<{ agent: Player; hacker: Player; link: string }> {
+/**
+ * Two browsers in one heist: the first makes it as the agent, the second opens the link. Both skip the introduction, and
+ * read how to play.
+ */
+async function heist(browser: Browser, desk?: ViewportSize): Promise<{ agent: Player; hacker: Player; link: string }> {
   const agent = await player(browser);
-  const hacker = await player(browser);
+  const hacker = await player(browser, desk);
   await agent.page.goto("/?debug");
   await agent.page.getByRole("button", { name: "Be the agent" }).click();
   const link = await agent.page.getByLabel("Link for your partner").inputValue();
   expect(link).toMatch(/#\/h\/[0-9a-f]{32}$/);
 
   await hacker.page.goto(link.replace("/#", "/?debug#"), { waitUntil: "commit" });
+  for (const { page } of [agent, hacker]) {
+    await expect(page.locator("#story")).toBeVisible();
+    await page.getByRole("button", { name: "Skip" }).click();
+  }
+
   await expect(hacker.page.getByRole("heading", { name: "You are the hacker" })).toBeVisible();
   await expect(agent.page.getByRole("heading", { name: "You are the agent" })).toBeVisible();
 
@@ -302,8 +310,8 @@ test("two players bring the Lark out, although one drops out on the way, and nei
   await expect(inside.locator('#places [data-go="memo"]')).toHaveCount(1);
 });
 
-test("both browsers show the agent at the same place at the same time", async ({ browser }) => {
-  const { agent, hacker } = await heist(browser);
+test("both browsers show the agent at the same place at the same time, and the desk fits on a phone", async ({ browser }) => {
+  const { agent, hacker } = await heist(browser, { width: 390, height: 664 });
   // A browser sets its heist by the quickest message so far, and its first ones come while it is busy with its first
   // pictures.
   for (const place of ["coat-4", "memo", "coat-4"]) {
@@ -329,6 +337,26 @@ test("both browsers show the agent at the same place at the same time", async ({
       return here.x < 10 && Math.hypot(here.x - there.x, here.z - there.z) < 0.01;
     })
     .toBe(true);
+
+  // On the phone everything the hacker needs is in view without scrolling, whichever paper is on top.
+  const desk = hacker.page;
+  for (const name of ["Cloakroom", "Paintings", "Vault", "Cameras"]) {
+    await desk.getByRole("tab", { name }).click();
+    for (const part of ["#map", "#tip", "#heard", "[data-flip=loop]", "[data-flip=hall]", name === "Cameras" ? ".mons" : "#paper"]) {
+      await expect(desk.locator(part)).toBeInViewport({ ratio: 1 });
+    }
+    expect(await desk.locator("#paper").evaluate((paper) => paper.scrollHeight - paper.clientHeight)).toBeLessThanOrEqual(0);
+  }
+
+  // What a player sets is kept.
+  await desk.getByRole("button", { name: "Sound" }).click();
+  await desk.getByRole("button", { name: "How to play" }).click();
+  await expect(desk.getByLabel("Sound", { exact: true }).last()).toHaveValue("0");
+  await desk.getByLabel("Simple picture").check();
+  expect(await desk.evaluate(() => [localStorage.getItem("nightjar.volume"), localStorage.getItem("nightjar.simple")])).toEqual([
+    "0",
+    "yes",
+  ]);
 });
 
 test("an alarm sends the agent back to the door, and a third browser finds no seat", async ({ browser }) => {
@@ -369,6 +397,11 @@ test("an alarm sends the agent back to the door, and a third browser finds no se
   await shownByAlarm;
   await expect(inside.locator("#banner")).toContainText("Next time,");
   await expect(outside.locator("#banner")).toContainText("Next time,");
+  // Both hear it, and only the hacker has the radio.
+  await expect(inside.locator("#debug")).toHaveAttribute("data-heard", /hangers.*caught/);
+  await expect(outside.locator("#debug")).toHaveAttribute("data-heard", /caught/);
+  await expect(outside.locator("#debug")).toHaveAttribute("data-heard", /radio/);
+  await expect(inside.locator("#debug")).not.toHaveAttribute("data-heard", /radio/);
   await expect(alarm).toBeHidden();
   await expect(outside.locator("#state")).toHaveText("All quiet");
 });

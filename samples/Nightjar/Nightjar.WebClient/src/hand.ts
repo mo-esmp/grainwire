@@ -13,6 +13,8 @@ export interface Deeds {
   unlock: (digits: number[]) => Promise<boolean>;
   /** Runs something that the server may refuse, and tells the player why. */
   tell: (act: (room: TypedRoom<NightjarRoom>) => Promise<unknown>) => void;
+  /** A dial of the lock was turned. */
+  turned: () => void;
 }
 
 const element = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}) =>
@@ -20,7 +22,7 @@ const element = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<H
 const words = (text: string) => element("p", { textContent: text });
 
 /** The panel in the corner of the agent's screen. */
-export function createHand(root: HTMLElement, { use, unlock, tell }: Deeds) {
+export function createHand(root: HTMLElement, { use, unlock, tell, turned }: Deeds) {
   const form = root.querySelector<HTMLFormElement>("#hand")!;
   const known = root.querySelector<HTMLElement>("#known")!;
   let digits = [0, 0, 0];
@@ -54,6 +56,7 @@ export function createHand(root: HTMLElement, { use, unlock, tell }: Deeds) {
 
   function turnDial(dials: HTMLElement, i: number, digit: number): void {
     digits[i] = digit;
+    turned();
     dials.children[i]!.querySelector("b")!.textContent = String(digit);
     form.querySelector("small")!.textContent = "";
   }

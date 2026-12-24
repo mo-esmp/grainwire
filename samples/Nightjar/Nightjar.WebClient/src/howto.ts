@@ -75,7 +75,11 @@ const lessons: Record<Side, Step[]> = {
       "Lock the corridor door",
       "Post 2 cannot get into the gallery. After about ten seconds in front of it, they raise the alarm.",
     ],
-    [pictures.needle, "Mind the needle", "It shows how suspicious the guards are. At the end of the red, the alarm goes off."],
+    [
+      pictures.needle,
+      "Mind the needle",
+      "It shows how suspicious the guards are. At the end of the red, the alarm goes off. On a phone it is the bar over the map.",
+    ],
     [
       pictures.shutter,
       "Open the shutters",
@@ -101,6 +105,12 @@ export const howToPlay = (side: Side) => `<h2>You are the ${side}</h2><p>${goal}
 /** The game for someone who has not chosen a side yet. */
 export const howItWorks = () =>
   `<h2>How to play</h2><p>${goal} ${alarm}</p><h3>The agent, in the museum</h3>${list("agent")}<h3>The hacker, at the desk</h3>${list("hacker")}`;
+
+/** What a player can set: how loud it is, and how much the graphics card has to do. */
+export const settings = `<div class="settings">
+  <label>Sound <input type="range" id="volume" min="0" max="1" step="0.05" /></label>
+  <label><input type="checkbox" id="simple" /> Simple picture, for a slow computer</label>
+</div>`;
 
 /** What is said when the two get one step further. */
 export const steps: Record<string, Record<Side, string>> = {
