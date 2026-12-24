@@ -364,7 +364,9 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         await Task.Delay(1_200); // longer than this room type's grace period
 
         await watcherRoom.RequestAsync("add", new { Amount = 4 });
-        await Until(() => sees1.Values.LastOrDefault() == 4 && sees2.Values.LastOrDefault() == 4, "both connections receive the event");
+        // The sequence number is what the handler records last.
+        await Until(() => sees1.Seqs.Count == 1 && sees2.Seqs.Count == 1, "both connections receive the event");
+        Assert.Equal((4, 4), (sees1.Values.Last(), sees2.Values.Last()));
         Assert.Equal(sees1.Seqs.Last(), sees2.Seqs.Last());
         Assert.DoesNotContain(watcherSees.Presence, p => p is { Player: "alice", Status: MemberStatus.Left });
         Assert.Equal(MemberStatus.Online, watcherRoom.Members.Single(member => member.Player == "alice").Status);

@@ -1,7 +1,10 @@
 import Foundation
 import MQTTNIO
-import NIOSSL
 import Testing
+#if os(macOS) || os(Linux)
+import NIOCore
+import NIOSSL
+#endif
 #if canImport(Security)
 import Security
 #endif
@@ -149,7 +152,11 @@ struct TransportTests {
         try await live { app in
             let certificate = try Certificate()
             defer { certificate.delete() }
-            let network = try await Network(to: app.host, tls: certificate.server())
+            // The test server itself does not speak TLS.
+            let tls = try certificate.server()
+            let network = try await Network(to: app.host) { client in
+                try client.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: tls))
+            }
             defer { network.close() }
             var transport = MQTTNIOTransport()
             if trusted { transport.tls = try certificate.trust() }

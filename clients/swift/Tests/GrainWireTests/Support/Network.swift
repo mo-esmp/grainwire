@@ -1,6 +1,5 @@
 import NIOCore
 import NIOPosix
-import NIOSSL
 import Synchronization
 
 /// Passes TCP connections on to the test server, and can go silent like a network that is gone.
@@ -20,14 +19,14 @@ final class Network: Sendable {
     var closed: Int { state.withLock { $0.closed } }
     var port: Int { listener.localAddress?.port ?? 0 }
 
-    /// - Parameter tls: What a server needs to speak TLS; the test server itself does not.
-    init(to server: TestHost, tls: NIOSSLContext? = nil) async throws {
+    /// - Parameter prepare: Called for each connection a client makes, before anything is read from it.
+    init(to server: TestHost, prepare: @escaping @Sendable (any Channel) throws -> Void = { _ in }) async throws {
         let network = Box<Network?>(nil)
         listener = try await ServerBootstrap(group: .singletonMultiThreadedEventLoopGroup)
             .childChannelInitializer { client in
                 // The client is not read from before this is over, and the server does not speak first.
                 client.eventLoop.makeCompletedFuture {
-                    if let tls { try client.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: tls)) }
+                    try prepare(client)
                 }.flatMap {
                     ClientBootstrap(group: client.eventLoop)
                         .connect(host: "127.0.0.1", port: server.port)

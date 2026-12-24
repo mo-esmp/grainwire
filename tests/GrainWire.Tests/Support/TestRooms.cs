@@ -576,7 +576,7 @@ public sealed class BadSnapshotRoom : CounterRoomBase
     protected override object? GetSnapshot(PlayerId viewer) => throw new InvalidOperationException("Simulated snapshot failure.");
 }
 
-/// <summary>Like "quick", and says nothing when a member's grace period runs out: no event moves anyone's stream then.</summary>
+/// <summary>Like "short-grace", and says nothing when a member's grace period runs out: no event moves anyone's stream then.</summary>
 [RoomType("quiet")]
 public sealed class QuietLeaveRoom : CounterRoomBase
 {
@@ -777,7 +777,7 @@ public static class TestSilo
                 o.GracePeriod = TimeSpan.FromMilliseconds(500);
             })
             .ConfigureRoom("watcher", Quick)
-            .ConfigureRoom("quiet", Quick)
+            .ConfigureRoom("quiet", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
             .ConfigureRoom("fails-to-activate", o => o.StorageProvider = Storage)
             .ConfigureRoom("pshort", o =>
             {

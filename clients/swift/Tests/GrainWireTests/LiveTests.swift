@@ -278,7 +278,9 @@ struct LiveTests {
             try await Task.sleep(for: .milliseconds(1200))  // longer than this room type's grace period
 
             try await watcherRoom.add(4)
-            try await until("both receive the event") { sees.allSatisfy { $0.values.value.last == 4 } }
+            // The sequence number is what the handler records last.
+            try await until("both receive the event") { sees.allSatisfy { $0.seqs.value.count == 1 } }
+            #expect(sees.allSatisfy { $0.values.value.last == 4 })
             #expect(sees[0].seqs.value.last == sees[1].seqs.value.last)
             #expect(!watcherSees.saw("alice", .left))
             #expect(watcherRoom.members.first { $0.player == "alice" }?.status == .online)

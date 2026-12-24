@@ -348,7 +348,9 @@ class LiveTest {
         delay(1200) // longer than this room type's grace period
 
         watcherRoom.add(4)
-        until("both receive the event") { sees.all { it.values.last() == 4 } }
+        // The sequence number is what the handler records last.
+        until("both receive the event") { sees.all { it.seqs.size == 1 } }
+        assertEquals(listOf(4, 4), sees.map { it.values.last() })
         assertEquals(sees[0].seqs.last(), sees[1].seqs.last())
         assertFalse(watcherSees.saw("alice", PresenceStatus.LEFT))
         assertEquals(PresenceStatus.ONLINE, watcherRoom.members.first { it.player == "alice" }.status)
