@@ -28,6 +28,7 @@
     <ProjectReference Include="../../samples/Chess/Chess.Server/Chess.Server.csproj" />
     <ProjectReference Include="../../samples/Chat/Chat.Server/Chat.Server.csproj" />
     <ProjectReference Include="../../samples/Feed/Feed.Server/Feed.Server.csproj" />
+    <ProjectReference Include="../../samples/Nightjar/Nightjar.Server/Nightjar.Server.csproj" />
     <Using Include="Xunit" />
     <None Include="../../docs/protocol-golden/**/*.json" Link="golden/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../docs/protocol-golden/**/*.hex" Link="golden/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

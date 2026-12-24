@@ -26,6 +26,7 @@ differs from it.
 | `samples/Chess` | The chess sample: the room's contract (`Chess.Contracts`, whose build writes `Chess.WebClient/src/chess.contract.ts`), the server (`Chess.Server`), a browser client (`Chess.WebClient`) with its Playwright tests, the dashboard's among them, a Blazor WebAssembly client (`Chess.BlazorClient`), tested in `tests/blazor-e2e`, and a second server whose rules room calls a rules service in Python (`Chess.BridgeServer`, `rules-python/`, with its own tests). |
 | `samples/Feed` | The feed sample, which shows kept events (message retention): the room's contract (`Feed.Contracts`, whose build writes `Feed.WebClient/src/feed.contract.ts`), the server with the announcements endpoint (`Feed.Server`), and a browser client (`Feed.WebClient`) with its Playwright tests. Its feeds have a storage provider, so history outlives the readers. |
 | `samples/Chat` | The chat sample: GrainWire inside an ordinary ASP.NET app with a database, a Web API, JWT sign-in and, in Development, the dashboard (`Chat.Server`), and a Blazor client (`Chat.BlazorClient`), tested in `tests/blazor-e2e`. |
+| `samples/Nightjar` | The heist sample, a 3D game for two players who are told different things: the room's contract (`Nightjar.Contracts`, whose build writes `Nightjar.WebClient/src/nightjar.contract.ts`), the server with the rules in `Heist/` (`Nightjar.Server`), and a browser client on Three.js (`Nightjar.WebClient`) with its Playwright tests. `HeistGame.View` and `HeistGame.Tell` are the only ways anything leaves the rules: a secret must not reach the other side. |
 | `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). It names no type of the MQTT server, so that it also builds against the last gateway on MQTTnet. |
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
 | `docs` | The user docs, the wire protocol (`protocol.md`) and its example messages (`protocol-golden/`), the rules protocol (`rules-protocol.md`) and its example messages (`rules-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
@@ -69,6 +70,12 @@ The feed sample's browser tests (readers who drop, are removed and page back) ne
 
 ```
 cd samples/Feed/Feed.WebClient && npm ci && npm run e2e
+```
+
+The heist sample's browser tests (two browsers play a heist, about three minutes without a graphics card) too:
+
+```
+cd samples/Nightjar/Nightjar.WebClient && npm ci && npm run e2e
 ```
 
 The browser tests of the Blazor clients build the two samples' servers and clients themselves, and use the

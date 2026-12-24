@@ -1,0 +1,50 @@
+﻿using GrainWire;
+using GrainWire.Server;
+
+namespace NightjarSample.Server;
+
+/// <summary>
+/// Builds the game's server: an Orleans silo with a room for each heist, the GrainWire gateway, and the page.
+/// </summary>
+public static class NightjarServerHost
+{
+    /// <summary>
+    /// Builds the app. <paramref name="configure"/> runs first, before any setting is read, so a test can change the
+    /// configuration. Every setting has a default.
+    /// </summary>
+    public static WebApplication Build(string[] args, Action<WebApplicationBuilder>? configure = null)
+    {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
+        configure?.Invoke(builder);
+
+        IConfiguration config = builder.Configuration;
+        builder.UseOrleans(silo =>
+        {
+            silo.UseLocalhostClustering(
+                siloPort: config.GetValue("Orleans:SiloPort", 11115),
+                gatewayPort: config.GetValue("Orleans:GatewayPort", 30004));
+
+            // No storage provider: a heist lasts minutes, and it ends with its players or with the server.
+            silo.AddGrainWire(gw => gw.ConfigureRoom("nightjar", room =>
+            {
+                room.MaxMembers = 2;
+
+                // How long the heist waits, paused, for a player whose connection is gone.
+                room.GracePeriod = TimeSpan.FromSeconds(config.GetValue("Nightjar:GraceSeconds", 60));
+            }));
+        });
+
+        // Before the gateway, which otherwise brings its own for development, where a player is who they say they are.
+        builder.Services.AddSingleton<IConnectionAuthenticator, SeatAuthenticator>();
+        builder.Services.AddGrainWireGateway();
+
+        WebApplication app = builder.Build();
+
+        // There is no dashboard here, as the other samples have in Development: it shows a room's whole state, and so
+        // the codes to whoever opens it.
+        app.UseDefaultFiles();
+        app.UseStaticFiles();
+        app.MapGrainWire();
+        return app;
+    }
+}

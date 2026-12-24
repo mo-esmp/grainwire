@@ -441,3 +441,8 @@ samples/Chess/Chess.WebClient/playwright-report/
 samples/Feed/Feed.Server/wwwroot/
 samples/Feed/Feed.WebClient/test-results/
 samples/Feed/Feed.WebClient/playwright-report/
+
+# Heist sample: the web client is built into here
+samples/Nightjar/Nightjar.Server/wwwroot/
+samples/Nightjar/Nightjar.WebClient/test-results/
+samples/Nightjar/Nightjar.WebClient/playwright-report/
