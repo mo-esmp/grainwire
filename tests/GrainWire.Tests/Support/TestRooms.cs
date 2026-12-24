@@ -428,6 +428,13 @@ public sealed class QuickRoom : CounterRoomBase;
 [RoomType("short-grace")]
 public sealed class ShortGraceRoom : CounterRoomBase;
 
+/// <summary>
+/// In memory with a grace period of three seconds: a test can wait until it is over, and a pause of the test process
+/// does not remove a member who comes back at once.
+/// </summary>
+[RoomType("seconds-grace")]
+public sealed class SecondsGraceRoom : CounterRoomBase;
+
 /// <summary>In memory with a very short lease timeout and the default grace period: nobody is removed meanwhile.</summary>
 [RoomType("short-lease")]
 public sealed class ShortLeaseRoom : CounterRoomBase;
@@ -766,6 +773,7 @@ public static class TestSilo
             .ConfigureRoom("pmetrics", o => o.StorageProvider = Storage)
             .ConfigureRoom("hooky", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
             .ConfigureRoom("short-grace", o => o.GracePeriod = TimeSpan.FromMilliseconds(500))
+            .ConfigureRoom("seconds-grace", o => o.GracePeriod = TimeSpan.FromSeconds(3))
             .ConfigureRoom("short-lease", o =>
             {
                 o.LeaseTimeout = TimeSpan.FromMilliseconds(900);

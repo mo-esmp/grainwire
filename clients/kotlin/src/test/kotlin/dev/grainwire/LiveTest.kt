@@ -336,16 +336,16 @@ class LiveTest {
     @Test
     fun `C12 keeps a player with two clients online while both reconnect`() = live {
         val id = newId()
-        val watcherRoom = open("watcher").join("quick", id, create = true)
+        val watcherRoom = open("watcher").join("seconds-grace", id, create = true)
         val watcherSees = Seen(watcherRoom)
         val clients = List(2) { open("alice") }
-        val sees = clients.map { Seen(it.join("quick", id)) }
+        val sees = clients.map { Seen(it.join("seconds-grace", id)) }
         val drops = clients.map { client ->
             AtomicInteger().also { drops -> client.onStateChange { if (it == ClientState.RECONNECTING) drops.incrementAndGet() } }
         }
         clients.forEach(TestHost::disconnect)
         until("both reconnect") { drops.all { it.get() == 1 } && clients.all { it.state == ClientState.CONNECTED } }
-        delay(1200) // longer than this room type's grace period
+        delay(3500) // longer than this room type's grace period
 
         watcherRoom.add(4)
         // The sequence number is what the handler records last.

@@ -337,13 +337,13 @@ void main() {
   test('C12: keeps a player with two clients online while both reconnect', () async {
     final id = newId();
     final watcher = await open('watcher');
-    final watcherRoom = await watcher.join('quick', id, create: true);
+    final watcherRoom = await watcher.join('seconds-grace', id, create: true);
     final watcherSees = Seen(watcherRoom);
     final clients = [await open('alice'), await open('alice')];
-    final sees = [for (final client in clients) Seen(await client.join('quick', id))];
+    final sees = [for (final client in clients) Seen(await client.join('seconds-grace', id))];
     await Future.wait(clients.map(disconnect));
     await until(() => clients.every((c) => c.state == ClientState.connected), 'both reconnect');
-    await pause(1200); // longer than this room type's grace period
+    await pause(3500); // longer than this room type's grace period
 
     await watcherRoom.request('add', {'amount': 4});
     await until(() => sees.every((seen) => seen.values.last == 4), 'both receive the event');

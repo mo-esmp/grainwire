@@ -262,11 +262,11 @@ struct LiveTests {
     func `C12 keeps a player with two clients online while both reconnect`() async throws {
         try await live { app in
             let id = newRoom()
-            let watcherRoom = try await app.open("watcher").join("quick", id: id, create: true)
+            let watcherRoom = try await app.open("watcher").join("seconds-grace", id: id, create: true)
             let watcherSees = Seen(watcherRoom)
             let clients = [try await app.open("alice"), try await app.open("alice")]
             var sees: [Seen] = []
-            for client in clients { sees.append(Seen(try await client.join("quick", id: id))) }
+            for client in clients { sees.append(Seen(try await client.join("seconds-grace", id: id))) }
             let drops = Box([0, 0])
             for (index, client) in clients.enumerated() {
                 client.onStateChange { state in if state == .reconnecting { drops.change { $0[index] += 1 } } }
@@ -275,7 +275,7 @@ struct LiveTests {
             try await until("both reconnect") {
                 drops.value == [1, 1] && clients.allSatisfy { $0.state == .connected }
             }
-            try await Task.sleep(for: .milliseconds(1200))  // longer than this room type's grace period
+            try await Task.sleep(for: .milliseconds(3500))  // longer than this room type's grace period
 
             try await watcherRoom.add(4)
             // The sequence number is what the handler records last.
