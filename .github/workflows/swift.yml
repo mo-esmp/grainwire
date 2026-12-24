@@ -96,3 +96,56 @@ jobs:
           xcodebuild test -scheme GrainWire -destination 'platform=iOS Simulator,name=GrainWire' -parallel-testing-enabled NO
         env:
           TEST_RUNNER_GRAINWIRE_TEST_PORT: 5080
+
+      # Only for a measurement, and removed again.
+      - if: always()
+        run: |
+          mkdir -p $RUNNER_TEMP/size/Sources/Baseline $RUNNER_TEMP/size/Sources/WithClient
+          client=$PWD
+          cd $RUNNER_TEMP/size
+          cat > Package.swift <<'E'
+          // swift-tools-version: 6.2.3
+          import PackageDescription
+          let package = Package(
+              name: "Size",
+              platforms: [.iOS(.v18), .macOS(.v15)],
+              dependencies: [.package(name: "GrainWire", path: "CLIENT")],
+              targets: [
+                  .executableTarget(name: "Baseline"),
+                  .executableTarget(name: "WithClient", dependencies: ["GrainWire"]),
+              ])
+          E
+          sed -i '' "s|CLIENT|$client|" Package.swift
+          cat > Sources/Baseline/main.swift <<'E'
+          import Foundation
+          struct Move: Codable, Sendable { var from: String }
+          let url = URL(string: "ws://127.0.0.1:1/mqtt")!
+          print(url, try JSONEncoder().encode(Move(from: "e2")).count, try JSONDecoder().decode(Move.self, from: Data(#"{"from":"e4"}"#.utf8)))
+          try await Task.sleep(for: .milliseconds(1))
+          E
+          cat > Sources/WithClient/main.swift <<'E'
+          import Foundation
+          import GrainWire
+          struct Move: Codable, Sendable { var from: String }
+          let url = URL(string: "ws://127.0.0.1:1/mqtt")!
+          print(url, try JSONEncoder().encode(Move(from: "e2")).count, try JSONDecoder().decode(Move.self, from: Data(#"{"from":"e4"}"#.utf8)))
+          let client = try await GrainWireClient.connect(url: url)
+          let room = try await client.join("chess", id: "1", create: true) { room in
+              room.onSnapshot { (view: Move, _) in print(view) }
+              room.on("moved") { (move: Move, _) in print(move) }
+          }
+          try await room.request("move", Move(from: "e2"))
+          print(try await room.history(limit: 5).events.count)
+          client.close()
+          E
+          for scheme in Baseline WithClient; do
+            xcodebuild build -quiet -scheme $scheme -configuration Release -destination 'generic/platform=iOS' -derivedDataPath out ARCHS=arm64 CODE_SIGNING_ALLOWED=NO DEAD_CODE_STRIPPING=YES || true
+          done
+          ls -l out/Build/Products/Release-iphoneos
+          cd out/Build/Products/Release-iphoneos
+          for name in Baseline WithClient; do
+            cp $name $name.stripped && strip -rSTx $name.stripped
+            gzip -9 -k $name.stripped
+            size -m $name.stripped | tail -30
+          done
+          file WithClient.stripped; otool -L WithClient.stripped; ls -ld *
