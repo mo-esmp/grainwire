@@ -15,7 +15,7 @@ public final class GrainWireClient: Sendable {
     /// Gets the token for an attempt to connect; nil to connect without one.
     public typealias TokenProvider = @concurrent @Sendable () async throws -> String?
 
-    private let core: ClientCore
+    let core: ClientCore
 
     /// The MQTT client id.
     public var clientID: String { core.settings.clientID }

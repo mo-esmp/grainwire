@@ -32,8 +32,8 @@ public struct RawJSON: Sendable, Hashable, CustomStringConvertible {
         self.data = data
     }
 
-    /// True for `null`.
-    public var isNull: Bool { self == .null }
+    /// True for `null`, also with white space around it.
+    public var isNull: Bool { data.first { !JSONScanner.isSpace($0) } == UInt8(ascii: "n") }
 
     /// Reads the value. Throws a `DecodingError` when it does not fit the type.
     public func decode<Value: Decodable>(

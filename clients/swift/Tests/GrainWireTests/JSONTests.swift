@@ -70,6 +70,15 @@ import Testing
         #expect(valid > 1000)
     }
 
+    @Test func `null is null with white space around it, and a string that says null is not`() throws {
+        for text in ["null", " null ", "\t\r\nnull\n"] {
+            let json = try #require(RawJSON(text))
+            #expect(json.isNull)
+            #expect(json.description == text)
+        }
+        for text in ["\"null\"", " \"null\" ", "0", "[null]", "{}"] { #expect(try !#require(RawJSON(text)).isNull) }
+    }
+
     @Test func `finds the fields of an object and leaves their values as they are`() throws {
         let fields = try #require(JSONScanner.fields(of: Data(#" { "a" : [1, 2] , "\u0062" : "x\ty" ,"n":-7,"yes":true} "#.utf8)))
         #expect(fields["a"]?.description == "[1, 2]")

@@ -123,8 +123,10 @@ final class ScriptedConnection: TransportConnection {
         return accepted
     }
 
-    func publish(_ topic: String, _ payload: Data, qos: Int) {
+    func publish(_ topic: String, _ payload: Data, qos: Int, limit: Int) -> Bool {
+        if gateway.unsent >= limit { return false }
         gateway.published.add(Published(topic: topic, body: try! JSON(payload), qos: qos, at: gateway.now))
+        return true
     }
 
     func probe() async throws {
@@ -196,6 +198,7 @@ final class ScriptedGateway: Transport {
     let published = Box<[Published]>()
     private let answers = Box(true)
     private let ends = Box(false)
+    private let stuck = Box(0)
     private let client = Box<GrainWireClient?>(nil)
 
     var answersProbes: Bool {
@@ -207,6 +210,12 @@ final class ScriptedGateway: Transport {
     var endsOnceSubscribed: Bool {
         get { ends.value }
         set { ends.value = newValue }
+    }
+
+    /// How many messages wait on the connection, as far as the client is told.
+    var unsent: Int {
+        get { stuck.value }
+        set { stuck.value = newValue }
     }
 
     var now: Int { time.now() }
@@ -298,6 +307,15 @@ final class ScriptedGateway: Transport {
         for _ in 0..<2000 where sent(path).count < count { pass(10) }
         return try #require(
             sent(path).dropFirst(count - 1).first, "the client did not publish \(path) number \(count) within 20 s")
+    }
+
+    /// Closes the client and lets go of it. Returns whether nothing else keeps it.
+    func isReleased(_ core: () -> ClientCore?) -> Bool {
+        client.value?.close()
+        settle()
+        client.value = nil
+        connections.value = []
+        return core() == nil
     }
 
     func finish() {

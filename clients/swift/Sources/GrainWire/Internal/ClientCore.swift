@@ -23,6 +23,9 @@ actor ClientCore {
     /// How many commands may wait for a reply at the same time, and how many pages of a room's history.
     static let maxPending = 1000
 
+    /// How many of the app's messages a connection takes while the ones before them wait for the network or the server.
+    private static let maxUnsent = 1000
+
     /// How long a leave waits for its reply, in milliseconds.
     static let leaveTimeout = 5_000
 
@@ -173,8 +176,18 @@ actor ClientCore {
         var body = body
         body.put("cmd", newID())
         body.put("noreply", true)
-        connection?.1.publish("rooms/\(room.key)/\(path)", body.data, qos: settings.commandQoS)
+        if !publish("rooms/\(room.key)/\(path)", body.data, .command) { throw Self.queueIsFull }
     }
+
+    /// Hands a message to the connection. Returns false when too many wait there already. The client's own messages, a join say,
+    /// have as many places again, so that the app cannot take all of them.
+    private func publish(_ topic: String, _ payload: Data, _ kind: PendingRequest.Kind) -> Bool {
+        let limit = kind == .command ? Self.maxUnsent : 2 * Self.maxUnsent
+        return connection?.1.publish(topic, payload, qos: settings.commandQoS, limit: limit) ?? true
+    }
+
+    private static let queueIsFull = GrainWireError.notSent(
+        "\(maxUnsent) messages are waiting for the connection already. This one was not sent.")
 
     /// The requests that wait for a reply, oldest first.
     var pendingInOrder: [PendingRequest] {
@@ -205,18 +218,22 @@ actor ClientCore {
         // is sent again long after its time was up could run twice.
         if now >= request.deadline { return abandon(request) }
         request.lastSentAt = now
-        guard let error = neverSent else {
-            connection?.1.publish(request.topic, request.payload, qos: settings.commandQoS)
-            request.mayHaveArrived = true
-            request.sentOn = connection?.id
+        var error = neverSent
+        if error == nil {
             wake(by: request.lastSentAt + settings.retryInterval)
-            return
+            if publish(request.topic, request.payload, request.kind) {
+                request.mayHaveArrived = true
+                request.sentOn = connection?.id
+                return
+            }
+            // There may be room when it is tried again. The app's own request does not wait for that.
+            if request.kind == .command { error = Self.queueIsFull }
         }
 
         // Nothing was sent. When no earlier attempt can have reached the server, the outcome is known: tell the caller now,
-        // instead of sending in vain until the request times out. A request that may have arrived on an earlier connection
-        // still waits for its reply or its deadline.
-        if !request.mayHaveArrived { finish(request, .failure(error)) }
+        // instead of sending in vain until the request times out. A request that may have arrived earlier still waits for its
+        // reply or its deadline.
+        if let error, !request.mayHaveArrived { finish(request, .failure(error)) }
     }
 
     /// The error for a message this connection will never take: the server said in its CONNACK that it takes no message at the

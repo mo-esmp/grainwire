@@ -3,8 +3,11 @@ final class Outcome<Value: Sendable> {
     private var continuation: CheckedContinuation<Value, any Error>?
     private var result: Result<Value, any Error>?
 
-    /// What to do on the lane when the caller is cancelled before the outcome is there.
-    var onCancel: (() -> Void)?
+    /// What to do on the lane when the caller is cancelled before the outcome is there. Not kept once it is there: a call can be
+    /// over before this is set, and what this holds may hold the outcome.
+    var onCancel: (() -> Void)? {
+        didSet { if isComplete { onCancel = nil } }
+    }
 
     var isComplete: Bool { result != nil }
 

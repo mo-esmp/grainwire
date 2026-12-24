@@ -168,7 +168,6 @@ extension ClientCore {
 
     func disconnected(_ room: RoomState) {
         room.detach()
-        room.isSyncing = false
         room.nextRejoinAt = nil  // the reconnect joins again
         room.syncOnceJoined = false  // and that join names the place
     }
@@ -176,7 +175,8 @@ extension ClientCore {
     /// Joins again after a reconnect, and calls `done` when that attempt is over, whatever its outcome. The server keeps the
     /// seat and sends a fresh snapshot.
     func rejoin(_ room: RoomState, done: @escaping () -> Void = {}) {
-        if room.isClosed { return done() }
+        // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
+        if room.isClosed || (room.isPermanent && !userChannelOffered) { return done() }
         if room.rejoinWaiters != nil {
             room.rejoinWaiters?.append(done)
             return
@@ -279,6 +279,7 @@ extension ClientCore {
         if notify {
             for handler in room.closedHandlers { handlers.add(handler) { try await $0(info) } }
         }
+        room.removeHandlers()
     }
 
     // MARK: - What arrives

@@ -515,6 +515,118 @@ struct RoomTests {
     }
 
     @Test
+    func `a message is not sent when 1,000 wait on the connection, and the caller is told`() throws {
+        try scripted { gateway in
+            let client = try gateway.connected()
+            let room = try gateway.join(client)
+            let waiting = gateway.start { try await room.request("early") }
+            gateway.unsent = 1000
+            let before = gateway.published.value.count
+            for call in [
+                gateway.start { try await room.send("add") }, gateway.start { try await room.request("add") },
+            ] {
+                guard case .notSent = call.failure else { return #expect(Bool(false), "\(String(describing: call.error))") }
+            }
+            // One that was taken before keeps waiting, although it cannot be sent again just now.
+            gateway.pass(3500)
+            #expect(waiting.isPending)
+            #expect(gateway.published.value.count == before)
+
+            // The client's own messages still have places. Without one they are tried again.
+            gateway.unsent = 2000
+            let leaving = gateway.start { try await room.leave() }
+            #expect(gateway.sent("sys/leave").isEmpty)
+            gateway.unsent = 1999
+            gateway.pass(3500)
+            gateway.reply(try #require(gateway.sent("sys/leave").first), ["status": "ok"])
+            #expect(!leaving.isPending)
+
+            gateway.unsent = 0
+            gateway.reply(gateway.sent("cmd/early")[0], ["status": "ok"])
+            try waiting.value
+        }
+    }
+
+    @Test
+    func `C39 a sync of an earlier connection is not sent on the next one, and does not end the sync made there`() throws {
+        try scripted { gateway in
+            let room = try gateway.join(try gateway.connected())
+            let first = gateway.start { try await room.sync() }
+            #expect(gateway.sent("sys/sync").count == 1)
+            gateway.reconnected()
+            #expect(!first.isPending)
+            gateway.deliver(snapshot(se: "e2"))
+            gateway.reply(try gateway.untilSent("sys/join", 2), joinedReply)
+
+            let second = gateway.start { try await room.sync() }
+            #expect(gateway.sent("sys/sync").count == 2)
+            // Past the first one's time, and not past the second one's.
+            gateway.pass(4500)
+            #expect(second.isPending)
+            let syncs = gateway.sent("sys/sync")
+            #expect(syncs.dropFirst().allSatisfy { $0.cmd == syncs[1].cmd })
+            gateway.reply(syncs[1], inSync)
+            try second.value
+        }
+    }
+
+    // MARK: - Memory
+
+    @Test
+    func `a client is released once it is closed, whatever its handlers hold`() throws {
+        let gateway = ScriptedGateway()
+        weak var core: ClientCore?
+        func use() throws {
+            let client = try gateway.connected()
+            core = client.core
+            let room = try gateway.join(client)
+            room.on("changed") { (_: Counter, _) in }
+            room.onSnapshot { (_: Counter, _) in }
+            room.on("changed") { (_: Counter, _) in _ = room.isClosed }
+            room.onPresence { _ in _ = client.state }
+            client.onStateChange { _ in _ = client.state }
+            gateway.deliver(changed(1, 1))
+        }
+        try use()
+        #expect(gateway.isReleased { core })
+    }
+
+    @Test
+    func `the handlers of the user channel do not keep the client`() throws {
+        let gateway = ScriptedGateway()
+        weak var core: ClientCore?
+        func use() throws {
+            let seen = Box<[Counter]>()
+            let connecting = gateway.connecting {
+                $0.onUserChannel = { user in user.on("invite") { (data: Counter, _) in seen.add(data) } }
+            }
+            gateway.connection.accept()
+            core = try connecting.value.core
+        }
+        try use()
+        #expect(gateway.isReleased { core })
+    }
+
+    @Test
+    func `requests that are refused at once are released`() throws {
+        let gateway = ScriptedGateway()
+        weak var core: ClientCore?
+        func use() throws {
+            let client = try gateway.connected()
+            core = client.core
+            let room = try gateway.join(client)
+            let waiting = (0..<1000).map { _ in gateway.start { try await room.request("add") } }
+            for _ in 0..<3 {
+                #expect(gateway.start { try await room.request("add") }.failure != nil)
+                #expect(gateway.start { try await room.history() }.failure != nil)
+            }
+            #expect(waiting.allSatisfy { $0.isPending })
+        }
+        try use()
+        #expect(gateway.isReleased { core })
+    }
+
+    @Test
     func `a request whose caller is cancelled is not sent again, and its late reply changes nothing`() throws {
         try scripted { gateway in
             let room = try gateway.join(try gateway.connected())

@@ -90,6 +90,10 @@ extension ClientCore {
         for request in pendingInOrder { finish(request, .failure(GrainWireError.notConnected)) }
         for room in Array(rooms.values) { finishReadyWaiters(of: room, GrainWireError.notConnected) }
         for operation in Array(joining.values) { finishJoin(operation, GrainWireError.notConnected) }
+        // The handlers often hold the client. What is queued for them already is still called.
+        for room in rooms.values { room.removeHandlers() }
+        userRoom.value(on: self).removeHandlers()
+        stateHandlers = []
         started?.fail(error)
     }
 
@@ -174,11 +178,13 @@ extension ClientCore {
     /// After a (re)connect: joins every room again. Each sends what has no reply yet once it is back, with the original command
     /// ids. When all have tried, the commands of rooms that are closed go out too, and `done` is called.
     private func resumeRooms(done: @escaping () -> Void) {
-        // Joins that were on their way when the last connection ended; the others are made anew here.
-        for request in pendingInOrder where request.kind == .join { publish(request) }
+        // Joins that were on their way when the last connection ended; the others are made anew here. That of the user channel is
+        // given up when this server does not offer one.
+        for request in pendingInOrder where request.kind == .join {
+            if !userChannelOffered, rooms[request.room]?.isPermanent == true { abandon(request) } else { publish(request) }
+        }
 
-        // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
-        let rejoining = rooms.values.filter { $0.needsRejoin && (userChannelOffered || !$0.isPermanent) }
+        let rejoining = rooms.values.filter(\.needsRejoin)
         var left = rejoining.count + 1
         let joined = {
             left -= 1
@@ -267,6 +273,8 @@ extension ClientCore {
             wake(by: now)
         } else {
             for room in rooms.values { disconnected(room) }
+            // A sync says nothing about the next connection, and must not end one that is made there.
+            for request in pendingInOrder where request.kind == .sync { finish(request, .failure(GrainWireError.notConnected)) }
         }
 
         for handler in stateHandlers { handlers.add(handler) { try await $0(state) } }

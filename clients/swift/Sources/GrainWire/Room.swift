@@ -66,7 +66,10 @@ public struct Room: Sendable {
         as type: Payload.Type = Payload.self,
         _ handler: @escaping @Sendable (_ data: Payload, _ meta: EventMeta) async throws -> Void
     ) -> HandlerRegistration {
-        on(name) { [core] data, meta in try await handler(core.decode(Payload.self, data), meta) }
+        // Not the client: it keeps this handler, and each would keep the other.
+        on(name) { [decoder = core.settings.decoder] data, meta in
+            try await handler(data.decode(using: decoder), meta)
+        }
     }
 
     /// Calls `handler` for every app event with this name, in order, with the event's data as it came.
@@ -99,7 +102,7 @@ public struct Room: Sendable {
         as type: View.Type = View.self,
         _ handler: @escaping @Sendable (_ view: View, _ info: SnapshotInfo) async throws -> Void
     ) -> HandlerRegistration {
-        onSnapshot { [core] view, info in try await handler(core.decode(View.self, view), info) }
+        onSnapshot { [decoder = core.settings.decoder] view, info in try await handler(view.decode(using: decoder), info) }
     }
 
     /// Calls `handler` with every snapshot, with the room's view as it came. See ``onSnapshot(as:_:)``.
@@ -160,7 +163,8 @@ public struct Room: Sendable {
     }
 
     /// Sends a command without waiting for a reply. Throws ``GrainWireError/notConnected``, ``GrainWireError/roomClosed(_:)``
-    /// or ``GrainWireError/notSent(_:)`` when it was not sent.
+    /// or ``GrainWireError/notSent(_:)`` when it was not sent. Up to 1,000 messages wait for a slow connection; `notSent` then says
+    /// that this one was not taken.
     ///
     /// `notConnected` means that there is no connection, or that there is a new one and the room has not been joined again on it
     /// yet. That can be so while the client's state is ``ClientState/connected``, also in a handler of the state. A request

@@ -53,6 +53,13 @@ final class Network: Sendable {
     /// The connections that are there pass nothing on any more. New ones work.
     func loseConnections() { state.withLock { $0.silent = $0.opened } }
 
+    /// Whether anything is passed on. What is sent meanwhile waits, and nothing is lost.
+    func flow(_ isFlowing: Bool) {
+        for channel in state.withLock({ $0.channels }) {
+            channel.setOption(.autoRead, value: isFlowing).whenComplete { _ in }
+        }
+    }
+
     func close() {
         listener.close(promise: nil)
         for channel in state.withLock({ $0.channels }) { channel.close(promise: nil) }

@@ -509,6 +509,11 @@ export class GrainWireClient {
     return this._state === "connected";
   }
 
+  /** @internal Whether the server of the current connection offers a user channel. */
+  get _userChannelOffered(): boolean {
+    return this.userChannelOffered;
+  }
+
   /** @internal */
   _forget(room: Room<unknown>): void {
     if (this.rooms.get(room.key) === room) this.rooms.delete(room.key);
@@ -741,8 +746,15 @@ export class GrainWireClient {
    * command ids. When all have tried, the commands of rooms that are closed go out too.
    */
   private async resume(): Promise<void> {
-    // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
-    const rooms = [...this.rooms.values()].filter((room) => room._needsRejoin && (this.userChannelOffered || !room._userChannel));
+    // A join of the user channel that was on its way when the last connection ended is given up when this server does not
+    // offer the channel. The other joins go out again on this connection.
+    if (!this.userChannelOffered) {
+      for (const pending of [...this.pending.values()]) {
+        if (pending.kind === "join" && pending.roomKey === this.userRoom.key) this.settle(pending, undefined, new OutcomeUnknownError(pending.cmd));
+      }
+    }
+
+    const rooms = [...this.rooms.values()].filter((room) => room._needsRejoin);
     await Promise.allSettled(rooms.map((room) => room._rejoin()));
     this._sendWaitingCommands();
   }
@@ -752,6 +764,10 @@ export class GrainWireClient {
     this._state = state;
     if (state !== "connected") {
       for (const room of this.rooms.values()) room._disconnected();
+      // A sync says nothing about the next connection, and must not end one that is made there.
+      for (const pending of [...this.pending.values()]) {
+        if (pending.kind === "sync") this.settle(pending, undefined, new NotConnectedError());
+      }
     }
 
     for (const listener of [...this.listeners]) listener(state);
@@ -1072,11 +1088,6 @@ export class Room<TView = unknown> {
     return !this.closed && !this.attached && (this.joinedOnce || this.permanent);
   }
 
-  /** @internal True for the user channel. */
-  get _userChannel(): boolean {
-    return this.permanent;
-  }
-
   /**
    * @internal True when the server takes a command from this connection now, as far as the client knows. A handler that
    * is given the snapshot of a join can send at once: the snapshot comes before the reply.
@@ -1147,14 +1158,14 @@ export class Room<TView = unknown> {
   /** @internal */
   _disconnected(): void {
     this.detach();
-    this.syncing = false;
     this.nextRejoinAt = undefined; // the reconnect joins again
     this.syncOnceJoined = false; // and that join names the place
   }
 
   /** @internal Joins again after a reconnect. The server keeps the seat and sends a fresh snapshot. */
   _rejoin(): Promise<void> {
-    if (this.closed) return Promise.resolve();
+    // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
+    if (this.closed || (this.permanent && !this.client._userChannelOffered)) return Promise.resolve();
     if (this.rejoining) return this.rejoining;
 
     // Cleared in a continuation, which always runs after the assignment below, even when the attempt fails at once.

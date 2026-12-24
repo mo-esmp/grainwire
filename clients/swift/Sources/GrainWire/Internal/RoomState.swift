@@ -102,6 +102,14 @@ final class RoomState {
         set { eventHandlers[name] = newValue.isEmpty ? nil : newValue }
     }
 
+    /// Lets go of the app's handlers once nothing is left to call them for. They often hold the room itself.
+    func removeHandlers() {
+        eventHandlers = [:]
+        snapshotHandlers = []
+        presenceHandlers = []
+        closedHandlers = []
+    }
+
     /// True when the server takes a command from this connection now, as far as the client knows. A handler that is given the
     /// snapshot of a join can send at once: the snapshot comes before the reply.
     var takesCommands: Bool { isAttached || isAccepted }

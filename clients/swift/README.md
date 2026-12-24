@@ -82,6 +82,7 @@ order. They run on Swift's own threads; a handler that changes the screen is mar
   system's log, and on Linux to the standard error.
 
 Keep the client for as long as you need it, and end it with `close()`: letting go of it does not close the connection.
+Once it is closed it lets go of your handlers, and a room does so when it closes.
 
 ## Data
 
@@ -192,7 +193,7 @@ They are the cases of `GrainWireError`.
 | `failed(code:reason:)` | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
 | `outcomeUnknown(commandID:)` | No reply in time. The command may or may not have been applied. |
 | `notConnected` | Not sent: there is no connection right now, or, for `send`, the room has not been joined again yet. |
-| `notSent` | Not sent, and trying again would not help at once: the server takes no message at `commandQoS`, or 1,000 requests are waiting already. Nothing changed. |
+| `notSent` | Not sent, and trying again would not help at once: the server takes no message at `commandQoS`, 1,000 requests are waiting already, or the network is so slow that 1,000 messages wait to be taken by the server. Nothing changed. |
 | `roomClosed` | The room is closed for this client. |
 | `connectFailed(_:reasonCode:)` | The first connection failed. After that the client reconnects by itself. |
 | `invalidArgument` | An argument or option the client does not take. |

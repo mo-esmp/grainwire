@@ -44,7 +44,10 @@ protocol TransportConnection: AnyObject, Sendable {
     func open(inbox topic: String, qos: Int, accept: @escaping @Sendable (Accepted) throws -> Void) async throws -> Accepted
 
     /// Sends a message after those that were sent before it. It is lost when the connection has ended.
-    func publish(_ topic: String, _ payload: Data, qos: Int)
+    ///
+    /// Returns false, and does not take the message, when `limit` or more of those taken before are still waiting to be sent, or
+    /// for the server to acknowledge them. One that was taken is never given up for another.
+    func publish(_ topic: String, _ payload: Data, qos: Int, limit: Int) -> Bool
 
     /// Asks the server for a sign of life. Returns when it has answered; may never return when it does not. Throws when the
     /// connection has ended.

@@ -251,6 +251,28 @@ struct UserChannelTests {
             #expect(seen.value == ["S", "g1#1", "g2r", "S"])
         }
     }
+
+    @Test
+    func `C40 a join of the channel that was under way is not sent to a gateway that offers no channel`() throws {
+        try scripted { gateway in
+            let client = try offered(gateway)
+            let seen = try #require(client.user).watch()
+            gateway.deliver(invite(1, "g1", h: 1))
+            // The connection ends while the channel is being joined again.
+            gateway.reconnected(offer)
+            #expect(gateway.sent("me/sys/join").count == 2)
+            gateway.reconnected()
+            gateway.pass(20_000)
+            #expect(client.user == nil)
+            #expect(gateway.sent("me/sys/join").count == 2)
+
+            // The next gateway offers it: the channel catches up from its place.
+            gateway.reconnected(offer)
+            let rejoin = try answerJoin(gateway, 3, channelSnapshot(se: "e2", h: 2, after: 1, missed: [(2, "g2")]))
+            #expect(rejoin.body == ["cmd": .string(rejoin.cmd), "create": false, "ri": "i1", "h": 1])
+            #expect(seen.value == ["S", "g1#1", "g2r", "S"])
+        }
+    }
 }
 
 extension UserChannel {

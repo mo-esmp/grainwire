@@ -79,7 +79,7 @@ struct TransportTests {
             let connection = MQTTNIOTransport().makeConnection(first)
             _ = try await open(connection, first)
             connection.close()
-            connection.publish("rooms/counter/x/cmd/add", Data(), qos: 1)  // goes nowhere, and does no harm
+            _ = connection.publish("rooms/counter/x/cmd/add", Data(), qos: 1, limit: 1)  // goes nowhere, and does no harm
 
             await withTaskGroup { group in
                 for wait in 0..<20 {
@@ -121,6 +121,65 @@ struct TransportTests {
             await #expect(throws: GrainWireError.connectFailed("no", reasonCode: nil)) {
                 try await connection.open(inbox: "x", qos: 0) { _ in throw GrainWireError.connectFailed("no", reasonCode: nil) }
             }
+        }
+    }
+
+    @Test(arguments: [1, 2])
+    func `C36 a leave and the join right behind it reach the server in that order`(qos: Int) async throws {
+        try await live { app in
+            let replies = Box<[String: String]>([:])
+            var request = request(app.host.url)
+            request.onMessage = { message in
+                guard let json = try? JSON(message), let cmd = json["cmd"]?.string else { return }
+                replies.change { $0[cmd] = json["code"]?.string ?? json["status"]?.string ?? "" }
+            }
+            let connection = MQTTNIOTransport().makeConnection(request)
+            _ = try await open(connection, request)
+            defer { connection.close() }
+            let room = newRoom()
+            func send(_ path: String, _ cmd: String) {
+                let body: JSON = ["cmd": .string(cmd), "create": true, "d": ["amount": 1]]
+                #expect(connection.publish("rooms/counter/\(room)/\(path)", body.data, qos: qos, limit: 1000))
+            }
+            send("sys/join", "join0")
+            for round in 1...50 {
+                send("sys/leave", "leave\(round)")
+                send("sys/join", "join\(round)")
+                send("cmd/add", "add\(round)")
+                try await until("the replies of round \(round)") { replies.value.count == 1 + 3 * round }
+                #expect(replies.value["add\(round)"] == "ok")
+            }
+        }
+    }
+
+    @Test
+    func `a connection that stands still takes so many messages and no more, and sends all it took`() async throws {
+        try await live { app in
+            let network = try await Network(to: app.host)
+            defer { network.close() }
+            let closed = Box<[UInt8?]>()
+            let request = request(app.host.url(port: network.port)) { closed.add($0) }
+            let connection = MQTTNIOTransport().makeConnection(request)
+            _ = try await open(connection, request)
+            defer { connection.close() }
+            func publish(limit: Int) -> Bool {
+                connection.publish("rooms/counter/x/sys/leave", Data(#"{"cmd":"c"}"#.utf8), qos: 1, limit: limit)
+            }
+
+            network.flow(false)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect((0..<100).allSatisfy { _ in publish(limit: 100) })
+            #expect(!publish(limit: 100))
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(!publish(limit: 100))
+            // Those with a higher limit still have places.
+            #expect(publish(limit: 200))
+
+            // It takes one with a limit of 1 only when the server has acknowledged all of the others.
+            network.flow(true)
+            try await until("every message to be acknowledged") { publish(limit: 1) }
+            #expect(closed.value.isEmpty)
+            try await connection.probe()
         }
     }
 

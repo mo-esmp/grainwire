@@ -227,6 +227,26 @@ class UserChannelTest {
     }
 
     @Test
+    fun `C40 a join of the channel that was under way is not sent to a gateway that offers no channel`() = scripted {
+        val client = offered()
+        val seen = client.user!!.watch()
+        deliver(invite(1, "g1", h = 1))
+        // The connection ends while the channel is being joined again.
+        reconnected(offer)
+        assertEquals(2, sent("me/sys/join").size)
+        reconnected()
+        pass(20_000)
+        assertNull(client.user)
+        assertEquals(2, sent("me/sys/join").size)
+
+        // The next gateway offers it: the channel catches up from its place.
+        reconnected(offer)
+        val rejoin = answerJoin(3, channelSnapshot(se = "e2", h = 2, after = 1, missed = listOf(2 to "g2")))
+        assertEquals(json("cmd" to rejoin.cmd, "create" to false, "ri" to "i1", "h" to 1), rejoin.body)
+        assertEquals(listOf("S", "g1#1", "g2r", "S"), seen)
+    }
+
+    @Test
     fun `the channel follows the offer of the current connection, and keeps its handlers while it is not there`() =
         scripted {
             val client = offered()

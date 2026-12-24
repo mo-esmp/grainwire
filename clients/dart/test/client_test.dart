@@ -72,6 +72,30 @@ void main() {
       expect(room.view, {'value': 10});
     });
 
+    scripted('C39: a sync of an earlier connection is not sent on the next one, and does not end the sync made there', (
+      gateway,
+    ) {
+      final (client: _, :room) = gateway.joined();
+      final first = room.sync();
+      gateway
+        ..untilSent('sys/sync', 1)
+        ..reconnected()
+        ..got(first)
+        ..deliver(snapshotAt(0, 0, se: 'e2'))
+        ..reply(gateway.untilSent('sys/join', 2), joinedReply);
+
+      var over = false;
+      final second = room.sync().whenComplete(() => over = true);
+      final sync = gateway.untilSent('sys/sync', 2);
+      // Past the first one's time, and not past the second one's.
+      gateway.pass(4500);
+      expect(over, isFalse);
+      expect([for (final sent in gateway.sent('sys/sync').skip(1)) sent.cmd], everyElement(sync.cmd));
+      gateway
+        ..reply(sync, {'status': 'ok', 'code': 'in-sync'})
+        ..got(second);
+    });
+
     scripted('asks for a snapshot once a missing event has had its time', (gateway) {
       final (client: _, :room) = gateway.joined();
       final seen = watch(room);

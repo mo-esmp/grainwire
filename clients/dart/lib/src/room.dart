@@ -270,14 +270,14 @@ final class Room {
 
   void _disconnected() {
     _detach();
-    _syncing = false;
     _nextRejoinAt = null; // the reconnect joins again
     _syncOnceJoined = false; // and that join names the place
   }
 
   /// Joins again after a reconnect. The server keeps the seat and sends a fresh snapshot. Never throws.
   Future<void> _rejoin() {
-    if (isClosed) return Future.value();
+    // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
+    if (isClosed || (_permanent && !_client._userChannelOffered)) return Future.value();
     return _rejoining ??= _rejoinOnce().whenComplete(() => _rejoining = null);
   }
 

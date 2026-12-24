@@ -508,6 +508,28 @@ async function reconnected(): Promise<void> {
   await vi.advanceTimersByTimeAsync(0);
 }
 
+describe("a sync that waits for its reply across a reconnect", () => {
+  it("C39: is not sent on the next connection, and does not end the sync made there", async () => {
+    const { room } = await joined();
+    const first = room.sync();
+    await untilSent("sys/sync", 1);
+    await reconnected();
+    await first;
+    await deliver(snapshotAt(0, 0, "e2"));
+    await reply(await untilSent("sys/join", 2), { status: "ok", code: "joined" });
+
+    let over = false;
+    const second = room.sync().then(() => (over = true));
+    const sync = await untilSent("sys/sync", 2);
+    // Past the first one's time, and not past the second one's.
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(over).toBe(false);
+    expect(sent("sys/sync").slice(1).every((p) => p.cmd === sync.cmd)).toBe(true);
+    await reply(sync, { status: "ok", code: "in-sync" });
+    await second;
+  });
+});
+
 describe("a command that waits for its reply across a reconnect", () => {
   it("C29: goes out again once its room is joined again", async () => {
     const opened = await joined();
@@ -1523,6 +1545,25 @@ describe("the user channel", () => {
     expect(page2.body).toEqual({ cmd: page2.cmd, ri: "i1", before: 2, limit: 1 });
     await deliver({ t: "$reply", room: channel, cmd: page2.cmd, status: "ok", code: "history", ri: "i1", events: [{ t: "invite", h: 1, d: { game: "g1" } }] });
     expect((await second).events.map((e) => e.h)).toEqual([1]);
+  });
+
+  it("C40: a join that was under way is not sent to a gateway that offers no channel", async () => {
+    const c = await offered();
+    const seen = watchChannel(c.user!);
+    await deliver(invite(1, "g1", { h: 1 }));
+    // The connection ends while the channel is being joined again.
+    await reconnected(true);
+    await untilChannelJoin(2);
+    await reconnected(false);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(c.user).toBeUndefined();
+    expect(channelJoins()).toHaveLength(2);
+
+    // The next gateway offers it: the channel catches up from its place.
+    await reconnected(true);
+    const rejoin = await answerJoin(3, channelSnapshot("i1", "e2", 2, { after: 1, missed: [[2, "g2"]] }));
+    expect(rejoin.body).toEqual({ cmd: rejoin.cmd, create: false, ri: "i1", h: 1 });
+    expect(seen).toEqual(["S", "g1#1", "g2r", "S"]);
   });
 
   it("follows the offer of the current connection, and keeps its handlers while it is not there", async () => {

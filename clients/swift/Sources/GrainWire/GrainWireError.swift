@@ -24,8 +24,8 @@ public enum GrainWireError: Error, Sendable, Equatable {
     case notConnected
 
     /// The request was not sent, and sending it again at once would not help: the server takes no message at the MQTT quality
-    /// of service ``GrainWireOptions/commandQoS`` asks for, or too many requests are waiting for their reply already. Nothing
-    /// changed.
+    /// of service ``GrainWireOptions/commandQoS`` asks for, too many requests are waiting for their reply already, or too many
+    /// messages wait for a slow connection. Nothing changed.
     case notSent(String)
 
     /// The room is closed for this client.

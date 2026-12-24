@@ -349,6 +349,32 @@ public sealed class ClientUserChannelTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task C40_A_join_that_was_under_way_is_not_sent_to_a_gateway_that_offers_no_channel()
+    {
+        ConcurrentQueue<string> seen = null!;
+        GrainWireClient client = await Connect(user => seen = Watch(user));
+        await Notice(1, "g1", history: 1);
+        await Until(() => seen.Count == 2, "the first notice");
+
+        // The connection ends while the channel is being joined again.
+        await _gateway.Disconnect(client.ClientId);
+        await UntilJoin(2);
+        _gateway.OffersUserChannel = false;
+        await _gateway.Disconnect(client.ClientId);
+        await Until(() => client.State == ConnectionState.Connected && client.User is null, "a connection without the channel");
+        await Task.Delay(1_500);
+        Assert.Equal(2, Joins().Count);
+
+        // The next gateway offers it: the channel catches up from its place.
+        _gateway.OffersUserChannel = true;
+        await _gateway.Disconnect(client.ClientId);
+        Published rejoin = await AnswerJoin(3, Snapshot(se: "e2", history: 2, after: 1, missed: [(2, "g2")]));
+        Assert.Equal(("i1", "1"), (Text(rejoin, "ri"), Text(rejoin, "h")));
+        await Until(() => seen.Count == 4, "the catch-up after the channel came back");
+        Assert.Equal(["S", "g1#1", "g2r", "S"], seen);
+    }
+
+    [Fact]
     public async Task The_channel_follows_the_offer_of_the_current_connection_and_keeps_its_handlers_while_it_is_not_there()
     {
         ConcurrentQueue<string> seen = null!;

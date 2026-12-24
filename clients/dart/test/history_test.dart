@@ -460,6 +460,27 @@ void main() {
       }
     });
 
+    scripted('C40: a join that was under way is not sent to a gateway that offers no channel', (gateway) {
+      final client = offered(gateway);
+      final seen = watchChannel(client.user!);
+      gateway
+        ..deliver(invite(1, 'g1', h: 1))
+        // The connection ends while the channel is being joined again.
+        ..reconnected(properties: offer);
+      expect(gateway.sent('me/sys/join'), hasLength(2));
+      gateway
+        ..reconnected()
+        ..pass(20000);
+      expect(client.user, isNull);
+      expect(gateway.sent('me/sys/join'), hasLength(2));
+
+      // The next gateway offers it: the channel catches up from its place.
+      gateway.reconnected(properties: offer);
+      final rejoin = answerJoin(gateway, 3, channelSnapshot(se: 'e2', h: 2, after: 1, missed: [(2, 'g2')]));
+      expect(rejoin.body, {'cmd': rejoin.cmd, 'create': false, 'ri': 'i1', 'h': 1});
+      expect(seen, ['S', 'g1#1', 'g2r', 'S']);
+    });
+
     scripted('follows the offer of the current connection, and keeps its handlers while it is not there', (gateway) {
       final client = offered(gateway);
       final user = client.user!;

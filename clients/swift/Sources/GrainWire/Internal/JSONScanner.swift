@@ -98,8 +98,10 @@ struct JSONScanner {
 
     private var next: UInt8? { index < bytes.count ? bytes[index] : nil }
 
+    static func isSpace(_ byte: UInt8) -> Bool { byte == 0x20 || byte == 0x0a || byte == 0x0d || byte == 0x09 }
+
     private mutating func skipSpace() {
-        while let byte = next, byte == 0x20 || byte == 0x0a || byte == 0x0d || byte == 0x09 { index += 1 }
+        while let byte = next, Self.isSpace(byte) { index += 1 }
     }
 
     private mutating func skip(_ byte: UInt8) -> Bool {

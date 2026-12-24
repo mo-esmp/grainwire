@@ -45,6 +45,8 @@ private final class MQTTNIOConnection: TransportConnection {
         var isOpen = false
         /// True once `close()` was called: nothing reaches the client any more.
         var isClosed = false
+        /// How many messages wait to be sent, or for the server to acknowledge them.
+        var waiting = 0
         /// The task that runs the connection.
         var task: Task<Void, Never>?
         var connection: MQTTConnection?
@@ -88,8 +90,15 @@ private final class MQTTNIOConnection: TransportConnection {
         }
     }
 
-    func publish(_ topic: String, _ payload: Data, qos: Int) {
+    func publish(_ topic: String, _ payload: Data, qos: Int, limit: Int) -> Bool {
+        let isTaken = state.withLock { state in
+            if state.waiting >= limit { return false }
+            state.waiting += 1
+            return true
+        }
+        if !isTaken { return false }
         outgoingContinuation.yield(Message(topic: topic, payload: payload, qos: MQTTQoS(rawValue: UInt8(qos)) ?? .atLeastOnce))
+        return true
     }
 
     func probe() async throws {
@@ -135,7 +144,7 @@ private final class MQTTNIOConnection: TransportConnection {
                     throw GrainWireError.connectFailed(
                         "The server refused the subscription (\(reason)).", reasonCode: reason.rawValue)
                 }
-                let sending = Task { await connection.publish(all: outgoing) }
+                let sending = Task { await connection.publish(all: outgoing) { self.state.withLock { $0.waiting -= 1 } } }
                 defer { sending.cancel() }
                 opened(accepted)
                 for try await message in messages {
@@ -211,11 +220,23 @@ private final class MQTTNIOConnection: TransportConnection {
 extension MQTTConnection {
     /// Publishes the messages in order, without waiting for the server's answer to one before the next is sent. A message
     /// that cannot be sent is lost: the client sends what matters again.
-    fileprivate func publish(all messages: AsyncStream<MQTTNIOConnection.Message>) async {
+    ///
+    /// - Parameter over: Called for each message once it is acknowledged or lost.
+    fileprivate func publish(
+        all messages: AsyncStream<MQTTNIOConnection.Message>, over: @escaping @Sendable () -> Void
+    ) async {
         for await message in messages {
-            // These start in the order in which they are made, because all of them run on this actor, and each writes its
-            // message before it waits for the first time.
-            Task { try? await self.publish(to: message.topic, payload: ByteBuffer(bytes: message.payload), qos: message.qos) }
+            // One at a time, because tasks may start in any order: a join must not overtake the leave before it. This loop and
+            // the task share the actor, so the loop goes on only when the task waits for the first time, for the server's answer.
+            // Its message is written by then.
+            await withCheckedContinuation { started in
+                Task {
+                    started.resume()
+                    try? await self.publish(
+                        to: message.topic, payload: ByteBuffer(bytes: message.payload), qos: message.qos)
+                    over()
+                }
+            }
         }
     }
 }
