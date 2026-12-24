@@ -15,6 +15,12 @@ export interface AlarmView {
   until: number;
 }
 
+/** The two read how to play. */
+export interface BriefingEvent {
+  /** The sides that are ready to begin. */
+  ready: string[];
+}
+
 /** How the camera turns: at time t in seconds it points to Middle + Swing * sin(Rate * t + Phase). */
 export interface CameraView {
   /** The middle of its turn. */
@@ -58,7 +64,7 @@ export interface GuardEvent {
 
 /** The whole heist as one player can know it: in a snapshot, and in a scene. */
 export interface HeistView {
-  /** "waiting", "playing", "alarm" or "open". */
+  /** "waiting", "briefing", "playing", "alarm" or "open". */
   stage: string;
   /** The heist's clock when the server made this. */
   clock: number;
@@ -88,6 +94,8 @@ export interface HeistView {
   lock?: string[] | null;
   /** What is on the hacker's desk. For the hacker only. */
   desk?: DeskView | null;
+  /** The sides that are ready to begin, while the two read how to play. Else null. */
+  ready?: string[] | null;
 }
 
 /** The symbols on the lock, from left to right. */
@@ -207,6 +215,8 @@ export interface NightjarRoom {
     "unlock": { data: UnlockRequest; result: UnlockResult };
     /** Throws a switch on the desk. Only the hacker may send it. */
     "flip": { data: FlipRequest; result: void };
+    /** Says that the player has read how to play. The heist begins when both have. */
+    "ready": { data: void; result: void };
     /** Starts a new heist with new codes, once the vault is open. */
     "again": { data: void; result: void };
     /** Reads the heist's clock. A browser asks now and then, and sets its own by the quickest answer. */
@@ -227,6 +237,8 @@ export interface NightjarRoom {
     "radio": RadioEvent;
     /** The agent stands at the vault and reads the lock. For the agent. */
     "lock": LockEvent;
+    /** The second player is here, or one of the two is ready: who is ready so far. */
+    "briefing": BriefingEvent;
     /** The alarm went off. The two start again from the gallery's door when it is over. */
     "alarm": AlarmView;
     /** The vault is open: the two have done it. */

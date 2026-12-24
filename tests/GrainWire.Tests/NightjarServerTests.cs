@@ -42,8 +42,11 @@ public sealed class NightjarServerTests(NightjarServerFixture server) : IAsyncLi
         TestClient agent = await ConnectAsync(agentSecret);
         TestClient hacker = await ConnectAsync(hackerSecret);
         Assert.Equal(Stages.Waiting, (await ViewAsync(agent, room, create: true, new CreateHeistOptions(Sides.Agent))).Stage);
-        Assert.Equal(Stages.Playing, (await ViewAsync(hacker, room)).Stage);
+        Assert.Equal(Stages.Briefing, (await ViewAsync(hacker, room)).Stage);
+        Assert.Equal("ok", (await agent.Command(room, "ready")).Status());
+        Assert.Equal("ok", (await hacker.Command(room, "ready")).Status());
         await agent.WaitForType(room, "scene");
+        await hacker.WaitForType(room, "scene");
         return (agent, hacker, room, agentSecret, hackerSecret);
     }
 
@@ -98,10 +101,46 @@ public sealed class NightjarServerTests(NightjarServerFixture server) : IAsyncLi
         // Again, with other codes, for both, and from zero.
         Assert.Equal("ok", (await hacker.Command(room, "again")).Status());
         await agent.WaitForType(room, "scene", 2);
-        HeistView next = DataOf<HeistView>((await hacker.WaitForType(room, "scene"))[^1]);
+        HeistView next = DataOf<HeistView>((await hacker.WaitForType(room, "scene", 2))[^1]);
         Assert.NotEqual(desk.Note, next.Desk!.Note);
         Assert.Equal(Stages.Playing, next.Stage);
         Assert.Equal(0, next.Clock);
+    }
+
+    [Fact]
+    public async Task The_heist_begins_when_both_have_read_how_to_play_and_both_are_here()
+    {
+        string room = "nightjar/" + Guid.NewGuid().ToString("N");
+        string agentSecret = NewSecret();
+        TestClient agent = await ConnectAsync(agentSecret);
+        TestClient hacker = await ConnectAsync(NewSecret());
+        await ViewAsync(agent, room, create: true, new CreateHeistOptions(Sides.Agent));
+        Assert.Equal("not-briefing", (await agent.Command(room, "ready")).Code());
+        HeistView briefing = await ViewAsync(hacker, room);
+        Assert.Equal((Stages.Briefing, 0), (briefing.Stage, briefing.Clock));
+        Assert.Empty(briefing.Ready!);
+        Assert.Empty(briefing.Desk!.Note);
+        Assert.Empty(DataOf<BriefingEvent>((await agent.WaitForType(room, "briefing"))[0]).Ready);
+
+        // One is ready, twice even. That begins nothing.
+        Assert.Equal("ok", (await agent.Command(room, "ready")).Status());
+        Assert.Equal("ok", (await agent.Command(room, "ready")).Status());
+        Assert.Equal([Sides.Agent], DataOf<BriefingEvent>((await hacker.WaitForType(room, "briefing"))[^1]).Ready);
+        Assert.Equal("briefing", (await agent.Command(room, "go", new GoRequest(0, 3))).Code());
+
+        // The other is ready while the first is away: it begins when they are back.
+        agent.Abort();
+        await hacker.WaitForType(room, "$presence");
+        Assert.Equal("ok", (await hacker.Command(room, "ready")).Status());
+        Assert.Empty(hacker.Of(room, "scene"));
+        TestClient back = await ConnectAsync(agentSecret);
+        await ViewAsync(back, room);
+        HeistView begun = DataOf<HeistView>((await hacker.WaitForType(room, "scene"))[0]);
+        Assert.Equal((Stages.Playing, 0), (begun.Stage, begun.Clock));
+        Assert.Null(begun.Ready);
+        Assert.Equal(6, begun.Desk!.Note.Count);
+        Assert.Equal("ok", (await back.Command(room, "go", new GoRequest(0, 3))).Status());
+        Assert.Equal("not-briefing", (await back.Command(room, "ready")).Code());
     }
 
     [Fact]
@@ -129,6 +168,8 @@ public sealed class NightjarServerTests(NightjarServerFixture server) : IAsyncLi
         HeistView joined = await ViewAsync(second, room);
         Assert.Null(joined.Desk);
         Assert.Equal("room-full", (await third.Join(room, create: false)).Code());
+        Assert.Equal("ok", (await first.Command(room, "ready")).Status());
+        Assert.Equal("ok", (await second.Command(room, "ready")).Status());
         Assert.Equal("ok", (await second.Command(room, "go", new GoRequest(0, 3))).Status());
     }
 
@@ -164,7 +205,7 @@ public sealed class NightjarServerTests(NightjarServerFixture server) : IAsyncLi
         HeistView snapshot = await ViewAsync(back, room);
         Assert.Null(snapshot.Desk);
         Assert.Equal(4, snapshot.Agent.Path[^1].X, 0.4);
-        HeistView goesOn = DataOf<HeistView>((await hacker.WaitForType(room, "scene"))[0]);
+        HeistView goesOn = DataOf<HeistView>((await hacker.WaitForType(room, "scene", 2))[1]);
         Assert.False(goesOn.Paused);
         Assert.InRange(goesOn.Clock, pausedAt, pausedAt + 50);
         Assert.Equal(pausedAt, DataOf<HeistView>((await back.WaitForType(room, "scene"))[0]).Clock, 50d);

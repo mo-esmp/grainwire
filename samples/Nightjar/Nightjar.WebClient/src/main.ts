@@ -8,17 +8,19 @@ import "@fontsource/saira-semi-condensed/latin-600.css";
 import "@fontsource/saira-semi-condensed/latin-700.css";
 import { createDesk } from "./desk";
 import { Heist } from "./heist";
+import type { World } from "./heist";
+import { alarms, howItWorks, howToPlay } from "./howto";
+import type { Side } from "./howto";
 import { NightjarRoom } from "./nightjar.contract";
 import { createScene } from "./scene";
 import type { Gallery } from "./scene";
 import "./style.css";
 import { icon } from "./symbols";
+import { tipFor } from "./tips";
 
 // The page around the two screens: it makes a heist or joins one, passes what the player does to the room, and shows
 // what the room says. The rules are on the server. The commands, the events and their data are declared once, in
 // Nightjar.Contracts/NightjarContract.cs, and building that project writes them into nightjar.contract.ts.
-
-type Side = "agent" | "hacker";
 
 const $ = <E extends HTMLElement>(selector: string) => document.querySelector<E>(selector)!;
 const body = document.body;
@@ -36,7 +38,10 @@ let side: Side | undefined;
 let making: { id: string; role: Side } | undefined;
 /** Why there is nothing to play any more: a headline and the reason. */
 let ended: [title: string, why: string] | undefined;
-let briefed = false;
+/** Whether the page with the instructions is open over the first page or over a heist. */
+let reading = false;
+/** Whether the agent has found out how to walk. */
+let walked = false;
 
 // ---------------------------------------------------------------- who you are
 
@@ -165,6 +170,16 @@ function toast(text: string, seconds = 3): void {
   toastTimer = setTimeout(() => (element.hidden = true), seconds * 1000);
 }
 
+let tipSince = 0;
+/** Shows what to do next. A tip stays long enough to be read, whatever happens meanwhile. */
+function showTip(side: Side, world: World): void {
+  if (heist.view.stage !== "playing" || world.time - tipSince < 1.5) return;
+  const tip = tipFor(side, heist, world, walked);
+  if ($("#tip").textContent === tip) return;
+  $("#tip").textContent = tip;
+  tipSince = world.time;
+}
+
 /** Sends the room something. What it refuses is told to the player; nothing else has to happen, because nothing changed. */
 function tell(act: (room: TypedRoom<NightjarRoom>) => Promise<unknown>): void {
   if (!room) return;
@@ -181,23 +196,25 @@ const minutes = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(
 function words(): string | undefined {
   if (ended !== undefined) return `<h2>${ended[0]}</h2><p>${ended[1]}</p><div class="row"><a class="main" href="#/">New heist</a></div>`;
   if (body.dataset.screen === "home") {
+    if (reading) return `${howItWorks()}<div class="row stay"><button class="main" id="read">Back</button></div>`;
     return `<h1>Nightjar</h1>
       <p>A museum at night and two thieves. The agent is in the gallery and sees the guard coming. The hacker has the cameras, the door and the code. Neither gets the vault open alone.</p>
       <p>Call each other: talking is the game.</p>
-      <div class="row"><button class="main" data-make="agent">Be the agent</button><button class="main" data-make="hacker">Be the hacker</button></div>`;
+      <div class="row"><button class="main" data-make="agent">Be the agent</button><button class="main" data-make="hacker">Be the hacker</button><button class="plain" id="help-home">How to play</button></div>`;
   }
 
   if (!room) return `<h2>Finding the heist…</h2>`;
   if (client?.state !== "connected") return `<h2>Your connection is gone</h2><p>Trying again. Your place is kept for a minute.</p>`;
   const { view } = heist;
   if (view.stage === "waiting") {
-    const job =
-      side === "agent"
-        ? "You are the agent. Click the floor to walk, keep out of the guard's torch and the camera's beam, and get to the vault."
-        : "You are the hacker. You see the whole floor, loop the camera, lock the door, and have the note with the vault's code.";
     return `<h2>Send this link to your partner</h2>
       <div class="row"><input id="link" readonly aria-label="Link for your partner" value="${location.origin}${location.pathname}#${location.hash.slice(1)}" /><button class="main" id="copy">Copy link</button></div>
-      <p>${job}</p><p>The heist begins when they open it. Call each other first: talking is the game.</p>`;
+      <p>Call each other before you start: the game has no voice chat. While you wait, read what you will do.</p>${howToPlay(side!)}`;
+  }
+
+  if (view.stage === "briefing") {
+    const button = view.ready?.includes(side!) ? "" : `<button class="main" id="ready">I am ready</button>`;
+    return `${howToPlay(side!)}<div class="row stay">${button}<p id="partner" role="status"></p></div>`;
   }
 
   if (view.paused) return `<h2>Your partner's connection is gone</h2><p>The heist stands still and waits a minute for them.</p>`;
@@ -215,15 +232,20 @@ function words(): string | undefined {
       <p>The next heist has another code and another round.</p>`;
   }
 
+  if (reading) {
+    return `${howToPlay(side!)}<div class="row stay"><button class="main" id="read">Back to the heist</button><p>It goes on while you read.</p></div>`;
+  }
+
   return undefined;
 }
 
-const causes: Record<string, string> = {
-  guard: "The guard saw",
-  camera: "The camera saw",
-  door: "The locked door made the guard suspicious",
-  lock: "The guard heard the lock",
-};
+/** What the other one does while the two read how to play. */
+function partner(): string {
+  if (room?.members.some((member) => member.status !== "online")) return "Your partner's connection is gone. Waiting for them…";
+  const { ready = [] } = heist.view;
+  if (ready?.includes(side!)) return "The heist begins when your partner is ready.";
+  return ready?.length ? "Your partner is ready." : "Your partner is here and reads this too.";
+}
 
 let shownWords: string | undefined;
 /** Puts the page in step with the heist. */
@@ -237,19 +259,26 @@ function show(event = ""): void {
     shownWords = next;
     sheet.innerHTML = next ? `<div class="card">${next}</div>` : "";
     sheet.hidden = !next;
+    sheet.classList.toggle("wide", !!next?.includes("steps"));
+    sheet.scrollTop = 0;
     // An open sheet covers the screen, so nothing under it takes the keyboard.
     for (const screen of document.querySelectorAll<HTMLElement>("main")) screen.inert = !!next;
   }
 
   const banner = $("#banner");
-  banner.hidden = view.stage !== "alarm" || !!next;
-  if (view.alarm && view.stage === "alarm") {
-    const { cause } = view.alarm;
-    const who = cause === "guard" || cause === "camera" ? (side === "agent" ? " you" : " the agent") : "";
-    const text = `${causes[cause] ?? "Alarm"}${who}. You start again from the entrance.`;
-    if (banner.textContent !== text) banner.textContent = text;
+  banner.hidden = view.stage !== "alarm" || (!!next && !reading);
+  const why = view.alarm && side && alarms[view.alarm.cause]?.[side];
+  if (why && banner.dataset.shown !== why.join()) {
+    banner.dataset.shown = why.join();
+    banner.replaceChildren(
+      Object.assign(document.createElement("b"), { textContent: `${why[0]} You start again from the entrance.` }),
+      why[1],
+    );
   }
 
+  const status = document.querySelector("#partner");
+  if (status && status.textContent !== partner()) status.textContent = partner();
+  $("#coach").hidden = view.stage !== "playing" || !!next || !side;
   showLock();
   if (side === "hacker") desk.sync(view, clock.time, event);
 }
@@ -257,8 +286,23 @@ function show(event = ""): void {
 sheet.addEventListener("click", (e) => {
   const target = e.target as HTMLElement;
   if (target.dataset.make) make(target.dataset.make as Side);
+  if (target.id === "ready") tell((r) => r.request("ready"));
+  if (target.id === "help-home") read(true);
+  if (target.id === "read") read(false);
   if (target.id === "again") tell((r) => r.request("again"));
   if (target.id === "copy") void copyLink(target);
+});
+
+/** Opens or closes the instructions, and leaves the keyboard where they were opened. */
+function read(open: boolean): void {
+  reading = open;
+  show();
+  (open ? $("#read") : (document.querySelector<HTMLElement>("#help-home") ?? $("#help"))).focus({ preventScroll: true });
+}
+
+$("#help").addEventListener("click", () => read(true));
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && reading) read(false);
 });
 
 async function copyLink(button: HTMLElement): Promise<void> {
@@ -286,6 +330,7 @@ async function route(): Promise<void> {
   room = undefined;
   side = undefined;
   ended = undefined;
+  reading = walked = false;
   heist = new Heist();
   body.dataset.screen = id ? "joining" : "home";
   fit();
@@ -318,29 +363,18 @@ async function join(id: string, role: Side | undefined): Promise<void> {
 
   body.dataset.screen = side;
   fit();
+  // One line of advice for both sides, on the part of the screen that has room for it.
+  $(side === "hacker" ? ".big" : "#agent").append($("#coach"));
+  room.onPresence(() => show());
   room.onClosed((closed) => {
     if (here()) end("The heist is over", whyClosed(closed));
   });
   heist.follow(room, (event) => {
-    if (!briefed && heist.view.stage === "playing") {
-      briefed = true;
-      brief();
-    }
-
+    if (event === "agent" && heist.view.agent.pace > 0) walked = true;
     if (event === "alarm") $("#told").textContent = "";
     show(event);
   });
   show();
-}
-
-/** One line when the first heist begins, for who came by the link and has read nothing yet. */
-function brief(): void {
-  toast(
-    side === "agent"
-      ? "Click the floor to walk. Keep out of the torch and the green beam, and tell your partner what you see."
-      : "Your agent sees only the gallery. Tell them where the guard is, and hold the camera and the door for them.",
-    12,
-  );
 }
 
 function end(title: string, why: string): void {
@@ -390,6 +424,7 @@ function draw(now: number): void {
   if (side === "hacker") desk.draw(dt, world, heist.view);
   else gallery.render();
   if (side === "agent") showLock();
+  if (side) showTip(side, world);
   if (debug) {
     const { x, z } = world.agent;
     const text = $("#debug");

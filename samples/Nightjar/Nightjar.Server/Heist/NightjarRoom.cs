@@ -40,6 +40,26 @@ public sealed partial class NightjarRoom : RoomGrain<NightjarState>
     [OnMessage("flip", Roles = Sides.Hacker)]
     public void Flip(PlayerId player, FlipRequest request) => Play(game => RejectIf(game.Flip(request.Name, request.On)));
 
+    /// <summary>A player has read how to play. The second one's "ready" begins the heist.</summary>
+    [OnMessage("ready")]
+    public void Ready(PlayerId player)
+    {
+        if (State.Heist.Stage != Stages.Briefing)
+        {
+            Reject(State.Heist.Stage == Stages.Waiting ? "Your partner is not here yet." : "The heist has begun.", "not-briefing");
+        }
+
+        string side = FindMember(player)!.Role!;
+        if (State.Ready.Contains(side))
+        {
+            return;
+        }
+
+        State.Ready.Add(side);
+        BroadcastBriefing(new BriefingEvent([.. State.Ready]));
+        BeginIfReady();
+    }
+
     /// <summary>Starts a new heist once the vault is open.</summary>
     [OnMessage("again")]
     public void Again()
@@ -60,7 +80,7 @@ public sealed partial class NightjarRoom : RoomGrain<NightjarState>
 
     /// <summary>Reads the clock, also while it stands still.</summary>
     [OnMessage("time")]
-    public TimeResult Time() => new(State.Heist.Stage == Stages.Waiting ? 0 : Clock);
+    public TimeResult Time() => new(HasBegun ? Clock : 0);
 
     /// <summary>Seats the creator on the side they chose. The other seat is for who opens the link.</summary>
     protected override Task<CreateResult> OnCreate(CreateContext context)
@@ -75,7 +95,7 @@ public sealed partial class NightjarRoom : RoomGrain<NightjarState>
         return Task.FromResult(CreateResult.Allow());
     }
 
-    /// <summary>Gives a player the free side. When it is the second, the heist begins.</summary>
+    /// <summary>Gives a player the free side. When it is the second, the two read how to play.</summary>
     protected override Task<JoinResult> OnJoin(JoinContext context)
     {
         if (context.IsCreator)
@@ -88,20 +108,22 @@ public sealed partial class NightjarRoom : RoomGrain<NightjarState>
             return Task.FromResult(JoinResult.Reject("This heist has its two players."));
         }
 
-        State.Epoch = Now;
-        Play(game => game.Begin(0, NewSeed()));
+        State.Heist.Stage = Stages.Briefing;
+        BroadcastBriefing(new BriefingEvent([]));
         return Task.FromResult(JoinResult.Accept(Sides.Other(State.CreatorSide)));
     }
 
     /// <summary>Stops the clock while a player is away, and starts it again when both are here.</summary>
     protected override Task OnPresenceChanged(PlayerId player, PresenceStatus status)
     {
-        if (State.Heist.Stage is Stages.Waiting)
+        if (!HasBegun)
         {
+            // Both were ready, and one had dropped before the other was.
+            BeginIfReady();
             return Task.CompletedTask;
         }
 
-        bool complete = Members.Count(member => member.IsOnline) == 2;
+        bool complete = IsComplete;
         if (!complete && State.PausedAt is null)
         {
             // What was due before the connection went has still happened.
@@ -153,8 +175,25 @@ public sealed partial class NightjarRoom : RoomGrain<NightjarState>
     /// <summary>The heist's clock: milliseconds of play since it began.</summary>
     private long Clock => State.PausedAt ?? Math.Max(0, (long)(Now - State.Epoch).TotalMilliseconds);
 
-    private HeistView ViewFor(string? side) =>
-        new HeistGame(State.Heist).View(side, State.Heist.Stage == Stages.Waiting ? 0 : Clock, State.PausedAt is not null);
+    private bool HasBegun => State.Heist.Stage is not (Stages.Waiting or Stages.Briefing);
+
+    private bool IsComplete => Members.Count(member => member.IsOnline) == 2;
+
+    /// <summary>Begins the heist when both have read how to play and both are here.</summary>
+    private void BeginIfReady()
+    {
+        if (State.Heist.Stage == Stages.Briefing && State.Ready.Count == 2 && IsComplete)
+        {
+            State.Epoch = Now;
+            Play(game => game.Begin(0, NewSeed()));
+        }
+    }
+
+    private HeistView ViewFor(string? side)
+    {
+        HeistView view = new HeistGame(State.Heist).View(side, HasBegun ? Clock : 0, State.PausedAt is not null);
+        return view.Stage == Stages.Briefing ? view with { Ready = [.. State.Ready] } : view;
+    }
 
     /// <summary>
     /// Brings the heist up to now, does something in it, tells the players what came of it, and sets the deadline for
@@ -250,4 +289,7 @@ public sealed class NightjarState
 
     /// <summary>The heist.</summary>
     [Id(3)] public HeistState Heist { get; set; } = new();
+
+    /// <summary>The sides that have read how to play.</summary>
+    [Id(4)] public List<string> Ready { get; set; } = [];
 }

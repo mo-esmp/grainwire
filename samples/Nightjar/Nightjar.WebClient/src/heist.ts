@@ -56,11 +56,11 @@ export class Heist {
   follow(room: TypedRoom<NightjarRoom>, changed: (event: string) => void): void {
     const take = (view: HeistView) => {
       this.view = structuredClone(view);
-      if (view.paused || view.stage === "waiting") this.clock.stop(view.clock);
+      if (view.paused || !this.hasBegun) this.clock.stop(view.clock);
     };
     room.onSnapshot((view) => {
       take(view);
-      if (!view.paused && view.stage !== "waiting") {
+      if (!view.paused && this.hasBegun) {
         if (this.clock.running) this.clock.heard(view.clock);
         else this.clock.start(view.clock);
       }
@@ -71,6 +71,10 @@ export class Heist {
       take(view);
       this.clock.start(view.clock);
       changed("scene");
+    });
+    room.on("briefing", ({ ready }) => {
+      Object.assign(this.view, { stage: "briefing", ready });
+      changed("briefing");
     });
     room.on("agent", (walk) => {
       this.clock.heard(walk.at);
@@ -135,6 +139,11 @@ export class Heist {
         // The next one will do.
       }
     }
+  }
+
+  /** False while there is only one player, and while the two read how to play. */
+  get hasBegun(): boolean {
+    return this.view.stage !== "waiting" && this.view.stage !== "briefing";
   }
 
   /** True while the agent stands at the vault's lock. */

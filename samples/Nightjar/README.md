@@ -47,15 +47,20 @@ dotnet run -f net11.0 --project samples/Nightjar/Nightjar.Server
 ```
 
 Open <http://localhost:5500>, choose a side, and open the link it gives you in a second tab, or send it to someone who
-can reach your computer. Two tabs of one browser are two players.
+can reach your computer. Two tabs of one browser are two players. The page tells each of the two how to play, and the
+heist begins when both have pressed "I am ready".
 
 `npm run dev` in `Nightjar.WebClient` serves the page with hot reload on another port and forwards `/mqtt` to the
 server.
 
 ## How to play
 
-- **Agent.** Click the floor to walk, or use the Tab key for buttons that walk to a few places. Keep out of the guard's
-  torch and the camera's green beam. At the vault you read three symbols: set the dials and turn the handle.
+The page says the same: before the heist, with the "How to play" button during it, and in one line on the screen with
+what to do next ([`howto.ts`](Nightjar.WebClient/src/howto.ts), [`tips.ts`](Nightjar.WebClient/src/tips.ts)). After an
+alarm, each of the two is told what to do better.
+
+- **Agent.** Click or tap the floor to walk, or use the Tab key for buttons that walk to a few places. Keep out of the
+  guard's torch and the camera's green beam. At the vault you read three symbols: set the dials and turn the handle.
 - **Hacker.** Follow the guard on the map and on the radio. Looping camera 1 blinds it for 20 seconds, and then it needs
   10 to tape a new loop. A locked corridor door keeps the guard out, but not for long before they get suspicious. In
   the dark the guard sees less far.

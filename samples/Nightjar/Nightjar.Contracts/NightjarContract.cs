@@ -37,6 +37,12 @@ public interface INightjarRoom
     Task Flip(FlipRequest request);
 
     /// <summary>
+    /// Says that the player has read how to play. The heist begins when both have.
+    /// </summary>
+    [RoomCommand("ready")]
+    Task Ready();
+
+    /// <summary>
     /// Starts a new heist with new codes, once the vault is open.
     /// </summary>
     [RoomCommand("again")]
@@ -93,6 +99,12 @@ public interface INightjarRoom
     void Lock(LockEvent data);
 
     /// <summary>
+    /// The second player is here, or one of the two is ready: who is ready so far.
+    /// </summary>
+    [RoomEvent("briefing")]
+    void Briefing(BriefingEvent data);
+
+    /// <summary>
     /// The alarm went off. The two start again from the gallery's door when it is over.
     /// </summary>
     [RoomEvent("alarm")]
@@ -114,7 +126,7 @@ public interface INightjarRoom
 /// <summary>
 /// The whole heist as one player can know it: in a snapshot, and in a <c>scene</c>.
 /// </summary>
-/// <param name="Stage">"waiting", "playing", "alarm" or "open".</param>
+/// <param name="Stage">"waiting", "briefing", "playing", "alarm" or "open".</param>
 /// <param name="Clock">The heist's clock when the server made this.</param>
 /// <param name="Paused">True while the clock stands still because a player is away.</param>
 /// <param name="Agent">Where the agent is and goes.</param>
@@ -129,6 +141,7 @@ public interface INightjarRoom
 /// <param name="OpenedAt">When the vault was opened, or null.</param>
 /// <param name="Lock">The symbols on the lock. For the agent only, once they have stood at it.</param>
 /// <param name="Desk">What is on the hacker's desk. For the hacker only.</param>
+/// <param name="Ready">The sides that are ready to begin, while the two read how to play. Else null.</param>
 public sealed record HeistView(
     string Stage,
     long Clock,
@@ -144,7 +157,14 @@ public sealed record HeistView(
     AlarmView? Alarm,
     long? OpenedAt,
     IReadOnlyList<string>? Lock,
-    DeskView? Desk);
+    DeskView? Desk,
+    IReadOnlyList<string>? Ready = null);
+
+/// <summary>
+/// The two read how to play.
+/// </summary>
+/// <param name="Ready">The sides that are ready to begin.</param>
+public sealed record BriefingEvent(IReadOnlyList<string> Ready);
 
 /// <summary>
 /// What only the hacker has.
@@ -299,6 +319,11 @@ public static class Sides
 public static class Stages
 {
     public const string Waiting = "waiting";
+
+    /// <summary>
+    /// Both are here and read how to play. The clock has not started.
+    /// </summary>
+    public const string Briefing = "briefing";
     public const string Playing = "playing";
     public const string Alarm = "alarm";
     public const string Open = "open";

@@ -273,6 +273,7 @@ public sealed class HeistGame(HeistState state)
         Stages.Playing => null,
         Stages.Alarm => new Refusal("The alarm is on.", "alarm"),
         Stages.Open => new Refusal("The vault is open.", "open"),
+        Stages.Briefing => new Refusal("The heist begins when both of you are ready.", "briefing"),
         _ => new Refusal("Your partner is not here yet.", "waiting"),
     };
 

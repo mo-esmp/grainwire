@@ -266,8 +266,8 @@ body:not([data-screen="hacker"]) #hacker {
 
 .big canvas {
   position: absolute;
-  inset: 34px 0 0;
-  height: calc(100% - 34px);
+  inset: 34px 0 48px;
+  height: calc(100% - 82px);
 }
 
 .bar {
@@ -601,11 +601,67 @@ body:not([data-screen="hacker"]) #hacker {
   box-shadow: 0 8px 30px #000a;
 }
 
+#banner b {
+  display: block;
+}
+
 #toast {
   bottom: 18px;
   background: #11161ae8;
   color: #f1e9d8;
   box-shadow: 0 8px 30px #000a;
+}
+
+/* What to do next, and the way to the instructions. */
+#coach {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 1;
+  translate: -50%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 6px 6px 16px;
+  border-radius: 9px;
+  background: #11161ae0;
+  color: #f1e9d8;
+}
+
+#tip {
+  margin: 0;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+#help {
+  flex: none;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 7px;
+  background: #2b353e;
+  font-weight: 600;
+}
+
+/* On the desk it is the bottom line of the map's screen. */
+.big #coach {
+  inset: auto 0 0;
+  translate: none;
+  justify-content: space-between;
+  width: auto;
+  max-width: none;
+  min-height: 48px;
+  padding: 2px 6px 2px 16px;
+  border-radius: 0;
+  background: #0d2418;
+  color: #d5f7bb;
+}
+
+.big #help {
+  height: 40px;
+  background: #1f4a30;
 }
 
 /* The desk has its note and its radio at the bottom, and only the clock at the top. */
@@ -638,6 +694,161 @@ body:not([data-screen="hacker"]) #hacker {
 
 .card {
   width: min(100%, 460px);
+}
+
+/* A page to read: the instructions. */
+#sheet.wide {
+  align-items: safe center;
+  justify-items: center;
+  background: #05080ce6;
+}
+
+.wide .card {
+  width: min(100%, 920px);
+}
+
+.card * + h2 {
+  margin-top: 30px;
+}
+
+.card h3 {
+  margin: 26px 0 0;
+  font:
+    400 24px/1.1 Gloock,
+    Georgia,
+    serif;
+  color: var(--cream);
+}
+
+.steps {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  gap: 16px 32px;
+}
+
+.steps li {
+  display: flex;
+  gap: 14px;
+  font-size: 17px;
+  line-height: 1.35;
+  text-wrap: pretty;
+}
+
+.steps b {
+  display: block;
+  font-size: 18px;
+  color: var(--cream);
+}
+
+.steps svg {
+  flex: none;
+  width: 92px;
+  height: 69px;
+  border-radius: 8px;
+  background: #18212a;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.steps .floor {
+  fill: #4a3524;
+}
+
+.steps .crate {
+  fill: #a87843;
+}
+
+.steps .agent {
+  fill: #f0b13c;
+}
+
+.steps .guard {
+  fill: #ff7852;
+}
+
+.steps .torch {
+  fill: #ffe2a066;
+}
+
+.steps .beam {
+  fill: #9be57566;
+}
+
+.steps .sees {
+  fill: #ff785255;
+}
+
+.steps .steel {
+  fill: #7f8a92;
+}
+
+.steps .box {
+  fill: #0c1115;
+  stroke: #3d474f;
+}
+
+.steps .knob {
+  fill: #6e685b;
+}
+
+.steps .lit {
+  fill: #ffcf70;
+}
+
+.steps .paper {
+  fill: #f3e59b;
+}
+
+.steps .ink {
+  fill: #25305e;
+  font:
+    600 24px Caveat,
+    cursive;
+}
+
+.steps .line,
+.steps .ring {
+  stroke: #f3dcae;
+}
+
+.steps .phos {
+  stroke: var(--phos);
+}
+
+.steps .brass {
+  stroke: #d9a84e;
+}
+
+.steps .lock,
+.steps .red {
+  stroke: #e2502e;
+}
+
+.steps .red {
+  stroke-width: 4;
+}
+
+.steps .tick {
+  stroke: #2a2418;
+}
+
+/* The button stays in reach on a screen that is too small for the whole page. */
+.row.stay {
+  position: sticky;
+  bottom: -20px;
+  align-items: center;
+  margin: 10px 0 -20px;
+  padding: 12px 0 20px;
+  background: linear-gradient(#05080c00, #05080c 14px);
+}
+
+.row.stay p {
+  margin: 0;
 }
 
 .card h1 {
@@ -727,6 +938,20 @@ body:not([data-screen="hacker"]) #hacker {
 
   #sheet {
     background: #05080cd9;
+    padding: 20px 18px;
+  }
+
+  #sheet.wide {
+    background: #05080cf5;
+  }
+
+  .steps svg {
+    width: 72px;
+    height: 54px;
+  }
+
+  #tip {
+    font-size: 15px;
   }
 
   [data-screen="home"] #sheet,

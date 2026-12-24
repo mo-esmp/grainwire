@@ -60,7 +60,7 @@ async function player(browser: Browser): Promise<Player> {
   };
 }
 
-/** Two browsers in one heist: the first makes it as the agent, the second opens the link. */
+/** Two browsers in one heist: the first makes it as the agent, the second opens the link. Both read how to play. */
 async function heist(browser: Browser): Promise<{ agent: Player; hacker: Player; link: string }> {
   const agent = await player(browser);
   const hacker = await player(browser);
@@ -71,7 +71,16 @@ async function heist(browser: Browser): Promise<{ agent: Player; hacker: Player;
 
   await hacker.page.goto(link.replace("/#", "/?debug#"), { waitUntil: "commit" });
   await expect(hacker.page.getByText("Vault symbols")).toBeVisible();
+  await expect(hacker.page.getByRole("heading", { name: "You are the hacker" })).toBeVisible();
+  await expect(agent.page.getByRole("heading", { name: "You are the agent" })).toBeVisible();
+
+  // It begins when both are ready, and not before.
+  await agent.page.getByRole("button", { name: "I am ready" }).click();
+  await expect(hacker.page.getByText("Your partner is ready.")).toBeVisible();
+  await expect(agent.page.getByText("The heist begins when your partner is ready.")).toBeVisible();
+  await hacker.page.getByRole("button", { name: "I am ready" }).click();
   await expect(agent.page.locator("#sheet")).toBeHidden();
+  await expect(hacker.page.locator("#sheet")).toBeHidden();
   return { agent, hacker, link };
 }
 
@@ -176,11 +185,21 @@ test("an alarm sends the agent back to the entrance, and a third browser finds n
   await expect(third.page.getByText("This heist has its two players already.")).toBeVisible();
   await third.page.close();
 
+  // Each is told what to do next, and can read how to play again.
+  const tip = agent.page.locator("#tip");
+  await expect(tip).toContainText(/click or tap the floor to walk/i);
+  await agent.page.getByRole("button", { name: "How to play" }).click();
+  await expect(agent.page.getByRole("heading", { name: "You are the agent" })).toBeVisible();
+  await agent.page.getByRole("button", { name: "Back to the heist" }).click();
+  await expect(agent.page.locator("#sheet")).toBeHidden();
+
   // Guessing at the lock is what the guards hear.
   await hacker.page.getByRole("switch", { name: "Loop camera 1" }).click();
   await walkTo(agent.page, "vault");
   const handle = agent.page.getByRole("button", { name: "Turn the handle" });
   await expect(handle).toBeEnabled();
+  await expect(tip).toContainText("Say the three symbols to your partner.");
+  await expect(hacker.page.locator("#tip")).toContainText("Your agent is at the vault.");
   const alarm = agent.page.getByText("You start again from the entrance.");
   for (let i = 0; i < 8 && !(await alarm.isVisible()); i++) {
     await handle.click({ timeout: 2000 }).catch(() => {});
@@ -188,6 +207,8 @@ test("an alarm sends the agent back to the entrance, and a third browser finds n
   }
 
   await expect(alarm).toBeVisible();
+  await expect(agent.page.locator("#banner")).toContainText("Next time,");
+  await expect(hacker.page.locator("#banner")).toContainText("Next time,");
   await expect(hacker.page.locator("#state")).toHaveText("Alarm");
   await expect(alarm).toBeHidden();
   await expect.poll(async () => (await shown(agent.page)).z).toBeCloseTo(5.2, 1);
