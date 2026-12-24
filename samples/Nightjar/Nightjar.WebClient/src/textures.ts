@@ -1,12 +1,10 @@
 // Every surface in the room is painted here at load time. No image files are used.
 import * as THREE from "three";
+import type { PictureView } from "./nightjar.contract";
+import { paint } from "./paintings";
+import { rng, speckle } from "./random";
 
 type Draw = (g: CanvasRenderingContext2D, w: number, h: number) => void;
-type Random = () => number;
-
-export function rng(seed: number): Random {
-  return () => ((seed = (Math.imul(seed ^ (seed >>> 15), 1 | seed) + 0x6d2b79f5) | 0) >>> 0) / 4294967296;
-}
 
 function canvas(w: number, h: number, draw: Draw): HTMLCanvasElement {
   const c = document.createElement("canvas");
@@ -25,13 +23,6 @@ function texture(c: HTMLCanvasElement, repeat?: [number, number], srgb = true): 
     t.repeat.set(...repeat);
   }
   return t;
-}
-
-function speckle(g: CanvasRenderingContext2D, w: number, h: number, n: number, alpha: number, r: Random): void {
-  for (let i = 0; i < n; i++) {
-    g.fillStyle = r() > 0.5 ? `rgba(255,255,255,${alpha * r()})` : `rgba(0,0,0,${alpha * r()})`;
-    g.fillRect(r() * w, r() * h, 1 + r() * 2, 1 + r() * 2);
-  }
 }
 
 // Herringbone oak. Returns colour and roughness that share one layout.
@@ -270,174 +261,9 @@ export function marble() {
   );
 }
 
-type Painter = (g: CanvasRenderingContext2D, w: number, h: number, r: Random) => void;
-
-const PAINT: Painter[] = [
-  (g, w, h, r) => {
-    // A ship in moonlight
-    const s = g.createLinearGradient(0, 0, 0, h);
-    s.addColorStop(0, "#26364a");
-    s.addColorStop(0.5, "#a98f63");
-    s.addColorStop(0.56, "#3b5058");
-    s.addColorStop(1, "#0f1c23");
-    g.fillStyle = s;
-    g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 46; i++) {
-      g.fillStyle = `rgba(${200 + r() * 40},${180 + r() * 30},${130 + r() * 40},${r() * 0.16})`;
-      g.beginPath();
-      g.ellipse(r() * w, r() * h * 0.46, 40 + r() * 80, 8 + r() * 18, 0, 0, 7);
-      g.fill();
-    }
-    g.fillStyle = "#f5e6b8";
-    g.beginPath();
-    g.arc(w * 0.68, h * 0.27, 24, 0, 7);
-    g.fill();
-    for (let i = 0; i < 130; i++) {
-      const y = h * 0.57 + r() * h * 0.42;
-      g.fillStyle = `rgba(240,220,160,${r() * 0.5 * (1 - Math.abs(y / h - 0.6))})`;
-      g.fillRect(w * 0.68 + (r() - 0.5) * (y - h * 0.5) * 0.9, y, 8 + r() * 30, 2);
-    }
-    g.fillStyle = "#1d130d";
-    g.beginPath();
-    g.moveTo(w * 0.22, h * 0.6);
-    g.lineTo(w * 0.52, h * 0.6);
-    g.lineTo(w * 0.47, h * 0.7);
-    g.lineTo(w * 0.27, h * 0.7);
-    g.fill();
-    for (const [x, t] of [
-      [0.3, 0.2],
-      [0.38, 0.13],
-      [0.46, 0.24],
-    ] as const) {
-      g.fillStyle = "#1d130d";
-      g.fillRect(w * x, h * t, 3, h * (0.6 - t));
-      g.fillStyle = "#d8c398";
-      g.beginPath();
-      g.moveTo(w * x + 4, h * (t + 0.03));
-      g.quadraticCurveTo(w * (x + 0.1), h * 0.4, w * x + 4, h * 0.56);
-      g.fill();
-    }
-  },
-  (g, w, h, r) => {
-    // Portrait with a ruff
-    const s = g.createRadialGradient(w * 0.45, h * 0.35, 20, w * 0.5, h * 0.5, h * 0.7);
-    s.addColorStop(0, "#6b4a2c");
-    s.addColorStop(1, "#1b0f0a");
-    g.fillStyle = s;
-    g.fillRect(0, 0, w, h);
-    g.fillStyle = "#5b1318";
-    g.beginPath();
-    g.moveTo(w * 0.06, h);
-    g.bezierCurveTo(w * 0.1, h * 0.62, w * 0.32, h * 0.6, w * 0.5, h * 0.58);
-    g.bezierCurveTo(w * 0.72, h * 0.6, w * 0.9, h * 0.64, w * 0.95, h);
-    g.fill();
-    g.fillStyle = "#c8973f";
-    for (let i = 0; i < 7; i++) {
-      g.beginPath();
-      g.arc(w * 0.5, h * (0.68 + i * 0.05), 5, 0, 7);
-      g.fill();
-    }
-    for (let i = 0; i < 26; i++) {
-      const t = (i / 26) * 6.283;
-      g.fillStyle = i % 2 ? "#efe6d2" : "#bfb296";
-      g.beginPath();
-      g.ellipse(w * 0.5 + Math.cos(t) * w * 0.2, h * 0.56 + Math.sin(t) * h * 0.06, 17, 13, t, 0, 7);
-      g.fill();
-    }
-    g.fillStyle = "#d9a981";
-    g.beginPath();
-    g.ellipse(w * 0.5, h * 0.38, w * 0.13, h * 0.155, 0, 0, 7);
-    g.fill();
-    g.fillStyle = "rgba(80,36,20,.5)";
-    g.beginPath();
-    g.ellipse(w * 0.56, h * 0.39, w * 0.075, h * 0.145, 0, 0, 7);
-    g.fill();
-    g.fillStyle = "#1c100b";
-    g.beginPath();
-    g.ellipse(w * 0.5, h * 0.25, w * 0.16, h * 0.09, 0, 0, 7);
-    g.fill();
-    g.fillRect(w * 0.43, h * 0.37, 11, 4);
-    g.fillRect(w * 0.53, h * 0.37, 11, 4);
-    g.fillStyle = "#8f3a30";
-    g.fillRect(w * 0.465, h * 0.46, 20, 5);
-  },
-  (g, w, h, r) => {
-    // Hills at harvest
-    const s = g.createLinearGradient(0, 0, 0, h);
-    s.addColorStop(0, "#6d8a92");
-    s.addColorStop(0.5, "#e3c587");
-    g.fillStyle = s;
-    g.fillRect(0, 0, w, h);
-    ["#6f7d5b", "#8f7f3f", "#b98a35", "#5e5b2a", "#33401f"].forEach((c, i) => {
-      g.fillStyle = c;
-      g.beginPath();
-      g.moveTo(0, h);
-      for (let x = 0; x <= w; x += 12) g.lineTo(x, h * (0.42 + i * 0.115) + Math.sin(x / (70 + i * 25) + i * 2) * 22);
-      g.lineTo(w, h);
-      g.fill();
-    });
-    for (let i = 0; i < 520; i++) {
-      const y = h * (0.46 + r() * 0.54);
-      g.fillStyle = `hsla(${34 + r() * 30} 60% ${28 + r() * 36}% / .5)`;
-      g.fillRect(r() * w, y, 9 + r() * 14, 3);
-    }
-    for (const x of [0.16, 0.24, 0.8]) {
-      g.fillStyle = "#1e2c17";
-      g.beginPath();
-      g.ellipse(w * x, h * 0.5, 13, 62, 0, 0, 7);
-      g.fill();
-    }
-  },
-  (g, w, h, r) => {
-    // Fruit on a dark table
-    g.fillStyle = "#1c1510";
-    g.fillRect(0, 0, w, h);
-    g.fillStyle = "#4a2c18";
-    g.fillRect(0, h * 0.68, w, h);
-    g.fillStyle = "#d6c7a4";
-    g.beginPath();
-    g.moveTo(w * 0.1, h * 0.7);
-    g.lineTo(w * 0.62, h * 0.7);
-    g.lineTo(w * 0.5, h * 0.95);
-    g.lineTo(w * 0.2, h * 0.9);
-    g.fill();
-    for (const [x, y, q, c] of [
-      [0.3, 0.6, 0.1, 18],
-      [0.43, 0.56, 0.11, 40],
-      [0.55, 0.63, 0.09, 6],
-      [0.36, 0.48, 0.085, 48],
-      [0.68, 0.66, 0.075, 340],
-    ] as const) {
-      const a = g.createRadialGradient(w * (x - 0.03), h * (y - 0.04), 3, w * x, h * y, w * q);
-      a.addColorStop(0, `hsl(${c} 70% 68%)`);
-      a.addColorStop(0.6, `hsl(${c} 70% 38%)`);
-      a.addColorStop(1, `hsl(${c} 60% 14%)`);
-      g.fillStyle = a;
-      g.beginPath();
-      g.arc(w * x, h * y, w * q, 0, 7);
-      g.fill();
-    }
-    g.fillStyle = "#5d7c74";
-    g.beginPath();
-    g.ellipse(w * 0.78, h * 0.5, w * 0.075, h * 0.2, 0, 0, 7);
-    g.fill();
-    g.fillRect(w * 0.755, h * 0.2, w * 0.05, h * 0.16);
-  },
-];
-
-export function painting(i: number, w: number, h: number): THREE.CanvasTexture {
-  return texture(
-    canvas(w, h, (g) => {
-      const r = rng(40 + i);
-      PAINT[i]!(g, w, h, r);
-      speckle(g, w, h, 14000, 0.16, r);
-      const v = g.createRadialGradient(w / 2, h / 2, h * 0.3, w / 2, h / 2, h * 0.8);
-      v.addColorStop(0, "transparent");
-      v.addColorStop(1, "rgba(20,10,0,.55)");
-      g.fillStyle = v;
-      g.fillRect(0, 0, w, h);
-    }),
-  );
+/** One of the museum's paintings, or a dark canvas with no picture on it. */
+export function painting(picture: PictureView | undefined, w: number, h: number): THREE.CanvasTexture {
+  return texture(canvas(w, h, (g) => (picture ? paint(g, w, h, picture) : ((g.fillStyle = "#241a12"), g.fillRect(0, 0, w, h)))));
 }
 
 export function softDot() {
@@ -486,6 +312,110 @@ export function torchCookie() {
       ).forEach(([at, color]) => a.addColorStop(at, color));
       g.fillStyle = a;
       g.fillRect(0, 0, 256, 256);
+    }),
+  );
+}
+
+/** A chequered stone floor. A picture of it is two tiles by two. */
+export function tiles(light: string, dark: string, repeat: [number, number]) {
+  return texture(
+    canvas(512, 512, (g) => {
+      const r = rng(31);
+      for (const [x, y] of [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ] as const) {
+        g.save();
+        g.beginPath();
+        g.rect(x * 256, y * 256, 256, 256);
+        g.clip();
+        g.fillStyle = (x + y) % 2 ? dark : light;
+        g.fillRect(x * 256, y * 256, 256, 256);
+        for (let i = 0; i < 12; i++) {
+          g.strokeStyle = (x + y) % 2 ? `rgba(255,255,255,${0.03 + r() * 0.08})` : `rgba(60,60,70,${0.04 + r() * 0.1})`;
+          g.lineWidth = 0.6 + r() * 2.4;
+          g.beginPath();
+          let px = x * 256 + r() * 256,
+            py = y * 256 + r() * 256;
+          g.moveTo(px, py);
+          for (let k = 0; k < 6; k++) g.lineTo((px += 14 + r() * 30), (py += r() * 50 - 24));
+          g.stroke();
+        }
+        g.restore();
+        g.strokeStyle = "rgba(0,0,0,.55)";
+        g.lineWidth = 2;
+        g.strokeRect(x * 256, y * 256, 256, 256);
+      }
+      speckle(g, 512, 512, 5000, 0.05, r);
+    }),
+    repeat,
+  );
+}
+
+/** The number on a coat, or a blank tag for a browser that is not told. */
+export function ticket(number: number | undefined) {
+  return texture(
+    canvas(184, 132, (g, w, h) => {
+      g.fillStyle = "#f4ead0";
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = "#8a2a20";
+      g.lineWidth = 7;
+      g.strokeRect(9, 9, w - 18, h - 18);
+      g.fillStyle = "#1d1812";
+      g.font = '700 104px "Saira Semi Condensed", "Arial Narrow", sans-serif';
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      if (number !== undefined) g.fillText(String(number), w / 2, h / 2 + 7);
+    }),
+  );
+}
+
+/** A handwritten page, too small to read from afar. */
+export function memo() {
+  return texture(
+    canvas(96, 128, (g, w, h) => {
+      const r = rng(4);
+      g.fillStyle = "#f6edcf";
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = "#25305e";
+      g.lineWidth = 2.5;
+      for (let y = 24; y < 112; y += 15) {
+        g.beginPath();
+        for (let x = 12; x < 60 + r() * 26; x += 4) g.lineTo(x, y + r() * 6 - 3);
+        g.stroke();
+      }
+    }),
+  );
+}
+
+/** One of the museum's banners: a bird over a moon. */
+export function banner(red: boolean) {
+  return texture(
+    canvas(230, 500, (g, w, h) => {
+      const r = rng(17);
+      g.fillStyle = red ? "#6d1620" : "#17364a";
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = "#c8963e";
+      g.lineWidth = 7;
+      g.strokeRect(14, 14, w - 28, h - 28);
+      g.fillStyle = "#d9b265";
+      g.beginPath();
+      g.arc(w / 2, 190, 62, 0, 7);
+      g.fill();
+      g.fillStyle = red ? "#6d1620" : "#17364a";
+      g.beginPath();
+      g.moveTo(60, 200);
+      g.quadraticCurveTo(95, 160, 115, 196);
+      g.quadraticCurveTo(140, 150, 178, 178);
+      g.quadraticCurveTo(142, 190, 128, 226);
+      g.quadraticCurveTo(110, 246, 84, 240);
+      g.quadraticCurveTo(98, 222, 60, 200);
+      g.fill();
+      g.fillStyle = "#d9b265";
+      for (const y of [310, 336, 362]) g.fillRect(w / 2 - 58 + (y - 310) * 0.6, y, 116 - (y - 310) * 1.2, 8);
+      speckle(g, w, h, 7000, 0.1, r);
     }),
   );
 }

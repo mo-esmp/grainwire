@@ -6,16 +6,16 @@ import "@fontsource/saira-semi-condensed/latin-400.css";
 import "@fontsource/saira-semi-condensed/latin-500.css";
 import "@fontsource/saira-semi-condensed/latin-600.css";
 import "@fontsource/saira-semi-condensed/latin-700.css";
-import { createDesk } from "./desk";
-import { Heist } from "./heist";
-import type { World } from "./heist";
-import { alarms, howItWorks, howToPlay } from "./howto";
+import { createDesk, secondsLeft } from "./desk";
+import { createHand } from "./hand";
+import { Heist, roomOf, Shutters, Things } from "./heist";
+import type { RoomName, World } from "./heist";
+import { alarms, howItWorks, howToPlay, steps } from "./howto";
 import type { Side } from "./howto";
 import { NightjarRoom } from "./nightjar.contract";
 import { createScene } from "./scene";
-import type { Gallery } from "./scene";
+import type { Museum } from "./scene";
 import "./style.css";
-import { icon } from "./symbols";
 import { tipFor } from "./tips";
 
 // The page around the two screens: it makes a heist or joins one, passes what the player does to the room, and shows
@@ -26,7 +26,6 @@ const $ = <E extends HTMLElement>(selector: string) => document.querySelector<E>
 const body = document.body;
 const stage = $<HTMLCanvasElement>("#stage");
 const sheet = $("#sheet");
-const lock = $<HTMLFormElement>("#lock");
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const debug = new URLSearchParams(location.search).has("debug");
 
@@ -60,24 +59,29 @@ function secret(): string {
 
 // ---------------------------------------------------------------- the two screens
 
-let gallery: Gallery;
+let museum: Museum;
 try {
-  gallery = createScene(stage);
+  museum = createScene(stage);
 } catch (error) {
   sheet.innerHTML = `<div class="card"><h2>Nightjar needs WebGL</h2><p>This browser has it turned off, or has none.</p></div>`;
   sheet.hidden = false;
   throw error;
 }
 
-const desk = createDesk($("#hacker"), gallery, (name, on) => tell((r) => r.request("flip", { name, on })));
-const dials = $("#dials");
-let digits = [0, 0, 0];
-let shownLock = "";
+const desk = createDesk($("#hacker"), museum, {
+  flip: (name, on) => tell((r) => r.request("flip", { name, on })),
+  breaker: (number) => tell((r) => r.request("breaker", { number })),
+});
+const hand = createHand($("#low"), {
+  use: async () => (await room!.request("use")).right,
+  unlock: async (digits) => (await room!.request("unlock", { digits })).open,
+  tell: (act) => tell(act),
+});
 
 function fit(sharpness?: number): void {
   // The hacker sees the gallery through its cameras only, and the smallest picture is enough for those.
-  if (side === "hacker") gallery.resize(320, 240, 1);
-  else gallery.resize(innerWidth, innerHeight, sharpness);
+  if (side === "hacker") museum.resize(320, 240, 1);
+  else museum.resize(innerWidth, innerHeight, sharpness);
 }
 
 const pointer = (e: MouseEvent): [number, number] => {
@@ -85,78 +89,90 @@ const pointer = (e: MouseEvent): [number, number] => {
   return [((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2];
 };
 stage.addEventListener("click", (e) => {
-  const [x, z] = gallery.pick(...pointer(e));
-  // A click on a wall means the floor in front of it, one far outside means nothing.
-  if (Math.abs(x) < 9 && Math.abs(z) < 7) walk(x, z);
+  const { name, x, z } = museum.pick(...pointer(e));
+  if (name) return goTo(name);
+  // A click beyond a wall means the floor in front of it. The ways out have names of their own.
+  const [x0, z0, x1, z1] = floors[shownRoom] ?? [x, z, x, z];
+  goTo(`walk:${Math.max(x0, Math.min(x1, x))},${Math.max(z0, Math.min(z1, z))}`);
 });
-if (!still) {
-  stage.addEventListener("pointermove", (e) => {
-    if (e.pointerType === "mouse") gallery.nudge(...pointer(e));
-  });
-}
-
-for (const button of document.querySelectorAll<HTMLButtonElement>("[data-go]")) {
-  const [x, z] = button.dataset.go!.split(",").map(Number);
-  button.addEventListener("click", () => walk(x!, z!));
-}
-
-function walk(x: number, z: number): void {
-  if (side !== "agent" || heist.view.stage !== "playing" || heist.view.paused) return;
-  gallery.mark(Math.max(-7.7, Math.min(7.7, x)), Math.max(-5.7, Math.min(5.7, z)), performance.now() / 1000);
-  tell((r) => r.request("go", { x, z }));
-}
-
-function turnDial(i: number, digit: number): void {
-  digits[i] = digit;
-  dials.children[i]!.querySelector("b")!.textContent = String(digit);
-  $("#told").textContent = "";
-}
-
-lock.addEventListener("submit", (e) => {
-  e.preventDefault();
-  tell(async (r) => {
-    const { open } = await r.request("unlock", { digits });
-    if (open || heist.view.stage !== "playing") return;
-    $("#told").textContent = "It does not open, and the guards heard it.";
-    lock.classList.remove("wrong");
-    void lock.offsetWidth; // so that the same animation starts again
-    lock.classList.add("wrong");
-  });
+stage.addEventListener("pointermove", (e) => {
+  if (e.pointerType !== "mouse") return;
+  const [x, y] = pointer(e);
+  if (!still) museum.nudge(x, y);
+  stage.style.cursor = side === "agent" && museum.pick(x, y).name ? "pointer" : "";
 });
 
-/** Shows the lock from when the agent has read it. Its handle turns only while they stand there. */
-function showLock(): void {
-  const { lock: symbols, stage: now } = heist.view;
-  lock.hidden = side !== "agent" || !symbols || now !== "playing";
-  if (!symbols) return;
-  if (shownLock !== symbols.join()) {
-    shownLock = symbols.join();
-    digits = [0, 0, 0];
-    $("#told").textContent = "Only your partner knows the numbers.";
-    dials.replaceChildren(
-      ...symbols.map((symbol, i) => {
-        const dial = document.createElement("button");
-        dial.type = "button";
-        dial.dataset.symbol = symbol;
-        dial.setAttribute("aria-label", `Dial under the ${symbol}`);
-        dial.innerHTML = `${icon(symbol)}<b>0</b>`;
-        dial.addEventListener("click", () => turnDial(i, (digits[i]! + 1) % 10));
-        dial.addEventListener("keydown", (e) => {
-          if (!/^\d$/.test(e.key)) return;
-          turnDial(i, Number(e.key));
-          ((dials.children[i + 1] as HTMLElement | undefined) ?? $("#handle")).focus();
-        });
-        return dial;
-      }),
-    );
-  }
+/** The free floor of each room: x and z from, x and z to. */
+const floors: Partial<Record<RoomName, [number, number, number, number]>> = {
+  cloakroom: [8.3, 0.9, 13.5, 5.7],
+  hall: [-7.7, 6.3, 13.5, 11.1],
+  gallery: [-7.7, -5.7, 7.7, 5.7],
+  vault: [-11.7, 2, -8.3, 5.7],
+};
 
-  const handle = $<HTMLButtonElement>("#handle");
-  const here = heist.atLock;
-  if (handle.disabled === here) {
-    handle.disabled = !here;
-    handle.textContent = here ? "Turn the handle" : "Go back to the vault";
-  }
+/** Where the keyboard can go in each room. On the way out there is only the next shutter. */
+const places: Partial<Record<RoomName, [name: string, text: string][]>> = {
+  cloakroom: [
+    [Things.memo, "the memo"],
+    ...[0, 1, 2, 3, 4, 5, 6, 7].map((i): [string, string] => [Things.coat(i), `coat ${i}`]),
+    ["walk:11,6.9", "the lobby"],
+  ],
+  hall: [
+    ["walk:13.3,9.3", "the lobby desk"],
+    ["walk:5.4,10.8", "the east pillars"],
+    ["walk:-1.9,10.8", "the west pillars"],
+    [Things.door, "the gallery's door"],
+    ["walk:11,5.2", "the cloakroom"],
+  ],
+  gallery: [
+    ["walk:0.9,5.2", "the entrance"],
+    ["walk:4.4,5.4", "the crates"],
+    [Things.picture(0), "the harbour"],
+    [Things.picture(1), "the lady"],
+    [Things.picture(2), "the hills"],
+    [Things.picture(3), "the fruit"],
+    [Things.lock, "the vault"],
+    ["walk:0,6.9", "the main hall"],
+  ],
+  vault: [
+    [Things.lark, "the Lark"],
+    ["walk:-6.9,3.4", "the gallery"],
+  ],
+};
+
+let shownRoom: RoomName = "gallery";
+let shownShutter: number | undefined;
+/** The shutter that is in the way now, if the shutters are down. */
+const nextShutter = () => (heist.view.stage === "escape" ? heist.view.escape?.open : undefined);
+/** Turns both screens to the room the agent is in now. */
+function showRoom(room: RoomName): void {
+  shownRoom = room;
+  shownShutter = nextShutter();
+  if (side === "hacker") desk.turnTo(room);
+  const nav = $("#places");
+  const focused = nav.contains(document.activeElement);
+  const ways: [name: string, text: string][] =
+    shownShutter === undefined ? (places[room] ?? []) : shownShutter < Shutters ? [[Things.shutter(shownShutter), "the next shutter"]] : [];
+  nav.replaceChildren(
+    ...ways.map(([name, text]) => {
+      const coat = /^coat-(\d)$/.exec(name)?.[1];
+      const number = coat && heist.view.hands?.tickets[Number(coat)];
+      const button = document.createElement("button");
+      button.dataset.go = name;
+      button.textContent = `Walk to ${number ? `coat ${number}` : text}`;
+      button.addEventListener("click", () => goTo(name));
+      return button;
+    }),
+  );
+  if (focused) nav.querySelector("button")?.focus();
+}
+
+/** Sends the agent to a thing by its name, or to a place: "walk:x,z". The server finds the way, and the mark shows its end. */
+function goTo(name: string): void {
+  const { stage, paused } = heist.view;
+  if (side !== "agent" || (stage !== "playing" && stage !== "escape") || paused) return;
+  const [x = 0, z = 0] = name.startsWith("walk:") ? name.slice(5).split(",").map(Number) : [];
+  tell((r) => r.request("go", { x, z, thing: name.startsWith("walk:") ? null : name }));
 }
 
 // ---------------------------------------------------------------- what is said over them
@@ -173,11 +189,23 @@ function toast(text: string, seconds = 3): void {
 let tipSince = 0;
 /** Shows what to do next. A tip stays long enough to be read, whatever happens meanwhile. */
 function showTip(side: Side, world: World): void {
-  if (heist.view.stage !== "playing" || world.time - tipSince < 1.5) return;
+  if ((heist.view.stage !== "playing" && heist.view.stage !== "escape") || world.time - tipSince < 1.5) return;
   const tip = tipFor(side, heist, world, walked);
   if ($("#tip").textContent === tip) return;
   $("#tip").textContent = tip;
   tipSince = world.time;
+}
+
+/** The time that is left on the way out. The hacker has it in the line over the map as well. */
+function showCountdown(world: World): void {
+  const element = $("#countdown");
+  const on = heist.view.stage === "escape" && !heist.view.paused;
+  if (element.hidden === on) element.hidden = !on;
+  if (!on) return;
+  const left = secondsLeft(heist.view, world.clock);
+  const text = minutes(left * 1000);
+  if (element.textContent !== text) element.textContent = text;
+  element.classList.toggle("soon", left <= 20);
 }
 
 /** Sends the room something. What it refuses is told to the player; nothing else has to happen, because nothing changed. */
@@ -198,7 +226,7 @@ function words(): string | undefined {
   if (body.dataset.screen === "home") {
     if (reading) return `${howItWorks()}<div class="row stay"><button class="main" id="read">Back</button></div>`;
     return `<h1>Nightjar</h1>
-      <p>A museum at night and two thieves. The agent is in the gallery and sees the guard coming. The hacker has the cameras, the door and the code. Neither gets the vault open alone.</p>
+      <p>A museum at night and two thieves. The agent is inside and sees what is there. The hacker has the map, the switches and the papers. Neither gets the golden Lark out alone.</p>
       <p>Call each other: talking is the game.</p>
       <div class="row"><button class="main" data-make="agent">Be the agent</button><button class="main" data-make="hacker">Be the hacker</button><button class="plain" id="help-home">How to play</button></div>`;
   }
@@ -218,18 +246,23 @@ function words(): string | undefined {
   }
 
   if (view.paused) return `<h2>Your partner's connection is gone</h2><p>The heist stands still and waits a minute for them.</p>`;
-  if (view.stage === "open") {
-    // First they see the vault swing open.
-    const wait = (view.openedAt ?? 0) + 2600 - heist.clock.time;
+  if (view.stage === "won" || view.stage === "lost") {
+    // First they see how it ended.
+    const wait = (view.overAt ?? 0) + 1200 - heist.clock.time;
     if (wait > 0) {
       setTimeout(show, wait);
       return undefined;
     }
 
-    const tries = view.tries === 0 ? "without an alarm" : view.tries === 1 ? "after one alarm" : `after ${view.tries} alarms`;
-    return `<h2>The vault is open</h2><p>The nightjar is yours in <b id="took">${minutes(view.openedAt ?? 0)}</b>, ${tries}.</p>
+    if (view.stage === "lost") {
+      return `<h2>The police were faster</h2><p>The street was one minute and a half away. You still have the Lark in your hands: try the way out again, with other symbols on the shutters.</p>
+        <div class="row"><button class="main" id="retry">Try the way out again</button><button class="plain" id="again">New heist</button></div>`;
+    }
+
+    const tries = view.tries === 0 ? "without an alarm" : view.tries === 1 ? "at the second try" : `after ${view.tries} failed tries`;
+    return `<h2>The Lark is yours</h2><p>Out of the museum in <b id="took">${minutes(view.overAt ?? 0)}</b>, ${tries}.</p>
       <div class="row"><button class="main" id="again">Play again</button><a class="plain" href="#/">Leave</a></div>
-      <p>The next heist has another code and another round.</p>`;
+      <p>The next heist has another coat, another fake, other codes and other rounds.</p>`;
   }
 
   if (reading) {
@@ -271,15 +304,16 @@ function show(event = ""): void {
   if (why && banner.dataset.shown !== why.join()) {
     banner.dataset.shown = why.join();
     banner.replaceChildren(
-      Object.assign(document.createElement("b"), { textContent: `${why[0]} You start again from the entrance.` }),
+      Object.assign(document.createElement("b"), { textContent: `${why[0]} You start again from the door of this room.` }),
       why[1],
     );
   }
 
   const status = document.querySelector("#partner");
   if (status && status.textContent !== partner()) status.textContent = partner();
-  $("#coach").hidden = view.stage !== "playing" || !!next || !side;
-  showLock();
+  $("#coach").hidden = (view.stage !== "playing" && view.stage !== "escape") || !!next || !side;
+  if (side === "agent") hand.show(view);
+  if (side === "agent" || !side) museum.dress(side ? view.hands : undefined);
   if (side === "hacker") desk.sync(view, clock.time, event);
 }
 
@@ -290,6 +324,7 @@ sheet.addEventListener("click", (e) => {
   if (target.id === "help-home") read(true);
   if (target.id === "read") read(false);
   if (target.id === "again") tell((r) => r.request("again"));
+  if (target.id === "retry") tell((r) => r.request("retry"));
   if (target.id === "copy") void copyLink(target);
 });
 
@@ -363,6 +398,7 @@ async function join(id: string, role: Side | undefined): Promise<void> {
 
   body.dataset.screen = side;
   fit();
+  $("#countdown").hidden = true;
   // One line of advice for both sides, on the part of the screen that has room for it.
   $(side === "hacker" ? ".big" : "#agent").append($("#coach"));
   room.onPresence(() => show());
@@ -370,10 +406,25 @@ async function join(id: string, role: Side | undefined): Promise<void> {
     if (here()) end("The heist is over", whyClosed(closed));
   });
   heist.follow(room, (event) => {
-    if (event === "agent" && heist.view.agent.pace > 0) walked = true;
-    if (event === "alarm") $("#told").textContent = "";
+    const { agent, done } = heist.view;
+    if (event === "agent" && agent.pace > 0) {
+      walked = true;
+      const { x, z } = agent.path.at(-1)!;
+      museum.mark(x, z, performance.now() / 1000);
+    }
+    if (event === "done") {
+      toast(steps[done.at(-1)!]![side!], 5);
+      if (side === "hacker") desk.turnTo(shownRoom); // what is asked for next may be on another paper
+    }
+    if (event === "scene" || event === "snapshot") {
+      hand.forget();
+      const { x, z } = agent.path[0]!;
+      showRoom(roomOf(x, z));
+    }
     show(event);
   });
+  const { x, z } = heist.view.agent.path[0]!;
+  showRoom(roomOf(x, z));
   show();
 }
 
@@ -407,7 +458,7 @@ function tune(now: number, ms: number): void {
   if (times.length < 90) return;
   const usual = times.sort((a, b) => a - b)[45]!;
   times.length = 0;
-  const sharpness = gallery.scale();
+  const sharpness = museum.scale();
   const next = usual > 30 ? Math.max(0.65, sharpness - 0.12) : usual < 14 ? Math.min(1, sharpness + 0.06) : sharpness;
   if (next !== sharpness) fit(next);
 }
@@ -420,17 +471,21 @@ function draw(now: number): void {
   const dt = Math.min(0.05, ms / 1000);
   const at = performance.timeOrigin + performance.now();
   const world = heist.world(now / 1000);
-  gallery.update(dt, world);
+  museum.update(dt, world);
   if (side === "hacker") desk.draw(dt, world, heist.view);
-  else gallery.render();
-  if (side === "agent") showLock();
-  if (side) showTip(side, world);
+  else museum.render();
+  if (side && heist.hasBegun) {
+    if (world.room !== shownRoom || nextShutter() !== shownShutter) showRoom(world.room);
+    showTip(side, world);
+    showCountdown(world);
+  }
   if (debug) {
     const { x, z } = world.agent;
     const text = $("#debug");
-    text.textContent = `clock ${(world.clock / 1000).toFixed(2)} s\nagent ${x.toFixed(2)}, ${z.toFixed(2)}\nframe ${ms.toFixed(0)} ms, sharpness ${gallery.scale().toFixed(2)}`;
-    // For a test that compares two browsers: what the heist's clock read at which time of day.
-    Object.assign(text.dataset, { clock: world.clock, x, z, at });
+    text.textContent = `clock ${(world.clock / 1000).toFixed(2)} s\nagent ${x.toFixed(2)}, ${z.toFixed(2)}\nframe ${ms.toFixed(0)} ms, sharpness ${museum.scale().toFixed(2)}`;
+    // For the tests: what the heist's clock read at which time of day, and who is where.
+    const guards = world.guards.map((guard) => guard.room).join(" ");
+    Object.assign(text.dataset, { clock: world.clock, x, z, at, guards, room: world.room, looped: world.looped });
   }
 }
 
@@ -443,5 +498,5 @@ function loop(now: number): void {
 $("#debug").hidden = !debug;
 addEventListener("resize", () => fit());
 addEventListener("hashchange", () => void route());
-void route().then(() => gallery.warm());
+void route().then(() => museum.warm());
 requestAnimationFrame(loop);

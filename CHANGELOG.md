@@ -196,6 +196,8 @@ First preview.
   agent in a museum and a hacker with its cameras and the vault's code. It shows private events and views, movement
   that is sent as one plan and not as a stream of positions, a clock both browsers share and that stops while a player
   is away, and a seat that belongs to a secret instead of an account.
+  The level is a whole heist: a cloakroom, the main hall, a gallery with four paintings, the vault and the way out
+  against the clock, with two guards on their round and five puzzles that differ each time.
 - `GrainWire.Rules`, a new package ([#52](https://github.com/mo-esmp/grainwire/issues/52)): a room whose rules run as
   an HTTP service in any language ([Rules services](docs/rules-services.md)). A room class is one line,
   `[RoomType("chess")] public sealed class ChessRoom : RulesRoomGrain;`, and `gw.AddRules("chess", rules => ...)`

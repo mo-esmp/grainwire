@@ -268,7 +268,7 @@ public sealed class GatewayJoinTests(JoinGateFixture fixture) : IClassFixture<Jo
         // connection: that is how the test knows the gateway has had the event.
         Assert.True((await alice.Publish($"rooms/{room}/cmd/burst", """{"cmd":"big","noreply":true,"d":{"amount":1,"pad":70000}}""")).IsSuccess);
         await alice.WaitForType(room, "noise");
-        await dave.WaitFor(_ => !dave.IsConnected);
+        await dave.WaitFor(_ => dave.DisconnectReason is not null);
         Assert.Equal(MQTTnet.MqttClientDisconnectReason.PacketTooLarge, dave.DisconnectReason);
 
         held.Release();

@@ -63,48 +63,43 @@ public sealed class NightjarServerTests(NightjarServerFixture server) : IAsyncLi
     private static string WireOf(TestClient client) => string.Join("\n", client.Inbox().Select(message => message.GetRawText()));
 
     [Fact]
-    public async Task Two_players_open_the_vault_and_neither_connection_ever_carried_the_others_secret()
+    public async Task Two_players_find_the_key_card_and_neither_connection_ever_carried_the_others_secret()
     {
         (TestClient agent, TestClient hacker, string room, _, _) = await SitDownAsync();
 
-        // The hacker holds the guard at the door and loops the camera, and the agent walks to the vault.
-        Assert.Equal("ok", (await hacker.Command(room, "flip", new FlipRequest(Switches.Door, true))).Status());
-        Assert.Equal("ok", (await hacker.Command(room, "flip", new FlipRequest(Switches.Loop, true))).Status());
-        Assert.Equal("ok", (await agent.Command(room, "go", new GoRequest(-7.5, 3.4))).Status());
-        IReadOnlyList<string> symbols = DataOf<LockEvent>((await agent.WaitForType(room, "lock"))[0]).Symbols;
-
-        // Meanwhile the guard sets off in the corridor, which only the hacker's map shows.
-        await hacker.WaitForType(room, "guard", timeoutMs: 15_000);
-
-        // The agent reads the symbols out, and the hacker answers with the digits on the note.
+        // The agent reads whose coat it is, and the hacker finds the number of that name in the book.
+        Assert.Equal("ok", (await agent.Command(room, "go", new GoRequest(0, 0, Things.Memo))).Status());
+        HandsView hands = DataOf<HandsView>((await agent.WaitForType(room, "hands"))[0]);
+        string owner = Assert.IsType<string>(hands.Memo);
         DeskView desk = Assert.IsType<DeskView>((await ViewAsync(hacker, room)).Desk);
-        int[] digits = [.. symbols.Select(symbol => desk.Note.Single(line => line.Symbol == symbol).Digit)];
-        JsonElement wrong = await agent.Command(room, "unlock", new UnlockRequest([.. digits.Select(digit => (digit + 1) % 10)]));
-        Assert.False(DataOf<UnlockResult>(wrong).Open);
-        Assert.True(DataOf<UnlockResult>(await agent.Command(room, "unlock", new UnlockRequest(digits))).Open);
-        await hacker.WaitForType(room, "opened");
-        await agent.WaitForType(room, "opened");
+        int coat = hands.Tickets.ToList().IndexOf(desk.Book.Single(line => line.Name == owner).Ticket);
+
+        // The agent searches that coat, and both hear that the card is found.
+        int before = agent.Of(room, "hands").Count;
+        Assert.Equal("ok", (await agent.Command(room, "go", new GoRequest(0, 0, Things.Coat + coat))).Status());
+        await agent.WaitForType(room, "hands", before + 2, timeoutMs: 15_000);    // away from the memo, and there
+        Assert.True(DataOf<UseResult>(await agent.Command(room, "use")).Right);
+        Assert.Equal(Steps.Card, DataOf<DoneEvent>((await hacker.WaitForType(room, "done"))[0]).Step);
+        await agent.WaitForType(room, "done");
+
+        // Meanwhile the guards walk, which the hacker's map shows.
+        await hacker.WaitForType(room, "guard", timeoutMs: 15_000);
 
         // What each connection received, byte for byte. A field that would hold the other's secret may be there, empty.
         string toAgent = WireOf(agent);
         string toHacker = WireOf(hacker);
         Assert.DoesNotContain("\"digit\"", toAgent);
         Assert.DoesNotContain("\"note\":[", toAgent);
+        Assert.DoesNotContain("\"book\"", toAgent);
+        Assert.DoesNotContain("\"catalogue\"", toAgent);
         Assert.DoesNotContain("\"desk\":{", toAgent);
         Assert.Contains("\"digit\"", toHacker);
+        Assert.Contains("\"book\"", toHacker);
         Assert.Empty(agent.Of(room, "suspicion"));
         Assert.Empty(agent.Of(room, "radio"));
-        Assert.Empty(agent.Of(room, "guard"));    // it never got past the door
-        Assert.Empty(hacker.Of(room, "lock"));
-        Assert.DoesNotContain("\"lock\":[", toHacker);
-
-        // Again, with other codes, for both, and from zero.
-        Assert.Equal("ok", (await hacker.Command(room, "again")).Status());
-        await agent.WaitForType(room, "scene", 2);
-        HeistView next = DataOf<HeistView>((await hacker.WaitForType(room, "scene", 2))[^1]);
-        Assert.NotEqual(desk.Note, next.Desk!.Note);
-        Assert.Equal(Stages.Playing, next.Stage);
-        Assert.Equal(0, next.Clock);
+        Assert.Empty(hacker.Of(room, "hands"));
+        Assert.DoesNotContain("\"hands\":{", toHacker);
+        Assert.DoesNotContain("\"memo\"", toHacker);
     }
 
     [Fact]
@@ -120,6 +115,7 @@ public sealed class NightjarServerTests(NightjarServerFixture server) : IAsyncLi
         Assert.Equal((Stages.Briefing, 0), (briefing.Stage, briefing.Clock));
         Assert.Empty(briefing.Ready!);
         Assert.Empty(briefing.Desk!.Note);
+        Assert.Empty(briefing.Desk.Book);
         Assert.Empty(DataOf<BriefingEvent>((await agent.WaitForType(room, "briefing"))[0]).Ready);
 
         // One is ready, twice even. That begins nothing.
@@ -150,7 +146,11 @@ public sealed class NightjarServerTests(NightjarServerFixture server) : IAsyncLi
         Assert.Equal("forbidden", (await hacker.Command(room, "go", new GoRequest(0, 3))).Code());
         Assert.Equal("forbidden", (await hacker.Command(room, "unlock", new UnlockRequest([1, 2, 3]))).Code());
         Assert.Equal("forbidden", (await agent.Command(room, "flip", new FlipRequest(Switches.Lights, false))).Code());
+        Assert.Equal("forbidden", (await hacker.Command(room, "use")).Code());
+        Assert.Equal("forbidden", (await agent.Command(room, "breaker", new BreakerRequest(0))).Code());
+        Assert.Equal("playing", (await hacker.Command(room, "breaker", new BreakerRequest(0))).Code());
         Assert.Equal("not-over", (await agent.Command(room, "again")).Code());
+        Assert.Equal("not-lost", (await hacker.Command(room, "retry")).Code());
     }
 
     [Fact]

@@ -116,10 +116,45 @@ body:not([data-screen="hacker"]) #hacker {
   background: #1b2127;
 }
 
-#lock {
+/* What the agent has before them, and over it what they know. */
+#low {
   position: absolute;
   left: 18px;
   bottom: 18px;
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  max-width: calc(100% - 36px);
+  pointer-events: none;
+}
+
+#low > * {
+  pointer-events: auto;
+}
+
+#known {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 7px 14px;
+  border-radius: 8px;
+  background: #11161ae0;
+  color: #f1e9d8;
+}
+
+#known b {
+  color: #ffd77c;
+}
+
+#known svg,
+#plate svg {
+  width: 24px;
+  height: 24px;
+  fill: var(--phos);
+}
+
+#hand {
   padding: 12px 14px;
   background: linear-gradient(#34383b, #1f2224);
   border-radius: 10px;
@@ -128,18 +163,55 @@ body:not([data-screen="hacker"]) #hacker {
     0 10px 30px #000a;
 }
 
-#lock p {
+#hand p {
   margin: 0 0 8px;
   font-weight: 600;
 }
 
-#lock small {
+#hand small {
   display: block;
-  max-width: 220px;
-  min-height: 1.4em;
+  max-width: 260px;
   margin-top: 7px;
-  font-size: 14px;
+  font-size: 14.5px;
+  line-height: 1.3;
   color: #d4d6d2;
+}
+
+#hand small:empty {
+  display: none;
+}
+
+#hand canvas {
+  display: block;
+  height: min(30vh, 250px);
+  max-width: 100%;
+  border: 6px solid #a9782a;
+  border-radius: 3px;
+}
+
+#hand blockquote {
+  margin: 0;
+  max-width: 250px;
+  padding: 14px 18px;
+  background: #f6edcf;
+  color: #25305e;
+  transform: rotate(-1.2deg);
+  font:
+    600 25px/1.15 Caveat,
+    cursive;
+}
+
+#plate {
+  display: flex;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 7px;
+  background: #0d1012;
+}
+
+#plate svg {
+  width: 62px;
+  height: 62px;
 }
 
 #dials {
@@ -173,8 +245,9 @@ body:not([data-screen="hacker"]) #hacker {
   font-variant-numeric: tabular-nums;
 }
 
-#handle {
+.deed {
   width: 100%;
+  min-width: 190px;
   height: 46px;
   margin-top: 8px;
   border-radius: 7px;
@@ -183,13 +256,7 @@ body:not([data-screen="hacker"]) #hacker {
   font-weight: 700;
 }
 
-#handle:disabled {
-  background: #15191b;
-  color: #9da19d;
-  cursor: default;
-}
-
-#lock.wrong {
+#hand.wrong {
   animation: shake 0.4s;
 }
 
@@ -394,6 +461,7 @@ body:not([data-screen="hacker"]) #hacker {
 .keys {
   grid-area: keys;
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   align-content: center;
   gap: 6px;
 }
@@ -451,45 +519,151 @@ body:not([data-screen="hacker"]) #hacker {
     0 2px 3px #000;
 }
 
-.note {
+.papers {
   grid-area: note;
   align-self: center;
-  padding: 10px 12px 8px;
+}
+
+#tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 6px;
+}
+
+#tabs button {
+  flex: 1 1 0;
+  height: 34px;
+  padding: 0 6px;
+  border-radius: 7px 7px 0 0;
+  background: #c9ba78;
+  color: #25305e;
+  font-weight: 600;
+  font-size: 15px;
+}
+
+#tabs [aria-selected="true"] {
+  background: #f3e59b;
+}
+
+.escape #tabs {
+  display: none;
+}
+
+#paper {
+  padding: 9px 12px 8px;
   background: #f3e59b;
   color: #25305e;
-  transform: rotate(1.6deg);
   box-shadow: 0 7px 12px #0006;
 }
 
-.note p {
+#paper p {
   margin: 0;
   font:
     600 22px/1 Caveat,
     cursive;
 }
 
-.note ul {
+#paper ul {
   list-style: none;
   margin: 5px 0 0;
   padding: 0;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1px 8px;
+  gap: 1px 18px;
 }
 
-.note li {
+#paper li {
   display: flex;
   align-items: center;
   gap: 7px;
+}
+
+#paper svg {
+  width: 20px;
+  height: 20px;
+  fill: #25305e;
+}
+
+.note li {
   font:
     600 27px/1.1 Caveat,
     cursive;
 }
 
-.note svg {
-  width: 20px;
-  height: 20px;
-  fill: #25305e;
+.book ul,
+.note ul,
+.catalogue ul {
+  grid-template-columns: 1fr 1fr;
+}
+
+.book li {
+  justify-content: space-between;
+  border-bottom: 1px solid #25305e33;
+  font-size: 15.5px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.catalogue ul {
+  gap: 7px 12px;
+}
+
+.catalogue li {
+  font-size: 14px;
+  line-height: 1.2;
+}
+
+.catalogue li b {
+  display: block;
+}
+
+.catalogue canvas {
+  flex: none;
+  height: 62px;
+}
+
+#paper.breakers {
+  border-radius: 9px;
+  background: #24221d;
+  color: #efe3c4;
+}
+
+.breakers div {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.breakers button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  height: 52px;
+  border-radius: 7px;
+  background: linear-gradient(#5b5648, #37332a);
+  box-shadow: 0 2px 3px #000;
+}
+
+.breakers button:active {
+  background: #37332a;
+  box-shadow: none;
+}
+
+#paper.breakers button svg {
+  width: 25px;
+  height: 25px;
+  fill: #ffdc93;
+}
+
+.jammed button {
+  opacity: 0.4;
+}
+
+.breakers small {
+  display: block;
+  margin-top: 6px;
+  font-size: 14.5px;
 }
 
 .radio {
@@ -536,7 +710,7 @@ body:not([data-screen="hacker"]) #hacker {
     grid-template:
       "map map mons" minmax(0, 1fr)
       "map map meter" auto
-      "keys note radio" auto / minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, max(150px, min(33cqw, 76cqh - 246px)));
+      "keys note radio" auto / minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, max(150px, min(33cqw, 76cqh - 296px)));
   }
 
   .mons {
@@ -555,11 +729,6 @@ body:not([data-screen="hacker"]) #hacker {
   .meter svg {
     width: auto;
     height: 14cqh;
-  }
-
-  .note {
-    justify-self: center;
-    width: min(100%, 330px);
   }
 
   .note ul {
@@ -610,6 +779,32 @@ body:not([data-screen="hacker"]) #hacker {
   background: #11161ae8;
   color: #f1e9d8;
   box-shadow: 0 8px 30px #000a;
+}
+
+/* The time left on the way out. */
+#countdown {
+  position: fixed;
+  top: 74px;
+  left: 50%;
+  z-index: 2;
+  translate: -50%;
+  margin: 0;
+  padding: 0 20px;
+  border-radius: 9px;
+  background: #160706d9;
+  color: #ffb36b;
+  font:
+    700 54px/1.2 "Saira Semi Condensed",
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+#countdown.soon {
+  color: #ff5b3a;
+}
+
+[data-screen="hacker"] #countdown {
+  display: none;
 }
 
 /* What to do next, and the way to the instructions. */
@@ -686,8 +881,8 @@ body:not([data-screen="hacker"]) #hacker {
   background: linear-gradient(90deg, #05080ceb 20%, #05080c00 75%);
 }
 
-/* The open vault stays in view, on the other side. */
-[data-stage="open"] #sheet {
+/* The street door stays in view, on the other side. */
+[data-stage="won"] #sheet {
   justify-items: end;
   background: linear-gradient(270deg, #05080cf2, #05080cbf 40%, #05080c00 72%);
 }
@@ -811,6 +1006,16 @@ body:not([data-screen="hacker"]) #hacker {
     cursive;
 }
 
+.steps .small {
+  font:
+    700 9px "Saira Semi Condensed",
+    sans-serif;
+}
+
+.steps .gilt {
+  fill: #a9782a;
+}
+
 .steps .line,
 .steps .ring {
   stroke: #f3dcae;
@@ -921,6 +1126,16 @@ body:not([data-screen="hacker"]) #hacker {
   }
 
   @media (orientation: portrait) {
+    /* Under the tip: the panel is at the bottom, and as wide as the screen. */
+    #countdown {
+      top: 90px;
+    }
+
+    [data-screen="agent"] #toast {
+      top: 92px;
+      bottom: auto;
+    }
+
     #hacker {
       container-type: inline-size;
     }
@@ -931,9 +1146,14 @@ body:not([data-screen="hacker"]) #hacker {
     }
   }
 
-  #lock {
+  #low {
     left: 10px;
     bottom: 10px;
+    max-width: calc(100% - 20px);
+  }
+
+  #hand canvas {
+    height: min(24vh, 200px);
   }
 
   #sheet {
@@ -955,7 +1175,7 @@ body:not([data-screen="hacker"]) #hacker {
   }
 
   [data-screen="home"] #sheet,
-  [data-stage="open"] #sheet {
+  [data-stage="won"] #sheet {
     align-items: end;
     justify-items: start;
     background: linear-gradient(0deg, #05080cf2 35%, #05080c33 80%);
@@ -967,11 +1187,50 @@ body:not([data-screen="hacker"]) #hacker {
     padding: 9px;
     gap: 8px;
     grid-template:
-      "map map" 280px
-      "mons mons" auto
+      "map map" 312px
+      "note note" auto
       "keys keys" auto
-      "meter note" auto
-      "radio radio" auto / minmax(0, 1fr) minmax(0, 1fr);
+      "radio radio" auto
+      "meter mons" auto / minmax(0, 0.8fr) minmax(0, 1fr);
+  }
+
+  .mons {
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+  }
+
+  .catalogue canvas {
+    height: 48px;
+  }
+
+  .keys {
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 8px;
+  }
+
+  /* The longest tip takes three lines, and the map ends above them. */
+  .big canvas {
+    inset: 34px 0 66px;
+    height: calc(100% - 100px);
+  }
+
+  .big #coach {
+    min-height: 66px;
+    padding-left: 11px;
+    gap: 8px;
+  }
+
+  .big #tip {
+    text-wrap: wrap;
+  }
+
+  .big #help {
+    padding: 0 10px;
+    font-size: 14px;
+  }
+
+  .mon:first-child {
+    grid-column: 1/3;
   }
 }
 
@@ -981,7 +1240,7 @@ body:not([data-screen="hacker"]) #hacker {
     box-shadow: inset 0 0 120px #e2361c88;
   }
 
-  #lock.wrong {
+  #hand.wrong {
     animation: none;
   }
 }

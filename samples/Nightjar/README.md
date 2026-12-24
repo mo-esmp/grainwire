@@ -1,8 +1,10 @@
 # GrainWire heist sample: Nightjar
 
-A heist for two. The **agent** stands in the gallery of a museum at night and sees what a person there would see. The
-**hacker** sits at a desk with a map of the whole floor, three cameras, the switches, and the note with the vault's
-code. Neither can open the vault alone, so they talk: on the phone, or across the table. The page has no voice chat.
+A heist for two. The **agent** is in a museum at night and sees what a person there would see: one room at a time, from
+the cloakroom through the main hall and the gallery to the vault. The **hacker** sits at a desk with a map of the whole
+floor, three cameras, the switches and the papers. The agent finds the questions and the hacker has the answers, so
+they talk: on the phone, or across the table. The page has no voice chat. A heist takes about five minutes, and who
+wears which coat, which painting is the fake, the code, the shutters and the guards' round differ each time.
 
 It shows what a room does for a game that moves: two players who are told different things, a clock they share, and
 nothing sent while nothing changes.
@@ -12,19 +14,22 @@ nothing sent while nothing changes.
 - [`Nightjar.Server/Heist/NightjarRoom.cs`](Nightjar.Server/Heist/NightjarRoom.cs): the room. It seats the two, runs
   the heist's clock, and sends each player what they may know.
 - [`Nightjar.Server/Heist/HeistGame.cs`](Nightjar.Server/Heist/HeistGame.cs): the rules, plain code that knows
-  nothing of rooms or of the time of day.
+  nothing of rooms or of the time of day. [`Floor.cs`](Nightjar.Server/Heist/Floor.cs) has the walls, the doors and the
+  things, [`GuardRound.cs`](Nightjar.Server/Heist/GuardRound.cs) what the guards do.
 - [`Nightjar.WebClient/src`](Nightjar.WebClient/src): the page, in TypeScript on `@grainwire/client` and Three.js.
   [`heist.ts`](Nightjar.WebClient/src/heist.ts) holds what the room said, [`scene.ts`](Nightjar.WebClient/src/scene.ts)
-  draws the gallery, [`desk.ts`](Nightjar.WebClient/src/desk.ts) the hacker's desk. All of the art is made in code:
-  there are no model or picture files.
+  draws the rooms ([`gallery.ts`](Nightjar.WebClient/src/gallery.ts), [`rooms.ts`](Nightjar.WebClient/src/rooms.ts)),
+  [`hand.ts`](Nightjar.WebClient/src/hand.ts) what the agent has before them, and
+  [`desk.ts`](Nightjar.WebClient/src/desk.ts) the hacker's desk. All of the art is made in code: there are no model or
+  picture files.
 
 What it shows:
 
 | | Where |
 |---|---|
-| Two players who know different things | The room sends the note, the suspicion and the radio to the hacker alone, and the lock's symbols to the agent alone, with `Send…To`. The agent is told of a guard only while the guard is in the gallery. `GetSnapshot` makes each player's view by the same rules. |
+| Two players who know different things | The room sends the papers, the suspicion and the radio to the hacker alone, and what the agent has read or found to the agent alone, with `Send…To`. The agent is told of a guard only while the two are in the same room. `GetSnapshot` makes each player's view by the same rules. |
 | Movement without a stream of positions | A `Walk` is sent once: a path, a pace and when it starts. Both browsers and the rules work out from it where someone is. |
-| A game that runs without a loop | The rules say when the next thing happens: a guard turns, a loop ends, the camera's beam reaches the agent. The room sets one deadline for that moment and sleeps until then. |
+| A game that runs without a loop | The rules say when the next thing happens: a guard turns, a loop ends, the camera's beam reaches the agent, the police arrive. The room sets one deadline for that moment and sleeps until then. |
 | A shared clock | Every event says what the heist's clock read, and a browser asks for the time now and then. It sets its own clock by the quickest of all these messages ([`clock.ts`](Nightjar.WebClient/src/clock.ts)), so two browsers are apart by no more than the difference between their connections. |
 | A player who drops | The clock stops, and both are told. When the player is back, each gets the whole scene and it goes on from the same moment. After 60 seconds, the grace period, the heist is over. |
 | A seat nobody can take | There are no accounts. The page makes up a secret and sends it as the token, and the player id is a hash of it ([`SeatAuthenticator.cs`](Nightjar.Server/SeatAuthenticator.cs)), so whoever reads an id in the list of members cannot sit down as that player. |
@@ -63,17 +68,28 @@ The page says the same: before the heist, with the "How to play" button during i
 what to do next ([`howto.ts`](Nightjar.WebClient/src/howto.ts), [`tips.ts`](Nightjar.WebClient/src/tips.ts)). After an
 alarm, each of the two is told what to do better.
 
-- **Agent.** Click or tap the floor to walk, or use the Tab key for buttons that walk to a few places. Keep out of the
-  guard's torch and the camera's green beam. At the vault you read three symbols: set the dials and turn the handle.
-- **Hacker.** Follow the guard on the map and on the radio. Looping camera 1 blinds it for 20 seconds, and then it needs
-  10 to tape a new loop. A locked corridor door keeps the guard out, but not for long before they get suspicious. In
-  the dark the guard sees less far.
-- When the needle reaches the end, the alarm goes off, and the two start again from the entrance with the same code.
+Click or tap the floor to walk, and a thing to walk up to it, or use the Tab key for buttons that do the same. Keep out
+of the guards' torches and the camera's green beam. The hacker sees both guards on the map and hears them on the radio.
+
+1. **The cloakroom.** The memo on the counter names a person. The hacker's book has the number of that person's coat,
+   and some names in it sound alike. The key card is in the pocket.
+2. **The main hall.** The hacker says when both guards are elsewhere and switches the lights off, for 20 seconds. In the
+   dark the guards see less far.
+3. **The gallery.** One of the four paintings differs in one detail from the hacker's catalogue. Behind it are the three
+   symbols of the vault. Looping camera 1 blinds it for 20 seconds, and then it needs 10 to tape a new loop. A locked
+   corridor door keeps one guard out, but not for long before they get suspicious.
+4. **The vault.** The hacker's note has the digit for each symbol.
+5. **The way out.** With the Lark in the agent's hands four shutters come down, and the police are 90 seconds away. Each
+   shutter shows two symbols, and the hacker has to find their breaker among eight that look alike. A wrong one jams them
+   all for eight seconds.
+
+When the needle on the hacker's desk reaches the end, the alarm goes off, and the agent starts again from the door of the
+room. What the two have solved stays solved. When the police are faster, they can try the way out again.
 
 ## Things to try
 
-- **Read the wire.** Open the DevTools of the agent's tab and look at the frames of the WebSocket. The code is not
-  there, nor is the guard while they are in the corridor.
+- **Read the wire.** Open the DevTools of the agent's tab and look at the frames of the WebSocket. Neither
+  the code nor the catalogue is there, nor are the guards in the other rooms.
 - **Drop out.** Turn off one browser's network (DevTools → Network → Offline) while the agent walks. Both stand still.
   Turn it on again.
 - **Compare the two.** Open both pages with `?debug` (`http://localhost:5500/?debug#/h/…`): it shows the heist's clock,
@@ -81,8 +97,7 @@ alarm, each of the two is told what to do better.
 
 ## What the sample leaves out
 
-- **More than one room.** This is the first part of a game: one gallery, one guard, one vault. Two who know it
-  are out in half a minute.
+- **Sound.** The museum is silent.
 - **Voice.** The two call each other.
 - **Heists that outlive the server.** The room has no storage provider: a heist lasts minutes.
 - **A seat for whoever closes the tab.** The secret is kept for the tab: a reload finds the seat again, a closed tab
@@ -92,12 +107,14 @@ alarm, each of the two is told what to do better.
 ## Develop
 
 The rules and the server are covered by tests in `tests/GrainWire.Tests`:
-[`NightjarRulesTests.cs`](../../tests/GrainWire.Tests/NightjarRulesTests.cs), with a pair that plays 200 heists by
+[`NightjarRulesTests.cs`](../../tests/GrainWire.Tests/NightjarRulesTests.cs), with a pair that plays 150 whole heists by
 script and 300 random heists that check what each side is told, and
 [`NightjarServerTests.cs`](../../tests/GrainWire.Tests/NightjarServerTests.cs), over the wire.
 
-The page has browser tests, [`heist.spec.ts`](Nightjar.WebClient/e2e/heist.spec.ts): two browsers open the vault although
-one drops out on the way, neither is ever sent the other's secret, both show the agent at the same place, and an alarm
-starts the heist again. `npm run e2e` in `Nightjar.WebClient` builds the page and starts the server on ports of its own
-(run `npm ci` and `npx playwright install chromium` once first). They take about three minutes on a machine without a
-graphics card.
+The page has browser tests, [`heist.spec.ts`](Nightjar.WebClient/e2e/heist.spec.ts): two browsers play a whole heist
+although one drops out on the way, neither is ever sent the other's secrets, both show the agent at the same place,
+and an alarm sends the agent back to the door. `npm run e2e` in `Nightjar.WebClient` builds the page and starts the
+server on ports of its own (run `npm ci` and `npx playwright install chromium` once first). They take about eight
+minutes on a machine without a graphics card.
+
+`dotnet build -p:SkipPage=true` leaves the page as it is, for work on the rules alone.

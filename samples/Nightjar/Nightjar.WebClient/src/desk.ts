@@ -1,11 +1,12 @@
 // The hacker's desk: a live map of the floor, three cameras, switches, a needle and a radio.
-import { Camera, suspicionAt } from "./heist";
-import type { World } from "./heist";
+import { Camera, Shutters, suspicionAt } from "./heist";
+import type { RoomName, World } from "./heist";
 import type { Pose } from "./motion";
-import type { HeistView, SwitchView } from "./nightjar.contract";
+import type { DeskView, HeistView, SwitchView } from "./nightjar.contract";
+import { paint, shapeOf, titleOf, wordsFor } from "./paintings";
 import { drawPlan, ROOMS } from "./plan";
 import type { Plan } from "./plan";
-import type { Gallery } from "./scene";
+import type { Museum } from "./scene";
 import { icon } from "./symbols";
 
 type Place = [x: number, z: number, y?: number];
@@ -14,23 +15,59 @@ type Ink = (alpha: number) => string;
 const INK: Ink = (a) => `rgba(205,250,170,${a})`;
 const HOT: Ink = (a) => `rgba(255,112,74,${a})`;
 const SUN: Ink = (a) => `rgba(255,214,128,${a})`;
-/** The guard's round. How long they stop, and whether they go to the east end, only the radio tells. */
-const ROUTE: Place[] = [
-  [-9.6, 0.7],
-  [-9.6, -3.6],
-  [-6.8, -3.6],
-  [-3.3, -3.7],
-  [3.4, -3.75],
-  [6.4, -3.3],
+/** The rounds of the two guards. How long they stop, and where else they look, only the radio tells. */
+const ROUTES: Place[][] = [
+  [
+    [-9.6, 0.7],
+    [-9.6, -3.6],
+    [-7.4, -3.6],
+    [-3.3, -3.7],
+    [3.4, -3.75],
+    [6.4, -3.3],
+  ],
+  [
+    [-9.6, -3.6],
+    [-11.2, -3],
+    [-11.7, -0.9],
+    [-14.6, -0.9],
+    [-14.6, 0.8],
+    [-12.8, 1.2],
+    [-12.8, 4.9],
+    [-13.6, 6],
+    [-12.5, 7.2],
+    [-8.8, 9],
+    [-6.8, 8.75],
+    [3.7, 8.75],
+    [8, 9],
+    [10.6, 8.6],
+    [11, 6.5],
+    [11, 5.3],
+  ],
 ];
+/** The rooms the agent can be in, by their place in `ROOMS`. */
+const AT: Partial<Record<RoomName, number>> = { gallery: 0, vault: 2, hall: 5, cloakroom: 8 };
+const LOBBY = 9;
+type SwitchName = "loop" | "door" | "lights" | "hall";
+/** The papers on the desk, and the room each is for. */
+const PAPERS = { book: "Cloakroom", catalogue: "Paintings", note: "Vault" } as const;
+type Paper = keyof typeof PAPERS;
 /** What the wall clock says when a heist begins: 02:14. */
 const NIGHT = (2 * 60 + 14) * 60;
+
+/** How long the way out is still open. */
+export const secondsLeft = ({ escape }: HeistView, clock: number) => Math.max(0, Math.ceil(((escape?.until ?? 0) - clock) / 1000));
 
 /** Two digits. */
 const two = (n: number) => String(n).padStart(2, "0");
 
-/** The desk in `root`. `flip` is called when a switch is thrown. */
-export function createDesk(root: HTMLElement, gallery: Gallery, flip: (name: string, on: boolean) => void) {
+/** What the desk asks of the room. */
+export interface Orders {
+  flip: (name: string, on: boolean) => void;
+  breaker: (number: number) => void;
+}
+
+/** The desk in `root`. */
+export function createDesk(root: HTMLElement, museum: Museum, { flip, breaker }: Orders) {
   const $ = <E extends Element = HTMLElement>(selector: string) => root.querySelector<E>(selector)!;
   $("#ticks").innerHTML = Array.from({ length: 11 }, (_, i) => `<path d="M100 38v-9" transform="rotate(${-46 + i * 9.2} 100 132)"/>`).join(
     "",
@@ -136,68 +173,89 @@ export function createDesk(root: HTMLElement, gallery: Gallery, flip: (name: str
     if (!plan || map.width !== w || map.height !== h) {
       map.width = w;
       map.height = h;
-      plan = drawPlan(gallery.gl, w, h);
+      plan = drawPlan(museum.gl, w, h);
       k = plan.at(1, 2)[0] - plan.at(0, 2)[0];
     }
 
     g.drawImage(plan.canvas, 0, 0);
-    const { guard, agent, hall } = world,
+    const { guards, agent } = world,
       small = Math.max(12.5 * dpr, k * 0.6);
     if (world.alarm) {
-      room(0);
+      room(AT[world.room] ?? 0);
       g.fillStyle = HOT(0.2 + 0.1 * Math.sin(t * 5));
       g.fill();
     }
-    if (world.open) {
-      room(2);
-      g.fillStyle = SUN(0.42 + 0.1 * Math.sin(t * 3));
+    if (world.escape) {
+      // The room the agent has to get out of.
+      room(AT[world.room] ?? 0);
+      g.fillStyle = SUN(0.22 + 0.1 * Math.sin(t * 4));
+      g.fill();
+    }
+    for (const [i, on] of [
+      [0, world.lights],
+      [5, world.hallLights],
+      [LOBBY, world.hallLights],
+    ] as const) {
+      if (on) continue;
+      room(i);
+      g.fillStyle = "rgba(0,8,4,.62)";
       g.fill();
     }
     g.save();
     room(0);
     g.clip();
-    if (!world.looped && !world.alarm) wedge(Camera.x, Camera.z, world.camera.dir, sight.cameraAngle, 12, INK, 0.6);
+    if (!world.looped && !world.alarm && !world.escape) wedge(Camera.x, Camera.z, world.camera.dir, sight.cameraAngle, 12, INK, 0.6);
     g.restore();
-    if (guard) {
+    for (const guard of guards) {
       g.save();
-      room(guard.x > -8 ? 0 : 1);
-      g.clip();
-      wedge(guard.x, guard.z, guard.dir + guard.look, sight.guardAngle, world.guardReach, HOT, 0.75);
+      // What a guard sees ends at the walls. The hall and the lobby are one room.
+      const place = { gallery: [0], corridor: [1], cloakroom: [8], hall: [5, LOBBY], vault: [2], back: [] }[guard.room];
+      if (place.length) {
+        const path = new Path2D();
+        for (const i of place) {
+          const [, x0, z0, x1, z1] = ROOMS[i]!;
+          for (const [n, p] of (
+            [
+              [x0, z0],
+              [x1, z0],
+              [x1, z1],
+              [x0, z1],
+            ] as Place[]
+          ).entries())
+            path[n ? "lineTo" : "moveTo"](...plan.at(...p));
+          path.closePath();
+        }
+        g.clip(path);
+        wedge(guard.x, guard.z, guard.dir + guard.look, sight.guardAngle, guard.reach, HOT, 0.75);
+      }
       g.restore();
     }
 
-    wedge(hall.x, hall.z, hall.dir, 0.42, 3.4, HOT, 0.5);
-    g.setLineDash([k * 0.3, k * 0.42]);
-    g.lineDashOffset = -t * k * 1.1;
-    g.strokeStyle = HOT(0.9);
-    g.lineWidth = Math.max(1.5, k * 0.12);
-    trace(ROUTE);
-    g.stroke();
-    g.strokeStyle = HOT(0.5);
-    trace([
-      [-6.5, 8.6],
-      [10.5, 8.6],
-    ]);
-    g.stroke();
-    g.setLineDash([]);
-    const doors: [z: number, size: number, high: number, shut: boolean][] = [
-      [-3.6, 1.6, 1.5, world.locked],
-      [3.4, 2.3, 1.7, !world.open],
+    if (!world.escape) {
+      g.setLineDash([k * 0.3, k * 0.42]);
+      g.lineDashOffset = -t * k * 1.1;
+      g.lineWidth = Math.max(1.5, k * 0.12);
+      ROUTES.forEach((route, i) => {
+        g.strokeStyle = HOT(i ? 0.45 : 0.9);
+        trace(route);
+        g.stroke();
+      });
+      g.setLineDash([]);
+    }
+    /** A door in a wall: its middle, its width, how high it is drawn, and whether it is shut. */
+    const doors: [x: number, z: number, alongX: boolean, size: number, high: number, shut: boolean][] = [
+      [-8, -3.6, false, 1.6, 1.5, world.locked],
+      [-8, 3.4, false, 2.3, 1.7, world.escape ? world.shut[0]! : !world.vaultOpen],
+      [0, 6, true, 2, 1.6, world.escape ? world.shut[1]! : !world.galleryOpen],
+      [8, 9, false, 2, 1.6, world.shut[2]!],
+      [11, 11.4, true, 2, 1.6, world.escape ? world.shut[3]! : true],
     ];
-    for (const [z, s, high, shut] of doors) {
+    doors.forEach(([x, z, alongX, size, high, shut], i) => {
+      const end = (s: number, y: number): Place => (alongX ? [x + (s * size) / 2, z, y] : [x, z + (s * size) / 2, y]);
       g.fillStyle = shut ? HOT(0.85) : INK(0.4);
       g.strokeStyle = shut ? HOT(1) : INK(1);
       g.lineWidth = Math.max(1, k * 0.07);
-      trace([
-        [-8, z - s / 2],
-        [-8, z + s / 2],
-      ]);
-      const p: Place[] = [
-        [-8, z - s / 2, 0],
-        [-8, z + s / 2, 0],
-        [-8, z + s / 2, high],
-        [-8, z - s / 2, high],
-      ];
+      const p: Place[] = [end(-1, 0), end(1, 0), end(1, high), end(-1, high)];
       trace(p);
       g.closePath();
       g.fill();
@@ -205,7 +263,11 @@ export function createDesk(root: HTMLElement, gallery: Gallery, flip: (name: str
       g.lineWidth = k * 0.2;
       trace(p.slice(2));
       g.stroke();
-    }
+      if (world.escape && i > 0) {
+        const [cx, cy] = plan.at(x, z, high);
+        label(String(i), cx - small * 0.25, cy - small * 0.7, shut ? HOT(1) : INK(1), small * 1.15, 0.9);
+      }
+    });
     for (const [name, x0, , x1, z1, kind] of ROOMS) {
       const [x, y] = plan.at(x0, z1);
       if (small * name.length * 0.5 > (x1 - x0) * k) continue;
@@ -224,11 +286,8 @@ export function createDesk(root: HTMLElement, gallery: Gallery, flip: (name: str
     g.arc(cx, cy, k * 0.32, 0, 7);
     g.fill();
     label(world.looped ? "Cam 1 looped" : "Cam 1", cx + k * 0.6, cy, INK(1), small);
-    const people: [Pose, Ink, string][] = [
-      [hall, HOT, "Post 3"],
-      [agent, SUN, "Agent"],
-    ];
-    if (guard) people.push([guard, HOT, "Post 2"]);
+    const people: [Pose, Ink, string][] = guards.map((guard) => [guard, HOT, `Post ${guard.post}`]);
+    people.push([agent, SUN, "Agent"]);
     // The nearest last, so that they stand in front.
     for (const [pose, color, name] of people.sort(([a], [b]) => a.z - b.z)) person(pose, color, name);
   }
@@ -277,7 +336,7 @@ export function createDesk(root: HTMLElement, gallery: Gallery, flip: (name: str
       return;
     }
 
-    gallery.feed(i, monitor);
+    museum.feed(i, monitor);
     if (i === 0) {
       tape[head]!.pen.drawImage(monitor.canvas, 0, 0);
       head = (head + 1) % tape.length;
@@ -299,7 +358,7 @@ export function createDesk(root: HTMLElement, gallery: Gallery, flip: (name: str
     // The rest changes once a second at most.
     const at = NIGHT + Math.floor(world.clock / 1000);
     const now = `${two(Math.floor(at / 3600))}:${two(Math.floor(at / 60) % 60)}:${two(at % 60)}`;
-    const state = world.alarm ? "Alarm" : world.open ? "Vault open" : view.paused ? "On hold" : "All quiet";
+    const state = stateOf(world, view);
     if (now + state === second) return;
     second = now + state;
     for (const time of times) if (!world.looped || !time.closest(".loop")) time.textContent = now;
@@ -307,33 +366,149 @@ export function createDesk(root: HTMLElement, gallery: Gallery, flip: (name: str
     countDown(world.clock, view);
   }
 
-  const labels: Record<string, (s: SwitchView, clock: number) => string> = {
+  function stateOf(world: World, view: HeistView): string {
+    if (view.paused) return "On hold";
+    if (world.alarm) return "Alarm";
+    if (view.stage === "escape") return `Police in ${secondsLeft(view, world.clock)} s`;
+    return "All quiet";
+  }
+
+  const dark = ({ on, until }: SwitchView, clock: number) => {
+    const left = Math.max(0, Math.ceil(((until ?? 0) - clock) / 1000));
+    return !on ? `off for ${left} s` : left > 0 ? `guards watch them, ${left} s` : "on";
+  };
+  const labels: Record<SwitchName, (s: SwitchView, clock: number) => string> = {
     loop: ({ on, until }, clock) => {
       const left = Math.max(0, Math.ceil(((until ?? 0) - clock) / 1000));
       return on ? `${left} s left` : left > 0 ? `new tape in ${left} s` : "20 s of old pictures";
     },
     door: ({ on }) => (on ? "locked, guards wonder" : "open"),
-    lights: ({ on }) => (on ? "on" : "off, guards see less"),
+    lights: dark,
+    hall: dark,
   };
   function countDown(clock: number, view: HeistView) {
     for (const key of keys) {
-      const name = key.dataset.flip as "loop" | "door" | "lights";
-      key.querySelector("small")!.textContent = labels[name]!(view[name], clock);
+      const name = key.dataset.flip as SwitchName;
+      key.querySelector("small")!.textContent = labels[name](view[name], clock);
     }
+    if (view.stage === "escape") showJam(view, clock);
+  }
+
+  // ---- papers. The one for the agent's room lies on top; the hacker can pull out another.
+  const tabs = $("#tabs"),
+    paper = $("#paper"),
+    pictures = new Map<string, HTMLCanvasElement>();
+  let onTop: Paper = "book",
+    shownPaper = "";
+  for (const [name, text] of Object.entries(PAPERS)) {
+    const tab = Object.assign(document.createElement("button"), { type: "button", textContent: text });
+    tab.dataset.paper = name;
+    tab.setAttribute("role", "tab");
+    tab.addEventListener("click", () => {
+      onTop = name as Paper;
+      if (shownView) showPaper(shownView);
+    });
+    tabs.append(tab);
+  }
+
+  const lists: Record<Paper, (desk: DeskView) => Node[]> = {
+    book: ({ book }) =>
+      book.map(({ name, ticket }) => {
+        const line = document.createElement("li");
+        line.append(name, Object.assign(document.createElement("b"), { textContent: String(ticket) }));
+        return line;
+      }),
+    catalogue: ({ catalogue }) =>
+      catalogue.map((picture) => {
+        const line = document.createElement("li"),
+          words = document.createElement("div"),
+          key = JSON.stringify(picture);
+        let canvas = pictures.get(key);
+        if (!canvas) {
+          canvas = Object.assign(document.createElement("canvas"), { width: Math.round(200 * shapeOf(picture)), height: 200 });
+          paint(canvas.getContext("2d")!, canvas.width, canvas.height, picture);
+          pictures.set(key, canvas);
+        }
+
+        words.append(Object.assign(document.createElement("b"), { textContent: titleOf(picture) }), wordsFor(picture).join(", "));
+        line.append(canvas, words);
+        return line;
+      }),
+    note: ({ note }) =>
+      note.map(({ symbol, digit }) => {
+        const line = document.createElement("li");
+        line.dataset.symbol = symbol;
+        line.innerHTML = `${icon(symbol)}<b>${digit}</b>`;
+        return line;
+      }),
+  };
+  const titles: Record<Paper, string> = { book: "Whose coat is whose", catalogue: "How they should look", note: "Vault symbols" };
+
+  let shownView: HeistView | undefined;
+  function showPaper(view: HeistView): void {
+    const { desk } = view;
+    if (!desk) return;
+    const escape = view.stage === "escape" && !!desk.breakers;
+    root.classList.toggle("escape", escape);
+    const key = escape ? JSON.stringify(desk.breakers) : JSON.stringify([onTop, desk.book, desk.catalogue, desk.note]);
+    for (const tab of tabs.querySelectorAll<HTMLElement>("button")) tab.setAttribute("aria-selected", String(tab.dataset.paper === onTop));
+    if (key === shownPaper) return;
+    shownPaper = key;
+    paper.className = escape ? "breakers" : onTop;
+    const head = Object.assign(document.createElement("p"), { textContent: escape ? "Breakers of the shutters" : titles[onTop] });
+    if (!escape) {
+      const list = document.createElement("ul");
+      list.append(...lists[onTop](desk));
+      paper.replaceChildren(head, list);
+      return;
+    }
+
+    const rows = document.createElement("div");
+    rows.append(
+      ...desk.breakers!.map(([first, second], i) => {
+        const button = Object.assign(document.createElement("button"), { type: "button", innerHTML: icon(first!) + icon(second!) });
+        button.dataset.symbols = `${first} ${second}`;
+        button.setAttribute("aria-label", `Breaker with ${first}, then ${second}`);
+        button.addEventListener("click", () => breaker(i));
+        return button;
+      }),
+    );
+    paper.replaceChildren(head, rows, Object.assign(document.createElement("small"), { id: "jam" }));
+  }
+
+  /** What the breakers are good for right now. */
+  function showJam(view: HeistView, clock: number): void {
+    const jam = root.querySelector("#jam");
+    if (!jam || !view.escape) return;
+    const left = Math.ceil(((view.escape.jamUntil ?? 0) - clock) / 1000);
+    const text =
+      left > 0
+        ? `Wrong one. All are jammed for ${left} s.`
+        : view.escape.open < Shutters
+          ? `Ask for the two symbols on shutter ${view.escape.open + 1}, in order.`
+          : "All shutters are open. Run!";
+    if (jam.textContent !== text) jam.textContent = text;
+    paper.classList.toggle("jammed", left > 0);
   }
 
   return {
+    /** Puts the paper for a room on top: call it when the agent gets there. */
+    turnTo(room: RoomName) {
+      onTop = room === "gallery" ? (shownView?.done.includes("fake") ? "note" : "catalogue") : room === "vault" ? "note" : "book";
+      if (shownView) showPaper(shownView);
+    },
+
     /** Shows what changed: call it after every event. */
     sync(view: HeistView, clock: number, event: string) {
-      for (const key of keys) key.setAttribute("aria-checked", String(view[key.dataset.flip as "loop" | "door" | "lights"].on));
+      for (const key of keys) key.setAttribute("aria-checked", String(view[key.dataset.flip as SwitchName].on));
       $(".mon").classList.toggle("loop", view.loop.on);
       const { desk } = view;
       if (desk) {
-        const note = desk.note.map(({ symbol, digit }) => `<li data-symbol="${symbol}">${icon(symbol)}<b>${digit}</b></li>`).join("");
-        if ($("#codes").innerHTML !== note) $("#codes").innerHTML = note;
         if ($("#heard").textContent !== desk.radio) $("#heard").textContent = desk.radio;
       }
 
+      shownView = view;
+      showPaper(view);
       if (event === "radio") loud = 1;
       if (event === "scene") kept = head = 0;
       countDown(clock, view);
