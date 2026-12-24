@@ -310,6 +310,37 @@ void main() {
       expect(gateway.published, isEmpty);
     });
 
+    scripted('C38: fails a page of its history at once when the gateway offers none', (gateway) {
+      UserChannel? given;
+      final connecting = gateway.connecting(onUserChannel: (user) => given = user);
+      gateway.connection.accept();
+      gateway.got(connecting);
+      final pages = [Outcome(given!.history()), Outcome(given!.history(before: 5))];
+      gateway.pass(0);
+      expect([for (final page in pages) page.value], everyElement(isA<NotConnectedException>()));
+      expect(gateway.published, isEmpty);
+    });
+
+    scripted('C38: fails a page at once too when a later gateway offers none, and gets one from one that does', (
+      gateway,
+    ) {
+      final user = offered(gateway).user!;
+      gateway.reconnected();
+      final refused = Outcome(user.history());
+      gateway.pass(0);
+      expect(refused.value, isA<NotConnectedException>());
+      expect(gateway.sent('sys/history'), isEmpty);
+      gateway.reconnected(properties: offer);
+      answerJoin(gateway, 2);
+      final page = user.history();
+      gateway.reply(gateway.untilSent('sys/history', 1), {
+        'status': 'ok',
+        'code': 'history',
+        'ri': 'i1',
+      }, room: channel);
+      expect(gateway.got(page).events, isEmpty);
+    });
+
     scripted('is joined as part of connecting, and early handlers get what was kept', (gateway) {
       final seen = <String>[];
       UserChannel? given;

@@ -255,23 +255,20 @@ void main() {
         ..reply(gateway.untilSent('cmd/add', 1), {'status': 'error', 'code': 'not-joined'})
         ..reply(gateway.untilSent('sys/join', 2), unavailable);
 
-      // A second command, sent while the room waits to join again, is told the same.
+      // A second command, made while the room waits to join again, waits for that join.
       final subtracting = Outcome(room.request('subtract', {'amount': 1}));
-      final subtract = gateway.untilSent('cmd/subtract', 1);
-      gateway.reply(subtract, {'status': 'error', 'code': 'not-joined'});
       expect(gateway.sent('sys/join'), hasLength(2));
 
-      // Both commands go out again once the room is back, each under its own id.
+      // Both commands go out once the room is back, each once.
       final rejoin = gateway.untilSent('sys/join', 3);
       gateway
         ..deliver(snapshot)
         ..reply(rejoin, joinedReply);
       expect(gateway.sent('cmd/add'), hasLength(2));
-      expect(gateway.sent('cmd/subtract'), hasLength(2));
-      expect(gateway.sent('cmd/subtract')[1].cmd, subtract.cmd);
+      expect(gateway.sent('cmd/subtract'), hasLength(1));
       gateway
         ..reply(gateway.sent('cmd/add')[1], {'status': 'ok', 'd': 5})
-        ..reply(gateway.sent('cmd/subtract')[1], {'status': 'ok', 'd': 4});
+        ..reply(gateway.sent('cmd/subtract').single, {'status': 'ok', 'd': 4});
       expect((adding.value, subtracting.value), (5, 4));
       expect(gateway.sent('sys/join'), hasLength(3));
     });
@@ -538,6 +535,83 @@ void main() {
         ..reply(rejoin, joinedReply);
       expect(gateway.sent('cmd/add'), hasLength(2));
       expect(gateway.sent('cmd/add')[1].cmd, first.cmd);
+      gateway.reply(gateway.sent('cmd/add')[1], {'status': 'ok', 'd': 5});
+      expect(adding.value, 5);
+    });
+
+    scripted('C30: waits too when it is made while its room could not be joined again yet', (gateway) {
+      final (client: _, :room) = gateway.joined();
+      gateway
+        ..reconnected()
+        ..reply(gateway.untilSent('sys/join', 2), unavailable);
+
+      // The room waits to join again. A command made now would only be answered with "not-joined".
+      final adding = Outcome(room.request('add', {'amount': 5}));
+      final impatient = Outcome(room.request('add', null, const Duration(milliseconds: 200)));
+      gateway.pass(300);
+      expect(impatient.value, isA<OutcomeUnknownException>());
+      gateway.reply(gateway.untilSent('sys/join', 3), unavailable);
+      final rejoin = gateway.untilSent('sys/join', 4);
+      expect(gateway.sent('cmd/add'), isEmpty);
+      expect(adding.value, isNull);
+
+      // It goes out once, as soon as the room is back. The one whose time was up does not.
+      gateway
+        ..deliver(snapshot)
+        ..reply(rejoin, joinedReply)
+        ..reply(gateway.sent('cmd/add').single, {'status': 'ok', 'd': 5});
+      expect(adding.value, 5);
+    });
+
+    scripted('fails when the room it waits for turns out to be gone', (gateway) {
+      final (client: _, :room) = gateway.joined();
+      gateway
+        ..reconnected()
+        ..reply(gateway.untilSent('sys/join', 2), unavailable);
+      final adding = Outcome(room.request('add'));
+      gateway.reply(gateway.untilSent('sys/join', 3), {'status': 'error', 'code': 'room-not-found'});
+      expect(adding.value, isA<RoomClosedException>());
+      gateway.pass(20000);
+      expect(gateway.sent('cmd/add'), isEmpty);
+    });
+
+    scripted('goes out at once from a handler of the snapshot that shows the room is joined again', (gateway) {
+      final (client: _, :room) = gateway.joined();
+      gateway.reconnected();
+      final rejoin = gateway.untilSent('sys/join', 2);
+      final adding = <Outcome>[];
+      room.onSnapshot((view, _) {
+        if (view['value'] == 1) adding.add(Outcome(room.request('add')));
+      });
+      gateway.deliver(snapshotAt(1, 1));
+      final command = gateway.sent('cmd/add').single;
+      gateway.reply(rejoin, joinedReply);
+      expect(gateway.sent('cmd/add'), hasLength(1));
+      gateway.reply(command, {'status': 'ok', 'd': 5});
+      expect(adding.single.value, 5);
+    });
+
+    scripted('does not wait for the other rooms of the client', (gateway) {
+      const other = 'counter/r2';
+      final (:client, :room) = gateway.joined();
+      final joining = Outcome(client.join('counter', 'r2'));
+      gateway
+        ..deliver({...snapshot, 'room': other})
+        ..reply(gateway.untilSent('sys/join', 2), joinedReply, room: other);
+      expect(joining.value, isA<Room>());
+      final adding = Outcome(room.request('add'));
+      gateway
+        ..reconnected()
+        ..untilSent('sys/join', 4);
+
+      // The other room does not answer. This one is back, and its command goes out, once.
+      final rejoins = gateway.sent('sys/join').sublist(2);
+      gateway
+        ..deliver(snapshot)
+        ..reply(rejoins.singleWhere((join) => join.topic == 'rooms/${room.key}/sys/join'), joinedReply);
+      expect(gateway.sent('cmd/add'), hasLength(2));
+      gateway.reply(rejoins.singleWhere((join) => join.topic == 'rooms/$other/sys/join'), joinedReply, room: other);
+      expect(gateway.sent('cmd/add'), hasLength(2));
       gateway.reply(gateway.sent('cmd/add')[1], {'status': 'ok', 'd': 5});
       expect(adding.value, 5);
     });

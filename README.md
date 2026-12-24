@@ -88,6 +88,7 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
 | `@grainwire/client` (npm) | Browsers. TypeScript, built on MQTT.js. |
 | `GrainWire.Client` (NuGet) | .NET apps: desktop, mobile, services, bots, tests. Built on [MqttWire](https://github.com/mo-esmp/mqttwire); no Orleans dependency. |
 | `grainwire` (pub.dev) | [Flutter and Dart](clients/dart/README.md) apps: Android, iOS, desktop, the web, servers. Built on mqtt5_client. |
+| `dev.grainwire:grainwire-client` (Maven Central) | [Kotlin and Java](clients/kotlin/README.md) apps: Android, and servers and desktop apps on the JVM. Built on the HiveMQ MQTT client. |
 | `GrainWire.Contracts` (NuGet) | A project that only declares [room contracts](docs/contracts.md), shared by a server and its clients. No dependencies. The packages above bring it, with the source generator and analyzer for contracts. |
 | `GrainWire.Dashboard` (NuGet) | A live page of the active rooms of a cluster, and its HTTP API, for operators. In any host that is a silo or an Orleans client of the cluster. |
 | `GrainWire.Rules` (NuGet) | [Rules rooms](docs/rules-services.md): a room whose rules run as an HTTP service in any language. One line of C# per room type. |
@@ -124,7 +125,7 @@ layer is [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server ov
 - Not an unbounded message log. A room can keep a bounded history of its events (1,000 events
   and 1 MiB by default); in a room without storage it ends with the room. An event that is not
   kept is not stored: a client that missed it catches up from a snapshot of the state.
-- Clients for browsers (TypeScript), .NET and Flutter (Dart) only. The [protocol](docs/protocol.md) is
+- Clients for browsers (TypeScript), .NET, Flutter (Dart), and Kotlin and Java only. The [protocol](docs/protocol.md) is
   documented so that clients for other platforms can be written.
 
 ## Building

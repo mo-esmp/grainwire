@@ -531,7 +531,27 @@ First preview.
     after a join of unknown outcome.
   - Fixed: a command sent with `Send` / `send` after a reconnect, before the room was joined again, was lost without a
     word. `NotConnectedException` / `NotConnectedError` is now thrown, as it is while there is no connection.
+- `GrainWire.Client` and `@grainwire/client`: faults found while the client for Kotlin was reviewed
+  ([#76](https://github.com/mo-esmp/grainwire/issues/76)).
+  - Fixed: a command made after a reconnect, before its room was joined again, was sent at once, only
+    to be answered `not-joined` and sent again later. It now waits for the room, within its own time limit, as a command
+    that already waits for its reply does. When the room turns out to be closed, it fails with `RoomClosedException` /
+    `RoomClosedError` and is not sent.
+  - Changed: after a reconnect, the commands of a room go out as soon as that room is joined again. They waited until
+    the join of every other room had been answered too.
+  - Fixed: a page of the user channel's history (`UserChannel.GetHistoryAsync` / `UserChannel.history`) waited for a
+    snapshot that never comes when the server offers no user channel. It now fails at once with `NotConnectedException` /
+    `NotConnectedError`.
+  - `GrainWire.Client`: fixed: kept events that were dropped because the app's handlers had fallen far behind could be
+    lost without a word, when a snapshot that had been on its way for a long time arrived before the one that brings
+    them again. The client now keeps asking until a snapshot covers them.
+  - `@grainwire/client`: fixed: a page of the user channel's history that waited for the channel's first snapshot never
+    settled when the client was closed. It now fails with `NotConnectedError`.
 - **A client for Flutter and Dart** ([#74](https://github.com/mo-esmp/grainwire/issues/74)): the package `grainwire` in
   [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
   clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a
   [changelog](clients/dart/CHANGELOG.md) of its own, and is not on pub.dev yet.
+- **A client for Kotlin and Java** ([#76](https://github.com/mo-esmp/grainwire/issues/76)): the package
+  `dev.grainwire:grainwire-client` in [`clients/kotlin`](clients/kotlin/README.md), for Android 7.0 and later and for the
+  JVM. It does what the Dart client does, and `GrainWireAsyncClient` offers it to Java with futures and listeners. It has
+  a version and a [changelog](clients/kotlin/CHANGELOG.md) of its own, and is not on Maven Central yet.

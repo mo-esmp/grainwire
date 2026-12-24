@@ -2,7 +2,7 @@ import { decode as decodeMessagePack, encode as encodeMessagePack } from "@msgpa
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "../src/client.js";
 import type { ConnectOptions, GrainWireClient, Room, RoomDefinition, UserChannel, WireFormat } from "../src/client.js";
-import { ConnectError, NotConnectedError, NotSentError, OutcomeUnknownError, RejectedError } from "../src/errors.js";
+import { ConnectError, NotConnectedError, NotSentError, OutcomeUnknownError, RejectedError, RoomClosedError } from "../src/errors.js";
 import type { EventEnvelope, ReplyEnvelope, SnapshotEnvelope } from "../src/protocol.js";
 
 const key = "counter/r1";
@@ -359,23 +359,19 @@ describe("a command answered with not-joined", () => {
     await reply(await untilSent("cmd/add", 1), { status: "error", code: "not-joined" });
     await reply(await untilSent("sys/join", 2), { status: "error", code: "unavailable" });
 
-    // A second command, sent while the room waits to join again, is told the same.
+    // A second command, made while the room waits to join again, waits for that join.
     const subtracting = opened.room.request<number>("subtract", { amount: 1 });
     void subtracting.catch(() => undefined);
-    const subtract = await untilSent("cmd/subtract", 1);
-    await reply(subtract, { status: "error", code: "not-joined" });
     expect(sent("sys/join").length).toBe(2);
 
-    // Both commands go out again once the room is back, each under its original id.
+    // Both commands go out once the room is back, each once.
     const rejoin = await untilSent("sys/join", 3);
     await deliver(snapshot);
     await reply(rejoin, { status: "ok", code: "joined" });
     expect(sent("cmd/add").length).toBe(2);
-    expect(sent("cmd/subtract").length).toBe(2);
+    expect(sent("cmd/subtract").length).toBe(1);
     await reply(sent("cmd/add")[1]!, { status: "ok", d: 5 });
-    const again = sent("cmd/subtract")[1]!;
-    expect(again.cmd).toBe(subtract.cmd);
-    await reply(again, { status: "ok", d: 4 });
+    await reply(sent("cmd/subtract")[0]!, { status: "ok", d: 4 });
     expect(await adding).toBe(5);
     expect(await subtracting).toBe(4);
     expect(sent("sys/join").length).toBe(3);
@@ -551,6 +547,77 @@ describe("a command that waits for its reply across a reconnect", () => {
     await reply(rejoin, { status: "ok", code: "joined" });
     expect(sent("cmd/add").length).toBe(2);
     expect(sent("cmd/add")[1]!.cmd).toBe(first.cmd);
+    await reply(sent("cmd/add")[1]!, { status: "ok", d: 5 });
+    expect(await adding).toBe(5);
+  });
+});
+
+describe("a command made while its room is not joined again yet", () => {
+  it("C30: stays back until the room is, and then goes out once, unless its time is up", async () => {
+    const opened = await joined();
+    await reconnected();
+    await reply(await untilSent("sys/join", 2), { status: "error", code: "unavailable" });
+
+    // The room waits to join again. A command made now would only be answered with "not-joined".
+    const adding = opened.room.request<number>("add", { amount: 5 });
+    const impatient = opened.room.request("add", undefined, { timeoutMs: 200 }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await impatient).toBeInstanceOf(OutcomeUnknownError);
+    await reply(await untilSent("sys/join", 3), { status: "error", code: "unavailable" });
+    const rejoin = await untilSent("sys/join", 4);
+    expect(sent("cmd/add").length).toBe(0);
+
+    await deliver(snapshot);
+    await reply(rejoin, { status: "ok", code: "joined" });
+    expect(sent("cmd/add").length).toBe(1);
+    await reply(sent("cmd/add")[0]!, { status: "ok", d: 5 });
+    expect(await adding).toBe(5);
+  });
+
+  it("is sent at once from a handler of the snapshot that shows the room is joined again", async () => {
+    const opened = await joined();
+    await reconnected();
+    const adding: Promise<number>[] = [];
+    opened.room.onSnapshot((view) => {
+      if (view.value === 1) adding.push(opened.room.request<number>("add"));
+    });
+    await deliver(snapshotAt(1, 1));
+    expect(sent("cmd/add").length).toBe(1);
+    await reply(await untilSent("sys/join", 2), { status: "ok", code: "joined" });
+    expect(sent("cmd/add").length).toBe(1);
+    await reply(sent("cmd/add")[0]!, { status: "ok", d: 5 });
+    expect(await adding[0]).toBe(5);
+  });
+
+  it("fails when the room turns out to be gone, and is not sent", async () => {
+    const opened = await joined();
+    await reconnected();
+    await reply(await untilSent("sys/join", 2), { status: "error", code: "unavailable" });
+    const outcome = opened.room.request("add").catch((error: unknown) => error);
+    await reply(await untilSent("sys/join", 3), { status: "error", code: "room-not-found" });
+    expect(await outcome).toBeInstanceOf(RoomClosedError);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sent("cmd/add").length).toBe(0);
+  });
+
+  it("does not wait for the other rooms of the client", async () => {
+    const opened = await joined();
+    const other = "counter/r2";
+    const joining = opened.client.join("counter", "r2");
+    await deliver({ ...snapshot, room: other });
+    await deliver({ t: "$reply", room: other, cmd: (await untilSent("sys/join", 2)).cmd, status: "ok", code: "joined" });
+    await joining;
+    const adding = opened.room.request<number>("add");
+    await reconnected();
+
+    // The other room does not answer. This one is back, and its command goes out, once.
+    await untilSent("sys/join", 4);
+    const rejoins = sent("sys/join").slice(2);
+    await deliver(snapshot);
+    await reply(rejoins.find((join) => join.topic === `rooms/${key}/sys/join`)!, { status: "ok", code: "joined" });
+    expect(sent("cmd/add").length).toBe(2);
+    await deliver({ t: "$reply", room: other, cmd: rejoins.find((join) => join.topic === `rooms/${other}/sys/join`)!.cmd, status: "ok", code: "joined" });
+    expect(sent("cmd/add").length).toBe(2);
     await reply(sent("cmd/add")[1]!, { status: "ok", d: 5 });
     expect(await adding).toBe(5);
   });
@@ -1310,6 +1377,38 @@ describe("the user channel", () => {
     expect(plain.user).toBeUndefined();
     await vi.advanceTimersByTimeAsync(500);
     expect(gateway.published.filter((p) => p.topic.startsWith("rooms/$user"))).toEqual([]);
+  });
+
+  it("C38: fails a page of its history at once when the gateway offers none", async () => {
+    let given: UserChannel | undefined;
+    await connected({ onUserChannel: (user) => (given = user) });
+    for (const options of [{}, { before: 5 }]) await expect(given!.history(options)).rejects.toBeInstanceOf(NotConnectedError);
+    expect(gateway.published).toEqual([]);
+  });
+
+  it("C38: fails a page at once too when a later gateway offers none, and gets one again from one that does", async () => {
+    const c = await offered();
+    const user = c.user!;
+    await reconnected(false);
+    await expect(user.history()).rejects.toBeInstanceOf(NotConnectedError);
+    expect(sent("sys/history")).toEqual([]);
+    await reconnected(true);
+    await answerJoin(2);
+    const page = user.history();
+    await deliver({ t: "$reply", room: channel, cmd: (await untilSent("sys/history", 1)).cmd, status: "ok", code: "history", ri: "i1" });
+    expect((await page).events).toEqual([]);
+  });
+
+  it("fails a page that waits for the first snapshot when the client is closed", async () => {
+    const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1" });
+    await vi.advanceTimersByTimeAsync(0);
+    gateway.handlers.get("connect")?.(offer);
+    const join = await untilChannelJoin(1);
+    await deliver({ t: "$reply", room: channel, cmd: join.cmd, status: "ok", code: "joined", ri: "i1" });
+    client = await connecting;
+    const page = client.user!.history();
+    void client.close();
+    await expect(page).rejects.toBeInstanceOf(NotConnectedError);
   });
 
   it("is joined as part of connecting, from the start of what it keeps, and handlers added in onUserChannel get the catch-up", async () => {

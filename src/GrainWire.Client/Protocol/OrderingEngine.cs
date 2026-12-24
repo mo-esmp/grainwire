@@ -56,7 +56,7 @@ public sealed class OrderingEngine
     /// <summary>
     /// Says that the app was not given the kept events from history position <paramref name="from"/> on, although
     /// they were applied here: the caller dropped their handler calls. The place the client names to the server goes
-    /// back to just before them, so the next snapshot's catch-up brings them again.
+    /// back to just before them, and stays there until a snapshot's catch-up has brought them again.
     /// </summary>
     /// <param name="from">The position of the first kept event the app was not given.</param>
     public void HistoryNotGiven(long from)
@@ -279,8 +279,11 @@ public sealed class OrderingEngine
             }
         }
 
-        _history = Math.Max(known ? _history : 0, snapshot.History ?? 0);
-        _notGivenFrom = null;
+        // The app is still owed what it was not given beyond the snapshot's own history: a snapshot that was on its way
+        // for a long time says nothing of it. Only another incarnation writes it off.
+        long covered = snapshot.History ?? 0;
+        _notGivenFrom = known && covered < _history && _notGivenFrom is { } from ? Math.Max(from, covered + 1) : null;
+        _history = Math.Max(known ? _history : 0, covered);
         _held = null;
 
         if (_hasBaseline && !IsCurrentStream(snapshot.Incarnation, snapshot.Epoch))
@@ -305,6 +308,13 @@ public sealed class OrderingEngine
         List<OrderingAction> actions = [new SnapshotAction(snapshot) { Replayed = replayed ?? [], HistoryGap = gap, Place = place }];
         Drain(actions);
         UpdateWaiting(now);
+        if (_notGivenFrom is not null)
+        {
+            // Asked at once: the caller takes a snapshot for the end of what it skipped, and would not ask by itself.
+            _lastSyncAt = now;
+            actions.Add(SyncAction.Instance);
+        }
+
         return actions;
     }
 

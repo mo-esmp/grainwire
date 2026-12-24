@@ -275,9 +275,10 @@ are the ones a member gets: the handler's own code or `rejected`, `forbidden`, `
 The clients do the same work: connect, join rooms, deliver events in order, catch up after a
 reconnect, and retry requests safely. The names differ only by each language's habits.
 
-This section has the .NET and the TypeScript names. The Dart client, for Flutter, has the operations of the
-TypeScript client except for MessagePack and typed rooms, and adds `pause()` and `resume()` for phones;
-[its README](../clients/dart/README.md) lists its names, options and errors.
+This section has the .NET and the TypeScript names. The Dart client, for Flutter, and the Kotlin
+client, for Android and the JVM, have the operations of the TypeScript client except for MessagePack and typed rooms, and
+add `pause()` and `resume()` for phones. Their READMEs list their names, options and errors:
+[Dart](../clients/dart/README.md), [Kotlin and Java](../clients/kotlin/README.md).
 
 | | .NET | TypeScript |
 |---|---|---|
@@ -324,7 +325,8 @@ await room.request("move", { from: "e2", to: "e4" });
 | `client.DisposeAsync()` | `client.close()` | Closes the connection. Requests still waiting fail. |
 
 The client reconnects by itself. After a reconnect it joins its rooms again and re-sends requests
-that have no reply yet.
+that have no reply yet. A command made before its room is joined again waits for the room, within its
+own time limit.
 
 Connection options:
 
@@ -478,7 +480,7 @@ connection. Handlers added later see what arrives after them.
 | `user.On<TData>(name, data => ...)` | `user.on<TData>(name, (data) => ...)` | A notice with this name arrives. A second parameter gives its `EventMeta`, as for a room's event. |
 | `user.OnAny((name, data, meta) => ...)` | `user.onAny((name, data, meta) => ...)` | Any notice arrives. |
 | `user.OnSnapshot(info => ...)` | `user.onSnapshot((info) => ...)` | The channel has caught up: after it is joined and after a reconnect. The channel has no view. Reload what the notices are about, if the app may have missed one. |
-| `user.GetHistoryAsync(limit, before)` | `user.history({ limit, before })` | Reads a page of the notices that were kept, backwards. |
+| `user.GetHistoryAsync(limit, before)` | `user.history({ limit, before })` | Reads a page of the notices that were kept, backwards. Fails at once with `NotConnectedException` / `NotConnectedError` while the server offers no channel. |
 | `user.SyncAsync()` | `user.sync()` | Checks the channel against the server now. |
 
 ```csharp

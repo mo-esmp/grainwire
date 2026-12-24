@@ -1,39 +1,41 @@
 // Checks, from the results of a client's test run, that a test ran and passed for every number in
 // docs/client-conformance.md. A test has its numbers at the start of its name: "C07: repairs a gap", or
-// C07_Repairs_a_gap in C#; in a client whose tests are grouped, the name of the group can have them.
+// C07_Repairs_a_gap in C#, or `C07 repairs a gap` in Kotlin, whose names cannot have a colon; in a client whose tests are
+// grouped, the name of the group can have them.
 //
 //   node clients/check-conformance.mjs <results>...
 //
-// Each file has the results of one whole run: a .json file of Vitest's JSON reporter, a .trx file of dotnet
-// test, or a .jsonl file of dart test (--file-reporter json:<file>.jsonl).
+// Each argument has the results of one whole run: a .json file of Vitest's JSON reporter, a .trx file of dotnet
+// test, a .jsonl file of dart test (--file-reporter json:<file>.jsonl), or a folder of Gradle's TEST-*.xml files, one for
+// each class (build/test-results/test).
 // A number fails when no test has it, and also when one of its tests was skipped or failed.
 
-import { readFileSync } from "node:fs";
-import { extname } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { extname, join } from "node:path";
 
 /** What reads the results in a file, by its extension: a list of `{ name, numbers, passed }`, one for each test. */
 const readers = { ".json": vitest, ".jsonl": dart, ".trx": dotnet };
 
 const document = readFileSync(new URL("../docs/client-conformance.md", import.meta.url), "utf8");
 const numbers = [...document.matchAll(/^\| (C\d+) \|/gm)].map((match) => match[1]);
-const files = process.argv.slice(2);
+const runs = process.argv.slice(2);
 const problems = [];
 
-if (files.length === 0) problems.push("Name the files with the test results: node clients/check-conformance.mjs <results>...");
+if (runs.length === 0) problems.push("Name the test results: node clients/check-conformance.mjs <results>...");
 if (numbers.length === 0) problems.push("docs/client-conformance.md has no numbers.");
 for (const number of new Set(numbers.filter((number, index) => numbers.indexOf(number) !== index))) {
   problems.push(`docs/client-conformance.md has ${number} twice.`);
 }
 
-for (const file of files) {
-  const read = readers[extname(file)];
-  if (!read) {
-    problems.push(`${file}: not a kind of test results this check can read (${Object.keys(readers).join(", ")}).`);
+for (const file of runs) {
+  const tests = testsOf(file);
+  if (!tests) {
+    problems.push(`${file}: not a kind of test results this check can read (${Object.keys(readers).join(", ")}, or a folder).`);
     continue;
   }
 
   const found = new Set();
-  for (const test of read(readFileSync(file, "utf8"))) {
+  for (const test of tests) {
     for (const number of test.numbers) {
       found.add(number);
       if (!numbers.includes(number)) problems.push(`${file}: "${test.name}" has ${number}, which docs/client-conformance.md does not have.`);
@@ -50,7 +52,13 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-console.log(`Each of ${numbers.length} numbers has passed in ${files.join(", ")}.`);
+console.log(`Each of ${numbers.length} numbers has passed in ${runs.join(", ")}.`);
+
+function testsOf(path) {
+  if (!statSync(path).isDirectory()) return readers[extname(path)]?.(readFileSync(path, "utf8"));
+  const files = readdirSync(path).filter((file) => /^TEST-.*\.xml$/.test(file));
+  return files.flatMap((file) => gradle(readFileSync(join(path, file), "utf8")));
+}
 
 function vitest(text) {
   return JSON.parse(text).testResults.flatMap((file) =>
@@ -98,4 +106,17 @@ function dart(text) {
   }
 
   return tests;
+}
+
+function gradle(text) {
+  // What a test printed, and the stack trace of a failure, can have anything in it.
+  const elements = text.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
+  return [...elements.matchAll(/<testcase\s([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)].map(([, attributes, content = ""]) => {
+    const name = /(?:^|\s)name="([^"]*)"/.exec(attributes)[1];
+    return {
+      name,
+      numbers: /^(C\d+(?:, C\d+)*) /.exec(name)?.[1].split(", ") ?? [],
+      passed: !/<(?:failure|error|skipped)\b/.test(content),
+    };
+  });
 }

@@ -1,7 +1,7 @@
 # GrainWire wire protocol (v1)
 
-This is the contract between a client and a GrainWire gateway. The TypeScript, .NET and Dart clients
-implement it; a third-party client can be built from this document alone.
+This is the contract between a client and a GrainWire gateway. The TypeScript, .NET, Dart and
+Kotlin clients implement it; a third-party client can be built from this document alone.
 
 Example messages live in [`protocol-golden/`](protocol-golden/). The server tests and the tests
 of every client read those files, so they cannot drift from this document unnoticed.
@@ -296,7 +296,8 @@ what catches a lost final event.
 
 **Reconnecting.** After the connection is re-established, publish `sys/join` again for every
 room, and re-send every request that has no reply yet, **with its original `cmd`**. A command waits
-until its room is joined again. One whose time is up is not sent again: check that at the moment of
+until its room is joined again, and so does one the app makes meanwhile: sent earlier, it would only
+be answered `not-joined`. One whose time is up is not sent again: check that at the moment of
 sending, since timers stand still while a device sleeps and the server remembers a `cmd` for only 10
 minutes (section 6). A command with `noreply` cannot be tried again, so it is not sent at all before
 the room's join has been accepted: tell the app at once. The snapshot, which comes before the reply,
@@ -341,9 +342,12 @@ player and is still kept: in order, once, and before any newer event.
 6. **The place is what the app was given.** A client that drops events it has applied without
    giving them to its app (the .NET client does, when the app's handlers fall far behind) does
    not move the place for a kept event it dropped. Its next sync then names the place before
-   those events, and they come in the `missed` of the snapshot it carries on from. While it
-   owes its app such events, it does not apply a held snapshot on `in-sync` (rule 4): it drops
-   it and asks for a snapshot with its place.
+   those events, and they come in the `missed` of the snapshot it carries on from. It owes them
+   to its app until it has applied a snapshot whose `h` is not below theirs, or one of another
+   incarnation. A snapshot that was on its way for a long time can have a lower `h`: after
+   applying it, the client still owes the rest, names the place before them, and publishes
+   `sys/sync` at once. While it owes its app such events, it does not apply a held snapshot on
+   `in-sync` (rule 4): it drops it and asks for a snapshot with its place.
 
 **Pages.** `sys/history` reads older kept events, backwards. Publish it with `ri` and, to read
 before a position, `before`; the reply (code `history`) has `events`, oldest first, and `next`

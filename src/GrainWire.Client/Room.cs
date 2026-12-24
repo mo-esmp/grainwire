@@ -473,7 +473,7 @@ public abstract class Room
     /// True when the server takes a command from this connection now, as far as the client knows. A handler that is
     /// given the snapshot of a join can send at once: the snapshot comes before the reply.
     /// </summary>
-    private bool TakesCommandsLocked => _attached || _accepted;
+    internal bool TakesCommandsLocked => _attached || _accepted;
 
     internal RoomClosedReason? ClosedReasonLocked => _closedReason;
 
@@ -485,6 +485,9 @@ public abstract class Room
         _rejoinDelay = Client.Options.ReconnectDelay;
         _nextRejoinAt = null;
         _engine.ExpectBaseline(now);
+
+        // What waited for the room goes out now, under its original command ids.
+        Client.SendWaitingCommandsLocked(Key);
         if (_syncOnceJoined)
         {
             _syncOnceJoined = false;
@@ -514,18 +517,19 @@ public abstract class Room
     }
 
     /// <summary>
-    /// Completes once the first snapshot has been processed, so that a page of history asked for next continues from
-    /// it. Fails at once with <see cref="NotConnectedException"/> when there is no connection, and with
-    /// <see cref="OutcomeUnknownException"/> (command id "") when no snapshot arrives within the request timeout.
+    /// For the user channel. Completes once the first snapshot has been processed, so that a page of history asked for
+    /// next continues from it. Fails at once with <see cref="NotConnectedException"/> when there is no connection or its
+    /// server offers no channel, and with <see cref="OutcomeUnknownException"/> (command id "") when no snapshot arrives
+    /// within the request timeout.
     /// </summary>
     internal Task WhenReadyAsync(CancellationToken cancellationToken)
     {
         TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (Client.Gate)
         {
-            if (!_engine.Ready && !Client.IsConnectedLocked)
+            if (!Client.HasUserChannelLocked)
             {
-                throw new NotConnectedException();
+                throw Client.IsConnectedLocked ? new NotConnectedException("This server does not offer the user channel.") : new NotConnectedException();
             }
 
             WhenReadyLocked(GrainWireClient.Now + (long)Client.Options.RequestTimeout.TotalMilliseconds, "", error =>
@@ -672,11 +676,10 @@ public abstract class Room
     }
 
     /// <summary>
-    /// The gateway answered a command with "not-joined": it does not know this connection is in the room. Joins again
-    /// and calls <paramref name="then"/> when that attempt is over. When a join is already waiting for its next try,
-    /// nothing is started and <paramref name="then"/> is not called: the room's commands are sent again once it is back.
+    /// The gateway answered a command with "not-joined": it does not know this connection is in the room. Joins again,
+    /// unless a join is already waiting for its next try. The room's commands are sent again once it is back.
     /// </summary>
-    internal void NotJoinedLocked(Action then)
+    internal void NotJoinedLocked()
     {
         if (_closedReason is null)
         {
@@ -688,7 +691,7 @@ public abstract class Room
             }
         }
 
-        RejoinLocked(then);
+        RejoinLocked(null);
     }
 
     internal void ReceiveLocked(InboxEnvelope envelope, long now)
@@ -727,14 +730,7 @@ public abstract class Room
             if (_nextRejoinAt is { } due && now >= due)
             {
                 _nextRejoinAt = null;
-                RejoinLocked(() =>
-                {
-                    // Commands that were waiting for the room go out again now, under their original ids.
-                    if (_attached)
-                    {
-                        Client.ResendCommandsLocked(Key);
-                    }
-                });
+                RejoinLocked(null);
             }
 
             return;

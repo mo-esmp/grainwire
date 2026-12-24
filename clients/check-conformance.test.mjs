@@ -2,9 +2,9 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -52,6 +52,21 @@ const formats = {
       return `<TestRun><Results>${results.join("\n")}</Results></TestRun>`;
     },
   },
+  "Gradle": {
+    file: "gradle-results/TEST-dev.grainwire.RoomTest.xml",
+    // The run is the folder, which can have more files.
+    argument: "gradle-results",
+    write: (tests) => {
+      const contents = { passed: "", skipped: "<skipped/>", failed: '<failure message="no"><![CDATA[at </testcase>]]></failure>' };
+      const cases = tests.map(({ number, outcome }) => {
+        const name = number ? `${number} does what it must()` : "does something of its own, unlike C01()";
+        const start = `<testcase name="${name}" classname="dev.grainwire.RoomTest" time="0.1"`;
+        return outcome === "passed" ? `${start}/>` : `${start}>${contents[outcome]}</testcase>`;
+      });
+      const output = '<system-out><![CDATA[<testcase name="C999 printed by a test"/>]]></system-out>';
+      return `<testsuite name="dev.grainwire.RoomTest">${cases.join("\n")}${output}</testsuite>`;
+    },
+  },
 };
 
 function check(...files) {
@@ -59,12 +74,13 @@ function check(...files) {
   return { status, stderr };
 }
 
-for (const [name, { file, write }] of Object.entries(formats)) {
+for (const [name, { file, argument = file, write }] of Object.entries(formats)) {
   describe(`the results of ${name}`, () => {
     const run = (tests) => {
       const path = join(folder, file);
+      mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, write(tests));
-      return check(path);
+      return check(join(folder, argument));
     };
 
     it("pass when a test passed for every number", () => {
@@ -110,6 +126,15 @@ it("checks every file by itself", () => {
   const { status, stderr } = check(whole, partial);
   assert.equal(status, 1);
   assert.match(stderr, /partial\.trx: no test ran for C01\./);
+});
+
+it("reads the files of a folder as one run", () => {
+  const run = join(folder, "two-classes");
+  mkdirSync(run);
+  writeFileSync(join(run, "TEST-One.xml"), formats["Gradle"].write(complete.slice(0, 10)));
+  assert.match(check(run).stderr, /no test ran for/);
+  writeFileSync(join(run, "TEST-Two.xml"), formats["Gradle"].write(complete.slice(10)));
+  assert.deepEqual(check(run), { status: 0, stderr: "" });
 });
 
 it("fails without results", () => {
