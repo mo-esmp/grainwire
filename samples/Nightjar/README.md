@@ -46,6 +46,10 @@ Start the server:
 dotnet run -f net11.0 --project samples/Nightjar/Nightjar.Server
 ```
 
+From now on the server's build also builds the page when something it is made of has changed
+([`page.proj`](Nightjar.WebClient/page.proj)), so after a `git pull` this one command is enough. Only when
+the npm packages or `clients/ts` have changed, run the two lines above again.
+
 Open <http://localhost:5500>, choose a side, and open the link it gives you in a second tab, or send it to someone who
 can reach your computer. Two tabs of one browser are two players. The page tells each of the two how to play, and the
 heist begins when both have pressed "I am ready".

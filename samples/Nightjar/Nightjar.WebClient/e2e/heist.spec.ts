@@ -182,7 +182,8 @@ test("an alarm sends the agent back to the entrance, and a third browser finds n
   const { agent, hacker, link } = await heist(browser);
   const third = await player(browser);
   await third.page.goto(link, { waitUntil: "commit" });
-  await expect(third.page.getByText("This heist has its two players already.")).toBeVisible();
+  // Without a graphics card the third gallery is made while the other two are drawn, which takes up to half a minute.
+  await expect(third.page.getByText("This heist has its two players already.")).toBeVisible({ timeout: 60_000 });
   await third.page.close();
 
   // Each is told what to do next, and can read how to play again.
@@ -201,15 +202,20 @@ test("an alarm sends the agent back to the entrance, and a third browser finds n
   await expect(tip).toContainText("Say the three symbols to your partner.");
   await expect(hacker.page.locator("#tip")).toContainText("Your agent is at the vault.");
   const alarm = agent.page.getByText("You start again from the entrance.");
+  // The alarm lasts eight seconds. Slow browsers need all of them, so everything it shows is watched for at once.
+  const shownByAlarm = Promise.all([
+    expect(alarm).toBeVisible(),
+    expect(hacker.page.locator("#banner")).toBeVisible(),
+    expect(hacker.page.locator("#state")).toHaveText("Alarm"),
+  ]);
   for (let i = 0; i < 8 && !(await alarm.isVisible()); i++) {
     await handle.click({ timeout: 2000 }).catch(() => {});
     await agent.page.waitForTimeout(250);
   }
 
-  await expect(alarm).toBeVisible();
+  await shownByAlarm;
   await expect(agent.page.locator("#banner")).toContainText("Next time,");
   await expect(hacker.page.locator("#banner")).toContainText("Next time,");
-  await expect(hacker.page.locator("#state")).toHaveText("Alarm");
   await expect(alarm).toBeHidden();
   await expect.poll(async () => (await shown(agent.page)).z).toBeCloseTo(5.2, 1);
   await expect(hacker.page.locator("#state")).toHaveText("All quiet");

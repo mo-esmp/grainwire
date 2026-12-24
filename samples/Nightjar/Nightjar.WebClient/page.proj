@@ -1,0 +1,12 @@
+<Project>
+  <!-- Builds the page into the server's wwwroot when something it is made of is newer than what is there.
+       Nightjar.Server calls this from its own build, so that the server never runs with the page of another version.
+       Without node_modules (after a fresh clone, and on CI) it does nothing: "npm ci" comes first, see the README. -->
+  <ItemGroup>
+    <PageSource Include="src/**;index.html;package.json;package-lock.json;tsconfig.json;vite.config.ts;../../../clients/ts/dist/**" />
+  </ItemGroup>
+  <Target Name="Build" Inputs="@(PageSource)" Outputs="../Nightjar.Server/wwwroot/index.html" Condition="Exists('node_modules')">
+    <Message Importance="high" Text="The page of the heist sample is out of date: npm run build" />
+    <Exec Command="npm run build" WorkingDirectory="$(MSBuildProjectDirectory)" StandardOutputImportance="low" />
+  </Target>
+</Project>

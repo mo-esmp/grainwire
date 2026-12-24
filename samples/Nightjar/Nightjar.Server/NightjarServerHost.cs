@@ -43,7 +43,12 @@ public static class NightjarServerHost
         // There is no dashboard here, as the other samples have in Development: it shows a room's whole state, and so
         // the codes to whoever opens it.
         app.UseDefaultFiles();
-        app.UseStaticFiles();
+        // A browser asks each time whether its copy is still the newest: an old page and a new server do not understand
+        // each other. Without this header it may use the copy without asking.
+        app.UseStaticFiles(new StaticFileOptions
+        {
+            OnPrepareResponse = file => file.Context.Response.Headers.CacheControl = "no-cache",
+        });
         app.MapGrainWire();
         return app;
     }
