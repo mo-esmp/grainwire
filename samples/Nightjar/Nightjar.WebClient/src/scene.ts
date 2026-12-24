@@ -18,6 +18,9 @@ import { createCloakroom, createHall, createVault, lark } from "./rooms";
 import * as T from "./textures";
 
 const V3 = THREE.Vector3;
+/** The angle of the agent's view, in degrees: a long lens, so that a room looks like a model of it. */
+const LENS = 21;
+const EXPOSURE = 1.15;
 
 export type Museum = ReturnType<typeof createScene>;
 
@@ -27,7 +30,7 @@ export function createScene(canvas: HTMLCanvasElement) {
   gl.shadowMap.enabled = true;
   gl.shadowMap.type = THREE.PCFShadowMap;
   gl.toneMapping = THREE.ACESFilmicToneMapping;
-  gl.toneMappingExposure = 1.15;
+  gl.toneMappingExposure = EXPOSURE;
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x05080c);
   const fog = new THREE.Fog(0x05080c, 44, 62);
@@ -166,7 +169,7 @@ export function createScene(canvas: HTMLCanvasElement) {
     });
 
   // ---- cameras and output
-  const view = new THREE.PerspectiveCamera(21, 1, 8, 90);
+  const view = new THREE.PerspectiveCamera(LENS, 1, 8, 90);
   view.layers.enable(1);
   const look = new V3(),
     dirv = new V3(),
@@ -218,6 +221,9 @@ export function createScene(canvas: HTMLCanvasElement) {
   composer.addPass(new OutputPass());
   composer.addPass(grade);
 
+  const shadowy: THREE.Light[] = [];
+  scene.traverse((o) => o instanceof THREE.Light && o.castShadow && shadowy.push(o));
+
   let width = 4,
     height = 4,
     scale = 1,
@@ -229,6 +235,8 @@ export function createScene(canvas: HTMLCanvasElement) {
     frameNo = 0,
     shadowsDone = false,
     now: World | undefined,
+    shotNo: number | undefined,
+    simple = false,
     hands = "";
   const lit = new Map(sets.map((set) => [set, 1]));
   const hand = new V3(),
@@ -241,13 +249,21 @@ export function createScene(canvas: HTMLCanvasElement) {
     width = Math.max(320, w);
     height = Math.max(240, h);
     scale = s;
-    const pr = Math.min(devicePixelRatio || 1, 1.75) * s;
+    const pr = Math.min(devicePixelRatio || 1, simple ? 1 : 1.75) * s;
     gl.setPixelRatio(pr);
     gl.setSize(width, height, false);
     composer.setPixelRatio(pr);
     composer.setSize(width, height);
     mirror.rt.setSize(Math.round(width * pr * 0.36), Math.round(height * pr * 0.36));
     view.aspect = width / height;
+    view.updateProjectionMatrix();
+  }
+
+  /** Changes the lens of the agent's view: its angle, and how near it can see. */
+  function lens(angle: number, near: number): void {
+    if (view.fov === angle && view.near === near) return;
+    view.fov = angle;
+    view.near = near;
     view.updateProjectionMatrix();
   }
 
@@ -348,6 +364,7 @@ export function createScene(canvas: HTMLCanvasElement) {
     agent.pose(dt, a.speed / 1.7, a.crouch, { work: a.work ? 1 : 0, look: a.speed ? 0 : Math.sin(t * 0.7) * 0.5 });
     agentSpot.position.set(a.x, 0.024, a.z);
     ring.position.set(a.x, 0.03, a.z);
+    ghost.visible = ring.material.visible = !w.shot;
     ring.material.opacity = 0.26 + 0.1 * Math.sin(t * 2.2);
     loot.visible = w.escape;
     // A guard this player cannot see is not in the picture at all: nothing here knows where that guard is.
@@ -405,14 +422,15 @@ export function createScene(canvas: HTMLCanvasElement) {
     });
 
     // Going through a door is a cut: the picture goes dark and comes up in the next room.
-    if (before !== set) {
+    if (before !== set || w.shot?.number !== shotNo) {
       if (before) cut = 1;
       ready = false;
+      shotNo = w.shot?.number;
     }
     cut = ease(cut, 0, 5, dt);
 
     const { frame } = set,
-      half = Math.tan((view.fov * Math.PI) / 360),
+      half = Math.tan((LENS * Math.PI) / 360),
       tall = Math.max(0, Math.min(1, (1.35 - view.aspect) / 0.5)),
       // On a phone held upright the whole room would be tiny: a part of it is shown, and the view goes with the agent.
       part = Math.max(0, Math.min(1, (0.8 - view.aspect) / 0.34)),
@@ -430,10 +448,25 @@ export function createScene(canvas: HTMLCanvasElement) {
     view.position.copy(look).add(pan).addScaledVector(dirv, dist);
     view.position.x += nudge.x * 1.6 + Math.sin(t * 60) * jolt;
     view.position.y += nudge.y * 1.2 + Math.cos(t * 53) * jolt;
-    view.lookAt(look.clone().add(pan));
-    view.updateMatrixWorld();
     fog.near = dist + 6;
     fog.far = dist + 24;
+    if (w.shot) {
+      const { eye, at, angle, light } = w.shot,
+        across = Math.tan((angle * Math.PI) / 360);
+      view.position.set(...eye);
+      look.set(...at);
+      pan.set(0, 0, 0);
+      lens(view.aspect < 1 ? (Math.atan(across / view.aspect) * 360) / Math.PI : angle, 0.2);
+      const away = view.position.distanceTo(look);
+      fog.near = away + 6;
+      fog.far = away + 24;
+      gl.toneMappingExposure = EXPOSURE * light;
+    } else {
+      lens(LENS, 8);
+      gl.toneMappingExposure = EXPOSURE;
+    }
+    view.lookAt(look.clone().add(pan));
+    view.updateMatrixWorld();
     grade.uniforms.t!.value = quad.material.uniforms.t!.value = t;
     grade.uniforms.cut!.value = cut;
     quad.material.uniforms.bad!.value = red;
@@ -448,7 +481,7 @@ export function createScene(canvas: HTMLCanvasElement) {
     update,
 
     /** Hangs the paintings and numbers the coats as the agent sees them tonight. The hacker's browser is not told. */
-    dress(view: HandsView | null | undefined) {
+    dress(view: Pick<HandsView, "pictures" | "tickets"> | null | undefined) {
       const next = JSON.stringify([view?.pictures, view?.tickets]);
       if (next === hands) return;
       hands = next;
@@ -458,9 +491,27 @@ export function createScene(canvas: HTMLCanvasElement) {
 
     /** Draws the agent's picture. */
     render() {
-      if (frameNo % 2) mirrored();
+      if (frameNo % 2 && !simple) mirrored();
       shadows();
       composer.render();
+    },
+
+    /**
+     * Leaves out what costs the most: shadows, the reflection in the floors, the glow around the lights and the smooth
+     * edges. Everything a player has to see stays.
+     */
+    simplify(on: boolean) {
+      if (on === simple) return;
+      simple = on;
+      mirror.on.value = on ? 0 : 1;
+      bloom.enabled = !on;
+      for (const light of shadowy) light.castShadow = !on;
+      for (const target of [composer.renderTarget1, composer.renderTarget2]) {
+        target.samples = on ? 0 : 4;
+        target.dispose();
+      }
+      resize(width, height, 1);
+      shown = undefined;
     },
 
     /** Prepares the shaders for every light state ahead of time, so that neither a new room nor the first alarm stutters. */
@@ -497,7 +548,7 @@ export function createScene(canvas: HTMLCanvasElement) {
       gallery.camHead.visible = i !== 0;
       mirror.on.value = 0;
       gl.render(scene, cam);
-      mirror.on.value = 1;
+      mirror.on.value = simple ? 0 : 1;
       gallery.camHead.visible = true;
       gl.setRenderTarget(null);
       const pr = gl.getPixelRatio(),

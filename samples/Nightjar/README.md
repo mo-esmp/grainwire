@@ -20,8 +20,9 @@ nothing sent while nothing changes.
   [`heist.ts`](Nightjar.WebClient/src/heist.ts) holds what the room said, [`scene.ts`](Nightjar.WebClient/src/scene.ts)
   draws the rooms ([`gallery.ts`](Nightjar.WebClient/src/gallery.ts), [`rooms.ts`](Nightjar.WebClient/src/rooms.ts)),
   [`hand.ts`](Nightjar.WebClient/src/hand.ts) what the agent has before them, and
-  [`desk.ts`](Nightjar.WebClient/src/desk.ts) the hacker's desk. All of the art is made in code: there are no model or
-  picture files.
+  [`desk.ts`](Nightjar.WebClient/src/desk.ts) the hacker's desk. [`story.ts`](Nightjar.WebClient/src/story.ts) tells the
+  introduction, and [`sound.ts`](Nightjar.WebClient/src/sound.ts) makes everything that is heard. Pictures and sounds are
+  made in code: there are no model, picture or sound files.
 
 What it shows:
 
@@ -56,8 +57,9 @@ From now on the server's build also builds the page when something it is made of
 the npm packages or `clients/ts` have changed, run the two lines above again.
 
 Open <http://localhost:5500>, choose a side, and open the link it gives you in a second tab, or send it to someone who
-can reach your computer. Two tabs of one browser are two players. The page tells each of the two how to play, and the
-heist begins when both have pressed "I am ready".
+can reach your computer. Two tabs of one browser are two players. When the second player is there, both see a short
+introduction, which can be skipped. Then the page tells each of the two how to play, and the heist begins when both have
+pressed "I am ready".
 
 `npm run dev` in `Nightjar.WebClient` serves the page with hot reload on another port and forwards `/mqtt` to the
 server.
@@ -86,6 +88,21 @@ of the guards' torches and the camera's green beam. The hacker sees both guards 
 When the needle on the hacker's desk reaches the end, the alarm goes off, and the agent starts again from the door of the
 room. What the two have solved stays solved. When the police are faster, they can try the way out again.
 
+## Sound and picture
+
+The page makes sounds from the first click on: no browser lets it earlier. The agent hears their own steps, those of a
+guard in the same room, and the switches the hacker throws. The hacker hears the desk and the guards' radio. The heart
+under it beats faster as a guard comes near the agent, or as the needle on the desk goes up. No sound says something a
+player needs that is not on their screen, so the heist can be played without it. A tab in the background is silent.
+
+The button with the loudspeaker turns the sound off and on, and "How to play" has the volume. The same page has **Simple
+picture**: no shadows, no reflections in the floors, no glow around the lights. It takes about half the time to draw. A
+computer that stays too slow although the picture is less sharp gets it by itself, unless the player has set it. Both
+settings are kept in the browser.
+
+On a phone held upright the hacker's desk fits on the screen: the needle becomes a bar over the map, and the cameras are
+behind a tab.
+
 ## Things to try
 
 - **Read the wire.** Open the DevTools of the agent's tab and look at the frames of the WebSocket. Neither
@@ -97,7 +114,6 @@ room. What the two have solved stays solved. When the police are faster, they ca
 
 ## What the sample leaves out
 
-- **Sound.** The museum is silent.
 - **Voice.** The two call each other.
 - **Heists that outlive the server.** The room has no storage provider: a heist lasts minutes.
 - **A seat for whoever closes the tab.** The secret is kept for the tab: a reload finds the seat again, a closed tab
@@ -113,7 +129,7 @@ script and 300 random heists that check what each side is told, and
 
 The page has browser tests, [`heist.spec.ts`](Nightjar.WebClient/e2e/heist.spec.ts): two browsers play a whole heist
 although one drops out on the way, neither is ever sent the other's secrets, both show the agent at the same place,
-and an alarm sends the agent back to the door. `npm run e2e` in `Nightjar.WebClient` builds the page and starts the
+the hacker's desk fits on a phone, and an alarm is heard by both and sends the agent back to the door. `npm run e2e` in `Nightjar.WebClient` builds the page and starts the
 server on ports of its own (run `npm ci` and `npx playwright install chromium` once first). They take about eight
 minutes on a machine without a graphics card.
 

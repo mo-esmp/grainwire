@@ -13,7 +13,14 @@
         <nav id="places" aria-label="Walk to"></nav>
         <div id="coach" hidden>
           <p id="tip" role="status"></p>
-          <button id="help">How to play</button>
+          <button id="mute" aria-pressed="false" aria-label="Sound">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 9v6h4l5 4V5L8 9Z" />
+              <path class="on" d="M16 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12" />
+              <path class="off" d="m16 9 5 6m0-6-5 6" />
+            </svg>
+          </button>
+          <button id="help" aria-label="How to play and settings"><span>How to play</span></button>
         </div>
         <div id="low">
           <p id="known" hidden></p>
@@ -24,7 +31,9 @@
         <div class="desk">
           <div class="crt big">
             <canvas id="map" aria-label="Live map of the floor with the guards, the camera and the agent"></canvas>
-            <div class="bar"><span id="state">All quiet</span><time id="clock">02:14:00</time></div>
+            <div class="bar">
+              <span id="state">All quiet</span><span class="level" aria-hidden="true"><i></i></span><time id="clock">02:14:00</time>
+            </div>
           </div>
           <div class="mons">
             <figure class="mon">
@@ -81,6 +90,10 @@
     <p id="countdown" role="timer" hidden></p>
     <p id="banner" role="status" hidden></p>
     <p id="toast" role="status" hidden></p>
+    <section id="story" aria-label="Introduction" hidden>
+      <p aria-live="polite"></p>
+      <div><span class="dots" aria-hidden="true"></span><small>Click or tap for sound</small><button>Skip</button></div>
+    </section>
     <div id="sheet">
       <div class="card"><h2>Lighting the museum…</h2></div>
     </div>

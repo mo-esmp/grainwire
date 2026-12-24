@@ -198,6 +198,8 @@ First preview.
   is away, and a seat that belongs to a secret instead of an account.
   The level is a whole heist: a cloakroom, the main hall, a gallery with four paintings, the vault and the way out
   against the clock, with two guards on their round and five puzzles that differ each time.
+  It has a short introduction and sound, which is made in code like the pictures, a simple picture for a slow computer,
+  and a desk for the hacker that fits on a phone.
 - `GrainWire.Rules`, a new package ([#52](https://github.com/mo-esmp/grainwire/issues/52)): a room whose rules run as
   an HTTP service in any language ([Rules services](docs/rules-services.md)). A room class is one line,
   `[RoomType("chess")] public sealed class ChessRoom : RulesRoomGrain;`, and `gw.AddRules("chess", rules => ...)`
