@@ -298,11 +298,18 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
   });
 
   it("C10: finishes a request that was in flight when the connection dropped", async () => {
-    const alice = await open("alice");
-    const room = await alice.join<CounterView>("counter", newId(), { create: true });
-    const inFlight = room.request<number>("add-async", { amount: 3 });
+    const id = newId();
+    const [alice, bob] = [await open("alice"), await open("bob")];
+    const room = await alice.join<CounterView>("counter", id, { create: true });
+    const bobSees = watch(await bob.join<CounterView>("counter", id));
+
+    // The command is applied, but its reply is lost and then the connection goes too.
     await control(`drop?clientId=${alice.clientId}&type=$reply&count=1`);
+    const inFlight = room.request<number>("add-async", { amount: 3 });
+    await until(() => bobSees.values.at(-1) === 3, "the command to be applied");
     await control(`disconnect?clientId=${alice.clientId}`);
+
+    // After the reconnect it is sent again under the same command id, and the room answers from its memory.
     expect(await inFlight).toBe(3);
     expect(await room.request<number>("add", { amount: 0 })).toBe(3);
   });

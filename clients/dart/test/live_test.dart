@@ -307,11 +307,18 @@ void main() {
   });
 
   test('C10: finishes a request that was in flight when the connection dropped', () async {
-    final alice = await open('alice');
-    final room = await alice.join('counter', newId(), create: true);
-    final inFlight = room.request('add-async', {'amount': 3});
+    final id = newId();
+    final [alice, bob] = [await open('alice'), await open('bob')];
+    final room = await alice.join('counter', id, create: true);
+    final bobSees = Seen(await bob.join('counter', id));
+
+    // The command is applied, but its reply is lost and then the connection goes too.
     await drop(alice, r'$reply', 1);
+    final inFlight = room.request('add-async', {'amount': 3});
+    await until(() => bobSees.values.lastOrNull == 3, 'the command to be applied');
     await disconnect(alice);
+
+    // After the reconnect it is sent again under the same command id, and the room answers from its memory.
     expect(await inFlight, 3);
     expect(await room.request('add', {'amount': 0}), 3);
   });
