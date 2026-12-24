@@ -533,3 +533,7 @@ First preview.
   [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
   clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a
   [changelog](clients/dart/CHANGELOG.md) of its own, and is not on pub.dev yet.
+- **A client for Kotlin and Java** ([#76](https://github.com/mo-esmp/grainwire/issues/76)): the package
+  `dev.grainwire:grainwire-client` in [`clients/kotlin`](clients/kotlin/README.md), for Android 7.0 and later and for the
+  JVM. It does what the Dart client does, and `GrainWireAsyncClient` offers it to Java with futures and listeners. It has
+  a version and a [changelog](clients/kotlin/CHANGELOG.md) of its own, and is not on Maven Central yet.

@@ -1,0 +1,66 @@
+name: Kotlin client
+
+# Runs when the client, the server it talks to or the files they share change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clients/kotlin/**'
+      - '!clients/kotlin/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/kotlin.yml'
+  pull_request:
+    paths:
+      - 'clients/kotlin/**'
+      - '!clients/kotlin/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/kotlin.yml'
+
+jobs:
+  kotlin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: clients/kotlin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: dotnet build ../../tests/GrainWire.TestHost -f net11.0
+      # The check that the client uses nothing newer than Android 7.0, and the tests: without a server, against the test
+      # host, from Java, and of an app that R8 has shrunk.
+      - run: ./gradlew build
+      # That a test ran and passed for every number in docs/client-conformance.md.
+      - run: node ../check-conformance.mjs build/test-results/test

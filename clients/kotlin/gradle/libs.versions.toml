@@ -1,0 +1,31 @@
+[versions]
+kotlin = "2.5.0"
+# What this library needs at least of the Kotlin standard library; also the language level it is compiled for, so that
+# apps on that compiler can use it.
+kotlin-library = "2.4.10"
+coroutines = "1.11.0"
+serialization = "1.13.0"
+hivemq = "1.4.2"
+# The version hivemq-mqtt-client is built with. Its WebSocket support needs netty-codec-http, which it leaves to its
+# users to add, and which must be the version of its other Netty parts.
+netty = "4.1.140.Final"
+junit = "5.14.5"
+animalsniffer = "2.0.1"
+android-api = "0.17.0"
+r8 = "9.0.32"
+
+[libraries]
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
+hivemq-mqtt-client = { module = "com.hivemq:hivemq-mqtt-client", version.ref = "hivemq" }
+netty-codec-http = { module = "io.netty:netty-codec-http", version.ref = "netty" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+junit-launcher = { module = "org.junit.platform:junit-platform-launcher", version = "1.14.5" }
+android-api24 = { module = "com.toasttab.android:gummy-bears-api-24", version.ref = "android-api" }
+r8 = { module = "com.android.tools.r8:r8lib", version.ref = "r8" }
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+animalsniffer = { id = "ru.vyarus.animalsniffer", version.ref = "animalsniffer" }

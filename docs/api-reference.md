@@ -275,9 +275,10 @@ are the ones a member gets: the handler's own code or `rejected`, `forbidden`, `
 The clients do the same work: connect, join rooms, deliver events in order, catch up after a
 reconnect, and retry requests safely. The names differ only by each language's habits.
 
-This section has the .NET and the TypeScript names. The Dart client, for Flutter, has the operations of the
-TypeScript client except for MessagePack and typed rooms, and adds `pause()` and `resume()` for phones;
-[its README](../clients/dart/README.md) lists its names, options and errors.
+This section has the .NET and the TypeScript names. The Dart client, for Flutter, and the Kotlin
+client, for Android and the JVM, have the operations of the TypeScript client except for MessagePack and typed rooms, and
+add `pause()` and `resume()` for phones. Their READMEs list their names, options and errors:
+[Dart](../clients/dart/README.md), [Kotlin and Java](../clients/kotlin/README.md).
 
 | | .NET | TypeScript |
 |---|---|---|

@@ -1,0 +1,237 @@
+package dev.grainwire
+
+import dev.grainwire.support.Missed
+import dev.grainwire.support.changed
+import dev.grainwire.support.json
+import dev.grainwire.support.ok
+import dev.grainwire.support.resynced
+import dev.grainwire.support.scripted
+import dev.grainwire.support.snapshot
+import dev.grainwire.support.value
+import dev.grainwire.support.watch
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.util.Collections
+import java.util.concurrent.Executors
+import kotlin.coroutines.CoroutineContext
+
+/** An app whose handlers cannot keep up with a room, against a gateway the test scripts. */
+class SlowHandlerTest {
+    /** Where an app's handlers run that is busy with something else: nothing runs until the test says so. */
+    private class BusyThread : CoroutineDispatcher() {
+        private val waiting = ArrayDeque<Runnable>()
+
+        /** How many times work of others would have had a turn. */
+        var turns = 0
+            private set
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            waiting.addLast(block)
+        }
+
+        fun runAll() {
+            while (true) {
+                (waiting.removeFirstOrNull() ?: return).run()
+                turns++
+            }
+        }
+    }
+
+    @Test
+    fun `calls that wait for a busy app are limited, and the room carries on from a snapshot`() = scripted {
+        val app = BusyThread()
+        val room = join(
+            connected {
+                handlerDispatcher = app
+                maxPendingHandlerCalls = 10
+            },
+        )
+        val seen = room.watch()
+
+        // Fifty events arrive while the app is busy. The client keeps reading its connection all the while, and the room's
+        // own properties stay current: a request sent after the events is answered.
+        for (seq in 1..50) deliver(changed(seq, seq))
+        val probing = start { room.request("add") }
+        reply(untilSent("cmd/add", 1), ok(50))
+        assertEquals(JsonPrimitive(50), probing.value)
+
+        // The room asks the server for nothing as long as the app has not caught up.
+        pass(14_000)
+        assertEquals(0, sent("sys/sync").size)
+        assertEquals(emptyList<String>(), seen)
+
+        // The app works off what waited: the first snapshot and nine events, not fifty. Then the room asks for the state as
+        // it is now.
+        app.runAll()
+        settle()
+        val sync = sent("sys/sync").single()
+        assertEquals(JsonPrimitive(-1), sync.body["seq"])
+        deliver(snapshot(at = 50, value = 50))
+        reply(sync, resynced)
+        deliver(changed(51, 51))
+        app.runAll()
+
+        // What the app saw is what it sees after a reconnect: events, a snapshot that stands for the ones it missed, and the
+        // events after it.
+        assertEquals(listOf("S0") + (1..9).map { "E$it#$it" } + listOf("S50", "E51#51"), seen)
+        assertEquals(value(50), room.view)
+    }
+
+    @Test
+    fun `kept events whose handler calls were skipped are replayed with the snapshot the room carries on from`() =
+        scripted {
+            val app = BusyThread()
+            val room = join(
+                connected {
+                    handlerDispatcher = app
+                    maxPendingHandlerCalls = 10
+                },
+                snapshot(h = 0),
+            )
+            val seen = room.watch()
+            for (seq in 1..50) deliver(changed(seq, seq, h = seq.toLong()))
+
+            // The room names the last kept event the app was given, not the last one that arrived.
+            app.runAll()
+            settle()
+            val sync = sent("sys/sync").single()
+            assertEquals(json("cmd" to sync.cmd, "ri" to "i1", "se" to "e1", "seq" to -1, "h" to 9), sync.body)
+
+            // The server answers with the newest of what was missed and tells of the rest.
+            val missed = listOf(Missed(49, 49), Missed(50, 50))
+            deliver(snapshot(at = 50, value = 50, h = 50, after = 9, missed = missed, gap = true))
+            reply(sync, resynced)
+            deliver(changed(51, 51, h = 51))
+            app.runAll()
+            val expected = listOf("S0") + (1..9).map { "E$it#${it}h$it" } + listOf("E49h49r", "E50h50r", "S50!", "E51#51h51")
+            assertEquals(expected, seen)
+        }
+
+    @Test
+    fun `a room that is skipping asks again when its snapshot does not come, and names its place after a reconnect`() =
+        scripted {
+            val app = BusyThread()
+            val room = join(
+                connected {
+                    handlerDispatcher = app
+                    maxPendingHandlerCalls = 10
+                },
+                snapshot(h = 0),
+            )
+            val seen = room.watch()
+            for (seq in 1..20) deliver(changed(seq, seq, h = seq.toLong()))
+            app.runAll()
+            settle()
+            val first = sent("sys/sync").single()
+            reply(first, resynced) // and its snapshot is lost
+            val second = untilSent("sys/sync", 2)
+            assertTrue(second.at - first.at in 2000..2100, "asked again after ${second.at - first.at} ms")
+            assertEquals(first.body["h"], second.body["h"])
+
+            reconnected()
+            val rejoin = untilSent("sys/join", 2)
+            assertEquals(JsonPrimitive(9), rejoin.body["h"])
+            deliver(snapshot(at = 20, value = 20, h = 20, after = 9, missed = (10..20).map { Missed(it.toLong(), it) }))
+            app.runAll()
+            assertEquals((10..20).map { "E${it}h${it}r" } + "S20", seen.drop(10))
+        }
+
+    @Test
+    fun `the news that a room is closed or the connection lost reaches an app that is behind`() = scripted {
+        val app = BusyThread()
+        val client = connected {
+            handlerDispatcher = app
+            maxPendingHandlerCalls = 2
+        }
+        val room = join(client)
+        val seen = room.watch()
+        room.onClosed { seen.add("closed ${it.reason}") }
+        client.onStateChange { seen.add("state $it") }
+        for (seq in 1..5) deliver(changed(seq, seq))
+        deliver(json("t" to "\$closed", "room" to "counter/r1", "ri" to "i1", "d" to json("reason" to "kicked")))
+        connection.end()
+        client.close()
+        settle()
+        app.runAll()
+        val expected = listOf("S0", "E1#1", "closed KICKED", "state RECONNECTING", "state DISCONNECTED")
+        assertEquals(expected, seen)
+    }
+
+    @Test
+    fun `other work of the app's thread gets a turn between many handler calls`() = scripted {
+        val app = BusyThread()
+        val room = join(connected { handlerDispatcher = app })
+        val seen = room.watch()
+        for (seq in 1..200) deliver(changed(seq, seq))
+        app.runAll()
+        assertEquals(201, seen.size)
+        assertTrue(app.turns in 6..8, "${app.turns} turns")
+    }
+
+    @Test
+    fun `an app that stays slower than the room gets snapshots, and what it is given never goes backwards`() {
+        val thread = Executors.newSingleThreadExecutor()
+        try {
+            scripted {
+                val room = join(
+                    connected {
+                        handlerDispatcher = thread.asCoroutineDispatcher()
+                        maxPendingHandlerCalls = 5
+                    },
+                )
+                val seen = Collections.synchronizedList(mutableListOf<Pair<Boolean, Int>>())
+                room.onSnapshot<JsonElement> { view, _ -> seen.add(true to view.value) }
+                room.on<JsonElement>("changed") { data, _ ->
+                    seen.add(false to data.value)
+                    Thread.sleep(3)
+                }
+                settle()
+
+                // The room produces events about three times as fast as the app takes them. Every sync is answered with a
+                // snapshot of where the room is.
+                var answered = 0
+                fun answerSyncs(position: Int) {
+                    settle()
+                    for (sync in sent("sys/sync").drop(answered)) {
+                        answered++
+                        deliver(snapshot(at = position, value = position))
+                        reply(sync, resynced)
+                    }
+                }
+                for (seq in 1..300) {
+                    deliver(changed(seq, seq))
+                    answerSyncs(seq)
+                    Thread.sleep(1)
+                }
+
+                // Then the room goes quiet, and the app ends up where the room is.
+                val deadline = System.nanoTime() + 10_000_000_000
+                while (seen.last().second != 300) {
+                    assertTrue(System.nanoTime() < deadline, "The app did not catch up. It saw: $seen")
+                    pass(10)
+                    answerSyncs(300)
+                    Thread.sleep(1)
+                }
+
+                // The app missed events, and was told so with a snapshot each time: an event always follows the event or
+                // the snapshot right before it.
+                val all = seen.toList()
+                assertTrue(all.first().first)
+                assertTrue(all.drop(1).any { it.first }, "there were snapshots")
+                assertTrue(all.count { !it.first } in 1..299, "some events were skipped")
+                for ((before, after) in all.zipWithNext()) {
+                    val (isSnapshot, position) = after
+                    val fits = if (isSnapshot) position >= before.second else position == before.second + 1
+                    assertTrue(fits, "$after came after $before in $all")
+                }
+            }
+        } finally {
+            thread.shutdown()
+        }
+    }
+}

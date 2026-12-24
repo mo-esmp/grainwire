@@ -11,8 +11,9 @@ Thanks for your interest in GrainWire. Issues and pull requests are welcome.
 | `src/GrainWire.Client` | `GrainWire.Client`, the .NET client |
 | `clients/ts` | `@grainwire/client`, the browser client |
 | `clients/dart` | `grainwire`, the Dart and Flutter client |
+| `clients/kotlin` | `grainwire-client`, the Kotlin and Java client |
 | `tests/GrainWire.Tests` | .NET tests: room pipeline, persistence, wire format, gateway, failover, the .NET client |
-| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript and Dart tests |
+| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript, Dart and Kotlin tests |
 | `tests/blazor-e2e` | The browser tests of the samples' Blazor clients |
 | `samples/Chess` | The chess sample and its browser test |
 | `bench/GrainWire.Bench` | The benchmark |
@@ -54,6 +55,12 @@ command, which runs them again in a browser:
 
 ```bash
 cd clients/dart && dart pub get --no-example && dart test && dart test -p chrome
+```
+
+So do the Kotlin client's. They need a JDK 17 or later:
+
+```bash
+cd clients/kotlin && ./gradlew build
 ```
 
 The chess sample's browser test needs Playwright's Chromium once

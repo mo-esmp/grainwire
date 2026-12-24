@@ -13,8 +13,9 @@ There are three kinds of checks:
 ## The numbered list
 
 Each client has at least one test for each number, with the number at the start of the test's name:
-`C07: repairs a gap in the middle of the stream`, or `C07_Repairs_a_gap_in_the_middle_of_the_stream`
-in C#. `node clients/check-conformance.mjs <results>...` reads the results of a client's test run and
+`C07: repairs a gap in the middle of the stream`, `C07_Repairs_a_gap_in_the_middle_of_the_stream`
+in C#, or `C07 repairs a gap in the middle of the stream` in Kotlin.
+`node clients/check-conformance.mjs <results>...` reads the results of a client's test run and
 fails when no test ran for a number, or when one of its tests was skipped or failed. CI runs it after
 the tests of each client. A number keeps its meaning: a scenario that is dropped leaves its number unused, and a new one takes the next.
 

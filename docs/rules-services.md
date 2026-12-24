@@ -186,7 +186,7 @@ went wrong:
 
 ### Timeouts and the clients
 
-A client waits `RequestTimeout` for a reply (15 s by default in both clients) and sends a request without a reply
+A client waits `RequestTimeout` for a reply (15 s by default in the clients) and sends a request without a reply
 again every `RetryInterval` (3 s). A retry of a command reaches the room under the same command id and does not run
 the command twice. A client that has no reply after `RequestTimeout` reports the outcome as unknown
 (`OutcomeUnknownException`, `OutcomeUnknownError`).
