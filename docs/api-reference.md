@@ -227,7 +227,7 @@ covered in [Hosting](hosting.md) and [Security](security.md); the gateway's opti
 `AuthenticationResult.Success(player, claims, expiresAt)` or `AuthenticationResult.Fail(reason)`.
 `expiresAt` (a `DateTimeOffset?`, read back as `ExpiresAt`) is when the client's token stops being
 valid: the gateway closes the connection then, at most `GrainWireGatewayOptions.ExpirySpread` (5 s by
-default) later, with `0xA0`, and both clients reconnect at once with a fresh token. `null`, the
+default) later, with `0xA0`, and the clients reconnect at once with a fresh token. `null`, the
 default, lets the connection stay until it ends for another reason. An `expiresAt` that has already
 passed refuses the client with `0x86`. See [Security](security.md#authentication).
 
@@ -272,8 +272,12 @@ are the ones a member gets: the handler's own code or `rejected`, `forbidden`, `
 
 ## The client API
 
-Both clients do the same work: connect, join rooms, deliver events in order, catch up after a
+The clients do the same work: connect, join rooms, deliver events in order, catch up after a
 reconnect, and retry requests safely. The names differ only by each language's habits.
+
+This section has the .NET and the TypeScript names. The Dart client, for Flutter, has the operations of the
+TypeScript client except for MessagePack and typed rooms, and adds `pause()` and `resume()` for phones;
+[its README](../clients/dart/README.md) lists its names, options and errors.
 
 | | .NET | TypeScript |
 |---|---|---|
@@ -433,7 +437,7 @@ What you can do with a room:
 |---|---|---|
 | `room.RequestAsync<TResult>(name, data)` | `room.request<TResult>(name, data)` | Sends a command and waits. Completes with the handler's return value once the command has committed. See [Errors](#errors). |
 | `room.RequestAsync(name, data)` | | The same, when you do not need the return value. |
-| `room.Send(name, data)` | `room.send(name, data)` | Sends a command and does not wait. Nothing tells you whether it was applied. |
+| `room.Send(name, data)` | `room.send(name, data)` | Sends a command and does not wait. Nothing tells you whether it was applied. Fails at once with `NotConnectedException` / `NotConnectedError` when it cannot be sent now, also while the client is connected again and the room is not yet. |
 | `room.SyncAsync()` | `room.sync()` | Checks the room against the server now. Use it after an unknown outcome. |
 | `room.GetHistoryAsync(limit, before)` | `room.history({ limit, before })` | Reads a page of the events the room keeps, backwards. See [Kept events](#kept-events). |
 | `room.LeaveAsync()` | `room.leave()` | Stops following the room on this connection. The player stays a member until the server's grace period ends. |
@@ -602,7 +606,7 @@ A request or a join fails with one of these:
 | `RejectedException` | `RejectedError` | The room refused it. Nothing changed. `Reason` is the text and `Code` the code the room passed to `Reject`. | Show the reason. |
 | `RoomException` | `RoomError` | It could not be processed. Nothing changed. `Code` says why, for example `room-not-found` or `handler-error`. | Show an error. |
 | `OutcomeUnknownException` | `OutcomeUnknownError` | No reply came in time. The command may or may not have been applied. | Call `SyncAsync` / `sync` and look at the state. |
-| `NotConnectedException` | `NotConnectedError` | Not sent: there is no connection right now. | Ask the user to try again once the connection is back. |
+| `NotConnectedException` | `NotConnectedError` | Not sent: there is no connection right now, or, for `Send` / `send`, the room has not been joined again yet after a reconnect. | Ask the user to try again once the connection is back. |
 | `NotSentException` | `NotSentError` | Not sent, and trying again would not help: the server does not take the request at the MQTT QoS of `CommandQoS` / `commandQos`, or (.NET only) the request is larger than the server accepts, or the connection is in MessagePack and the request holds a number it cannot carry (`1e400`). Nothing changed. Reported at once, without waiting for a reply. | Lower `CommandQoS`, send less, or send the number as a string. |
 | `RoomClosedException` | `RoomClosedError` | The room has ended for this client. | Stop using the room. |
 | `ConnectException` | `ConnectError` | The first connection failed. Only from `ConnectAsync` / `connect`. | Check the address and the token. When the message names two protocol versions, use a client that speaks the server's. |

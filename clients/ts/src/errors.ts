@@ -33,10 +33,13 @@ export class OutcomeUnknownError extends Error {
   }
 }
 
-/** The request was not sent because there is no connection right now. */
+/**
+ * The request was not sent because there is no connection right now, or, for a `send()`, because the room has not been
+ * joined again yet after a reconnect.
+ */
 export class NotConnectedError extends Error {
-  constructor() {
-    super("Not connected.");
+  constructor(message = "Not connected.") {
+    super(message);
     this.name = "NotConnectedError";
   }
 }

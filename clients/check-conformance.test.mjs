@@ -28,6 +28,19 @@ const formats = {
       return JSON.stringify({ testResults: [{ assertionResults }] });
     },
   },
+  "dart test": {
+    file: "results.jsonl",
+    write: (tests) => {
+      const events = tests.flatMap(({ number, outcome }, id) => {
+        const name = number ? `a room ${number}: does what it must` : "a room does something of its own, unlike C01";
+        return [
+          { type: "testStart", test: { id, name } },
+          { type: "testDone", testID: id, result: outcome === "failed" ? "failure" : "success", skipped: outcome === "skipped", hidden: false },
+        ];
+      });
+      return events.map((event) => `${JSON.stringify(event)}\n`).join("");
+    },
+  },
   "dotnet test": {
     file: "results.trx",
     write: (tests) => {

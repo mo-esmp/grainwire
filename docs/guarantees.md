@@ -53,7 +53,7 @@ a handler marks: those the app does see, each one, for as long as the room keeps
   16,384 in a room, and the results its handlers returned, up to 2 MiB in a room. A retry of a
   command it remembers gets the first outcome instead of running again. If that result is no
   longer kept, or the room cannot read back what it remembers, the retry gets `unavailable` and is
-  not run. Both clients stop retrying when the request times out, 15 s by default, well inside 10
+  not run. The clients stop retrying when the request times out, 15 s by default, well inside 10
   minutes. A room that runs more than 16,384 commands while a request is still being retried (more
   than about 1,000 a second, for the default timeout) forgets the oldest of them, and a retry of
   one of those runs again. In a persistent room this memory is saved with the room.

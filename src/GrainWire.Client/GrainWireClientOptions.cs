@@ -159,6 +159,9 @@ public sealed class GrainWireClientOptions
     public Action<UserChannel>? OnUserChannel { get; set; }
 
     /// <summary>Returns a checked copy, so later changes to these options do not affect a running client.</summary>
+    /// <summary>The time of day, which goes on while the device sleeps. Tests put their own clock here.</summary>
+    internal TimeProvider TimeOfDay { get; set; } = TimeProvider.System;
+
     internal GrainWireClientOptions Validated()
     {
         GrainWireClientOptions copy = (GrainWireClientOptions)MemberwiseClone();

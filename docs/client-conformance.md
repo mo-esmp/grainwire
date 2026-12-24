@@ -64,6 +64,9 @@ These need a server, or a stand-in for the MQTT library, that sends what the tes
 | C30 | Hold a command back while its room could not be joined again yet. |
 | C31 | Leave a room whose join has an unknown outcome: no reply, or no snapshot after it. |
 | C32 | Stay on its epoch when the snapshot that answers a sync is lost and a late one of an older epoch arrives in its place. |
+| C35 | Not send a request again once its time is up, and report an unknown outcome. Also when no timer ran in the meantime because the device slept or the app was paused, and the room is joined again before the first one does. |
+| C36 | Not send a leave again once its room is joined anew, whether the app asked for the leave or it cleans up after a join of unknown outcome. |
+| C37 | Fail a command without a reply (`noreply`) at once while its room is not joined on the current connection: in the moment the client is connected again, and while the join has to be tried again. Send it from the snapshot of the join on. |
 
 ### Files
 

@@ -24,6 +24,13 @@ internal sealed class PendingRequest(string commandId, RequestKind kind, string 
     /// <summary>When the request is given up, on the client's clock.</summary>
     public long Deadline { get; } = deadline;
 
+    /// <summary>
+    /// When the request is given up, by the time of day. The client's clock can stand still while the device sleeps.
+    /// </summary>
+    public required DateTimeOffset ExpiresAt { get; init; }
+
+    public bool IsOverdue(long now, DateTimeOffset timeOfDay) => now >= Deadline || timeOfDay >= ExpiresAt;
+
     public long LastSentAt { get; set; }
 
     /// <summary>

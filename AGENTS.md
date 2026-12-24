@@ -20,9 +20,10 @@ differs from it.
 | `src/GrainWire.Rules` | Package `GrainWire.Rules`: rules rooms, whose rules run as an HTTP service in any language. `RulesRoomGrain` and `PresenceRulesRoomGrain`, `RulesOptions` and `AddRules`. Its internals are in `Internal/`: the client (slots, timeout, bounded read), the request writer and signer, the decision reader and its checks, the views. It references `GrainWire.Abstractions` only, and uses its public and protected API and one internal hook of `RoomGrain`, `HoldsEmptyRoom`, which keeps an in-memory room with no member until its departures are delivered. |
 | `src/Shared` | Source linked into more than one package, not a project of its own: the MessagePack codec (`MessagePack/`), internal in `GrainWire.Server` and `GrainWire.Client`, and linked into the benchmark. |
 | `clients/ts` | Package `@grainwire/client`: the browser client in TypeScript, on MQTT.js. Tests in `test/` (Vitest, fast-check). |
+| `clients/dart` | Package `grainwire` (pub.dev): the client for Dart and Flutter, on `mqtt5_client`, which only `lib/src/transport/` names. Tests in `test/`, a Flutter app for the chess sample in `example/`. It has a version and a changelog of its own. |
 | `clients/check-conformance.mjs` | The check, on the results of a client's test run, that a test ran and passed for every number in `docs/client-conformance.md`; its own tests are beside it. |
 | `tests/GrainWire.Tests` | The .NET tests: the room pipeline through a fake gateway, persistence, the wire format, the gateway and failover on Orleans test clusters, the dashboard's API, and the .NET client (`Client/`). Shared rooms and fixtures are in `Support/`. |
-| `tests/GrainWire.TestHost` | A server with fault injection that the TypeScript tests start. It compiles `tests/GrainWire.Tests/Support/TestRooms.cs` and `ContractRooms.cs` as linked files, and its build writes the contract of the test rooms to `clients/ts/test/generated/contracts.ts`, which is committed and which a .NET test compares with what the generator writes. |
+| `tests/GrainWire.TestHost` | A server with fault injection that the TypeScript and Dart tests start. It compiles `tests/GrainWire.Tests/Support/TestRooms.cs` and `ContractRooms.cs` as linked files, and its build writes the contract of the test rooms to `clients/ts/test/generated/contracts.ts`, which is committed and which a .NET test compares with what the generator writes. |
 | `tests/blazor-e2e` | The browser tests of the two Blazor WebAssembly clients (Playwright, a Node package outside the solution): they start the chess and chat servers and each client's development server, on ports of their own ([the design](docs/specs/2026-11-30-blazor-browser-test-design.md)). |
 | `samples/Chess` | The chess sample: the room's contract (`Chess.Contracts`, whose build writes `Chess.WebClient/src/chess.contract.ts`), the server (`Chess.Server`), a browser client (`Chess.WebClient`) with its Playwright tests, the dashboard's among them, a Blazor WebAssembly client (`Chess.BlazorClient`), tested in `tests/blazor-e2e`, and a second server whose rules room calls a rules service in Python (`Chess.BridgeServer`, `rules-python/`, with its own tests). |
 | `samples/Feed` | The feed sample, which shows kept events (message retention): the room's contract (`Feed.Contracts`, whose build writes `Feed.WebClient/src/feed.contract.ts`), the server with the announcements endpoint (`Feed.Server`), and a browser client (`Feed.WebClient`) with its Playwright tests. Its feeds have a storage provider, so history outlives the readers. |
@@ -52,8 +53,18 @@ The TypeScript client (its integration tests start `tests/GrainWire.TestHost` an
 cd clients/ts && npm ci && npm run typecheck && npm test
 ```
 
-`npm run traces` there writes `docs/protocol-golden/ordering/random.json` anew, after a change to the simulation or to
-an ordering rule. `npm run test:conformance` runs the tests and then checks that one ran and passed for every number
+The Dart client (the Dart SDK comes with Flutter; the live tests start the same test host; the tests run on the Dart VM and
+in Chrome, whose path `CHROME_EXECUTABLE` can name; the example needs Flutter):
+
+```
+cd clients/dart && dart pub get --no-example && dart format . && dart analyze lib test
+cd clients/dart && dart test --file-reporter json:test-results.jsonl && node ../check-conformance.mjs test-results.jsonl
+cd clients/dart && dart test -p chrome --file-reporter json:test-results-chrome.jsonl && node ../check-conformance.mjs test-results-chrome.jsonl
+cd clients/dart/example && flutter pub get && flutter analyze && flutter test
+```
+
+`npm run traces` in `clients/ts` writes `docs/protocol-golden/ordering/random.json` anew, after a change to the simulation or to
+an ordering rule. `npm run test:conformance` there runs the tests and then checks that one ran and passed for every number
 of `docs/client-conformance.md`. For the .NET client, and for the check itself (delete old results first):
 
 ```
@@ -123,9 +134,9 @@ style in `.editorconfig` is not enforced by the build, so follow it by hand; the
 * **A room processes one operation at a time.** `RoomGrain` is non-reentrant and refuses `[Reentrant]`, `[MayInterleave]`, `[AlwaysInterleave]` and `[ReadOnly]` at startup; framework timers do not interleave. Never weaken this: handlers rely on it to need no locks.
 * **Commit, then publish.** A room sends nothing until its state is committed: a rejection, an exception or a failed save drops the outbox. Any new way for a room to send must go through the outbox. An event sent with `keep: true` joins the room's history in the same commit, so it is kept exactly when its command commits ([the design](docs/specs/2026-11-30-message-retention-design.md)). Restoring the state is automatic only in the default `RollbackMode.Copy`. With `RollbackMode.None` a rejection is trusted to have changed nothing (except the one `RoomPayload.As<T>()` throws for a payload it cannot read), so the handler must validate before it changes anything. After an exception, a room with storage reloads its last saved state, and an in-memory room keeps whatever the handler changed.
 * **The room is the authority.** It re-checks membership, role and room identity on every command; the gateway's checks are a first filter, never the only one.
-* **The two clients behave the same.** `GrainWire.Client` and `@grainwire/client` implement the same ordering, catch-up, sync, reconnect and retry rules. A fix in one is checked against the other, and fixed there too when it has the same fault. A rule of ordering gets a trace in `docs/protocol-golden/ordering`, which the tests of every client run, and a behaviour that every client must have gets a number in `docs/client-conformance.md`, which the name of a test in each client starts with.
+* **The clients behave the same.** `GrainWire.Client`, `@grainwire/client` and `grainwire` (Dart) implement the same ordering, catch-up, sync, reconnect and retry rules. A fix in one is checked against the others, and fixed there too when they have the same fault. MessagePack is in the first two only, and `pause()` and `resume()` in the Dart client only. A rule of ordering gets a trace in `docs/protocol-golden/ordering`, which the tests of every client run, and a behaviour that every client must have gets a number in `docs/client-conformance.md`, which the name of a test in each client starts with.
 * **`docs/guarantees.md` is a promise to users.** A change that weakens one needs an issue and the owner's decision first.
-* **The wire format is shared** by the gateway, both clients and clients others write from `docs/protocol.md`. A change to it updates `docs/protocol.md`, `docs/protocol-golden` and its MessagePack form in `docs/protocol-golden/msgpack` in the same change; both the .NET and the TypeScript tests read those files.
+* **The wire format is shared** by the gateway, the clients and clients others write from `docs/protocol.md`. A change to it updates `docs/protocol.md`, `docs/protocol-golden` and its MessagePack form in `docs/protocol-golden/msgpack` in the same change; the tests of every client read the JSON files, the .NET and the TypeScript tests the MessagePack ones.
 * **The rules protocol is shared** by `GrainWire.Rules` and the rules services others write from `docs/rules-protocol.md`, as the wire format is with clients. A change to it updates `docs/rules-protocol.md` and `docs/rules-golden` in the same change; the .NET tests read those files. A change that would break a version 1 service is version 2.
 * The gateway and the .NET client are on MqttWire ([the design](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md), [ADR 0003](docs/adr/0003-mqttwire.md)). Keep MqttWire's types out of the public API. MQTTnet's client stays in the tests and the benchmark only, so that the gateway is checked by an MQTT implementation that is not MqttWire's.
 
@@ -152,6 +163,7 @@ Follow `.editorconfig`; these supplement it:
 * Nullable reference types are on. No `!` without a comment saying why it is safe.
 * Every public type and member has XML documentation, and so does any internal one whose signature does not say enough. Say what the signature cannot: what a `false` or a rejection means, what throws and why, whether a failed call changes state. A comment in the code says why, not what.
 * TypeScript is `strict`, with `noUncheckedIndexedAccess`. `npm run typecheck` covers `src` and `test`.
+* Dart follows `clients/dart/analysis_options.yaml` (strict modes, lines of 120) and `dart format`. Every public member has documentation.
 
 ## Testing
 
@@ -173,8 +185,8 @@ Follow `.editorconfig`; these supplement it:
 
 ## Build, CI & Docs
 
-* Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too. For a change to a sample, a client, the gateway or the dashboard, run the chess sample's browser tests, the feed sample's and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
-* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack, for both frameworks; the TypeScript typecheck, build, tests and pack, with the test host on each runtime; after the tests of each client, the conformance check on their results; and that check's own tests. The browser tests run only locally. A green run on Windows is not enough, since timing differs; check CI after every push.
+* Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too; for one in `clients/dart`, its commands above. For a change to a sample, a client, the gateway or the dashboard, run the chess sample's browser tests, the feed sample's and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
+* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack, for both frameworks; the TypeScript typecheck, build, tests and pack, with the test host on each runtime; after the tests of each client, the conformance check on their results; and that check's own tests. The Dart client has a workflow of its own (`dart.yml`), which runs when the client, the server or the protocol files change. The browser tests of the samples run only locally. A green run on Windows is not enough, since timing differs; check CI after every push.
 * `docs/specs` is the authority. Code that has to diverge from a spec records it in `docs/adr` (or updates the spec) in the same pull request. A change to an approved design is written as a dated amendment design that names the section it amends.
 * Keep these in step with the code in the same pull request:
   * `CHANGELOG.md`: an entry for every change a user can see, by package.
@@ -185,7 +197,7 @@ Follow `.editorconfig`; these supplement it:
   * `docs/contracts.md`: whenever a contract attribute, what the generator writes, a check (`GW…`) or the TypeScript a .NET type becomes changes.
   * `docs/security.md`: whenever a limit, a default or a check changes.
   * `docs/dashboard.md`: whenever the dashboard's page, its API or who may open it changes.
-  * `README.md` and `clients/ts/README.md`: whenever usage changes.
+  * `README.md`, `clients/ts/README.md` and `clients/dart/README.md`: whenever usage changes; `clients/dart/CHANGELOG.md` too, for what a user of that package can see.
 
 ## Branches, Commits & Pull Requests
 
@@ -194,4 +206,4 @@ Follow `.editorconfig`; these supplement it:
 * Commit only the files of the change; leave unrelated local files untracked.
 * Pull request title: `#<IssueNumber> - <IssueTitle>`, e.g. `#10 - Step 7: measure GrainWire on MqttWire and write it up`; the squash commit on `main` takes it, with the PR number appended. The description links the issue with `Closes #<IssueNumber>`. A pull request without an issue takes one imperative sentence as its title.
 * Answer each review comment in its thread. Resolve the thread when the change is pushed; leave it open when the answer is a disagreement or a deferral to another issue.
-* Tags, GitHub releases and publishing to nuget.org or npm are the owner's call. Ask first. Nothing has been published yet.
+* Tags, GitHub releases and publishing to nuget.org, npm or pub.dev are the owner's call. Ask first. Nothing has been published yet.

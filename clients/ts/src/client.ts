@@ -211,8 +211,8 @@ export interface TypedRoom<C extends RoomContract> extends Omit<Room<C["view"]>,
 /** A message as it is published: JSON text or MessagePack bytes. */
 type Payload = string | Uint8Array;
 
-/** "cleanup" is the leave that follows a join of unknown outcome; it is over once the room is joined anew. */
-type RequestKind = "join" | "sync" | "leave" | "cleanup" | "command";
+/** A "leave" is over once the room is joined anew. */
+type RequestKind = "join" | "sync" | "leave" | "command";
 
 interface Pending {
   cmd: string;
@@ -455,11 +455,12 @@ export class GrainWireClient {
     const room = new Room<TView>(this, type, id, options.data, this.settings);
     this.rooms.set(key, room as Room<unknown>);
 
-    // A leave that cleans up after an earlier join of this room must not go out again from here on. The server cannot
-    // tell which join a leave belongs to, so a second copy that arrives after this join would end this membership,
-    // while the room here believes it is joined. The copy already sent is ahead of this join and does no harm.
+    // A leave of this room must not go out again from here on, whether the app asked for it or it cleans up after an
+    // earlier join. The server cannot tell which join a leave belongs to, so a second copy that arrives after this join
+    // would end this membership, while the room here believes it is joined. The copy already sent is ahead of this join
+    // and does no harm.
     for (const pending of [...this.pending.values()]) {
-      if (pending.kind === "cleanup" && pending.roomKey === key) this.settle(pending, undefined, undefined);
+      if (pending.kind === "leave" && pending.roomKey === key) this.settle(pending, undefined, undefined);
     }
 
     try {
@@ -478,7 +479,7 @@ export class GrainWireClient {
 
       // The server may have this connection in the room all the same: the reply was lost, or no snapshot followed
       // it. Stop the room's events from coming here. A gateway that never saw the join answers "left" as well.
-      if (outcomeUnknown && this._connected) void this.request("cleanup", key, "sys/leave", {}, 5_000).catch(() => undefined);
+      if (outcomeUnknown && this._connected) void this.request("leave", key, "sys/leave", {}, 5_000).catch(() => undefined);
       throw error;
     }
   }
@@ -536,11 +537,14 @@ export class GrainWireClient {
   }
 
   /** @internal Fire-and-forget. */
-  send(roomKey: string, path: string, body: Record<string, unknown>): void {
+  send(room: Room<unknown>, path: string, body: Record<string, unknown>): void {
     if (this._state !== "connected") throw new NotConnectedError();
     const notSent = this.neverSent();
     if (notSent) throw notSent;
-    this.publishNow(`rooms/${roomKey}/${path}`, write({ ...body, cmd: newId(), noreply: true }, this.format));
+
+    // The gateway would refuse it, and nobody would hear of that: there is no reply to a command sent this way.
+    if (!room._takesCommands) throw new NotConnectedError("The room has not been joined again yet.");
+    this.publishNow(`rooms/${room.key}/${path}`, write({ ...body, cmd: newId(), noreply: true }, this.format));
   }
 
   /**
@@ -742,8 +746,17 @@ export class GrainWireClient {
   // ---------------------------------------------------------------- messages
 
   private publish(pending: Pending): void {
-    pending.lastSentAt = Date.now();
+    const now = Date.now();
     if (this._state !== "connected") return; // it stays pending and is sent after the reconnect
+
+    // Timers can be late: they stand still while a device sleeps. The server remembers a command id for 10 minutes
+    // only, so a command that is sent again long after its time was up could run twice.
+    if (now >= pending.deadline) {
+      this.settle(pending, undefined, new OutcomeUnknownError(pending.cmd));
+      return;
+    }
+
+    pending.lastSentAt = now;
     const notSent = this.neverSent();
     if (!notSent) {
       this.publishNow(pending.topic, inFormat(pending.payload, this.format));
@@ -848,6 +861,9 @@ export class Room<TView = unknown> {
   private _you: Member | undefined;
   private _closedReason: ClosedReason | "left" | undefined;
   private attached = false;
+
+  /** A snapshot came while the connection was not joined yet: the server has accepted the join, and its reply is next. */
+  private accepted = false;
   private joinedOnce = false;
   /** The user channel was taken away on the server: its place is no use in the channel that replaces it. */
   private placeLost = false;
@@ -964,10 +980,14 @@ export class Room<TView = unknown> {
     return this.interpret(reply) as TResult;
   }
 
-  /** Sends a command without waiting for a reply. */
+  /**
+   * Sends a command without waiting for a reply. Throws NotConnectedError when it was not sent: there is no connection,
+   * or there is a new one and the room has not been joined again on it yet. That can be so while the client's `state`
+   * is "connected", also in a handler of `onStateChange`. A `request` waits for the room instead.
+   */
   send(name: string, data?: unknown): void {
     this.ensureOpen();
-    this.client.send(this.key, `cmd/${name}`, { ri: this.engine.current.ri, d: data });
+    this.client.send(this as Room<unknown>, `cmd/${name}`, { ri: this.engine.current.ri, d: data });
   }
 
   /**
@@ -1048,6 +1068,14 @@ export class Room<TView = unknown> {
     return this.attached;
   }
 
+  /**
+   * @internal True when the server takes a command from this connection now, as far as the client knows. A handler that
+   * is given the snapshot of a join can send at once: the snapshot comes before the reply.
+   */
+  get _takesCommands(): boolean {
+    return this.attached || this.accepted;
+  }
+
   /** @internal */
   _joined(now: number): void {
     this.attached = true;
@@ -1101,7 +1129,7 @@ export class Room<TView = unknown> {
 
   /** @internal */
   _disconnected(): void {
-    this.attached = false;
+    this.detach();
     this.syncing = false;
     this.nextRejoinAt = undefined; // the reconnect joins again
     this.syncOnceJoined = false; // and that join names the place
@@ -1128,7 +1156,7 @@ export class Room<TView = unknown> {
   _notJoined(): Promise<void> {
     if (!this.closed) {
       // Detached, so that a join which fails for a passing reason is tried again (see retryRejoinLater).
-      this.attached = false;
+      this.detach();
       if (this.nextRejoinAt !== undefined) return Promise.resolve();
     }
 
@@ -1177,6 +1205,7 @@ export class Room<TView = unknown> {
       return;
     }
 
+    if (isSnapshot(envelope) && this.client._connected) this.accepted = true;
     const actions = isSnapshot(envelope) ? this.engine.receiveSnapshot(envelope, now) : this.engine.receiveEvent(envelope, now);
     this.apply(actions);
   }
@@ -1208,20 +1237,25 @@ export class Room<TView = unknown> {
       // Every player has a channel, so one that is gone (lost with its silo, say) is joined again, which creates it
       // anew. Its handlers stay. Its place belonged to the channel that is gone: the next join asks for the new one's
       // kept notices from the start.
-      this.attached = false;
+      this.detach();
       this.placeLost = true;
       this.retryRejoinLater();
       return;
     }
 
     this._closedReason = reason;
-    this.attached = false;
+    this.detach();
     this.client._forget(this as Room<unknown>);
     for (const waiter of [...this.readyWaiters]) waiter.reject(new RoomClosedError(reason));
     this.readyWaiters.clear();
     if (notify && reason !== "left") {
       for (const handler of [...this.closedHandlers]) handler({ reason, message });
     }
+  }
+
+  private detach(): void {
+    this.attached = false;
+    this.accepted = false;
   }
 
   /** Schedules another join, a little later each time (with jitter, so many clients do not all return at once). */
@@ -1245,7 +1279,7 @@ export class Room<TView = unknown> {
       } else if (reply.code === "not-member") {
         this._close("removed", undefined, true);
       } else if (reply.code === "not-joined") {
-        this.attached = false;
+        this.detach();
         void this._rejoin();
       }
     } catch {
