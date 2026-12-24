@@ -608,6 +608,7 @@ public sealed class GrainWireClient : IAsyncDisposable
             }
 
             string? player = null;
+            string? unknownProtocol = null;
             bool userChannel = false;
             WireFormat format = WireFormat.Json;
             IReadOnlyList<MqttWireUserProperty> properties = connected.UserProperties;
@@ -616,6 +617,14 @@ public sealed class GrainWireClient : IAsyncDisposable
                 if (properties[i].Name == Wire.PlayerProperty)
                 {
                     player ??= properties[i].Value;
+                }
+                else if (properties[i].Name == Wire.ProtocolProperty)
+                {
+                    // A property can come more than once: every value counts, whatever their order.
+                    if (properties[i].Value != Wire.ProtocolVersion)
+                    {
+                        unknownProtocol ??= properties[i].Value;
+                    }
                 }
                 else if (properties[i].Name == Wire.UserChannelProperty)
                 {
@@ -626,6 +635,15 @@ public sealed class GrainWireClient : IAsyncDisposable
                     // Whatever was asked: the server has decided, and writes and reads this connection so.
                     format = WireFormat.MessagePack;
                 }
+            }
+
+            // Nothing is sent or read in a protocol this client does not know. After a first connection the client keeps
+            // trying, with its back-off: while servers are being updated, the next one may speak this version.
+            if (unknownProtocol is not null)
+            {
+                throw new ConnectException(
+                    $"The server speaks version {unknownProtocol} of the GrainWire protocol, and this client speaks version {Wire.ProtocolVersion}.",
+                    null);
             }
 
             inbox.Format = format;

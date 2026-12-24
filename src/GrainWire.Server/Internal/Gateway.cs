@@ -35,6 +35,9 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
     private static readonly MqttPublishResult s_badTopic = MqttPublishResult.Refuse(MqttReasonCode.NotAuthorized, "Clients may only publish to rooms/{type}/{id}/cmd/{name} or rooms/{type}/{id}/sys/{name}.");
     private static readonly MqttPublishResult s_rateLimited = MqttPublishResult.Refuse(MqttReasonCode.QuotaExceeded, Wire.Codes.RateLimited);
     private static readonly MqttPublishResult s_tooManyRequests = MqttPublishResult.Refuse(MqttReasonCode.QuotaExceeded, Wire.Codes.TooManyRequests);
+    // Tells a client, in CONNACK, which version of docs/protocol.md this gateway speaks. The client decides whether it can
+    // go on; a client that finds no such property takes it for version 1.
+    private static readonly MqttWireUserProperty s_protocolVersion = new("gw-protocol", "1");
     // Tells a client, in CONNACK, that it may join its user channel.
     private static readonly MqttWireUserProperty s_userChannelOffered = new("gw-user-channel", "1");
     // Tells a client, in CONNACK, that the connection is in MessagePack.
@@ -219,10 +222,10 @@ internal sealed partial class Gateway : IGatewayObserver, IMqttWireHandler
         MqttWireUserProperty player = new("gw-player", result.Player.Value);
         return MqttConnectResult.Accept(connection, (_options.UserChannels, format) switch
         {
-            (false, WireFormat.Json) => [player],
-            (true, WireFormat.Json) => [player, s_userChannelOffered],
-            (false, _) => [player, s_messagePackGranted],
-            (true, _) => [player, s_userChannelOffered, s_messagePackGranted],
+            (false, WireFormat.Json) => [player, s_protocolVersion],
+            (true, WireFormat.Json) => [player, s_protocolVersion, s_userChannelOffered],
+            (false, _) => [player, s_protocolVersion, s_messagePackGranted],
+            (true, _) => [player, s_protocolVersion, s_userChannelOffered, s_messagePackGranted],
         });
     }
 

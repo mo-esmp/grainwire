@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { OrderingEngine } from "../src/ordering.js";
 import type { OrderingAction, OrderingOptions } from "../src/ordering.js";
 import type { EventEnvelope, SnapshotEnvelope } from "../src/protocol.js";
+import { simulate } from "./simulation.js";
 
 const options: OrderingOptions = { gapWaitMs: 250, syncIntervalMs: 15_000, syncRetryMs: 2_000, maxBuffered: 2_000 };
 const room = "counter/r1";
@@ -236,115 +237,11 @@ describe("OrderingEngine", () => {
 
 // ---------------------------------------------------------------- randomized network behaviour
 
-type Packet =
-  | { kind: "event"; event: EventEnvelope }
-  | { kind: "snapshot"; snapshot: SnapshotEnvelope }
-  | { kind: "resynced"; id: number; askedAt: number; se: string; at: number };
-
-interface Step {
-  /** 0 = the room restarts, otherwise an event. */
-  op: number;
-  /** The packet is lost. */
-  drop: boolean;
-  /** A copy of the packet arrives after it. */
-  duplicate: boolean;
-  /** How long the packet takes, in milliseconds. */
-  delay: number;
-  /** How much longer than a few milliseconds the copy takes. Mostly 0. */
-  late: number;
-}
-
-/**
- * Simulates a room that produces events (and sometimes restarts into a new epoch) and a network that may drop,
- * duplicate and delay anything. Sync requests are answered with a snapshot and then "resynced", which says which
- * snapshot that was. Both travel the same network, and the snapshot can be lost on it while the reply arrives.
- */
-function simulate(steps: Step[]): {
-  delivered: { se: string; seq: number }[];
-  baselines: { se: string; at: number; index: number }[];
-  finalClient: { se: string | undefined; seq: number };
-  finalServer: { se: string; seq: number };
-} {
-  let now = 0;
-  let epoch = 1;
-  let position = 0;
-  let syncs = 0;
-  let current: Step = { op: 1, drop: false, duplicate: false, delay: 0, late: 0 };
-  const engine = new OrderingEngine(options, now);
-  const inFlight: { at: number; packet: Packet }[] = [];
-  const delivered: { se: string; seq: number }[] = [];
-  const baselines: { se: string; at: number; index: number }[] = [];
-
-  const transmit = (packet: Packet, step: Step, delay: number): void => {
-    if (step.drop) return;
-    inFlight.push({ at: now + delay, packet });
-    if (step.duplicate) inFlight.push({ at: now + delay + 7 + step.late, packet });
-  };
-
-  // The server answers a sync with a snapshot and then "resynced". Until the network calms down the answer may take
-  // seconds, or a copy of its snapshot may arrive seconds later.
-  const answerSync = (reliable: boolean): void => {
-    const sent = snapshot(position, `e${epoch}`);
-    const answer: Packet = { kind: "snapshot", snapshot: sent };
-    const delay = reliable ? 1 : current.duplicate ? 30 : 30 + current.late;
-    if (reliable || !current.drop) inFlight.push({ at: now + delay, packet: answer });
-    inFlight.push({ at: now + delay, packet: { kind: "resynced", id: ++syncs, askedAt: now, se: sent.se, at: sent.at } });
-    if (!reliable && current.duplicate) inFlight.push({ at: now + delay + 7 + current.late, packet: answer });
-  };
-
-  const apply = (actions: OrderingAction[], reliable: boolean): void => {
-    for (const action of actions) {
-      if (action.kind === "event") delivered.push({ se: action.event.se, seq: action.event.seq });
-      else if (action.kind === "snapshot") baselines.push({ se: action.snapshot.se, at: action.snapshot.at, index: delivered.length });
-      else answerSync(reliable);
-    }
-  };
-
-  const arrive = (packet: Packet): OrderingAction[] => {
-    if (packet.kind === "event") return engine.receiveEvent(packet.event, now);
-    if (packet.kind === "snapshot") return engine.receiveSnapshot(packet.snapshot, now);
-
-    // Like the client, the simulation waits for one answer at a time, and not for longer than five seconds.
-    return packet.id === syncs && now - packet.askedAt < 5_000 ? engine.confirmResynced({ ri: "i1", se: packet.se, at: packet.at }, now) : [];
-  };
-
-  const advance = (to: number, reliable: boolean): void => {
-    while (now < to) {
-      now += 10;
-      inFlight.sort((a, b) => a.at - b.at);
-      while (inFlight.length > 0 && inFlight[0]!.at <= now) {
-        apply(arrive(inFlight.shift()!.packet), reliable);
-      }
-
-      apply(engine.tick(now), reliable);
-    }
-  };
-
-  // The join: its snapshot may be lost like anything else.
-  engine.expectBaseline(now);
-  transmit({ kind: "snapshot", snapshot: snapshot(0, "e1") }, steps[0] ?? current, 5);
-
-  for (const step of steps) {
-    current = step;
-    if (step.op === 0) {
-      // The room restarts: new epoch, positions start over. Clients learn of it through a later event or sync.
-      epoch++;
-      position = 0;
-    } else {
-      position++;
-      transmit({ kind: "event", event: event(position, `e${epoch}`) }, step, step.delay);
-    }
-
-    advance(now + 20, false);
-  }
-
-  // The network calms down; give the engine time to notice anything it missed (idle sync included).
-  advance(now + 40_000, true);
-  return { delivered, baselines, finalClient: { se: engine.current.se, seq: engine.current.seq }, finalServer: { se: `e${epoch}`, seq: position } };
-}
-
 describe("OrderingEngine under an unreliable network", () => {
-  it("never delivers an event twice or out of order, and always converges", () => {
+  it.each([
+    ["a room that keeps nothing", false],
+    ["a room that keeps events", true],
+  ])("never delivers an event twice or out of order, and always converges: %s", (_, keeps) => {
     fc.assert(
       fc.property(
         fc.array(
@@ -359,7 +256,7 @@ describe("OrderingEngine under an unreliable network", () => {
           { minLength: 1, maxLength: 80 },
         ),
         (steps) => {
-          const { delivered, baselines, finalClient, finalServer } = simulate(steps);
+          const { delivered, baselines, keptGiven, keptBefore, keptSent, gap, finalClient, finalServer } = simulate(steps, keeps);
 
           // Between two baselines, events are consecutive, starting right after the baseline.
           for (let b = 0; b < baselines.length; b++) {
@@ -382,6 +279,16 @@ describe("OrderingEngine under an unreliable network", () => {
 
           // Eventual convergence: the client ends where the room is.
           expect(finalClient).toEqual(finalServer);
+
+          // Every event kept since the first snapshot reached the app, live or replayed, and no gap was reported.
+          const kept = Array.from({ length: keptSent - keptBefore }, (_, i) => keptBefore + i + 1);
+          expect([...new Set(keptGiven)].sort((a, b) => a - b).filter((h) => h > keptBefore)).toEqual(kept);
+          expect(gap).toBe(false);
+
+          // Once and in order, too, unless the client followed a late snapshot of an epoch it had never seen, and with
+          // it went back to an older state of the room for a while.
+          const epochs = baselines.map((b) => Number(b.se.slice(1)));
+          if (epochs.every((epoch, i) => i === 0 || epoch >= epochs[i - 1]!)) expect(keptGiven).toEqual(kept);
         },
       ),
       { numRuns: 300 },

@@ -108,6 +108,7 @@ layer is [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server ov
 - [Dashboard](docs/dashboard.md): the live page of the active rooms, who may open it, and its API
 - [Rules services](docs/rules-services.md): a room whose rules run as an HTTP service, in any language
 - [Wire protocol](docs/protocol.md): for building other clients
+- [What every client is tested for](docs/client-conformance.md): the scenarios and traces a client has to pass
 - [Rules protocol](docs/rules-protocol.md): for building a rules service
 - [Benchmarks](docs/benchmarks.md)
 - [Chess sample](samples/Chess/README.md): a complete small game with a browser client

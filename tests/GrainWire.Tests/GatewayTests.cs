@@ -29,6 +29,13 @@ public class GatewayTests(GatewayClusterFixture cluster)
         }
     }
 
+    [Fact]
+    public async Task Every_connection_is_told_the_version_of_the_protocol()
+    {
+        await using TestClient alice = await TestClient.ConnectAsync(cluster.NodeA.MqttUrl, "alice");
+        Assert.Equal(["1"], alice.ConnackProperties("gw-protocol"));
+    }
+
     // The room tests that carry a QoS run twice: as both GrainWire clients publish and subscribe by default
     // (commands at QoS 1, the inbox at QoS 0), and with both at QoS 2.
 

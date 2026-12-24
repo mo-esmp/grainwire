@@ -496,3 +496,20 @@ First preview.
     `IAuthorizationRequirementData` as raw metadata, in an app without authorization middleware, answers `500` where it
     answers `403` on .NET 10: ASP.NET Core 11 refuses the request first. It is closed on both. See
     [Who may open it](docs/dashboard.md#who-may-open-it).
+- **The protocol has a version** ([#72](https://github.com/mo-esmp/grainwire/issues/72)).
+  - `GrainWire.Server`: CONNACK carries the new user property `gw-protocol` with the value `1`, the version of
+    [the wire protocol](docs/protocol.md) the gateway speaks. No property means version 1 too.
+  - `GrainWire.Client` and `@grainwire/client`: a server that names another version is not connected to. The first
+    connection fails with a `ConnectException` / `ConnectError` that names both versions; after a reconnect the client
+    keeps trying with its back-off, since the next server may speak its version while servers are being updated.
+- **Shared tests for clients** ([#72](https://github.com/mo-esmp/grainwire/issues/72)): ordering traces in
+  `docs/protocol-golden/ordering`, and a numbered list of what every client must do in
+  [What every client is tested for](docs/client-conformance.md). They showed two faults, both rare:
+  - `GrainWire.Client`: fixed: when the snapshot that answers a sync was lost and a late one of an older epoch arrived
+    in its place, the room went back to that older epoch until the next sync. It now applies a snapshot of a stream it
+    has left only when the reply names that very snapshot, as `docs/protocol.md` says and the browser client did.
+    **Breaking:** `OrderingEngine.ConfirmResynced` takes the reply's incarnation, epoch and position in place of a
+    count of snapshots, and `OrderingEngine.SnapshotsReceived` is removed.
+  - `GrainWire.Client` and `@grainwire/client`: fixed: a client that had seen no kept event, and had followed a late
+    snapshot of an epoch it had never seen, could miss kept events without being told of a gap. It now asks the room
+    for them first.

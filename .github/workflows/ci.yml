@@ -4,14 +4,16 @@ on:
   push:
     branches: [main]
     # A change of Markdown files alone builds and tests nothing. The golden messages in docs/protocol-golden
-    # are read by the .NET and the TypeScript tests, and those in docs/rules-golden by the .NET tests, so a
-    # change there still runs everything; a later pattern overrides an earlier one.
+    # are read by the .NET and the TypeScript tests, those in docs/rules-golden by the .NET tests, and
+    # docs/client-conformance.md by the conformance check, so a change there still runs everything; a later pattern
+    # overrides an earlier one.
     paths:
       - '**'
       - '!**/*.md'
       - '!docs/**'
       - 'docs/protocol-golden/**'
       - 'docs/rules-golden/**'
+      - 'docs/client-conformance.md'
   pull_request:
     paths:
       - '**'
@@ -19,6 +21,7 @@ on:
       - '!docs/**'
       - 'docs/protocol-golden/**'
       - 'docs/rules-golden/**'
+      - 'docs/client-conformance.md'
 
 # Everything is built for net10.0 and net11.0. The .NET 11 SDK builds both (global.json); 10.0.x is installed beside it
 # for its runtime and its ASP.NET Core, which the net10.0 tests and test host run on.
@@ -34,15 +37,30 @@ jobs:
           dotnet-version: |
             10.0.x
             11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - run: dotnet restore
       - run: dotnet build --no-restore -c Release
       # LogFilePrefix, not LogFileName: with one name, the two frameworks of a project would write the same file.
       - run: dotnet test --no-build -c Release --logger "trx;LogFilePrefix=test-results"
+      # The .NET client has a test that ran and passed for every number in docs/client-conformance.md, on both frameworks.
+      - run: node clients/check-conformance.mjs tests/GrainWire.Tests/TestResults/*.trx
       - run: dotnet pack --no-build -c Release -o artifacts
       - uses: actions/upload-artifact@v4
         with:
           name: nuget-packages
           path: artifacts/*.nupkg
+
+  # The check that every client's job runs on its test results, tested itself.
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test clients/check-conformance.test.mjs
 
   # The TypeScript client against the test host, once on each runtime.
   typescript:
@@ -70,7 +88,8 @@ jobs:
         working-directory: clients/ts
       - run: npm run build
         working-directory: clients/ts
-      - run: npm test
+      # The tests, and then the check that one ran and passed for every number in docs/client-conformance.md.
+      - run: npm run test:conformance
         working-directory: clients/ts
       - run: npm pack
         working-directory: clients/ts

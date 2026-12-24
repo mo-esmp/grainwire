@@ -33,6 +33,7 @@ interface Published {
 }
 
 /** A gateway the test scripts: it records what the client publishes, and the test decides what comes back. */
+const ended = vi.hoisted(() => vi.fn<(force?: boolean) => void>());
 const gateway = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => void>();
   const published: { topic: string; cmd: string; at: number; qos: number | undefined; body: Record<string, unknown>; format: "json" | "msgpack" }[] = [];
@@ -57,7 +58,7 @@ const gateway = vi.hoisted(() => {
     reconnect(): void {
       reconnects.push(Date.now());
     },
-    end(): void {},
+    end: ended,
     endAsync: (): Promise<void> => Promise.resolve(),
   };
   return { handlers, published, subscribed, reconnects, urls, socket };
@@ -133,6 +134,7 @@ beforeEach(() => {
   gateway.subscribed.length = 0;
   gateway.reconnects.length = 0;
   gateway.urls.length = 0;
+  ended.mockClear();
 });
 
 afterEach(async () => {
@@ -176,7 +178,7 @@ describe("a room whose server restarted", () => {
     expect(seen).toEqual(["S4", "S70", "S5", "E6#6"]);
   });
 
-  it("stays on its epoch when a sync's own snapshot is lost and a late one of an older epoch arrives in its place", async () => {
+  it("C32: stays on its epoch when a sync's own snapshot is lost and a late one of an older epoch arrives in its place", async () => {
     const { room } = await joined();
     const seen = watch(room);
     await deliver(changed(1, 1));
@@ -221,7 +223,7 @@ describe("a room the server put the player out of", () => {
 });
 
 describe("a join that fails", () => {
-  it("leaves the room again when the server accepted it and only the reply was lost", async () => {
+  it("C31: leaves the room again when the server accepted it and only the reply was lost", async () => {
     const client = await connected({ requestTimeoutMs: 1_000 });
     const failed = expect(client.join("counter", "r1")).rejects.toBeInstanceOf(OutcomeUnknownError);
     await untilSent("sys/join", 1);
@@ -233,7 +235,7 @@ describe("a join that fails", () => {
     expect(sent("sys/leave").length).toBe(1);
   });
 
-  it("leaves the room again when no snapshot follows the reply", async () => {
+  it("C31: leaves the room again when no snapshot follows the reply", async () => {
     const client = await connected({ requestTimeoutMs: 1_000 });
     const failed = expect(client.join("counter", "r1")).rejects.toBeInstanceOf(OutcomeUnknownError);
     await reply(await untilSent("sys/join", 1), { status: "ok", code: "joined" });
@@ -418,7 +420,7 @@ describe("the reconnect back-off", () => {
     vi.restoreAllMocks();
   });
 
-  it("is kept when every connection ends soon after it was made", async () => {
+  it("C28: is kept when every connection ends soon after it was made", async () => {
     await connected({ reconnectDelayMs: 100, maxReconnectDelayMs: 2_000 });
 
     // The server accepts every connection and ends it at once, as it does when a room's snapshot is too large.
@@ -431,7 +433,7 @@ describe("the reconnect back-off", () => {
     expect(waits).toEqual([100, 200, 400, 800, 1_600, 2_000]);
   });
 
-  it("starts again once a connection has lasted as long as the longest wait", async () => {
+  it("C28: starts again once a connection has lasted as long as the longest wait", async () => {
     await connected({ reconnectDelayMs: 100, maxReconnectDelayMs: 2_000 });
     expect(await waitAfterClose()).toBe(100);
     await accept();
@@ -492,7 +494,7 @@ describe("a command that waits for its reply across a reconnect", () => {
     await vi.advanceTimersByTimeAsync(0);
   }
 
-  it("goes out again once its room is joined again", async () => {
+  it("C29: goes out again once its room is joined again", async () => {
     const opened = await joined();
 
     const adding = opened.room.request<number>("add", { amount: 5 });
@@ -511,7 +513,7 @@ describe("a command that waits for its reply across a reconnect", () => {
     expect(await adding).toBe(5);
   });
 
-  it("waits for a room that could not be joined again yet", async () => {
+  it("C30: waits for a room that could not be joined again yet", async () => {
     const opened = await joined();
 
     const adding = opened.room.request<number>("add", { amount: 5 });
@@ -651,6 +653,60 @@ describe("the MQTT quality of service", () => {
 });
 
 // Mirrors tests/GrainWire.Tests/Client/ClientFormatTests.cs.
+describe("the protocol version", () => {
+  async function accept(version: string | string[] | undefined): Promise<void> {
+    const named = version === undefined ? {} : { "gw-protocol": version };
+    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice", ...named } } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it.each([[undefined], ["1"], [["1"]], [["1", "1"]]])("C25: goes on with a server that names %j", async (version) => {
+    const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1" });
+    await vi.advanceTimersByTimeAsync(0);
+    await accept(version);
+    client = await connecting;
+    expect(client.state).toBe("connected");
+    expect(gateway.subscribed).toHaveLength(1);
+  });
+
+  it.each([["2"], [["1", "2"]], [["2", "1"]]])("C26: fails a first connection to a server that names %j, and names both versions", async (version) => {
+    const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1" });
+    const failed = expect(connecting).rejects.toMatchObject({
+      name: "ConnectError",
+      message: "The server speaks version 2 of the GrainWire protocol, and this client speaks version 1.",
+      reasonCode: undefined,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await accept(version);
+    await failed;
+    expect(gateway.subscribed).toEqual([]);
+    expect(ended).toHaveBeenCalledWith(true);
+  });
+
+  it("C27: keeps trying after a reconnect until a server speaks its own version", async () => {
+    const { client } = await joined();
+    gateway.handlers.get("close")?.();
+
+    // Servers are being updated: the next few connections reach one that speaks version 2 only.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      for (let waited = 0; gateway.reconnects.length < attempt && waited < 60_000; waited += 100) await vi.advanceTimersByTimeAsync(100);
+      expect(gateway.reconnects).toHaveLength(attempt);
+      await accept("2");
+      expect(ended).toHaveBeenCalledTimes(attempt);
+      gateway.handlers.get("close")?.(); // as mqtt.js says once it has ended the connection
+      expect(client.state).toBe("reconnecting");
+    }
+
+    expect(gateway.subscribed).toHaveLength(1);
+    expect(sent("sys/join")).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    await accept("1");
+    expect(client.state).toBe("connected");
+    await untilSent("sys/join", 2);
+  });
+});
+
 describe("the wire format", () => {
   /** The connection's CONNACK. `format` is the value of its gw-format property; undefined for a server that sends none. */
   async function accept(format: string | string[] | undefined): Promise<void> {

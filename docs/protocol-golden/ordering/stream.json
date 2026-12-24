@@ -1,0 +1,214 @@
+{
+  "about": "One room's stream of snapshots and events: docs/protocol.md, section 5, rules 1 to 4 and the idle sync.",
+  "traces": [
+    {
+      "name": "events after the snapshot are given in order, and copies are dropped",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1}, "gives": ["event i1/e1/1"]},
+        {"ms": 2, "event": {"ri": "i1", "se": "e1", "seq": 1}},
+        {"ms": 3, "event": {"ri": "i1", "se": "e1", "seq": 2}, "gives": ["event i1/e1/2"], "current": {"ri": "i1", "se": "e1", "seq": 2}}
+      ]
+    },
+    {
+      "name": "events that come before the snapshot wait for it, and those it covers are dropped",
+      "steps": [
+        {"ms": 0, "event": {"ri": "i1", "se": "e1", "seq": 41}},
+        {"ms": 0, "event": {"ri": "i1", "se": "e1", "seq": 42}},
+        {"ms": 0, "event": {"ri": "i1", "se": "e1", "seq": 43}},
+        {"ms": 1, "snapshot": {"ri": "i1", "se": "e1", "at": 41}, "gives": ["snapshot i1/e1/41", "event i1/e1/42", "event i1/e1/43"], "current": {"ri": "i1", "se": "e1", "seq": 43}}
+      ]
+    },
+    {
+      "name": "events that overtook one another are put back in order without asking the server",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 10, "event": {"ri": "i1", "se": "e1", "seq": 2}},
+        {"ms": 20, "event": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 120, "event": {"ri": "i1", "se": "e1", "seq": 1}, "gives": ["event i1/e1/1", "event i1/e1/2", "event i1/e1/3"]},
+        {"ms": 5000, "event": {"ri": "i1", "se": "e1", "seq": 3}, "current": {"ri": "i1", "se": "e1", "seq": 3}}
+      ]
+    },
+    {
+      "name": "a gap that does not close is asked about after the gap wait, and again no sooner than the retry time",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 10, "event": {"ri": "i1", "se": "e1", "seq": 2}},
+        {"ms": 260, "gives": ["sync"]},
+        {"ms": 2260, "gives": ["sync"]},
+        {"ms": 2280, "snapshot": {"ri": "i1", "se": "e1", "at": 2}, "gives": ["snapshot i1/e1/2"]},
+        {"ms": 2280, "resynced": {"ri": "i1", "se": "e1", "at": 2}},
+        {"ms": 5000, "event": {"ri": "i1", "se": "e1", "seq": 3}, "gives": ["event i1/e1/3"], "current": {"ri": "i1", "se": "e1", "seq": 3}}
+      ]
+    },
+    {
+      "name": "an event that arrives just when the gap wait is over does not put the sync off",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 10, "event": {"ri": "i1", "se": "e1", "seq": 2}},
+        {"ms": 260, "event": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 260, "gives": ["sync"], "current": {"ri": "i1", "se": "e1", "seq": 0}}
+      ]
+    },
+    {
+      "name": "a second gap counts its wait from its own first event",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 10, "event": {"ri": "i1", "se": "e1", "seq": 2}},
+        {"ms": 200, "event": {"ri": "i1", "se": "e1", "seq": 1}, "gives": ["event i1/e1/1", "event i1/e1/2"]},
+        {"ms": 3000, "event": {"ri": "i1", "se": "e1", "seq": 4}},
+        {"ms": 3250, "gives": ["sync"]},
+        {"ms": 3260, "event": {"ri": "i1", "se": "e1", "seq": 3}, "gives": ["event i1/e1/3", "event i1/e1/4"], "current": {"ri": "i1", "se": "e1", "seq": 4}}
+      ]
+    },
+    {
+      "name": "a silent room is checked against the server after the sync interval, which finds a lost last event",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 15000, "gives": ["sync"]},
+        {"ms": 15010, "inSync": true},
+        {"ms": 30010, "gives": ["sync"]},
+        {"ms": 30020, "snapshot": {"ri": "i1", "se": "e1", "at": 1}, "gives": ["snapshot i1/e1/1"]},
+        {"ms": 30020, "resynced": {"ri": "i1", "se": "e1", "at": 1}, "current": {"ri": "i1", "se": "e1", "seq": 1}}
+      ]
+    },
+    {
+      "name": "a join whose snapshot does not come is asked about after the gap wait",
+      "steps": [
+        {"ms": 0, "joined": true},
+        {"ms": 250, "gives": ["sync"]},
+        {"ms": 2250, "gives": ["sync"]},
+        {"ms": 2260, "snapshot": {"ri": "i1", "se": "e1", "at": 7}, "gives": ["snapshot i1/e1/7"]},
+        {"ms": 2260, "resynced": {"ri": "i1", "se": "e1", "at": 7}, "current": {"ri": "i1", "se": "e1", "seq": 7}}
+      ]
+    },
+    {
+      "name": "a new epoch is followed only through its snapshot",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 5}, "gives": ["snapshot i1/e1/5"]},
+        {"ms": 10, "event": {"ri": "i1", "se": "e2", "seq": 1}},
+        {"ms": 11, "event": {"ri": "i1", "se": "e2", "seq": 2}},
+        {"ms": 12, "event": {"ri": "i1", "se": "e1", "seq": 6}, "gives": ["event i1/e1/6"], "current": {"ri": "i1", "se": "e1", "seq": 6}},
+        {"ms": 20, "snapshot": {"ri": "i1", "se": "e2", "at": 1}, "gives": ["snapshot i1/e2/1", "event i1/e2/2"], "current": {"ri": "i1", "se": "e2", "seq": 2}},
+        {"ms": 30, "event": {"ri": "i1", "se": "e1", "seq": 7}},
+        {"ms": 280, "gives": ["sync"]},
+        {"ms": 290, "inSync": true},
+        {"ms": 5000, "event": {"ri": "i1", "se": "e2", "seq": 3}, "gives": ["event i1/e2/3"]}
+      ]
+    },
+    {
+      "name": "a new incarnation is followed only through its snapshot",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 5}, "gives": ["snapshot i1/e1/5"]},
+        {"ms": 10, "event": {"ri": "i2", "se": "e9", "seq": 1}},
+        {"ms": 260, "gives": ["sync"]},
+        {"ms": 270, "snapshot": {"ri": "i2", "se": "e9", "at": 0}, "gives": ["snapshot i2/e9/0", "event i2/e9/1"], "current": {"ri": "i2", "se": "e9", "seq": 1}}
+      ]
+    },
+    {
+      "name": "an older snapshot of the stream is ignored, and one at the client's own position is applied",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "gives": ["snapshot i1/e1/3"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 4}, "gives": ["event i1/e1/4"]},
+        {"ms": 2, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "current": {"ri": "i1", "se": "e1", "seq": 4}},
+        {"ms": 3, "snapshot": {"ri": "i1", "se": "e1", "at": 4}, "gives": ["snapshot i1/e1/4"]},
+        {"ms": 4, "snapshot": {"ri": "i1", "se": "e1", "at": 9}, "gives": ["snapshot i1/e1/9"], "current": {"ri": "i1", "se": "e1", "seq": 9}}
+      ]
+    },
+    {
+      "name": "a late snapshot of an epoch the client has left is ignored",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 5}, "gives": ["snapshot i1/e1/5"]},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e2", "at": 0}, "gives": ["snapshot i1/e2/0"]},
+        {"ms": 11, "event": {"ri": "i1", "se": "e2", "seq": 1}, "gives": ["event i1/e2/1"]},
+        {"ms": 20, "snapshot": {"ri": "i1", "se": "e1", "at": 6}},
+        {"ms": 22, "event": {"ri": "i1", "se": "e2", "seq": 2}, "gives": ["event i1/e2/2"], "current": {"ri": "i1", "se": "e2", "seq": 2}}
+      ]
+    },
+    {
+      "name": "a late snapshot of an incarnation the client has left is ignored",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 5}, "gives": ["snapshot i1/e1/5"]},
+        {"ms": 10, "snapshot": {"ri": "i2", "se": "e1", "at": 0}, "gives": ["snapshot i2/e1/0"]},
+        {"ms": 20, "snapshot": {"ri": "i1", "se": "e1", "at": 6}},
+        {"ms": 22, "event": {"ri": "i2", "se": "e1", "seq": 1}, "gives": ["event i2/e1/1"], "current": {"ri": "i2", "se": "e1", "seq": 1}}
+      ]
+    },
+    {
+      "name": "the client returns to an epoch it had left when the server names the very snapshot it ignored",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e2", "at": 4}, "gives": ["snapshot i1/e2/4"]},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e1", "at": 7}, "gives": ["snapshot i1/e1/7"]},
+        {"ms": 20, "event": {"ri": "i1", "se": "e2", "seq": 6}},
+        {"ms": 270, "gives": ["sync"]},
+        {"ms": 320, "snapshot": {"ri": "i1", "se": "e2", "at": 5}},
+        {"ms": 321, "resynced": {"ri": "i1", "se": "e2", "at": 5}, "gives": ["snapshot i1/e2/5", "event i1/e2/6"], "current": {"ri": "i1", "se": "e2", "seq": 6}},
+        {"ms": 330, "snapshot": {"ri": "i1", "se": "e1", "at": 7}},
+        {"ms": 5000, "event": {"ri": "i1", "se": "e2", "seq": 7}, "gives": ["event i1/e2/7"], "current": {"ri": "i1", "se": "e2", "seq": 7}}
+      ]
+    },
+    {
+      "name": "the client stays where it is when the server names another snapshot than the one it ignored, or none",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e2", "at": 0}, "gives": ["snapshot i1/e2/0"]},
+        {"ms": 11, "event": {"ri": "i1", "se": "e2", "seq": 1}, "gives": ["event i1/e2/1"]},
+        {"ms": 20, "snapshot": {"ri": "i1", "se": "e1", "at": 0}},
+        {"ms": 21, "resynced": {"ri": "i1", "se": "e2", "at": 3}},
+        {"ms": 22, "resynced": {"ri": "i1", "se": "e1", "at": 4}},
+        {"ms": 23, "resynced": {"ri": "i2", "se": "e1", "at": 0}},
+        {"ms": 24, "resynced": {}, "current": {"ri": "i1", "se": "e2", "seq": 1}},
+        {"ms": 220, "snapshot": {"ri": "i1", "se": "e2", "at": 3}, "gives": ["snapshot i1/e2/3"]},
+        {"ms": 225, "snapshot": {"ri": "i1", "se": "e1", "at": 0}},
+        {"ms": 230, "resynced": {"ri": "i1", "se": "e2", "at": 3}, "current": {"ri": "i1", "se": "e2", "seq": 3}}
+      ]
+    },
+    {
+      "name": "an ignored snapshot is forgotten when the next one arrives",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e2", "at": 0}, "gives": ["snapshot i1/e2/0"]},
+        {"ms": 20, "snapshot": {"ri": "i1", "se": "e1", "at": 0}},
+        {"ms": 30, "snapshot": {"ri": "i1", "se": "e2", "at": 2}, "gives": ["snapshot i1/e2/2"]},
+        {"ms": 31, "resynced": {"ri": "i1", "se": "e1", "at": 0}, "current": {"ri": "i1", "se": "e2", "seq": 2}}
+      ]
+    },
+    {
+      "name": "an answer of in-sync drops the events held from another epoch",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 5}, "gives": ["snapshot i1/e1/5"]},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e2", "at": 2}, "gives": ["snapshot i1/e2/2"]},
+        {"ms": 20, "event": {"ri": "i1", "se": "e1", "seq": 6}},
+        {"ms": 270, "gives": ["sync"]},
+        {"ms": 280, "inSync": true},
+        {"ms": 15280, "gives": ["sync"]},
+        {"ms": 15290, "inSync": true, "current": {"ri": "i1", "se": "e2", "seq": 2}}
+      ]
+    },
+    {
+      "name": "an answer of in-sync keeps the later events of the stream the client follows",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "gives": ["snapshot i1/e1/3"]},
+        {"ms": 10, "event": {"ri": "i1", "se": "e1", "seq": 5}},
+        {"ms": 20, "inSync": true},
+        {"ms": 30, "event": {"ri": "i1", "se": "e1", "seq": 4}, "gives": ["event i1/e1/4", "event i1/e1/5"], "current": {"ri": "i1", "se": "e1", "seq": 5}},
+        {"ms": 5000, "event": {"ri": "i1", "se": "e1", "seq": 6}, "gives": ["event i1/e1/6"]}
+      ]
+    },
+    {
+      "name": "no more events are held than the limit, and a snapshot repairs what was pushed out",
+      "options": {"maxBuffered": 3},
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 2, "event": {"ri": "i1", "se": "e1", "seq": 2}},
+        {"ms": 3, "event": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 4, "event": {"ri": "i1", "se": "e1", "seq": 4}},
+        {"ms": 5, "event": {"ri": "i1", "se": "e1", "seq": 5}},
+        {"ms": 6, "event": {"ri": "i1", "se": "e1", "seq": 6}},
+        {"ms": 10, "event": {"ri": "i1", "se": "e1", "seq": 1}, "gives": ["event i1/e1/1"], "current": {"ri": "i1", "se": "e1", "seq": 1}},
+        {"ms": 260, "gives": ["sync"]},
+        {"ms": 320, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "gives": ["snapshot i1/e1/3", "event i1/e1/4", "event i1/e1/5", "event i1/e1/6"], "current": {"ri": "i1", "se": "e1", "seq": 6}}
+      ]
+    }
+  ]
+}

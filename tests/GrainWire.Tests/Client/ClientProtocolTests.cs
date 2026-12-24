@@ -308,11 +308,38 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         Published sync = await _gateway.Next("sys/sync");
         Assert.Equal("e1", sync.Body.GetProperty("se").GetString());
         await _gateway.Snapshot(client.ClientId, at: 5, value: 5, se: "e2");
-        await _gateway.Reply(client.ClientId, sync.CommandId, code: "resynced");
+        await _gateway.Reply(client.ClientId, sync.CommandId, code: "resynced", se: "e2", at: 5);
         await syncing.WaitAsync(s_patience);
         await _gateway.Event(client.ClientId, seq: 6, value: 6, se: "e2");
         await Until(() => seen.Count == 4, "the snapshot of the current epoch and its next event");
         Assert.Equal(["S4", "S70", "S5", "E6#6"], seen);
+    }
+
+    [Fact]
+    public async Task C32_A_room_stays_on_its_epoch_when_a_syncs_snapshot_is_lost_and_a_late_one_of_an_older_epoch_arrives_in_its_place()
+    {
+        GrainWireClient client = await Connect();
+        Room<Counter> room = await Join(client, at: 0, value: 0);
+        ConcurrentQueue<string> seen = Watch(room);
+        await _gateway.Event(client.ClientId, seq: 1, value: 1);
+        await _gateway.Snapshot(client.ClientId, at: 0, value: 10, se: "e2");
+        await _gateway.Event(client.ClientId, seq: 1, value: 11, se: "e2");
+        await Until(() => seen.Count == 4, "the new epoch");
+
+        // The server answers a sync with a snapshot of e2 (at 3), which is lost. What arrives between the request and
+        // the reply is a snapshot of e1 that was still on its way.
+        Task syncing = room.SyncAsync();
+        Published sync = await _gateway.Next("sys/sync");
+        await _gateway.Snapshot(client.ClientId, at: 0, value: 0);
+        await _gateway.Reply(client.ClientId, sync.CommandId, code: "resynced", se: "e2", at: 3);
+        await syncing.WaitAsync(s_patience);
+
+        // The room is still on e2: nothing of e1 is shown a second time.
+        await _gateway.Event(client.ClientId, seq: 1, value: 1);
+        await _gateway.Event(client.ClientId, seq: 2, value: 12, se: "e2");
+        await Until(() => seen.Count >= 5, "the next event of e2");
+        Assert.Equal(["S0", "E1#1", "S10", "E11#1", "E12#2"], seen);
+        Assert.Equal(10, room.View!.Value);
     }
 
     [Fact]
@@ -589,7 +616,7 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task After_a_reconnect_rooms_are_joined_again_and_unanswered_commands_are_sent_again()
+    public async Task C29_After_a_reconnect_rooms_are_joined_again_and_unanswered_commands_are_sent_again()
     {
         GrainWireClient client = await Connect();
         ConcurrentQueue<ConnectionState> states = new();
@@ -631,7 +658,7 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task After_a_reconnect_a_command_waits_for_a_room_that_could_not_be_joined_again_yet()
+    public async Task C30_After_a_reconnect_a_command_waits_for_a_room_that_could_not_be_joined_again_yet()
     {
         GrainWireClient client = await Connect();
         Room<Counter> room = await Join(client);
@@ -776,7 +803,7 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_join_whose_outcome_is_unknown_tells_the_server_to_stop_sending()
+    public async Task C31_A_join_whose_outcome_is_unknown_tells_the_server_to_stop_sending()
     {
         GrainWireClient client = await Connect(options => options.RequestTimeout = TimeSpan.FromMilliseconds(500));
 
@@ -1097,7 +1124,7 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_connection_that_ends_soon_after_it_was_made_does_not_start_the_reconnect_back_off_again()
+    public async Task C28_A_connection_that_ends_soon_after_it_was_made_does_not_start_the_reconnect_back_off_again()
     {
         GrainWireClient client = await Connect(options =>
         {
@@ -1127,8 +1154,53 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         Assert.True(lastThree >= TimeSpan.FromMilliseconds(1_000), $"The last three reconnects came within {lastThree.TotalMilliseconds:F0} ms.");
     }
 
+    [Theory]
+    [InlineData]
+    [InlineData("1")]
+    [InlineData("1", "1")]
+    public async Task C25_A_server_that_speaks_version_1_or_names_no_version_is_connected_to(params string[] versions)
+    {
+        _gateway.ProtocolVersions = versions;
+        GrainWireClient client = await Connect();
+        await Join(client);
+    }
+
+    [Theory]
+    [InlineData("2")]
+    [InlineData("1", "2")]
+    [InlineData("2", "1")]
+    public async Task C26_A_first_connection_to_a_server_of_another_protocol_version_fails_and_names_both(params string[] versions)
+    {
+        _gateway.ProtocolVersions = versions;
+        ConnectException exception = await Assert.ThrowsAsync<ConnectException>(() => Connect().WaitAsync(s_patience));
+
+        Assert.Equal("The server speaks version 2 of the GrainWire protocol, and this client speaks version 1.", exception.Message);
+        Assert.Null(exception.ReasonCode);
+        Assert.Empty(_gateway.Subscriptions());
+    }
+
     [Fact]
-    public async Task The_reconnect_back_off_starts_again_once_a_connection_has_lasted_as_long_as_the_longest_wait()
+    public async Task C27_A_client_that_meets_another_protocol_version_after_a_reconnect_keeps_trying_until_a_server_speaks_its_own()
+    {
+        GrainWireClient client = await Connect();
+        await Join(client);
+
+        // Servers are being updated: the next few connections reach one that speaks version 2 only.
+        _gateway.ProtocolVersions = ["2"];
+        int connections = _gateway.Queries().Count;
+        await _gateway.Disconnect(client.ClientId);
+        await Until(() => _gateway.Queries().Count >= connections + 3, "three more attempts");
+        Assert.Equal(ConnectionState.Reconnecting, client.State);
+        Assert.Single(_gateway.Subscriptions());
+        Assert.Equal(1, Joins());
+
+        _gateway.ProtocolVersions = ["1"];
+        await _gateway.Next("sys/join");
+        Assert.Equal(ConnectionState.Connected, client.State);
+    }
+
+    [Fact]
+    public async Task C28_The_reconnect_back_off_starts_again_once_a_connection_has_lasted_as_long_as_the_longest_wait()
     {
         ConcurrentQueue<ConnectionState> states = new();
         GrainWireClient client = await Connect(options =>

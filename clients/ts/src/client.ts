@@ -243,6 +243,13 @@ interface Settings {
 /** MQTT 5's "maximum connect time": the reason code the gateway closes a connection with when its token expires. */
 const tokenExpired = 0xa0;
 
+/**
+ * The CONNACK user property that names the version of the protocol the server speaks, and the version this client speaks.
+ * A server that sends no such property speaks version 1 too: the property came after the first servers.
+ */
+const protocolProperty = "gw-protocol";
+const protocolVersion = "1";
+
 /** The CONNACK user property with which the server offers a user channel, and the channel's room as a client names it. */
 const userChannelProperty = "gw-user-channel";
 const userChannelType = "$user";
@@ -597,6 +604,17 @@ export class GrainWireClient {
 
       this.mqtt.on("connect", (connack) => {
         this.serverReasonCode = undefined;
+        // Nothing is sent or read in a protocol this client does not know. After a first connection the client keeps
+        // trying, with its back-off: while servers are being updated, the next one may speak this version.
+        // A property can come more than once: every value counts, whatever their order.
+        const protocol = connack.properties?.userProperties?.[protocolProperty] ?? [];
+        const unknown = (Array.isArray(protocol) ? protocol : [protocol]).find((version) => version !== protocolVersion);
+        if (unknown !== undefined) {
+          fail(new ConnectError(`The server speaks version ${unknown} of the GrainWire protocol, and this client speaks version ${protocolVersion}.`, undefined));
+          if (settled) this.mqtt.end(true);
+          return;
+        }
+
         const player = connack.properties?.userProperties?.["gw-player"];
         this._playerId = Array.isArray(player) ? player[0] : player;
         this.userChannelOffered = connack.properties?.userProperties?.[userChannelProperty] !== undefined;
