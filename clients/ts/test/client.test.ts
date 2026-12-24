@@ -178,8 +178,7 @@ describe("a room whose server restarted", () => {
     expect(seen).toEqual(["S4", "S70", "S5", "E6#6"]);
   });
 
-  // Conformance: C32
-  it("stays on its epoch when a sync's own snapshot is lost and a late one of an older epoch arrives in its place", async () => {
+  it("C32: stays on its epoch when a sync's own snapshot is lost and a late one of an older epoch arrives in its place", async () => {
     const { room } = await joined();
     const seen = watch(room);
     await deliver(changed(1, 1));
@@ -224,8 +223,7 @@ describe("a room the server put the player out of", () => {
 });
 
 describe("a join that fails", () => {
-  // Conformance: C31
-  it("leaves the room again when the server accepted it and only the reply was lost", async () => {
+  it("C31: leaves the room again when the server accepted it and only the reply was lost", async () => {
     const client = await connected({ requestTimeoutMs: 1_000 });
     const failed = expect(client.join("counter", "r1")).rejects.toBeInstanceOf(OutcomeUnknownError);
     await untilSent("sys/join", 1);
@@ -237,8 +235,7 @@ describe("a join that fails", () => {
     expect(sent("sys/leave").length).toBe(1);
   });
 
-  // Conformance: C31
-  it("leaves the room again when no snapshot follows the reply", async () => {
+  it("C31: leaves the room again when no snapshot follows the reply", async () => {
     const client = await connected({ requestTimeoutMs: 1_000 });
     const failed = expect(client.join("counter", "r1")).rejects.toBeInstanceOf(OutcomeUnknownError);
     await reply(await untilSent("sys/join", 1), { status: "ok", code: "joined" });
@@ -423,8 +420,7 @@ describe("the reconnect back-off", () => {
     vi.restoreAllMocks();
   });
 
-  // Conformance: C28
-  it("is kept when every connection ends soon after it was made", async () => {
+  it("C28: is kept when every connection ends soon after it was made", async () => {
     await connected({ reconnectDelayMs: 100, maxReconnectDelayMs: 2_000 });
 
     // The server accepts every connection and ends it at once, as it does when a room's snapshot is too large.
@@ -437,8 +433,7 @@ describe("the reconnect back-off", () => {
     expect(waits).toEqual([100, 200, 400, 800, 1_600, 2_000]);
   });
 
-  // Conformance: C28
-  it("starts again once a connection has lasted as long as the longest wait", async () => {
+  it("C28: starts again once a connection has lasted as long as the longest wait", async () => {
     await connected({ reconnectDelayMs: 100, maxReconnectDelayMs: 2_000 });
     expect(await waitAfterClose()).toBe(100);
     await accept();
@@ -499,8 +494,7 @@ describe("a command that waits for its reply across a reconnect", () => {
     await vi.advanceTimersByTimeAsync(0);
   }
 
-  // Conformance: C29
-  it("goes out again once its room is joined again", async () => {
+  it("C29: goes out again once its room is joined again", async () => {
     const opened = await joined();
 
     const adding = opened.room.request<number>("add", { amount: 5 });
@@ -519,8 +513,7 @@ describe("a command that waits for its reply across a reconnect", () => {
     expect(await adding).toBe(5);
   });
 
-  // Conformance: C30
-  it("waits for a room that could not be joined again yet", async () => {
+  it("C30: waits for a room that could not be joined again yet", async () => {
     const opened = await joined();
 
     const adding = opened.room.request<number>("add", { amount: 5 });
@@ -667,8 +660,7 @@ describe("the protocol version", () => {
     await vi.advanceTimersByTimeAsync(0);
   }
 
-  // Conformance: C25
-  it.each([[undefined], ["1"], [["1"]]])("goes on with a server that names %j", async (version) => {
+  it.each([[undefined], ["1"], [["1"]], [["1", "1"]]])("C25: goes on with a server that names %j", async (version) => {
     const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1" });
     await vi.advanceTimersByTimeAsync(0);
     await accept(version);
@@ -677,8 +669,7 @@ describe("the protocol version", () => {
     expect(gateway.subscribed).toHaveLength(1);
   });
 
-  // Conformance: C26
-  it("fails a first connection to a server of another version, and names both", async () => {
+  it.each([["2"], [["1", "2"]], [["2", "1"]]])("C26: fails a first connection to a server that names %j, and names both versions", async (version) => {
     const connecting = connect({ url: "ws://gateway.test/mqtt", clientId: "c1" });
     const failed = expect(connecting).rejects.toMatchObject({
       name: "ConnectError",
@@ -686,14 +677,13 @@ describe("the protocol version", () => {
       reasonCode: undefined,
     });
     await vi.advanceTimersByTimeAsync(0);
-    await accept("2");
+    await accept(version);
     await failed;
     expect(gateway.subscribed).toEqual([]);
     expect(ended).toHaveBeenCalledWith(true);
   });
 
-  // Conformance: C27
-  it("keeps trying after a reconnect until a server speaks its own version", async () => {
+  it("C27: keeps trying after a reconnect until a server speaks its own version", async () => {
     const { client } = await joined();
     gateway.handlers.get("close")?.();
 

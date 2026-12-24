@@ -70,25 +70,49 @@ function run(trace: Trace): void {
     return engine.tick(step.ms);
   };
 
-  for (const [index, step] of trace.steps.entries()) {
-    // Every tick the trace does not mention gives nothing.
-    while (ticked + tickMs < step.ms) {
+  // Every tick the trace does not mention gives nothing.
+  const silentUntil = (ms: number, where: string): void => {
+    while (ticked + tickMs <= ms) {
       ticked += tickMs;
       const gives = shown(engine.tick(ticked));
-      if (gives.length > 0) expect.fail(`${trace.name}: the tick at ${ticked} ms, before step ${index}, gave ${gives.join(", ")}.`);
+      if (gives.length > 0) expect.fail(`${trace.name}: the tick at ${ticked} ms, ${where}, gave ${gives.join(", ")}.`);
     }
+  };
+
+  for (const [index, step] of trace.steps.entries()) {
+    // What arrives at a moment comes before the tick of that moment, which may be a step of its own.
+    silentUntil(step.ms - 1, `before step ${index}`);
 
     expect(shown(apply(step)), `${trace.name}: step ${index}, at ${step.ms} ms`).toEqual(step.gives ?? []);
     if (step.current) expect(engine.current, `${trace.name}: after step ${index}, at ${step.ms} ms`).toEqual(step.current);
   }
+
+  // The tick of the last moment, when the last step is something that arrives.
+  silentUntil(trace.steps.at(-1)!.ms, "after the last step");
 }
 
-// Conformance: C33
-describe.each(["stream.json", "history.json"])("the ordering traces of %s", (file) => {
+describe.each(["stream.json", "history.json"])("C33: the ordering traces of %s", (file) => {
   it.each(read(file))("$name", (trace) => run(trace));
 });
 
-describe("the ordering traces of random.json", () => {
+describe("a trace that ends when something arrives", () => {
+  // Event 1 is missing from 10 ms on, so the tick at 260 ms asks for it.
+  const steps: TraceStep[] = [
+    { ms: 0, snapshot: { ri: "i1", se: "e1", at: 0 }, gives: ["snapshot i1/e1/0"] },
+    { ms: 10, event: { ri: "i1", se: "e1", seq: 2 } },
+    { ms: 260, event: { ri: "i1", se: "e1", seq: 3 } },
+  ];
+
+  it("fails when it leaves out what the tick of that moment gives", () => {
+    expect(() => run({ name: "short", steps })).toThrow("short: the tick at 260 ms, after the last step, gave sync.");
+  });
+
+  it("passes when a step names that tick, which is not made twice", () => {
+    run({ name: "whole", steps: [...steps, { ms: 260, gives: ["sync"] }] });
+  });
+});
+
+describe("C33: the ordering traces of random.json", () => {
   it("are what the simulation writes", async () => {
     await expect(randomTraces()).toMatchFileSnapshot(fileURLToPath(new URL("random.json", directory)));
   });

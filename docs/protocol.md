@@ -47,10 +47,12 @@ connection with `0x8B` (server shutting down).
 gateway speaks on the connection: `1`. A gateway from before this property sends none, and speaks
 version 1 as well.
 
-- A client that does not know the version it finds closes the connection before it subscribes to
+- A client that finds a version it does not know closes the connection before it subscribes to
   anything. A first connection fails, and the app is told both versions. After a reconnect the client
   keeps trying with its ordinary back-off: while servers are being updated, the next one it reaches
   may speak its version.
+- A gateway names one version. A client that finds the property more than once looks at every value,
+  in any order, and goes on only when it knows them all.
 - A client says nothing about versions today: one that names none in its CONNECT speaks version 1. A
   client of a later version will name it in the endpoint's query (`gw-protocol=2`), as a client asks
   for a format (section 9), and a gateway that no longer speaks what a client needs will refuse the

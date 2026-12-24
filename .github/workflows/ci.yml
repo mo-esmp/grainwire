@@ -37,17 +37,22 @@ jobs:
           dotnet-version: |
             10.0.x
             11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - run: dotnet restore
       - run: dotnet build --no-restore -c Release
       # LogFilePrefix, not LogFileName: with one name, the two frameworks of a project would write the same file.
       - run: dotnet test --no-build -c Release --logger "trx;LogFilePrefix=test-results"
+      # The .NET client has a test that ran and passed for every number in docs/client-conformance.md, on both frameworks.
+      - run: node clients/check-conformance.mjs tests/GrainWire.Tests/TestResults/*.trx
       - run: dotnet pack --no-build -c Release -o artifacts
       - uses: actions/upload-artifact@v4
         with:
           name: nuget-packages
           path: artifacts/*.nupkg
 
-  # Every client has a test for every number in docs/client-conformance.md.
+  # The check that every client's job runs on its test results, tested itself.
   conformance:
     runs-on: ubuntu-latest
     steps:
@@ -55,7 +60,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node clients/check-conformance.mjs
+      - run: node --test clients/check-conformance.test.mjs
 
   # The TypeScript client against the test host, once on each runtime.
   typescript:
@@ -83,7 +88,8 @@ jobs:
         working-directory: clients/ts
       - run: npm run build
         working-directory: clients/ts
-      - run: npm test
+      # The tests, and then the check that one ran and passed for every number in docs/client-conformance.md.
+      - run: npm run test:conformance
         working-directory: clients/ts
       - run: npm pack
         working-directory: clients/ts

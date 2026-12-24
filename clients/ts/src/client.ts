@@ -606,10 +606,11 @@ export class GrainWireClient {
         this.serverReasonCode = undefined;
         // Nothing is sent or read in a protocol this client does not know. After a first connection the client keeps
         // trying, with its back-off: while servers are being updated, the next one may speak this version.
-        const protocol = connack.properties?.userProperties?.[protocolProperty];
-        const spoken = Array.isArray(protocol) ? protocol[0] : protocol;
-        if (spoken !== undefined && spoken !== protocolVersion) {
-          fail(new ConnectError(`The server speaks version ${spoken} of the GrainWire protocol, and this client speaks version ${protocolVersion}.`, undefined));
+        // A property can come more than once: every value counts, whatever their order.
+        const protocol = connack.properties?.userProperties?.[protocolProperty] ?? [];
+        const unknown = (Array.isArray(protocol) ? protocol : [protocol]).find((version) => version !== protocolVersion);
+        if (unknown !== undefined) {
+          fail(new ConnectError(`The server speaks version ${unknown} of the GrainWire protocol, and this client speaks version ${protocolVersion}.`, undefined));
           if (settled) this.mqtt.end(true);
           return;
         }

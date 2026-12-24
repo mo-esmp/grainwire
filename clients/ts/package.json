@@ -35,6 +35,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "test:conformance": "vitest run --reporter=default --reporter=json --outputFile.json=test-results.json && node ../check-conformance.mjs test-results.json",
     "test:unit": "vitest run test/ordering.test.ts test/ordering-traces.test.ts test/golden.test.ts test/room.test.ts test/msgpack.test.ts",
     "traces": "vitest run test/ordering-traces.test.ts --update"
   },

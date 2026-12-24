@@ -42,6 +42,15 @@
       ]
     },
     {
+      "name": "an event that arrives just when the gap wait is over does not put the sync off",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 10, "event": {"ri": "i1", "se": "e1", "seq": 2}},
+        {"ms": 260, "event": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 260, "gives": ["sync"], "current": {"ri": "i1", "se": "e1", "seq": 0}}
+      ]
+    },
+    {
       "name": "a second gap counts its wait from its own first event",
       "steps": [
         {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},

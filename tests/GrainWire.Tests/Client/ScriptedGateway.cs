@@ -72,13 +72,13 @@ public sealed class ScriptedGateway : IAsyncDisposable
     }
 
     /// <summary>
-    /// The version of the protocol the CONNACK of the next connection names; null, as at the start, for a gateway from
-    /// before the property.
+    /// The versions of the protocol the CONNACK of the next connection names, each in a property of its own; none, as at
+    /// the start, for a gateway from before the property.
     /// </summary>
-    public string? ProtocolVersion
+    public string[] ProtocolVersions
     {
-        get => _script.ProtocolVersion;
-        set => _script.ProtocolVersion = value;
+        get => _script.ProtocolVersions;
+        set => _script.ProtocolVersions = value;
     }
 
     /// <summary>The query of each connection a client asked for so far, without the question mark.</summary>
@@ -303,7 +303,7 @@ public sealed class ScriptedGateway : IAsyncDisposable
 
         public bool GrantsMessagePack { get; set; }
 
-        public string? ProtocolVersion { get; set; }
+        public string[] ProtocolVersions { get; set; } = [];
 
         public ValueTask<MqttConnectResult> OnConnectAsync(MqttConnectRequest request, CancellationToken cancellationToken)
         {
@@ -315,7 +315,7 @@ public sealed class ScriptedGateway : IAsyncDisposable
 
             bool messagePack = GrantsMessagePack && request.HttpContext.Request.Query["gw-format"] == "msgpack";
             List<MqttWireUserProperty> properties = [];
-            if (ProtocolVersion is { } version)
+            foreach (string version in ProtocolVersions)
             {
                 properties.Add(new MqttWireUserProperty("gw-protocol", version));
             }

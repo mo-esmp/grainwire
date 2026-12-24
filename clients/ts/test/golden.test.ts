@@ -11,8 +11,7 @@ function golden<T>(name: string): T {
   return JSON.parse(readFileSync(path, "utf8")) as T;
 }
 
-// Conformance: C34
-describe("the protocol's example messages", () => {
+describe("C34: the protocol's example messages", () => {
   it("are recognised by type", () => {
     expect(isSnapshot(golden<SnapshotEnvelope>("snapshot.json"))).toBe(true);
     expect(isReply(golden<ReplyEnvelope>("reply-ok.json"))).toBe(true);

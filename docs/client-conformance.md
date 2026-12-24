@@ -12,9 +12,11 @@ There are three kinds of checks:
 
 ## The numbered list
 
-Each client has at least one test for each number. The test names it in a comment, `Conformance: C07`,
-and `node clients/check-conformance.mjs` fails when a client misses a number (CI runs it). A number
-keeps its meaning: a scenario that is dropped leaves its number unused, and a new one takes the next.
+Each client has at least one test for each number, with the number at the start of the test's name:
+`C07: repairs a gap in the middle of the stream`, or `C07_Repairs_a_gap_in_the_middle_of_the_stream`
+in C#. `node clients/check-conformance.mjs <results>...` reads the results of a client's test run and
+fails when no test ran for a number, or when one of its tests was skipped or failed. CI runs it after
+the tests of each client. A number keeps its meaning: a scenario that is dropped leaves its number unused, and a new one takes the next.
 
 ### Against a real server
 
@@ -54,8 +56,8 @@ These need a server, or a stand-in for the MQTT library, that sends what the tes
 
 | No. | What the client must do |
 |---|---|
-| C25 | Connect to a server that names protocol version 1, and to one that names none. |
-| C26 | Fail a first connection to a server that names another version, with an error that names both versions, before it subscribes to anything. |
+| C25 | Connect to a server that names protocol version 1, once or more, and to one that names none. |
+| C26 | Fail a first connection to a server that names another version, with an error that names both versions, before it subscribes to anything. Also when the server names version 1 beside it, before or after. |
 | C27 | After a reconnect, close a connection to a server that names another version, and keep trying with the back-off until one speaks version 1. |
 | C28 | Keep the reconnect delay it had reached when connections end soon after they are made, and start from the first delay again after one that lasted as long as the longest delay. |
 | C29 | After a reconnect, join the rooms again first, and then send the unanswered commands again with their own command ids. |
@@ -133,6 +135,6 @@ one of these:
 `current`, where a step has it, is what the client's next sync would name afterwards: `ri`, `se`, `seq`,
 and `h`, which is absent when the client names no place.
 
-**The clock.** The client looks at the clock every 10 ms: at 10, 20, 30 and so on, up to the last
-step. At one moment, what arrives comes before the look at the clock. A look that has no step gives
+**The clock.** The client looks at the clock every 10 ms: at 10, 20, 30 and so on, up to and
+including the moment of the last step. At one moment, what arrives comes before the look at the clock. A look that has no step gives
 nothing: a client that syncs too early fails the trace, as one that syncs too late does.

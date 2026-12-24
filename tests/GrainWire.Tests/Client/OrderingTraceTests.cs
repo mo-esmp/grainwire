@@ -15,18 +15,34 @@ public class OrderingTraceTests
     private const int TickMs = 10;
     private static readonly string s_directory = Path.Combine(AppContext.BaseDirectory, "golden", "ordering");
 
-    // Conformance: C33
     [Theory]
-    [InlineData("stream.json", 18)]
+    [InlineData("stream.json", 19)]
     [InlineData("history.json", 14)]
     [InlineData("handler-queue.json", 3)]
     [InlineData("random.json", 300)]
-    public void Every_trace_gives_the_app_what_it_says(string file, int count)
+    public void C33_Every_trace_gives_the_app_what_it_says(string file, int count)
     {
         using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(s_directory, file)));
         JsonElement traces = document.RootElement.GetProperty("traces");
         Assert.Equal(count, traces.GetArrayLength());
         Assert.All(traces.EnumerateArray(), Run);
+    }
+
+    [Fact]
+    public void A_trace_that_ends_when_something_arrives_is_checked_for_the_tick_of_that_moment()
+    {
+        // Event 1 is missing from 10 ms on, so the tick at 260 ms asks for it.
+        const string Steps = """
+            {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+            {"ms": 10, "event": {"ri": "i1", "se": "e1", "seq": 2}},
+            {"ms": 260, "event": {"ri": "i1", "se": "e1", "seq": 3}}
+            """;
+        using JsonDocument withoutTheTick = JsonDocument.Parse($$"""{"name": "short", "steps": [{{Steps}}]}""");
+        using JsonDocument withTheTick = JsonDocument.Parse($$"""{"name": "whole", "steps": [{{Steps}}, {"ms": 260, "gives": ["sync"]}]}""");
+
+        Exception exception = Assert.ThrowsAny<Exception>(() => Run(withoutTheTick.RootElement));
+        Assert.Contains("short: the tick at 260 ms, after the last step, gave sync.", exception.Message);
+        Run(withTheTick.RootElement);
     }
 
     [Fact]
@@ -41,18 +57,14 @@ public class OrderingTraceTests
         string name = trace.GetProperty("name").GetString()!;
         OrderingEngine engine = new(Options(trace), 0);
         long ticked = 0;
+        long now = 0;
         int index = 0;
         foreach (JsonElement step in trace.GetProperty("steps").EnumerateArray())
         {
-            long now = step.GetProperty("ms").GetInt64();
+            now = step.GetProperty("ms").GetInt64();
 
-            // Every tick the trace does not mention gives nothing.
-            while (ticked + TickMs < now)
-            {
-                ticked += TickMs;
-                string gives = Shown(engine.Tick(ticked));
-                Assert.True(gives.Length == 0, $"{name}: the tick at {ticked} ms, before step {index}, gave {gives}.");
-            }
+            // What arrives at a moment comes before the tick of that moment, which may be a step of its own.
+            SilentUntil(now - 1, $"before step {index}");
 
             string expected = step.TryGetProperty("gives", out JsonElement given) ? string.Join(", ", given.EnumerateArray().Select(one => one.GetString())) : "";
             string actual = Shown(Apply(engine, step, now, ref ticked));
@@ -64,6 +76,20 @@ public class OrderingTraceTests
             }
 
             index++;
+        }
+
+        // The tick of the last moment, when the last step is something that arrives.
+        SilentUntil(now, "after the last step");
+
+        // Every tick the trace does not mention gives nothing.
+        void SilentUntil(long ms, string where)
+        {
+            while (ticked + TickMs <= ms)
+            {
+                ticked += TickMs;
+                string gives = Shown(engine.Tick(ticked));
+                Assert.True(gives.Length == 0, $"{name}: the tick at {ticked} ms, {where}, gave {gives}.");
+            }
         }
     }
 

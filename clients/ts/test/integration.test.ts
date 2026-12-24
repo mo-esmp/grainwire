@@ -130,8 +130,7 @@ const qosRuns: { name: string; qos: Partial<ConnectOptions> }[] = [
 describe.each(["json", "msgpack"] as const)("GrainWire client against a real server (%s)", (format) => {
   const open = (player: string, overrides: Partial<ConnectOptions> = {}): Promise<GrainWireClient> => openIn(format, player, overrides);
 
-  // Conformance: C01
-  it.each(qosRuns)("joins, sends commands and receives events in order ($name)", async ({ qos }) => {
+  it.each(qosRuns)("C01: joins, sends commands and receives events in order ($name)", async ({ qos }) => {
     const id = newId();
     const alice = await open("alice", qos);
     const bob = await open("bob", qos);
@@ -165,8 +164,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     }
   });
 
-  // Conformance: C02
-  it("resolves join() only once the room has its first snapshot, even when that snapshot is lost", async () => {
+  it("C02: resolves join() only once the room has its first snapshot, even when that snapshot is lost", async () => {
     const id = newId();
     const alice = await open("alice");
     await control(`drop?clientId=${alice.clientId}&type=$snapshot&count=1`);
@@ -182,8 +180,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(await room.request<number>("add", { amount: 1 })).toBe(5);
   });
 
-  // Conformance: C03
-  it("reports refusals and failures as different errors", async () => {
+  it("C03: reports refusals and failures as different errors", async () => {
     const alice = await open("alice");
     await expect(alice.join("counter", newId())).rejects.toMatchObject({ name: "RoomError", code: "room-not-found" });
     await expect(alice.join("no-such-type", newId(), { create: true })).rejects.toBeInstanceOf(RoomError);
@@ -200,8 +197,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     await expect(connect({ url: `ws://127.0.0.1:${port}/mqtt`, username: "x", clientId: "short" })).rejects.toBeInstanceOf(ConnectError);
   });
 
-  // Conformance: C04
-  it("follows presence: reconnecting, back online, and leaving", async () => {
+  it("C04: follows presence: reconnecting, back online, and leaving", async () => {
     const id = newId();
     const alice = await open("alice");
     const bob = await open("bob");
@@ -217,8 +213,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(aliceRoom.members.map((m) => m.player)).toEqual(["alice"]);
   });
 
-  // Conformance: C05
-  it.each(qosRuns)("reconnects by itself, gets the state back, and continues without duplicates ($name)", async ({ qos }) => {
+  it.each(qosRuns)("C05: reconnects by itself, gets the state back, and continues without duplicates ($name)", async ({ qos }) => {
     const id = newId();
     const alice = await open("alice", qos);
     const bob = await open("bob", qos);
@@ -247,8 +242,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
   });
 
   // Failure test #3 of the design.
-  // Conformance: C06
-  it("converges when the last event is lost and the room goes quiet", async () => {
+  it("C06: converges when the last event is lost and the room goes quiet", async () => {
     const id = newId();
     const alice = await open("alice");
     const bob = await open("bob", { syncIntervalMs: 800 });
@@ -265,8 +259,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     await until(() => seen.values.at(-1) === 8, "events continue after the snapshot");
   });
 
-  // Conformance: C07
-  it("repairs a gap in the middle of the stream", async () => {
+  it("C07: repairs a gap in the middle of the stream", async () => {
     const id = newId();
     const alice = await open("alice");
     const bob = await open("bob");
@@ -287,8 +280,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
   });
 
   // Failure test #2 of the design.
-  // Conformance: C08
-  it.each(qosRuns)("re-sends a request whose reply was lost, and the command still runs once ($name)", async ({ qos }) => {
+  it.each(qosRuns)("C08: re-sends a request whose reply was lost, and the command still runs once ($name)", async ({ qos }) => {
     const alice = await open("alice", { retryIntervalMs: 300, ...qos });
     const room = await alice.join<CounterView>("pcounter", newId(), { create: true });
     await control(`drop?clientId=${alice.clientId}&type=$reply&count=1`);
@@ -296,8 +288,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(await room.request<number>("add", { amount: 0 })).toBe(5);
   });
 
-  // Conformance: C09
-  it("reports an unknown outcome, not a rejection, when no reply ever arrives", async () => {
+  it("C09: reports an unknown outcome, not a rejection, when no reply ever arrives", async () => {
     const alice = await open("alice", { retryIntervalMs: 200, requestTimeoutMs: 1_000 });
     const room = await alice.join<CounterView>("counter", newId(), { create: true });
     await control(`drop?clientId=${alice.clientId}&type=$reply&count=1000`);
@@ -306,8 +297,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(await room.request<number>("add", { amount: 0 })).toBe(5); // it was applied, exactly once
   });
 
-  // Conformance: C10
-  it("finishes a request that was in flight when the connection dropped", async () => {
+  it("C10: finishes a request that was in flight when the connection dropped", async () => {
     const alice = await open("alice");
     const room = await alice.join<CounterView>("counter", newId(), { create: true });
     const inFlight = room.request<number>("add-async", { amount: 3 });
@@ -339,8 +329,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(await room.request<number>("add", { amount: 0 })).toBe(1); // applied once
   });
 
-  // Conformance: C11
-  it("fails fast instead of queueing while there is no connection", async () => {
+  it("C11: fails fast instead of queueing while there is no connection", async () => {
     const alice = await open("alice", { reconnectDelayMs: 2_000, maxReconnectDelayMs: 2_000 });
     const room = await alice.join<CounterView>("counter", newId(), { create: true });
     await control(`disconnect?clientId=${alice.clientId}`);
@@ -352,8 +341,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
   });
 
   // Failure test #5 of the design.
-  // Conformance: C12
-  it("keeps a player with two tabs online while both tabs reconnect", async () => {
+  it("C12: keeps a player with two tabs online while both tabs reconnect", async () => {
     const id = newId();
     const watcher = await open("watcher");
     const watcherRoom = await watcher.join<CounterView>("quick", id, { create: true });
@@ -376,8 +364,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(watcherRoom.members.find((m) => m.player === "alice")?.status).toBe("online");
   });
 
-  // Conformance: C13
-  it("reconnects with a new token when the server closes for an expired one, and keeps its seat", async () => {
+  it("C13: reconnects with a new token when the server closes for an expired one, and keeps its seat", async () => {
     const id = newId();
     let tokens = 0;
     const bob = await open("bob");
@@ -405,8 +392,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(bobRoom.members.find((m) => m.player === "alice")?.status).toBe("online");
   });
 
-  // Conformance: C14
-  it("closes a room whose rejoin cannot be read, and does not try again", async () => {
+  it("C14: closes a room whose rejoin cannot be read, and does not try again", async () => {
     const alice = await open("alice");
     const room = await alice.join<CounterView>("strict-return", newId(), { create: true, data: "nonsense" });
     const closed: { reason: string; message?: string }[] = [];
@@ -426,8 +412,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(alice.state).toBe("connected");
   });
 
-  // Conformance: C15
-  it("tells the app when it is kicked, when the room closes, and when the room is lost", async () => {
+  it("C15: tells the app when it is kicked, when the room closes, and when the room is lost", async () => {
     const id = newId();
     const alice = await open("alice");
     const bob = await open("bob");
@@ -457,8 +442,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(lost[0]).toMatchObject({ reason: "lost" });
   });
 
-  // Conformance: C16
-  it("recovers a persistent room that restarted, without the app doing anything", async () => {
+  it("C16: recovers a persistent room that restarted, without the app doing anything", async () => {
     const alice = await open("alice");
     const room = await alice.join<CounterView>("pcounter", newId(), { create: true });
     const seen = watch(room);
@@ -487,8 +471,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     return seen;
   }
 
-  // Conformance: C18
-  it("gets every kept event once and in order across a reconnect, and pages back to older ones", async () => {
+  it("C18: gets every kept event once and in order across a reconnect, and pages back to older ones", async () => {
     const id = newId();
     const alice = await open("alice");
     const bob = await open("bob");
@@ -529,8 +512,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(named.more).toBe(true);
   });
 
-  // Conformance: C19
-  it("replays kept events that were lost on the way before the snapshot that repairs the gap", async () => {
+  it("C19: replays kept events that were lost on the way before the snapshot that repairs the gap", async () => {
     const id = newId();
     const alice = await open("alice");
     const bob = await open("bob");
@@ -556,8 +538,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
 
   // The same fault, when the client has seen no kept event and so names no place: a snapshot at exactly its old
   // position would pass for proof that it missed nothing.
-  // Conformance: C20
-  it("gets what was kept while it was out, after it was removed before anything was kept", async () => {
+  it("C20: gets what was kept while it was out, after it was removed before anything was kept", async () => {
     const id = newId();
     const alice = await open("alice");
     const bob = await open("bob", awayForLong);
@@ -584,8 +565,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
   });
 
   // The fault of design 5.7, seen from the client: its snapshot after the new join must not be older than where it is.
-  // Conformance: C21
-  it("follows the room again after it was removed while away", async () => {
+  it("C21: follows the room again after it was removed while away", async () => {
     const id = newId();
     const alice = await open("alice");
 
@@ -666,8 +646,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(await bob.request("find", "alice")).toBeUndefined();
   });
 
-  // Conformance: C17
-  it("stops following a room after leave()", async () => {
+  it("C17: stops following a room after leave()", async () => {
     const id = newId();
     const alice = await open("alice");
     const bob = await open("bob");
@@ -687,8 +666,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     return response.text();
   }
 
-  // Conformance: C22
-  it("gets notices from server code on every tab of its user from the moment it is connected", async () => {
+  it("C22: gets notices from server code on every tab of its user from the moment it is connected", async () => {
     const player = `user-${newId()}`;
     const seen1: string[] = [];
     const seen2: string[] = [];
@@ -705,8 +683,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(tab2.user).toBeDefined();
   });
 
-  // Conformance: C23
-  it("gets, on a brand-new client, the notices kept while the user had nothing open, before live ones", async () => {
+  it("C23: gets, on a brand-new client, the notices kept while the user had nothing open, before live ones", async () => {
     const player = `user-${newId()}`;
 
     // The user has never connected: a notice to keep waits in the channel's storage, the other one is dropped.
@@ -721,8 +698,7 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(seen).toEqual(["g1 (replayed)", "g2"]);
   });
 
-  // Conformance: C24
-  it("pages the history of a new client on from its catch-up, however early the app asks", async () => {
+  it("C24: pages the history of a new client on from its catch-up, however early the app asks", async () => {
     const player = `user-${newId()}`;
 
     // Three notices of 20 KB. One catch-up holds 32 KB, or one notice that is larger: it carries the newest alone.

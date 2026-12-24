@@ -1,0 +1,104 @@
+// The tests of check-conformance.mjs: node --test clients/check-conformance.test.mjs
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const script = fileURLToPath(new URL("check-conformance.mjs", import.meta.url));
+const document = readFileSync(new URL("../docs/client-conformance.md", import.meta.url), "utf8");
+const numbers = [...document.matchAll(/^\| (C\d+) \|/gm)].map((match) => match[1]);
+const folder = mkdtempSync(join(tmpdir(), "conformance-"));
+after(() => rmSync(folder, { recursive: true }));
+
+/** One passed test for each number of the document, and one that has none. */
+const complete = [...numbers.map((number) => ({ number, outcome: "passed" })), { number: undefined, outcome: "skipped" }];
+
+const formats = {
+  "Vitest": {
+    file: "results.json",
+    write: (tests) => {
+      const assertionResults = tests.map(({ number, outcome }) => {
+        const title = number ? `${number}: does what it must` : "does something of its own, unlike C01";
+        return { ancestorTitles: ["a room"], title, fullName: `a room ${title}`, status: outcome };
+      });
+      return JSON.stringify({ testResults: [{ assertionResults }] });
+    },
+  },
+  "dotnet test": {
+    file: "results.trx",
+    write: (tests) => {
+      const outcomes = { passed: "Passed", skipped: "NotExecuted", failed: "Failed" };
+      const results = tests.map(({ number, outcome }) => {
+        const method = number ? `${number}_Does_what_it_must` : "Does_something_of_its_own_unlike_C01";
+        return `<UnitTestResult executionId="1" testName="GrainWire.Tests.Client.RoomTests.${method}(name: &quot;C99_x&quot;)" outcome="${outcomes[outcome]}" />`;
+      });
+      return `<TestRun><Results>${results.join("\n")}</Results></TestRun>`;
+    },
+  },
+};
+
+function check(...files) {
+  const { status, stderr } = spawnSync(process.execPath, [script, ...files], { encoding: "utf8" });
+  return { status, stderr };
+}
+
+for (const [name, { file, write }] of Object.entries(formats)) {
+  describe(`the results of ${name}`, () => {
+    const run = (tests) => {
+      const path = join(folder, file);
+      writeFileSync(path, write(tests));
+      return check(path);
+    };
+
+    it("pass when a test passed for every number", () => {
+      assert.deepEqual(run(complete), { status: 0, stderr: "" });
+    });
+
+    it("fail when the only test of a number is gone", () => {
+      const { status, stderr } = run(complete.filter(({ number }) => number !== "C26"));
+      assert.equal(status, 1);
+      assert.match(stderr, /no test ran for C26\./);
+    });
+
+    for (const outcome of ["skipped", "failed"]) {
+      it(`fail when the only test of a number was ${outcome}`, () => {
+        const { status, stderr } = run(complete.map((test) => (test.number === "C26" ? { ...test, outcome } : test)));
+        assert.equal(status, 1);
+        assert.match(stderr, /did not pass, so C26 is not checked/);
+      });
+    }
+
+    it("fail when one of two tests of a number was skipped", () => {
+      const { status, stderr } = run([...complete, { number: "C28", outcome: "skipped" }]);
+      assert.equal(status, 1);
+      assert.match(stderr, /did not pass, so C28 is not checked/);
+    });
+
+    it("fail when a test has a number the document does not have", () => {
+      const { status, stderr } = run([...complete, { number: "C999", outcome: "passed" }]);
+      assert.equal(status, 1);
+      assert.match(stderr, /has C999, which docs\/client-conformance\.md does not have/);
+    });
+
+    it("fail when no test ran", () => {
+      assert.equal(run([]).status, 1);
+    });
+  });
+}
+
+it("checks every file by itself", () => {
+  const [whole, partial] = [join(folder, "whole.trx"), join(folder, "partial.trx")];
+  writeFileSync(whole, formats["dotnet test"].write(complete));
+  writeFileSync(partial, formats["dotnet test"].write(complete.slice(1)));
+  const { status, stderr } = check(whole, partial);
+  assert.equal(status, 1);
+  assert.match(stderr, /partial\.trx: no test ran for C01\./);
+});
+
+it("fails without results", () => {
+  assert.equal(check().status, 1);
+});
