@@ -4,14 +4,15 @@
 //
 //   node clients/check-conformance.mjs <results>...
 //
-// Each file has the results of one whole run: a .json file of Vitest's JSON reporter, or a .trx file of dotnet test.
+// Each file has the results of one whole run: a .json file of Vitest's JSON reporter, a .trx file of dotnet
+// test, or a .jsonl file of dart test (--file-reporter json:<file>.jsonl).
 // A number fails when no test has it, and also when one of its tests was skipped or failed.
 
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 
 /** What reads the results in a file, by its extension: a list of `{ name, numbers, passed }`, one for each test. */
-const readers = { ".json": vitest, ".trx": dotnet };
+const readers = { ".json": vitest, ".jsonl": dart, ".trx": dotnet };
 
 const document = readFileSync(new URL("../docs/client-conformance.md", import.meta.url), "utf8");
 const numbers = [...document.matchAll(/^\| (C\d+) \|/gm)].map((match) => match[1]);
@@ -77,4 +78,24 @@ function dotnet(text) {
       passed: /\soutcome="Passed"/.test(result),
     };
   });
+}
+
+function dart(text) {
+  const names = new Map();
+  const tests = [];
+  for (const line of text.split("\n")) {
+    if (line === "") continue;
+    const event = JSON.parse(line);
+    if (event.type === "testStart") names.set(event.test.id, event.test.name);
+    if (event.type !== "testDone" || event.hidden) continue;
+    // The names of the groups come first, with a space between.
+    const name = names.get(event.testID);
+    tests.push({
+      name,
+      numbers: [...name.matchAll(/(?:^| )(C\d+(?:, C\d+)*): /g)].flatMap(([, list]) => list.split(", ")),
+      passed: event.result === "success" && !event.skipped,
+    });
+  }
+
+  return tests;
 }

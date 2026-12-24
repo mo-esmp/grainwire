@@ -10,8 +10,9 @@ Thanks for your interest in GrainWire. Issues and pull requests are welcome.
 | `src/GrainWire.Server` | The MQTT gateway |
 | `src/GrainWire.Client` | `GrainWire.Client`, the .NET client |
 | `clients/ts` | `@grainwire/client`, the browser client |
+| `clients/dart` | `grainwire`, the Dart and Flutter client |
 | `tests/GrainWire.Tests` | .NET tests: room pipeline, persistence, wire format, gateway, failover, the .NET client |
-| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript tests |
+| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript and Dart tests |
 | `tests/blazor-e2e` | The browser tests of the samples' Blazor clients |
 | `samples/Chess` | The chess sample and its browser test |
 | `bench/GrainWire.Bench` | The benchmark |
@@ -47,6 +48,13 @@ cd clients/ts && npm ci && npm test
 
 The host they start runs on .NET 11, and so do the servers of the browser tests below. Set
 `GRAINWIRE_TEST_FRAMEWORK=net10.0` to run them on .NET 10.
+
+The Dart client's tests do the same. They need the Dart SDK 3.14 or later, which Flutter brings, and Chrome for the last
+one:
+
+```bash
+cd clients/dart && dart pub get && dart test && dart test -p chrome test/live_test.dart
+```
 
 The chess sample's browser test needs Playwright's Chromium once
 (`npx playwright install chromium`):

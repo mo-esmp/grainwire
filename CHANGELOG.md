@@ -513,3 +513,7 @@ First preview.
   - `GrainWire.Client` and `@grainwire/client`: fixed: a client that had seen no kept event, and had followed a late
     snapshot of an epoch it had never seen, could miss kept events without being told of a gap. It now asks the room
     for them first.
+- **A client for Flutter and Dart** ([#74](https://github.com/mo-esmp/grainwire/issues/74)): the package `grainwire` in
+  [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
+  clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a
+  [changelog](clients/dart/CHANGELOG.md) of its own, and is not on pub.dev yet.

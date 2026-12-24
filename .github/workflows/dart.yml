@@ -1,0 +1,77 @@
+name: Dart client
+
+# Runs when the client, the server it talks to or the files they share change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clients/dart/**'
+      - '!clients/dart/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/dart.yml'
+  pull_request:
+    paths:
+      - 'clients/dart/**'
+      - '!clients/dart/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/dart.yml'
+
+jobs:
+  dart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: clients/dart
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: dotnet build ../../tests/GrainWire.TestHost -f net11.0
+      # Flutter brings the Dart SDK. Its own installation is a clone of its repository.
+      - name: Install Flutter
+        run: |
+          git clone --depth 1 --branch 3.50.4 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter config --no-analytics && flutter --version
+      - run: dart pub get
+      - run: flutter pub get
+        working-directory: clients/dart/example
+      - run: dart format --output none --set-exit-if-changed .
+      - run: dart analyze --fatal-infos lib test
+      # Without a server, and against the test host on the Dart VM. Then the check that a test ran and passed for every
+      # number in docs/client-conformance.md.
+      - run: dart test --file-reporter json:test-results.jsonl
+      - run: node ../check-conformance.mjs test-results.jsonl
+      # Against the test host in a browser.
+      - run: dart test -p chrome test/live_test.dart
+      - run: flutter analyze
+        working-directory: clients/dart/example
+      - run: flutter test
+        working-directory: clients/dart/example

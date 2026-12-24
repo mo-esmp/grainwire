@@ -227,7 +227,7 @@ covered in [Hosting](hosting.md) and [Security](security.md); the gateway's opti
 `AuthenticationResult.Success(player, claims, expiresAt)` or `AuthenticationResult.Fail(reason)`.
 `expiresAt` (a `DateTimeOffset?`, read back as `ExpiresAt`) is when the client's token stops being
 valid: the gateway closes the connection then, at most `GrainWireGatewayOptions.ExpirySpread` (5 s by
-default) later, with `0xA0`, and both clients reconnect at once with a fresh token. `null`, the
+default) later, with `0xA0`, and the clients reconnect at once with a fresh token. `null`, the
 default, lets the connection stay until it ends for another reason. An `expiresAt` that has already
 passed refuses the client with `0x86`. See [Security](security.md#authentication).
 
@@ -272,8 +272,12 @@ are the ones a member gets: the handler's own code or `rejected`, `forbidden`, `
 
 ## The client API
 
-Both clients do the same work: connect, join rooms, deliver events in order, catch up after a
+The clients do the same work: connect, join rooms, deliver events in order, catch up after a
 reconnect, and retry requests safely. The names differ only by each language's habits.
+
+This section has the .NET and the TypeScript names. The Dart client, for Flutter, has the operations of the
+TypeScript client except for MessagePack and typed rooms, and adds `pause()` and `resume()` for phones;
+[its README](../clients/dart/README.md) lists its names, options and errors.
 
 | | .NET | TypeScript |
 |---|---|---|
