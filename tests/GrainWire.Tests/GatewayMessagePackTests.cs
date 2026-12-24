@@ -82,6 +82,7 @@ public sealed class GatewayMessagePackTests(GatewayClusterFixture cluster, Messa
 
         Assert.Equal(["msgpack"], both.ConnackProperties("gw-format"));
         Assert.Equal(["1"], both.ConnackProperties("gw-user-channel"));
+        Assert.Equal(["1"], both.ConnackProperties("gw-protocol"));
         Assert.Empty(channelOnly.ConnackProperties("gw-format"));
         Assert.Equal(["1"], channelOnly.ConnackProperties("gw-user-channel"));
     }

@@ -4,14 +4,16 @@ on:
   push:
     branches: [main]
     # A change of Markdown files alone builds and tests nothing. The golden messages in docs/protocol-golden
-    # are read by the .NET and the TypeScript tests, and those in docs/rules-golden by the .NET tests, so a
-    # change there still runs everything; a later pattern overrides an earlier one.
+    # are read by the .NET and the TypeScript tests, those in docs/rules-golden by the .NET tests, and
+    # docs/client-conformance.md by the conformance check, so a change there still runs everything; a later pattern
+    # overrides an earlier one.
     paths:
       - '**'
       - '!**/*.md'
       - '!docs/**'
       - 'docs/protocol-golden/**'
       - 'docs/rules-golden/**'
+      - 'docs/client-conformance.md'
   pull_request:
     paths:
       - '**'
@@ -19,6 +21,7 @@ on:
       - '!docs/**'
       - 'docs/protocol-golden/**'
       - 'docs/rules-golden/**'
+      - 'docs/client-conformance.md'
 
 # Everything is built for net10.0 and net11.0. The .NET 11 SDK builds both (global.json); 10.0.x is installed beside it
 # for its runtime and its ASP.NET Core, which the net10.0 tests and test host run on.
@@ -43,6 +46,16 @@ jobs:
         with:
           name: nuget-packages
           path: artifacts/*.nupkg
+
+  # Every client has a test for every number in docs/client-conformance.md.
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node clients/check-conformance.mjs
 
   # The TypeScript client against the test host, once on each runtime.
   typescript:

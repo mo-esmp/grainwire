@@ -100,6 +100,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         options.InboxQoS = inboxQoS;
     };
 
+    // Conformance: C01
     [Theory]
     [InlineData(QosLevel.AtLeastOnce, QosLevel.AtMostOnce)]
     [InlineData(QosLevel.ExactlyOnce, QosLevel.ExactlyOnce)]
@@ -136,6 +137,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         await Assert.ThrowsAsync<InvalidOperationException>(() => bob.JoinAsync<int>("counter", id));
     }
 
+    // Conformance: C02
     [Fact]
     public async Task Join_completes_only_once_the_room_has_its_first_snapshot_even_when_that_snapshot_is_lost()
     {
@@ -152,6 +154,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.Equal(5, await rooms[0].RequestAsync<int>("add", new { Amount = 1 }));
     }
 
+    // Conformance: C03
     [Fact]
     public async Task Refusals_and_failures_are_reported_as_different_exceptions()
     {
@@ -178,6 +181,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.Equal("A user name is required.", refused.Message);
     }
 
+    // Conformance: C04
     [Fact]
     public async Task Follows_presence_reconnecting_back_online_and_leaving()
     {
@@ -198,6 +202,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
             seen.Presence.Where(p => p.Player == "bob").Select(p => p.Status));
     }
 
+    // Conformance: C05
     [Theory]
     [InlineData(QosLevel.AtLeastOnce, QosLevel.AtMostOnce)]
     [InlineData(QosLevel.ExactlyOnce, QosLevel.ExactlyOnce)]
@@ -235,6 +240,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     // Failure test #3 of the design.
+    // Conformance: C06
     [Fact]
     public async Task Converges_when_the_last_event_is_lost_and_the_room_goes_quiet()
     {
@@ -254,6 +260,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         await Until(() => seen.Values.LastOrDefault() == 8, "events continue after the snapshot");
     }
 
+    // Conformance: C07
     [Fact]
     public async Task Repairs_a_gap_in_the_middle_of_the_stream_through_a_sync()
     {
@@ -278,6 +285,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     // Failure test #2 of the design.
+    // Conformance: C08
     [Theory]
     [InlineData(QosLevel.AtLeastOnce, QosLevel.AtMostOnce)]
     [InlineData(QosLevel.ExactlyOnce, QosLevel.ExactlyOnce)]
@@ -294,6 +302,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.Equal(5, await room.RequestAsync<int>("add", new { Amount = 0 }));
     }
 
+    // Conformance: C09
     [Fact]
     public async Task Reports_an_unknown_outcome_not_a_rejection_when_no_reply_ever_arrives()
     {
@@ -309,6 +318,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.Equal(5, await room.RequestAsync<int>("add", new { Amount = 0 })); // it was applied, exactly once
     }
 
+    // Conformance: C10
     [Fact]
     public async Task Finishes_a_request_that_was_in_flight_when_the_connection_dropped()
     {
@@ -329,6 +339,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.Equal(3, await room.RequestAsync<int>("add", new { Amount = 0 }));
     }
 
+    // Conformance: C11
     [Fact]
     public async Task Fails_fast_instead_of_queueing_while_there_is_no_connection()
     {
@@ -347,6 +358,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     // Failure test #5 of the design.
+    // Conformance: C12
     [Fact]
     public async Task Keeps_a_player_with_two_connections_online_while_both_reconnect()
     {
@@ -370,6 +382,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.Equal(MemberStatus.Online, watcherRoom.Members.Single(member => member.Player == "alice").Status);
     }
 
+    // Conformance: C13
     [Fact]
     public async Task Reconnects_with_a_new_token_when_the_server_closes_for_an_expired_one_and_keeps_its_seat()
     {
@@ -403,6 +416,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.Equal(MemberStatus.Online, bobRoom.Members.Single(member => member.Player == "alice").Status);
     }
 
+    // Conformance: C14
     [Fact]
     public async Task A_rejoin_the_room_cannot_read_closes_the_room_and_is_not_tried_again()
     {
@@ -429,6 +443,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.Equal(1, StrictReturnRoom.Rejoins[id]);
     }
 
+    // Conformance: C15
     [Fact]
     public async Task Tells_the_app_when_it_is_kicked_when_the_room_closes_and_when_the_room_is_lost()
     {
@@ -463,6 +478,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.Equal(RoomClosedReason.Lost, lost.Single().Reason);
     }
 
+    // Conformance: C16
     [Fact]
     public async Task Recovers_a_persistent_room_that_restarted_without_the_app_doing_anything()
     {
@@ -477,6 +493,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.False(room.IsClosed);
     }
 
+    // Conformance: C17
     [Fact]
     public async Task Stops_following_a_room_after_leaving_it()
     {
@@ -526,6 +543,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         return said;
     }
 
+    // Conformance: C18
     [Fact]
     public async Task Gets_every_kept_event_once_and_in_order_across_a_reconnect_and_pages_back_to_older_ones()
     {
@@ -570,6 +588,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.True((await bobRoom.GetHistoryAsync(limit: 2, before: 5)).More);
     }
 
+    // Conformance: C19
     [Fact]
     public async Task Replays_kept_events_that_were_lost_on_the_way_before_the_snapshot_that_repairs_the_gap()
     {
@@ -626,6 +645,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
 
     // The same fault, when the client has seen no kept event and so names no place: a snapshot at exactly its old
     // position would pass for proof that it missed nothing.
+    // Conformance: C20
     [Fact]
     public async Task A_player_who_was_removed_before_anything_was_kept_gets_what_was_kept_while_they_were_out()
     {
@@ -655,6 +675,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     // The fault of design 5.7, seen from the client: its snapshot after the new join must not be older than where it is.
+    // Conformance: C21
     [Fact]
     public async Task A_player_who_was_removed_while_away_follows_the_room_again_after_coming_back()
     {
@@ -693,6 +714,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
 
     private sealed record Invite(string Game);
 
+    // Conformance: C22
     [Fact]
     public async Task Notices_from_server_code_reach_every_client_of_the_user_from_the_moment_it_is_connected()
     {
@@ -713,6 +735,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.NotNull(tab2.User);
     }
 
+    // Conformance: C23
     [Fact]
     public async Task A_new_client_gets_the_notices_kept_while_the_user_had_nothing_open_before_live_ones()
     {
@@ -733,6 +756,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.Equal(["g1 (replayed)", "g2"], seen);
     }
 
+    // Conformance: C24
     [Fact]
     public async Task History_pages_of_a_new_client_continue_from_its_catch_up()
     {

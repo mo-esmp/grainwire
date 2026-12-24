@@ -10,6 +10,7 @@ namespace GrainWire.Tests.Client;
 /// The .NET client against the example messages in docs/protocol-golden: it must understand every message a server
 /// sends, and publish exactly what the client examples show.
 /// </summary>
+// Conformance: C34
 public class ClientGoldenTests
 {
     private const string Room = "chess/abc123";

@@ -20,6 +20,7 @@ differs from it.
 | `src/GrainWire.Rules` | Package `GrainWire.Rules`: rules rooms, whose rules run as an HTTP service in any language. `RulesRoomGrain` and `PresenceRulesRoomGrain`, `RulesOptions` and `AddRules`. Its internals are in `Internal/`: the client (slots, timeout, bounded read), the request writer and signer, the decision reader and its checks, the views. It references `GrainWire.Abstractions` only, and uses its public and protected API and one internal hook of `RoomGrain`, `HoldsEmptyRoom`, which keeps an in-memory room with no member until its departures are delivered. |
 | `src/Shared` | Source linked into more than one package, not a project of its own: the MessagePack codec (`MessagePack/`), internal in `GrainWire.Server` and `GrainWire.Client`, and linked into the benchmark. |
 | `clients/ts` | Package `@grainwire/client`: the browser client in TypeScript, on MQTT.js. Tests in `test/` (Vitest, fast-check). |
+| `clients/check-conformance.mjs` | The check that every client has a test for every number in `docs/client-conformance.md`. |
 | `tests/GrainWire.Tests` | The .NET tests: the room pipeline through a fake gateway, persistence, the wire format, the gateway and failover on Orleans test clusters, the dashboard's API, and the .NET client (`Client/`). Shared rooms and fixtures are in `Support/`. |
 | `tests/GrainWire.TestHost` | A server with fault injection that the TypeScript tests start. It compiles `tests/GrainWire.Tests/Support/TestRooms.cs` and `ContractRooms.cs` as linked files, and its build writes the contract of the test rooms to `clients/ts/test/generated/contracts.ts`, which is committed and which a .NET test compares with what the generator writes. |
 | `tests/blazor-e2e` | The browser tests of the two Blazor WebAssembly clients (Playwright, a Node package outside the solution): they start the chess and chat servers and each client's development server, on ports of their own ([the design](docs/specs/2026-11-30-blazor-browser-test-design.md)). |
@@ -28,7 +29,7 @@ differs from it.
 | `samples/Chat` | The chat sample: GrainWire inside an ordinary ASP.NET app with a database, a Web API, JWT sign-in and, in Development, the dashboard (`Chat.Server`), and a Blazor client (`Chat.BlazorClient`), tested in `tests/blazor-e2e`. |
 | `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). It names no type of the MQTT server, so that it also builds against the last gateway on MQTTnet. |
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
-| `docs` | The user docs, the wire protocol (`protocol.md`) and its example messages (`protocol-golden/`), the rules protocol (`rules-protocol.md`) and its example messages (`rules-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
+| `docs` | The user docs, the wire protocol (`protocol.md`), its example messages (`protocol-golden/`) and ordering traces (`protocol-golden/ordering/`), what every client is tested for (`client-conformance.md`), the rules protocol (`rules-protocol.md`) and its example messages (`rules-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
 | `docs/specs`, `docs/plans`, `docs/adr` | Designs, implementation plans, decision records. [GrainWire on MqttWire](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md) sets the next releases and the order of work. |
 | `.github` | CI (`workflows/ci.yml`) and the issue templates. |
 
@@ -48,6 +49,13 @@ The TypeScript client (its integration tests start `tests/GrainWire.TestHost` an
 
 ```
 cd clients/ts && npm ci && npm run typecheck && npm test
+```
+
+`npm run traces` there writes `docs/protocol-golden/ordering/random.json` anew, after a change to the simulation or to
+an ordering rule. That every client has a test for every number of `docs/client-conformance.md`:
+
+```
+node clients/check-conformance.mjs
 ```
 
 The chess sample's browser tests (a game, and the dashboard the server maps at `/grainwire`) need `clients/ts`
@@ -105,7 +113,7 @@ style in `.editorconfig` is not enforced by the build, so follow it by hand; the
 * **A room processes one operation at a time.** `RoomGrain` is non-reentrant and refuses `[Reentrant]`, `[MayInterleave]`, `[AlwaysInterleave]` and `[ReadOnly]` at startup; framework timers do not interleave. Never weaken this: handlers rely on it to need no locks.
 * **Commit, then publish.** A room sends nothing until its state is committed: a rejection, an exception or a failed save drops the outbox. Any new way for a room to send must go through the outbox. An event sent with `keep: true` joins the room's history in the same commit, so it is kept exactly when its command commits ([the design](docs/specs/2026-11-30-message-retention-design.md)). Restoring the state is automatic only in the default `RollbackMode.Copy`. With `RollbackMode.None` a rejection is trusted to have changed nothing (except the one `RoomPayload.As<T>()` throws for a payload it cannot read), so the handler must validate before it changes anything. After an exception, a room with storage reloads its last saved state, and an in-memory room keeps whatever the handler changed.
 * **The room is the authority.** It re-checks membership, role and room identity on every command; the gateway's checks are a first filter, never the only one.
-* **The two clients behave the same.** `GrainWire.Client` and `@grainwire/client` implement the same ordering, catch-up, sync, reconnect and retry rules. A fix in one is checked against the other, and fixed there too when it has the same fault.
+* **The two clients behave the same.** `GrainWire.Client` and `@grainwire/client` implement the same ordering, catch-up, sync, reconnect and retry rules. A fix in one is checked against the other, and fixed there too when it has the same fault. A rule of ordering gets a trace in `docs/protocol-golden/ordering`, which the tests of every client run, and a behaviour that every client must have gets a number in `docs/client-conformance.md`, which a test in each client names.
 * **`docs/guarantees.md` is a promise to users.** A change that weakens one needs an issue and the owner's decision first.
 * **The wire format is shared** by the gateway, both clients and clients others write from `docs/protocol.md`. A change to it updates `docs/protocol.md`, `docs/protocol-golden` and its MessagePack form in `docs/protocol-golden/msgpack` in the same change; both the .NET and the TypeScript tests read those files.
 * **The rules protocol is shared** by `GrainWire.Rules` and the rules services others write from `docs/rules-protocol.md`, as the wire format is with clients. A change to it updates `docs/rules-protocol.md` and `docs/rules-golden` in the same change; the .NET tests read those files. A change that would break a version 1 service is version 2.
@@ -156,11 +164,12 @@ Follow `.editorconfig`; these supplement it:
 ## Build, CI & Docs
 
 * Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too. For a change to a sample, a client, the gateway or the dashboard, run the chess sample's browser tests, the feed sample's and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
-* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack, for both frameworks; and the TypeScript typecheck, build, tests and pack, with the test host on each runtime. The browser tests run only locally. A green run on Windows is not enough, since timing differs; check CI after every push.
+* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack, for both frameworks; the TypeScript typecheck, build, tests and pack, with the test host on each runtime; and the conformance check. The browser tests run only locally. A green run on Windows is not enough, since timing differs; check CI after every push.
 * `docs/specs` is the authority. Code that has to diverge from a spec records it in `docs/adr` (or updates the spec) in the same pull request. A change to an approved design is written as a dated amendment design that names the section it amends.
 * Keep these in step with the code in the same pull request:
   * `CHANGELOG.md`: an entry for every change a user can see, by package.
   * `docs/protocol.md` and `docs/protocol-golden`: whenever the wire format changes.
+  * `docs/client-conformance.md`: whenever a behaviour that every client must have is added or changed, or the test host's control endpoints change.
   * `docs/rules-protocol.md` and `docs/rules-golden`: whenever what a rules room sends to its service, or accepts from it, changes; `docs/rules-services.md` whenever `RulesOptions` or what a rules room does changes.
   * `docs/rooms.md`, `docs/api-reference.md`: whenever the room or client API changes.
   * `docs/contracts.md`: whenever a contract attribute, what the generator writes, a check (`GW…`) or the TypeScript a .NET type becomes changes.

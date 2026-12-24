@@ -605,7 +605,7 @@ A request or a join fails with one of these:
 | `NotConnectedException` | `NotConnectedError` | Not sent: there is no connection right now. | Ask the user to try again once the connection is back. |
 | `NotSentException` | `NotSentError` | Not sent, and trying again would not help: the server does not take the request at the MQTT QoS of `CommandQoS` / `commandQos`, or (.NET only) the request is larger than the server accepts, or the connection is in MessagePack and the request holds a number it cannot carry (`1e400`). Nothing changed. Reported at once, without waiting for a reply. | Lower `CommandQoS`, send less, or send the number as a string. |
 | `RoomClosedException` | `RoomClosedError` | The room has ended for this client. | Stop using the room. |
-| `ConnectException` | `ConnectError` | The first connection failed. Only from `ConnectAsync` / `connect`. | Check the address and the token. |
+| `ConnectException` | `ConnectError` | The first connection failed. Only from `ConnectAsync` / `connect`. | Check the address and the token. When the message names two protocol versions, use a client that speaks the server's. |
 
 In .NET all of them derive from `GrainWireClientException`.
 

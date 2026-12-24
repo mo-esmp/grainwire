@@ -897,7 +897,6 @@ public abstract class Room
         }
 
         _syncing = true;
-        long snapshotsBefore = _engine.SnapshotsReceived;
         StreamPosition position = _engine.Current;
         long seq = _engine.Ready && !fresh ? position.Seq : -1;
         PendingRequest? pending = Client.RequestLocked(RequestKind.Sync, Key, Wire.Sync,
@@ -914,7 +913,7 @@ public abstract class Room
                         }
                         else if (reply.Code == Wire.Resynced)
                         {
-                            ApplyLocked(_engine.ConfirmResynced(snapshotsBefore, GrainWireClient.Now));
+                            ApplyLocked(_engine.ConfirmResynced(reply.Incarnation, reply.Epoch, reply.At, GrainWireClient.Now));
                         }
                     }
                     else if (reply.Code == Wire.RoomNotFound)

@@ -5,6 +5,8 @@ implement it; a third-party client can be built from this document alone.
 
 Example messages live in [`protocol-golden/`](protocol-golden/). The server tests and the tests
 of both clients read those files, so they cannot drift from this document unnoticed.
+[What every client is tested for](client-conformance.md) lists what a client has to pass, with traces
+of what arrives and what the app must be given.
 
 ## 1. Transport and session
 
@@ -40,6 +42,22 @@ connection a user channel (section 8). It carries `gw-format` with the value `ms
 connection is in MessagePack (section 9); without that property the connection is in JSON. A refused CONNECT carries a reason code and, unless the client asked for no
 problem information, a reason string of at most 256 bytes. When the server stops, it closes every
 connection with `0x8B` (server shutting down).
+
+**Protocol version.** CONNACK also carries `gw-protocol`, the version of this protocol that the
+gateway speaks on the connection: `1`. A gateway from before this property sends none, and speaks
+version 1 as well.
+
+- A client that does not know the version it finds closes the connection before it subscribes to
+  anything. A first connection fails, and the app is told both versions. After a reconnect the client
+  keeps trying with its ordinary back-off: while servers are being updated, the next one it reaches
+  may speak its version.
+- A client says nothing about versions today: one that names none in its CONNECT speaks version 1. A
+  client of a later version will name it in the endpoint's query (`gw-protocol=2`), as a client asks
+  for a format (section 9), and a gateway that no longer speaks what a client needs will refuse the
+  CONNECT with `0x84` (unsupported protocol version) and a reason string.
+- What can be added without a new version: message fields, reply codes and CONNACK properties that a
+  client may leave aside. A client ignores a field and a property it does not know, and treats a code it
+  does not know as its `status` says.
 
 **Token expiry.** The server's authenticator may say when the credentials of a connection stop
 being valid. The gateway then closes the connection with DISCONNECT `0xA0` (maximum connect time)
@@ -254,7 +272,8 @@ that never saw the join answers `left` as well.
    `ri`, `se` and `at`), apply it. The server has just said that stream is the current one, so
    the stream you were following was the late copy. That a snapshot arrived after the request
    is not enough: the snapshot of the reply can be lost, and a late one of a stream that really
-   is over can arrive in its place. A reply without `se` and `at` overrides nothing.
+   is over can arrive in its place. A reply without `se` and `at` overrides nothing. Before it is
+   applied, rule 4 of section 5.1 holds for it as for any other snapshot.
 2. An event with the current `se`:
    - `seq <= position`: duplicate, drop.
    - `seq == position + 1`: apply, advance.
