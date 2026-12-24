@@ -93,7 +93,10 @@ public class AsyncRoom internal constructor(private val room: Room, private val 
 
     /** Sends a command. The future gives the handler's return value. See [Room.request]. */
     public fun <T : Any> request(name: String, data: Any?, result: Class<T>): CompletableFuture<T?> =
-        codec.scope.future { codec.read(room.request(name, data?.let(codec::write)), result) }
+        codec.scope.future {
+            codec.requireConverter() // before the command is sent: its result could not be read
+            codec.read(room.request(name, data?.let(codec::write)), result)
+        }
 
     /** Like the other `request`, with a time of its own to wait for the reply. */
     public fun <T : Any> request(
@@ -102,6 +105,7 @@ public class AsyncRoom internal constructor(private val room: Room, private val 
         result: Class<T>,
         timeoutMillis: Long,
     ): CompletableFuture<T?> = codec.scope.future {
+        codec.requireConverter()
         codec.read(room.request(name, data?.let(codec::write), timeoutMillis.milliseconds), result)
     }
 

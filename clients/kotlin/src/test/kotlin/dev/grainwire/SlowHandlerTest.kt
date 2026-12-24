@@ -10,14 +10,21 @@ import dev.grainwire.support.snapshot
 import dev.grainwire.support.value
 import dev.grainwire.support.watch
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.CoroutineContext
 
 /** An app whose handlers cannot keep up with a room, against a gateway the test scripts. */
@@ -139,6 +146,78 @@ class SlowHandlerTest {
             deliver(snapshot(at = 20, value = 20, h = 20, after = 9, missed = (10..20).map { Missed(it.toLong(), it) }))
             app.runAll()
             assertEquals((10..20).map { "E${it}h${it}r" } + "S20", seen.drop(10))
+        }
+
+    @Test
+    fun `a late snapshot does not make the room forget the kept events the app was not given`() = scripted {
+        val app = BusyThread()
+        val room = join(
+            connected {
+                handlerDispatcher = app
+                maxPendingHandlerCalls = 2
+            },
+            snapshot(se = "e2", h = 4),
+        )
+        val seen = room.watch()
+        // The snapshot and event 5 wait for the app. There is no room for event 6.
+        deliver(changed(1, 5, se = "e2", h = 5))
+        deliver(changed(2, 6, se = "e2", h = 6))
+        app.runAll()
+
+        // A snapshot of an epoch the client never saw was on its way for a long time. It ends before event 6 and says nothing
+        // of it.
+        deliver(snapshot(at = 3, value = 4, h = 4))
+        app.runAll()
+        assertEquals(listOf("S4", "E5#1h5", "S4"), seen.toList().map { it.replace("S0", "S4") })
+
+        // The room is asked with the place before event 6, whichever sync gets there, and its answer brings the event.
+        val syncs = sent("sys/sync")
+        assertEquals(listOf(JsonPrimitive(5)), syncs.map { it.body["h"] }.distinct())
+        deliver(snapshot(at = 2, value = 6, se = "e2", h = 6, after = 5, missed = listOf(Missed(6, 6))))
+        reply(syncs.last(), JsonObject(resynced + json("ri" to "i1", "se" to "e2", "at" to 2)))
+        app.runAll()
+        assertEquals(listOf("E6h6r", "S6"), seen.takeLast(2))
+        deliver(changed(3, 7, se = "e2", h = 7))
+        app.runAll()
+        assertEquals("E7#3h7", seen.last())
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["an executor that runs what it is given at once", "Dispatchers.Unconfined"])
+    fun `a handler that blocks does not hold up the client where it would run on the client's own thread`(which: String) =
+        scripted {
+            val room = join(
+                connected {
+                    handlerDispatcher =
+                        if (which.startsWith("an")) Executor(Runnable::run).asCoroutineDispatcher() else Dispatchers.Unconfined
+                },
+            )
+            val called = CountDownLatch(1)
+            val released = CountDownLatch(1)
+            val seen = Collections.synchronizedList(mutableListOf<Int>())
+            room.on<JsonElement>("changed") { data, _ ->
+                called.countDown()
+                val inTime = released.await(5, TimeUnit.SECONDS)
+                seen.add(if (inTime) data.value else -1)
+            }
+            try {
+                deliver(changed(1, 1))
+                assertTrue(called.await(10, TimeUnit.SECONDS), "the handler is called")
+                assertEquals(emptyList<Int>(), seen)
+
+                // The client reads on, and gives a caller its reply.
+                val adding = start { room.request("add") }
+                reply(sent("cmd/add").single(), ok(5))
+                assertEquals(JsonPrimitive(5), adding.value)
+                for (seq in 2..5000) deliver(changed(seq, seq))
+                assertEquals(emptyList<Int>(), seen)
+            } finally {
+                released.countDown()
+            }
+
+            // More calls than one turn has, one at a time and in order.
+            settleUntil("a thousand calls") { seen.size >= 1000 }
+            assertEquals((1..1000).toList(), seen.toList().take(1000))
         }
 
     @Test

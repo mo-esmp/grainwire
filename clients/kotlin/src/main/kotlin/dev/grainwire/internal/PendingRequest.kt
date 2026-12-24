@@ -3,6 +3,7 @@ package dev.grainwire.internal
 import dev.grainwire.GrainWireException
 import dev.grainwire.Room
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.JsonElement
 
 /** A [LEAVE] is over once the room is joined anew. */
 internal enum class RequestKind { JOIN, SYNC, LEAVE, COMMAND }
@@ -24,11 +25,25 @@ internal class PendingRequest(
 ) {
     /** True once the request was handed to a connection: the server may have it, whatever happened to that connection. */
     var mayHaveArrived = false
+
+    /**
+     * The connection the request was last sent on. Null when it was not sent, or when the gateway said that it did nothing
+     * with it: it is then to be sent as soon as its room is joined.
+     */
+    var sentOn: TransportConnection? = null
 }
 
-/** A join that is not over. Everyone who asks for the same room meanwhile waits for the same outcome. */
-internal class JoinOperation(val room: Room) {
-    val waiters = ArrayList<CompletableDeferred<Room>>()
+/**
+ * A join that is not over. Everyone who asks for the same room meanwhile waits for the same outcome. The join is made with
+ * all that [starter], the first of them, asked for.
+ */
+internal class JoinOperation(
+    val room: Room,
+    val create: Boolean,
+    val options: JsonElement?,
+    val starter: CompletableDeferred<Room>,
+) {
+    val waiters = arrayListOf(starter)
     var started = false
     var over = false
 }

@@ -1,5 +1,6 @@
 package dev.grainwire
 
+import dev.grainwire.support.Outcome
 import dev.grainwire.support.ROOM
 import dev.grainwire.support.changed
 import dev.grainwire.support.json
@@ -11,6 +12,8 @@ import dev.grainwire.support.unavailable
 import dev.grainwire.support.value
 import dev.grainwire.support.watch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
@@ -24,6 +27,10 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -156,6 +163,65 @@ class RoomTest {
         assertSame(first.value, got { client.join("counter", "r1") { watch(seen) } })
         assertEquals(1, sent("sys/join").size)
         assertEquals(listOf("S0", "S0"), seen)
+    }
+
+    @Test
+    fun `callers that ask for a room with different arguments get the join of the first, with all of its handlers`() =
+        scripted {
+            val client = connected()
+            val app = Executors.newSingleThreadExecutor()
+            val adding = CountDownLatch(1)
+            val added = CountDownLatch(1)
+            val seen = Collections.synchronizedList(mutableListOf<String>())
+            try {
+                // The first caller takes long to add its handlers. Another one asks for the room meanwhile, and is quicker.
+                val first = start {
+                    withContext(app.asCoroutineDispatcher()) {
+                        client.join("counter", "r1", create = true, options = value(1), data = value(2)) {
+                            adding.countDown()
+                            check(added.await(10, TimeUnit.SECONDS))
+                            watch(seen)
+                        }
+                    }
+                }
+                settleUntil("the first caller adds its handlers") { adding.count == 0L }
+                val second = start { client.join("counter", "r1", create = false, options = value(3), data = value(4)) }
+                pass(100)
+                assertEquals(0, sent("sys/join").size)
+
+                // What goes out is what the first caller asked for, and nothing of the second.
+                added.countDown()
+                settleUntil("the join is sent") { sent("sys/join").isNotEmpty() }
+                val join = sent("sys/join").single()
+                val asked = json("cmd" to join.cmd, "create" to true, "options" to value(1), "data" to value(2))
+                assertEquals(asked, join.body)
+                deliver(snapshot())
+                reply(join, joinedReply)
+                assertEquals(listOf("S0"), seen)
+                settleUntil("the first caller has its room") { !first.isPending }
+                assertSame(first.value, second.value)
+            } finally {
+                added.countDown()
+                app.shutdown()
+            }
+        }
+
+    @Test
+    fun `a join goes on for the others when the caller it is made for fails to add its handlers`() = scripted {
+        val client = connected()
+        var second: Outcome<Room>? = null
+        val first = start {
+            client.join("counter", "r1", create = true) {
+                second = start { client.join("counter", "r1") }
+                error("no handlers")
+            }
+        }
+        first.failedWith<IllegalStateException>()
+        val join = sent("sys/join").single()
+        assertEquals(json("cmd" to join.cmd, "create" to true), join.body)
+        deliver(snapshot())
+        reply(join, joinedReply)
+        assertEquals(value(0), second!!.value.view)
     }
 
     @Test
@@ -308,20 +374,17 @@ class RoomTest {
         reply(untilSent("cmd/add", 1), notJoined)
         reply(untilSent("sys/join", 2), unavailable)
 
-        // A second command, sent while the room waits to join again, is told the same.
+        // A second command, made while the room waits to join again, waits for that join.
         val subtracting = start { room.request("subtract", json("amount" to 1)) }
-        val subtract = untilSent("cmd/subtract", 1)
-        reply(subtract, notJoined)
         assertEquals(2, sent("sys/join").size)
 
-        // Both commands go out again once the room is back, each under its own id.
+        // Both commands go out once the room is back, each once.
         val rejoin = untilSent("sys/join", 3)
         deliver(snapshot())
         reply(rejoin, joinedReply)
         assertEquals(2, sent("cmd/add").size)
-        assertEquals(listOf(subtract.cmd, subtract.cmd), sent("cmd/subtract").map { it.cmd })
         reply(sent("cmd/add")[1], ok(5))
-        reply(sent("cmd/subtract")[1], ok(4))
+        reply(sent("cmd/subtract").single(), ok(4))
         assertEquals(JsonPrimitive(5) to JsonPrimitive(4), adding.value to subtracting.value)
         assertEquals(3, sent("sys/join").size)
     }

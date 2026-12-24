@@ -1,5 +1,6 @@
 package dev.grainwire
 
+import dev.grainwire.internal.AppDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -105,8 +106,10 @@ public class GrainWireAsyncClient private constructor(
         public fun converter(converter: JsonConverter): Builder = apply { this.converter = converter }
 
         /**
-         * Where listeners are called and futures are completed, one at a time and in order: on Android
-         * `context.getMainExecutor()` (from API level 28), or `new Handler(Looper.getMainLooper())::post`.
+         * Where listeners are called and futures are completed: on Android `context.getMainExecutor()` (from API level 28),
+         * or `new Handler(Looper.getMainLooper())::post`. Listeners are called one at a time and in order. An executor that
+         * runs what it is given at once, such as `Runnable::run`, does not hold up the client: its work runs on background
+         * threads.
          */
         public fun handlerExecutor(executor: Executor): Builder =
             apply { options.handlerDispatcher = executor.asCoroutineDispatcher() }
@@ -152,7 +155,7 @@ public class GrainWireAsyncClient private constructor(
         /** Connects. See [GrainWireClient.connect] for when the future is completed and what it fails with. */
         public fun connect(): CompletableFuture<GrainWireAsyncClient> {
             // A call that fails ends its own future only.
-            val codec = Codec(converter, CoroutineScope(SupervisorJob() + options.handlerDispatcher))
+            val codec = Codec(converter, CoroutineScope(SupervisorJob() + AppDispatcher(options.handlerDispatcher)))
             userChannel?.let { listeners -> options.onUserChannel { listeners.accept(AsyncUserChannel(this, codec)) } }
             return codec.scope.future { GrainWireAsyncClient(GrainWireClient.connect(url, options), codec) }
         }

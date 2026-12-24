@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -152,6 +153,61 @@ class JavaClientTest {
             failure(IllegalArgumentException.class, room.requestJson("add", "not JSON"));
             assertTrue(failure(IllegalStateException.class, room.request("add", new Add(1))).getMessage().contains("converter"));
             assertThrows(IllegalStateException.class, () -> room.on("changed", Counter.class, (data, meta) -> {}));
+        }
+    }
+
+    @Test
+    void a_command_whose_result_could_not_be_read_without_a_converter_is_not_sent() throws Exception {
+        try (GrainWireAsyncClient client = get(GrainWireAsyncClient.connect(HOST.getUrl()))) {
+            AsyncRoom room = get(client.join("counter", id, new JoinRequest().create(true)));
+            for (CompletableFuture<?> adding : List.of(
+                room.request("add", null, Integer.class),
+                room.request("add", null, Integer.class, 5_000))) {
+                assertTrue(failure(IllegalStateException.class, adding).getMessage().contains("converter"));
+            }
+
+            // Commands arrive in the order in which they are sent: the first event is that of this one.
+            List<String> events = new CopyOnWriteArrayList<>();
+            room.onAny((name, json, meta) -> events.add(name + "#" + meta.getSeq()));
+            get(room.requestJson("add", "{\"amount\":3}"));
+            until("the event", () -> !events.isEmpty());
+            assertEquals(List.of("changed#1"), events);
+        }
+    }
+
+    @Test
+    void an_executor_that_runs_at_once_what_it_is_given_does_not_hold_up_the_client() throws Exception {
+        CountDownLatch released = new CountDownLatch(1);
+        CountDownLatch called = new CountDownLatch(1);
+        try (GrainWireAsyncClient client = get(builder("alice").handlerExecutor(Runnable::run).connect())) {
+            AsyncRoom room = get(client.join("counter", id, new JoinRequest().create(true)));
+            room.onJson("changed", (json, meta) -> {
+                called.countDown();
+                await(released);
+            });
+
+            // A listener blocks, and the client goes on: replies arrive.
+            assertEquals(1, get(room.request("add", new Add(1), Integer.class)));
+            assertTrue(called.await(10, TimeUnit.SECONDS), "the listener is called");
+            assertEquals(2, get(room.request("add", new Add(1), Integer.class)));
+
+            // What an app hangs on a future blocks, and the client still goes on: the room follows its events.
+            CompletableFuture<Void> hanging = room.request("add", new Add(1), Integer.class).thenAccept(value -> await(released));
+            AsyncRoom same = get(open("alice").join("counter", id));
+            assertEquals(4, get(same.request("add", new Add(1), Integer.class)));
+            client.pause();
+            until("the client is paused", () -> client.getState() == ClientState.PAUSED);
+            assertFalse(hanging.isDone());
+        } finally {
+            released.countDown();
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(15, TimeUnit.SECONDS));
+        } catch (InterruptedException error) {
+            throw new AssertionError(error);
         }
     }
 

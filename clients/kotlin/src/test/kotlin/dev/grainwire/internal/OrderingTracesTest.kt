@@ -21,7 +21,7 @@ import java.io.File
 /** The ordering traces that every client's tests run (docs/client-conformance.md says how to read them). */
 class OrderingTracesTest {
     @ParameterizedTest
-    @CsvSource("stream.json, 19", "history.json, 14", "handler-queue.json, 3", "random.json, 300")
+    @CsvSource("stream.json, 19", "history.json, 14", "handler-queue.json, 7", "random.json, 300")
     fun `C33 every ordering trace gives the app what it says`(file: String, count: Int) {
         val traces = Json.parseToJsonElement(File(DIRECTORY, file).readText()).jsonObject.getValue("traces").jsonArray
         assertEquals(count, traces.size)

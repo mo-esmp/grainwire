@@ -233,7 +233,8 @@ class GsonConverter implements JsonConverter {
 ```
 
 Listeners are called, and futures completed, on `handlerExecutor` (on Android, `ContextCompat.getMainExecutor(context)` is
-the main thread). Do not wait for a future there with `get()`: it would never be completed.
+the main thread). An executor that would run them at once on the calling thread (`Runnable::run`) does not hold up the
+client: they run on background threads then. Do not wait for a future there with `get()`: it would never be completed.
 
 ## Errors
 

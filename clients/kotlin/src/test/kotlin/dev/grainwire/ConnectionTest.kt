@@ -1,6 +1,7 @@
 package dev.grainwire
 
 import dev.grainwire.support.Outcome
+import dev.grainwire.support.ROOM
 import dev.grainwire.support.ScriptedGateway
 import dev.grainwire.support.changed
 import dev.grainwire.support.joinedReply
@@ -14,6 +15,7 @@ import dev.grainwire.support.watch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -203,6 +205,82 @@ class ConnectionTest {
     }
 
     @Test
+    fun `C30 a new command waits too while its room could not be joined again yet`() = scripted {
+        val room = join(connected())
+        reconnected()
+        reply(untilSent("sys/join", 2), unavailable)
+
+        // The room waits to join again. A command made now would only be answered with "not-joined", so it stays back.
+        val adding = start { room.request("add", json("amount" to 5)) }
+        val impatient = start { room.request("add", timeout = 400.milliseconds) }
+        pass(400)
+        impatient.failedWith<OutcomeUnknownException>()
+        reply(untilSent("sys/join", 3), unavailable)
+        val rejoin = untilSent("sys/join", 4)
+        assertEquals(0, sent("cmd/add").size)
+        assertTrue(adding.isPending)
+
+        // It goes out once, as soon as the room is back. The one whose time was up does not.
+        deliver(snapshot())
+        reply(rejoin, joinedReply)
+        reply(sent("cmd/add").single(), ok(5))
+        assertEquals(JsonPrimitive(5), adding.value)
+    }
+
+    @Test
+    fun `a command that waits for its room fails when the room turns out to be gone`() = scripted {
+        val room = join(connected())
+        reconnected()
+        reply(untilSent("sys/join", 2), unavailable)
+        val adding = start { room.request("add") }
+        reply(untilSent("sys/join", 3), json("status" to "error", "code" to "room-not-found"))
+        assertEquals(ClosedReason.LOST, adding.failedWith<RoomClosedException>().reason)
+        pass(20_000)
+        assertEquals(0, sent("cmd/add").size)
+    }
+
+    @Test
+    fun `a command made in a handler of the snapshot that shows the room is joined again is sent at once`() = scripted {
+        val room = join(connected())
+        reconnected()
+        val adding = mutableListOf<Outcome<JsonElement>>()
+        room.onSnapshot { view: JsonElement, _ ->
+            if (view == value(1)) adding.add(start { room.request("add") })
+        }
+        deliver(snapshot(at = 1, value = 1))
+        val command = sent("cmd/add").single()
+        reply(untilSent("sys/join", 2), joinedReply)
+        assertEquals(1, sent("cmd/add").size)
+        reply(command, ok(5))
+        assertEquals(JsonPrimitive(5), adding.single().value)
+    }
+
+    @Test
+    fun `the commands of a room do not wait for the other rooms`() = scripted {
+        val other = "counter/r2"
+        val client = connected()
+        val room = join(client)
+        val joining = start { client.join("counter", "r2") }
+        deliver(JsonObject(snapshot() + json("room" to other)))
+        reply(untilSent("sys/join", 2), joinedReply, room = other)
+        joining.value
+        val adding = start { room.request("add") }
+        reconnected()
+
+        // The other room does not answer. This one is back, and its command goes out, once.
+        untilSent("sys/join", 4)
+        val rejoin = sent("sys/join").drop(2).single { it.topic == "rooms/$ROOM/sys/join" }
+        deliver(snapshot())
+        reply(rejoin, joinedReply)
+        assertEquals(2, sent("cmd/add").size)
+        val second = sent("sys/join").drop(2).single { it.topic == "rooms/$other/sys/join" }
+        reply(second, joinedReply, room = other)
+        assertEquals(2, sent("cmd/add").size)
+        reply(sent("cmd/add")[1], ok(5))
+        assertEquals(JsonPrimitive(5), adding.value)
+    }
+
+    @Test
     fun `C35 a command is not sent again when its time ran out while the device slept`() = scripted {
         val room = join(connected())
         val adding = start { room.request("add", json("amount" to 5)) }
@@ -353,6 +431,7 @@ class ConnectionTest {
         adding.failedWith<OutcomeUnknownException>()
         assertEquals(1, sent("cmd/add").size)
         start { room.send("add") }.failedWith<NotSentException>()
+        start { room.request("add") }.failedWith<NotSentException>()
 
         // The room is not joined again and again on this connection; the next one takes the join.
         pass(30_000)

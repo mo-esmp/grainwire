@@ -43,6 +43,10 @@ final class _Pending {
 
   /// True once the request was handed to a connection: the server may have it, whatever happened to that connection.
   bool mayHaveArrived = false;
+
+  /// The connection the request was last sent on. Null when it was not sent, or when the gateway said that it did nothing
+  /// with it: it is then to be sent as soon as its room is joined.
+  TransportConnection? sentOn;
 }
 
 /// MQTT 5's "maximum connect time": the reason code the gateway closes a connection with when its token expires.
@@ -336,11 +340,16 @@ final class GrainWireClient {
   void _forget(Room room, ClosedReason reason) {
     if (identical(_rooms[room.key], room)) _rooms.remove(room.key);
     // Commands in flight keep waiting for their own reply: the notice that closed the room can overtake the reply to
-    // the very command that closed it. Only the room's housekeeping requests are abandoned.
+    // the very command that closed it. Only the room's housekeeping requests are abandoned, and the commands that were
+    // still waiting to be sent.
     for (final pending in [..._pending.values]) {
-      if (pending.roomKey == room.key && (pending.kind == _RequestKind.sync || pending.kind == _RequestKind.join)) {
-        _fail(pending, RoomClosedException(reason));
-      }
+      if (pending.roomKey != room.key) continue;
+      final over = switch (pending.kind) {
+        _RequestKind.sync || _RequestKind.join => true,
+        _RequestKind.command => !pending.mayHaveArrived,
+        _RequestKind.leave || _RequestKind.cleanup => false,
+      };
+      if (over) _fail(pending, RoomClosedException(reason));
     }
   }
 
@@ -373,7 +382,8 @@ final class GrainWireClient {
     _pending[cmd] = pending;
     if (kind == _RequestKind.command) _pendingCommands++;
     _wakeBy(pending.deadline);
-    _publish(pending);
+    // A command this connection will never take is not kept waiting: publishing it says so.
+    if (!_waitsForRoom(pending) || _neverSent() != null) _publish(pending);
     return pending.outcome.future;
   }
 
@@ -389,23 +399,24 @@ final class GrainWireClient {
     _connection?.publish('rooms/${room.key}/$path', payload, _settings.commandQos);
   }
 
-  /// Sends the commands that still wait for a reply again, under their original command ids: all of them, or only those
-  /// of one room. Commands of a room that is not joined at the moment stay back (see [_waitsForRoom]).
-  void _resendCommands([String? roomKey]) {
+  /// Sends the commands that wait for a reply and were not sent on this connection yet, under their original command ids:
+  /// all of them, or only those of one room. Commands of a room that is not joined at the moment stay back (see
+  /// [_waitsForRoom]).
+  void _sendWaitingCommands([String? roomKey]) {
     if (!_isConnected) return;
     for (final pending in [..._pending.values]) {
-      if (pending.kind != _RequestKind.command || (roomKey != null && pending.roomKey != roomKey)) continue;
-      if (!_waitsForRoom(pending)) _publish(pending);
+      if (pending.kind != _RequestKind.command || identical(pending.sentOn, _connection)) continue;
+      if ((roomKey == null || pending.roomKey == roomKey) && !_waitsForRoom(pending)) _publish(pending);
     }
   }
 
   /// True for a command whose room is not joined on the server just now, as far as the client knows. Sending it would
-  /// only bring back "not-joined"; the room sends it once it is back. A command of a room that has closed has no room
-  /// to wait for and is sent, so that its own reply can still arrive.
+  /// only bring back "not-joined"; it is sent once the room is back (see [Room._joined]). A command of a room that has
+  /// closed has no room to wait for and is sent, so that its own reply can still arrive.
   bool _waitsForRoom(_Pending pending) {
     if (pending.kind != _RequestKind.command) return false;
     final room = _rooms[pending.roomKey];
-    return room != null && !room._attached;
+    return room != null && !room._takesCommands;
   }
 
   // ---------------------------------------------------------------- connection
@@ -542,8 +553,8 @@ final class GrainWireClient {
     await _resumeRooms();
   }
 
-  /// After a (re)connect: joins every room again, then sends what has no reply yet, with the original command ids. A
-  /// room that could not be joined yet keeps its commands until it is back.
+  /// After a (re)connect: joins every room again. Each sends what has no reply yet once it is back, with the original
+  /// command ids. When all have tried, the commands of rooms that are closed go out too.
   Future<void> _resumeRooms() async {
     // Joins that were on their way when the last connection ended; the others are made anew here.
     for (final pending in [..._pending.values]) {
@@ -555,7 +566,7 @@ final class GrainWireClient {
       for (final room in _rooms.values)
         if (room._needsRejoin && (_userChannelOffered || !room._permanent)) room._rejoin(),
     ]);
-    _resendCommands();
+    _sendWaitingCommands();
   }
 
   /// Compares the rooms with the server, and connects anew when the server does not answer. For a connection that may
@@ -686,7 +697,9 @@ final class GrainWireClient {
     final notSent = _neverSent();
     if (notSent == null) {
       _connection?.publish(pending.topic, pending.payload, _settings.commandQos);
-      pending.mayHaveArrived = true;
+      pending
+        ..mayHaveArrived = true
+        ..sentOn = _connection;
       _wakeBy(pending.lastSentAt + _settings.retryInterval);
       return;
     }
@@ -728,11 +741,8 @@ final class GrainWireClient {
       // again. If the join fails for now, the room tries again later and sends its commands once it is back.
       final room = _rooms[pending.roomKey];
       if (reply.code == 'not-joined' && room != null) {
-        unawaited(
-          room._notJoined().then((_) {
-            if (room._attached && _pending.containsKey(pending.cmd)) _publish(pending);
-          }),
-        );
+        pending.sentOn = null;
+        room._notJoined();
         return;
       }
     }

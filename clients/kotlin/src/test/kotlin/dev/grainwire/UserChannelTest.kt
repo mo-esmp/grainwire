@@ -93,6 +93,29 @@ class UserChannelTest {
     }
 
     @Test
+    fun `C38 a page of the channel's history fails at once when the gateway offers no channel`() = scripted {
+        var given: UserChannel? = null
+        connected { onUserChannel { given = this } }
+        val pages = List(2) { start { given!!.history(limit = 1, before = 5L.takeIf { _ -> it == 1 }) } }
+        for (page in pages) page.failedWith<NotConnectedException>()
+        assertEquals(0, published.size)
+    }
+
+    @Test
+    fun `C38 a page fails at once too when a later gateway offers no channel, and works again with one that does`() =
+        scripted {
+            val user = offered().user!!
+            reconnected()
+            start { user.history() }.failedWith<NotConnectedException>()
+            assertEquals(0, sent("sys/history").size)
+            reconnected(offer)
+            answerJoin(2)
+            val page = start { user.history() }
+            reply(untilSent("sys/history", 1), json("status" to "ok", "code" to "history", "ri" to "i1"), room = CHANNEL)
+            assertEquals(emptyList<HistoryEvent>(), page.value.events)
+        }
+
+    @Test
     fun `the channel is joined as part of connecting, and early handlers get what was kept`() = scripted {
         val seen = mutableListOf<String>()
         var given: UserChannel? = null

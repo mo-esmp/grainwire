@@ -301,6 +301,17 @@ internal class ScriptedGateway {
         settle()
     }
 
+    /** Runs what can run without time passing until [condition] holds: for what also depends on a real thread. */
+    fun settleUntil(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 10_000_000_000
+        settle()
+        while (!condition()) {
+            if (System.nanoTime() > deadline) fail<Unit>("Timed out waiting for: $what")
+            Thread.sleep(1)
+            settle()
+        }
+    }
+
     /** The device sleeps: the clock goes on, the timers do not. */
     fun sleep(milliseconds: Long) {
         asleep += milliseconds

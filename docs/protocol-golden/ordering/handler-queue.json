@@ -32,6 +32,46 @@
         {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 1}, "gives": ["event i1/e1/1"]},
         {"ms": 2, "notGiven": 1, "current": {"ri": "i1", "se": "e1", "seq": 1, "h": 0}}
       ]
+    },
+    {
+      "name": "a late snapshot that ends before the kept events the app is owed leaves them owed, and the room is asked at once",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 4}, "gives": ["snapshot i1/e2/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e2", "seq": 1, "h": 5}, "gives": ["event i1/e2/1"]},
+        {"ms": 1, "notGiven": 5, "current": {"ri": "i1", "se": "e2", "seq": 1, "h": 4}},
+        {"ms": 2, "snapshot": {"ri": "i1", "se": "e1", "at": 3, "h": 4}, "gives": ["snapshot i1/e1/3", "sync"], "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 4}},
+        {"ms": 3, "snapshot": {"ri": "i1", "se": "e2", "at": 1, "h": 5, "after": 4, "missed": [5]}},
+        {"ms": 3, "resynced": {"ri": "i1", "se": "e2", "at": 1}, "gives": ["replayed 5", "snapshot i1/e2/1"], "current": {"ri": "i1", "se": "e2", "seq": 1, "h": 5}}
+      ]
+    },
+    {
+      "name": "a late snapshot whose catch-up ends before the kept events the app is owed leaves them owed too",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 4}, "gives": ["snapshot i1/e2/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e2", "seq": 1, "h": 5}, "gives": ["event i1/e2/1"]},
+        {"ms": 1, "notGiven": 5},
+        {"ms": 2, "snapshot": {"ri": "i1", "se": "e1", "at": 3, "h": 4, "after": 3, "missed": [4]}, "gives": ["snapshot i1/e1/3", "sync"], "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 4}}
+      ]
+    },
+    {
+      "name": "a catch-up with some of the kept events the app is owed leaves only the rest owed",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 4}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 5}, "gives": ["event i1/e1/1"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 2, "h": 6}, "gives": ["event i1/e1/2"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 3, "h": 7}, "gives": ["event i1/e1/3"]},
+        {"ms": 1, "notGiven": 5, "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 4}},
+        {"ms": 2, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 6, "after": 4, "missed": [5, 6]}, "gives": ["replayed 5", "replayed 6", "snapshot i1/e2/0", "sync"], "current": {"ri": "i1", "se": "e2", "seq": 0, "h": 6}}
+      ]
+    },
+    {
+      "name": "a new incarnation owes the app nothing of the one before",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 4}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 5}, "gives": ["event i1/e1/1"]},
+        {"ms": 1, "notGiven": 5},
+        {"ms": 2, "snapshot": {"ri": "i2", "se": "e1", "at": 0, "h": 2}, "gives": ["snapshot i2/e1/0"], "current": {"ri": "i2", "se": "e1", "seq": 0, "h": 2}}
+      ]
     }
   ]
 }

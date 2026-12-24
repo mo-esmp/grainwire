@@ -20,7 +20,7 @@ internal class Settings(url: String, options: GrainWireOptions) {
     val connectTimeout = positive(options.connectTimeout, "connectTimeout")
     val commandQos = options.commandQos
     val inboxQos = options.inboxQos
-    val handlerDispatcher: CoroutineDispatcher = options.handlerDispatcher
+    val handlerDispatcher: CoroutineDispatcher = AppDispatcher(options.handlerDispatcher)
     val maxPendingHandlerCalls = options.maxPendingHandlerCalls
     val handlerError = options.handlerError
     val json = options.json

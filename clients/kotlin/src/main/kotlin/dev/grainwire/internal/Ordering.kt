@@ -108,8 +108,8 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
 
     /**
      * Says that the app was not given the kept events from history position [from] on, although they were applied here: the
-     * caller dropped their handler calls. The place the client names to the server goes back to just before them, so the
-     * next snapshot's catch-up brings them again.
+     * caller dropped their handler calls. The place the client names to the server goes back to just before them, and stays
+     * there until a snapshot's catch-up has brought them again.
      */
     fun historyNotGiven(from: Long) {
         notGivenFrom = min(from, notGivenFrom ?: from)
@@ -267,8 +267,11 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
         val replayed = if (hasCatchUp) snapshot.missed.filter { it.h > place } else emptyList()
         val historyGap = hasCatchUp && (snapshot.gap || snapshot.after > place)
 
-        history = max(if (known) history else 0, snapshot.h ?: 0)
-        notGivenFrom = null
+        // The app is still owed what it was not given beyond the snapshot's own history: a snapshot that was on its way for a
+        // long time says nothing of it. Only another incarnation writes it off.
+        val covered = snapshot.h ?: 0
+        notGivenFrom = notGivenFrom?.takeIf { known && covered < history }?.let { max(it, covered + 1) }
+        history = max(if (known) history else 0, covered)
         held = null
 
         val stream = Stream(snapshot.ri, snapshot.se)
@@ -291,6 +294,12 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
         val actions = mutableListOf<OrderingAction>(ApplySnapshot(snapshot, replayed, historyGap, place))
         drain(actions)
         updateWaiting(now)
+        if (notGivenFrom != null) {
+            // Asked at once: the caller takes a snapshot for the end of what it skipped, and would not ask by itself.
+            lastSyncAt = now
+            actions.add(SendSync)
+        }
+
         return actions
     }
 

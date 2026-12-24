@@ -45,11 +45,13 @@ public class UserChannel internal constructor(@PublishedApi internal val room: R
     /**
      * Reads a page of the notices the server kept for this user (`keep: true`), backwards, oldest first in the page. They
      * are returned, not passed to the handlers. See [Room.history]. Waits for the channel's first snapshot: pages without
-     * [before] continue from where it starts. Throws [NotConnectedException] when there is no connection.
+     * [before] continue from where it starts. Throws [NotConnectedException] when there is no connection, or when its server
+     * does not offer the channel.
      */
     public suspend fun history(limit: Int? = null, before: Long? = null): HistoryPage {
         room.client.onLane { outcome ->
-            if (!room.isReady && !room.client.isConnected) throw NotConnectedException()
+            if (!room.client.isConnected) throw NotConnectedException()
+            if (room.client.user == null) throw NotConnectedException("This server does not offer the user channel.")
             room.whenReady("") { error ->
                 if (error == null) outcome.complete(Unit) else outcome.completeExceptionally(error)
             }

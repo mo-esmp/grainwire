@@ -62,12 +62,13 @@ These need a server, or a stand-in for the MQTT library, that sends what the tes
 | C27 | After a reconnect, close a connection to a server that names another version, and keep trying with the back-off until one speaks version 1. |
 | C28 | Keep the reconnect delay it had reached when connections end soon after they are made, and start from the first delay again after one that lasted as long as the longest delay. |
 | C29 | After a reconnect, join the rooms again first, and then send the unanswered commands again with their own command ids. |
-| C30 | Hold a command back while its room could not be joined again yet. |
+| C30 | Hold a command back while its room is not joined again yet: one that waits for its reply, and one that is made meanwhile. Send it once the room is joined, and fail it when its own time is up first. |
 | C31 | Leave a room whose join has an unknown outcome: no reply, or no snapshot after it. |
 | C32 | Stay on its epoch when the snapshot that answers a sync is lost and a late one of an older epoch arrives in its place. |
 | C35 | Not send a request again once its time is up, and report an unknown outcome. Also when no timer ran in the meantime because the device slept or the app was paused, and the room is joined again before the first one does. |
 | C36 | Not send a leave again once its room is joined anew, whether the app asked for the leave or it cleans up after a join of unknown outcome. |
 | C37 | Fail a command without a reply (`noreply`) at once while its room is not joined on the current connection: in the moment the client is connected again, and while the join has to be tried again. Send it from the snapshot of the join on. |
+| C38 | Fail a page of the user channel's history at once while the server of the current connection offers no user channel. |
 
 ### Files
 

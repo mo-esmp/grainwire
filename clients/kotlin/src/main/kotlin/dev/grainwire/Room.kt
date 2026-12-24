@@ -358,6 +358,8 @@ public class Room internal constructor(
         nextRejoinAt = null
         engine.expectBaseline(client.clock.now())
         watchEngine()
+        // What waited for the room goes out now, under its original command ids.
+        client.sendWaitingCommands(key)
         if (syncOnceJoined) {
             syncOnceJoined = false
             runSync()
@@ -459,18 +461,17 @@ public class Room internal constructor(
     }
 
     /**
-     * The gateway answered a command with "not-joined": it does not know this connection is in the room. Joins again and
-     * calls [done] when that attempt is over. When a join is already waiting for its next try, nothing is started: the
-     * room's commands are sent again once it is back.
+     * The gateway answered a command with "not-joined": it does not know this connection is in the room. Joins again, unless
+     * a join is already waiting for its next try. The room's commands are sent again once it is back.
      */
-    internal fun notJoined(done: () -> Unit) {
+    internal fun notJoined() {
         if (!isClosed) {
             // Detached, so that a join which fails for a passing reason is tried again (see retryRejoinLater).
             detach()
             if (nextRejoinAt != null) return
         }
 
-        rejoin(done)
+        rejoin()
     }
 
     internal fun receive(message: InboxMessage) {
@@ -514,10 +515,7 @@ public class Room internal constructor(
         val next = nextRejoinAt
         if (next == null || now < next) return
         nextRejoinAt = null
-        rejoin {
-            // Commands that were waiting for the room go out again now, under their original ids.
-            if (attached) client.resendCommands(key)
-        }
+        rejoin()
     }
 
     /** When [tick] has something to do next, if nothing arrives before. */

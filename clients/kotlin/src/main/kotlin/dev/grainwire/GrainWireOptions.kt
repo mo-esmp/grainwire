@@ -60,7 +60,8 @@ public class GrainWireOptions {
 
     /**
      * Where the app's handlers run, one at a time and in order: `Dispatchers.Main` in an Android app that changes its
-     * screen in them. An `Executor` becomes a dispatcher with `asCoroutineDispatcher()`.
+     * screen in them. An `Executor` becomes a dispatcher with `asCoroutineDispatcher()`. A dispatcher that would run them at
+     * once, on the thread that hands them over, does not hold up the client: they run on background threads then.
      */
     public var handlerDispatcher: CoroutineDispatcher = Dispatchers.Default
 

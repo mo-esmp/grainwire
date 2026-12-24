@@ -144,13 +144,14 @@ public class GrainWireClient internal constructor(
     /**
      * Joins a room, and creates it when [create] is set and it does not exist. Returns once the first snapshot has been
      * processed, so the room has its `view`, `members` and `you`. Joining a room this client is already in returns the same
-     * [Room].
+     * [Room]. A call for a room that another call is joining already waits for that join, which is made with everything the
+     * first call asked for.
      *
      * [options] are the room's settings, used only when the room is created. [data] is what the app sends with the join,
      * such as a role or an invite code; it is sent again when the client joins again after a reconnect.
      *
-     * [handlers] adds the room's handlers before the join is sent. Handlers that are added later, to the room this returns,
-     * miss the events that arrive in between.
+     * [handlers] adds the room's handlers before the join is sent. Handlers that are added later, to the room this returns or
+     * by a second call for the same room, may miss the events that arrive in between.
      *
      * Throws [RejectedException] when the room refuses, [RoomException] when it cannot be joined, and
      * [OutcomeUnknownException] when no reply arrived in time or no snapshot followed it: the player may then be a member of
@@ -180,19 +181,20 @@ public class GrainWireClient internal constructor(
                     found.complete(existing)
                 } else {
                     if (inFlight == null && !isConnected) throw NotConnectedException()
-                    val operation = inFlight ?: JoinOperation(Room(this, type, id, data)).also {
+                    inFlight?.waiters?.add(outcome)
+                    val operation = inFlight ?: JoinOperation(Room(this, type, id, data), create, options, outcome).also {
                         joining[key] = it
                         rooms[key] = it.room
                     }
-                    operation.waiters.add(outcome)
                     found.complete(operation.room)
                 }
                 null
             }
 
-            // The app's code, so not on the lane. What it adds is there before what is posted next.
+            // The app's code, so not on the lane. What it adds is there before what is posted next. The join waits for the
+            // handlers of the call it is made for, however long they take to add, and not for those of the others.
             room.handlers()
-            lane.post { joining[key]?.let { if (!it.started && outcome in it.waiters) startJoin(it, create, options) } }
+            lane.post { joining[key]?.let { if (it.starter === outcome) startJoin(it) } }
             return outcome.await()
         } catch (error: Throwable) {
             lane.post { joining[key]?.let { abandonJoin(it, outcome) } }
@@ -290,11 +292,11 @@ public class GrainWireClient internal constructor(
     internal fun forget(room: Room, reason: ClosedReason) {
         if (rooms[room.key] === room) rooms.remove(room.key)
         // Commands in flight keep waiting for their own reply: the notice that closed the room can overtake the reply to the
-        // very command that closed it. Only the room's housekeeping requests are abandoned.
+        // very command that closed it. Only the room's housekeeping requests are abandoned, and the commands that were still
+        // waiting to be sent.
         for (request in pending.values.toList()) {
-            if (request.roomKey == room.key && (request.kind == RequestKind.SYNC || request.kind == RequestKind.JOIN)) {
-                fail(request, RoomClosedException(reason))
-            }
+            if (request.roomKey != room.key || request.kind == RequestKind.LEAVE) continue
+            if (request.kind != RequestKind.COMMAND || !request.mayHaveArrived) fail(request, RoomClosedException(reason))
         }
     }
 
@@ -328,7 +330,8 @@ public class GrainWireClient internal constructor(
         pending[cmd] = request
         if (kind == RequestKind.COMMAND) pendingCommands++
         wakeBy(request.deadline)
-        publish(request)
+        // A command this connection will never take is not kept waiting: publishing it says so.
+        if (!waitsForRoom(request) || neverSent() != null) publish(request)
         return request
     }
 
@@ -350,28 +353,29 @@ public class GrainWireClient internal constructor(
     }
 
     /**
-     * Sends the commands that still wait for a reply again, under their original command ids: all of them, or only those of
-     * one room. Commands of a room that is not joined at the moment stay back (see [waitsForRoom]).
+     * Sends the commands that wait for a reply and were not sent on this connection yet, under their original command ids: all
+     * of them, or only those of one room. Commands of a room that is not joined at the moment stay back (see [waitsForRoom]).
      */
-    internal fun resendCommands(roomKey: String? = null) {
+    internal fun sendWaitingCommands(roomKey: String? = null) {
         if (!isConnected) return
         for (request in pending.values.toList()) {
-            if (request.kind != RequestKind.COMMAND || (roomKey != null && request.roomKey != roomKey)) continue
-            if (!waitsForRoom(request)) publish(request)
+            if (request.kind != RequestKind.COMMAND || request.sentOn === connection) continue
+            if ((roomKey == null || request.roomKey == roomKey) && !waitsForRoom(request)) publish(request)
         }
     }
 
     /**
      * True for a command whose room is not joined on the server just now, as far as the client knows. Sending it would only
-     * bring back "not-joined"; the room sends it once it is back. A command of a room that has closed has no room to wait for
-     * and is sent, so that its own reply can still arrive.
+     * bring back "not-joined"; it is sent once the room is back (see [Room.joined]). A command of a room that has closed has
+     * no room to wait for and is sent, so that its own reply can still arrive.
      */
     private fun waitsForRoom(request: PendingRequest): Boolean =
-        request.kind == RequestKind.COMMAND && rooms[request.roomKey]?.attached == false
+        request.kind == RequestKind.COMMAND && rooms[request.roomKey]?.takesCommands == false
 
     // ---------------------------------------------------------------- joining
 
-    private fun startJoin(operation: JoinOperation, create: Boolean, options: JsonElement?) {
+    private fun startJoin(operation: JoinOperation) {
+        if (operation.started) return
         operation.started = true
         val room = operation.room
         if (!isConnected) return finishJoin(operation, NotConnectedException())
@@ -385,8 +389,8 @@ public class GrainWireClient internal constructor(
         }
 
         val body: JsonObjectBuilder.() -> Unit = {
-            put("create", create)
-            options?.let { put("options", it) }
+            put("create", operation.create)
+            operation.options?.let { put("options", it) }
             room.joinData?.let { put("data", it) }
         }
         request(RequestKind.JOIN, room.key, "sys/join", body, settings.requestTimeout) { reply, error ->
@@ -424,10 +428,16 @@ public class GrainWireClient internal constructor(
         operation.waiters.forEach { it.completeExceptionally(error) }
     }
 
-    /** One who waited for a join waits no longer. When nobody else does, the join is given up. */
+    /**
+     * One who waited for a join waits no longer. When nobody else does, the join is given up. Otherwise it goes on as it was
+     * asked for, also when it was not sent yet because the one who left was still adding handlers.
+     */
     private fun abandonJoin(operation: JoinOperation, waiter: CompletableDeferred<Room>) {
-        if (operation.waiters.remove(waiter) && operation.waiters.isEmpty()) {
+        if (!operation.waiters.remove(waiter)) return
+        if (operation.waiters.isEmpty()) {
             finishJoin(operation, OutcomeUnknownException(""))
+        } else if (waiter === operation.starter) {
+            startJoin(operation)
         }
     }
 
@@ -624,8 +634,8 @@ public class GrainWireClient internal constructor(
     }
 
     /**
-     * After a (re)connect: joins every room again, then sends what has no reply yet, with the original command ids. A room that
-     * could not be joined yet keeps its commands until it is back. Calls [done] after that.
+     * After a (re)connect: joins every room again. Each sends what has no reply yet once it is back, with the original command
+     * ids. When all have tried, the commands of rooms that are closed go out too, and [done] is called.
      */
     private fun resumeRooms(done: () -> Unit = {}) {
         // Joins that were on their way when the last connection ended; the others are made anew here.
@@ -638,7 +648,7 @@ public class GrainWireClient internal constructor(
         var left = rejoining.size + 1
         val joined = {
             if (--left == 0) {
-                resendCommands()
+                sendWaitingCommands()
                 done()
             }
         }
@@ -789,6 +799,7 @@ public class GrainWireClient internal constructor(
         if (notSent == null) {
             connection?.publish(request.topic, request.payload, settings.commandQos)
             request.mayHaveArrived = true
+            request.sentOn = connection
             wakeBy(request.lastSentAt + settings.retryInterval)
             return
         }
@@ -833,7 +844,8 @@ public class GrainWireClient internal constructor(
             // again. If the join fails for now, the room tries again later and sends its commands once it is back.
             val room = rooms[request.roomKey]
             if (reply.code == "not-joined" && room != null) {
-                room.notJoined { if (room.attached && request.cmd in pending) publish(request) }
+                request.sentOn = null
+                room.notJoined()
                 return
             }
         }

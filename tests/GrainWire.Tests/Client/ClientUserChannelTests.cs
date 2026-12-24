@@ -183,6 +183,38 @@ public sealed class ClientUserChannelTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task C38_A_page_of_the_channels_history_fails_at_once_when_the_gateway_offers_no_channel()
+    {
+        await using ScriptedGateway plain = await ScriptedGateway.StartAsync();
+        UserChannel given = null!;
+        _clients.Add(await GrainWireClient.ConnectAsync(Options(plain, user => given = user)));
+        await Assert.ThrowsAsync<NotConnectedException>(() => given.GetHistoryAsync().WaitAsync(s_patience));
+        await Assert.ThrowsAsync<NotConnectedException>(() => given.GetHistoryAsync(before: 5).WaitAsync(s_patience));
+        Assert.Empty(plain.All());
+    }
+
+    [Fact]
+    public async Task C38_A_page_fails_at_once_too_when_a_later_gateway_offers_no_channel()
+    {
+        GrainWireClient client = await Connect();
+        UserChannel user = client.User!;
+        _gateway.OffersUserChannel = false;
+        await _gateway.Disconnect(client.ClientId);
+        await Until(() => client.State == ConnectionState.Connected && client.User is null, "a connection without the channel");
+        await Assert.ThrowsAsync<NotConnectedException>(() => user.GetHistoryAsync().WaitAsync(s_patience));
+        Assert.Empty(HistoryReads());
+
+        // The channel is back with a gateway that offers it, and so are its pages.
+        _gateway.OffersUserChannel = true;
+        await _gateway.Disconnect(client.ClientId);
+        await AnswerJoin(2);
+        Task<HistoryPage> reading = user.GetHistoryAsync();
+        await Until(() => HistoryReads().Count == 1, "the request for a page");
+        await Reply(HistoryReads()[0], "ok", "history");
+        Assert.Empty((await reading.WaitAsync(s_patience)).Events);
+    }
+
+    [Fact]
     public async Task The_channel_is_joined_as_part_of_connecting_from_the_start_and_handlers_added_in_OnUserChannel_get_the_catch_up()
     {
         ConcurrentQueue<string> seen = null!;

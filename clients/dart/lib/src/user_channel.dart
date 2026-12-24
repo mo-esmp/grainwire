@@ -28,13 +28,12 @@ final class UserChannel {
 
   /// Reads a page of the notices the server kept for this user (`keep: true`), backwards, oldest first in the page. They
   /// are returned, not passed to the handlers. See [Room.history]. Waits for the channel's first snapshot: pages without
-  /// [before] continue from where it starts. Throws [NotConnectedException] when there is no connection.
+  /// [before] continue from where it starts. Throws [NotConnectedException] when there is no connection, or when its
+  /// server does not offer the channel.
   Future<HistoryPage> history({int? limit, int? before}) async {
-    if (!_room._engine.ready) {
-      if (!_room._client._isConnected) throw const NotConnectedException();
-      await _room._whenReady('');
-    }
-
+    if (!_room._client._isConnected) throw const NotConnectedException();
+    if (_room._client.user == null) throw const NotConnectedException('This server does not offer the user channel.');
+    await _room._whenReady('');
     return _room.history(limit: limit, before: before);
   }
 

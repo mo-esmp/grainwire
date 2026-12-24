@@ -234,6 +234,8 @@ final class Room {
     _nextRejoinAt = null;
     _engine.expectBaseline(now);
     _watchEngine();
+    // What waited for the room goes out now, under its original command ids.
+    _client._sendWaitingCommands(key);
     if (_syncOnceJoined) {
       _syncOnceJoined = false;
       unawaited(_runSync());
@@ -279,17 +281,16 @@ final class Room {
     return _rejoining ??= _rejoinOnce().whenComplete(() => _rejoining = null);
   }
 
-  /// The gateway answered a command with "not-joined": it does not know this connection is in the room. Joins again and
-  /// completes when that attempt is over. When a join is already waiting for its next try, nothing is started: the
-  /// room's commands are sent again once it is back.
-  Future<void> _notJoined() {
+  /// The gateway answered a command with "not-joined": it does not know this connection is in the room. Joins again,
+  /// unless a join is already waiting for its next try. The room's commands are sent again once it is back.
+  void _notJoined() {
     if (!isClosed) {
       // Detached, so that a join which fails for a passing reason is tried again (see _retryRejoinLater).
       _detach();
-      if (_nextRejoinAt != null) return Future.value();
+      if (_nextRejoinAt != null) return;
     }
 
-    return _rejoin();
+    unawaited(_rejoin());
   }
 
   Future<void> _rejoinOnce() async {
@@ -365,12 +366,7 @@ final class Room {
     final nextRejoinAt = _nextRejoinAt;
     if (nextRejoinAt == null || now < nextRejoinAt) return;
     _nextRejoinAt = null;
-    unawaited(
-      _rejoin().then((_) {
-        // Commands that were waiting for the room go out again now, under their original ids.
-        if (_attached) _client._resendCommands(key);
-      }),
-    );
+    unawaited(_rejoin());
   }
 
   /// When [_tick] has something to do next, if nothing arrives before.

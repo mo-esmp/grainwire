@@ -1,4 +1,5 @@
 ﻿using GrainWire.Client.Protocol;
+using MqttWire;
 
 namespace GrainWire.Client.Internal;
 
@@ -38,6 +39,12 @@ internal sealed class PendingRequest(string commandId, RequestKind kind, string 
     /// connection. While it is false, the request is known not to have left this client.
     /// </summary>
     public bool MayHaveArrived { get; set; }
+
+    /// <summary>
+    /// The connection the request was last sent on. Null when it was not sent, or when the gateway said that it did
+    /// nothing with it: it is then to be sent as soon as its room is joined.
+    /// </summary>
+    public MqttWireClient? SentOn { get; set; }
 
     /// <summary>Called once, under the client's lock, with the reply or with the reason there is none.</summary>
     public Action<ReplyEnvelope?, Exception?> Settled { get; } = settled;
