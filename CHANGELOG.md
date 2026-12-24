@@ -555,3 +555,6 @@ First preview.
   `dev.grainwire:grainwire-client` in [`clients/kotlin`](clients/kotlin/README.md), for Android 7.0 and later and for the
   JVM. It does what the Dart client does, and `GrainWireAsyncClient` offers it to Java with futures and listeners. It has
   a version and a [changelog](clients/kotlin/CHANGELOG.md) of its own, and is not on Maven Central yet.
+- **A client for Swift** ([#77](https://github.com/mo-esmp/grainwire/issues/77)): the package `GrainWire` in
+  [`clients/swift`](clients/swift/README.md), for iOS 18 and macOS 15 and later, and for Linux. It does what the Dart and
+  the Kotlin client do. It has a version and a [changelog](clients/swift/CHANGELOG.md) of its own, and is not published yet.

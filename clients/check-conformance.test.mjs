@@ -67,6 +67,20 @@ const formats = {
       return `<testsuite name="dev.grainwire.RoomTest">${cases.join("\n")}${output}</testsuite>`;
     },
   },
+  "Swift Testing": {
+    file: "results-swift-testing.xml",
+    write: (tests) => {
+      const contents = { skipped: "<skipped>why</skipped>", failed: '<failure message="Expectation failed: false (error)" />' };
+      const cases = tests.map(({ number, outcome }) => {
+        // The names are not escaped, and a test with cases has their parameters behind its name.
+        const name = number ? `\`${number} gives "a" & <b> what it must\`(trace:count:)` : "`does something of its own, unlike C01`()";
+        const start = `<testcase classname="GrainWireTests.RoomTests" name="${name}"`;
+        if (outcome === "skipped") return `${start} >\n${contents.skipped}\n</testcase>`;
+        return outcome === "passed" ? `${start} time="0.1" />` : `${start} time="0.1" >\n${contents.failed}\n</testcase>`;
+      });
+      return `<testsuites>\n<testsuite name="TestResults">\n${cases.join("\n")}\n</testsuite>\n</testsuites>`;
+    },
+  },
 };
 
 function check(...files) {

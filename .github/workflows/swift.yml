@@ -1,0 +1,93 @@
+name: Swift client
+
+# Runs when the client, the server it talks to or the files they share change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clients/swift/**'
+      - '!clients/swift/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/swift.yml'
+  pull_request:
+    paths:
+      - 'clients/swift/**'
+      - '!clients/swift/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/swift.yml'
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: clients/swift
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: clients/swift/.build
+          key: swift-${{ runner.os }}-${{ hashFiles('clients/swift/Package.resolved') }}
+      - run: swift --version
+      - run: dotnet build ../../tests/GrainWire.TestHost -f net11.0
+      # Without a server, and against the test host.
+      - run: swift test --xunit-output test-results.xml
+      # That a test ran and passed for every number in docs/client-conformance.md.
+      - run: node ../check-conformance.mjs test-results-swift-testing.xml
+
+  apple:
+    # Its Xcode has the simulators.
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: clients/swift
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: swift --version
+      - run: dotnet build ../../tests/GrainWire.TestHost -f net11.0
+      - run: swift test --xunit-output test-results.xml
+      - run: node ../check-conformance.mjs test-results-swift-testing.xml
+      # The same tests in the iOS simulator. It cannot start the test host, but it reaches one on the Mac: xcodebuild hands
+      # the tests the variables whose names start with TEST_RUNNER_.
+      - run: |
+          dotnet ../../tests/GrainWire.TestHost/bin/Debug/net11.0/GrainWire.TestHost.dll --port 5080 &
+          curl --silent --show-error --fail --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:5080/health
+          xcodebuild test -scheme GrainWire -destination 'platform=iOS Simulator,name=iPhone 17'
+        env:
+          TEST_RUNNER_GRAINWIRE_TEST_PORT: 5080
