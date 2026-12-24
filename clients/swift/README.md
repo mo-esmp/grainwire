@@ -221,6 +221,9 @@ again before each reconnect.
 | `commandQoS` | 1 | The MQTT QoS requests are published with: 1 or 2 |
 | `inboxQoS` | 0 | The MQTT QoS the inbox is subscribed with: 0, 1 or 2 |
 
+On Apple's systems an attempt that the server refuses, or whose certificate is not trusted, ends only after `connectTimeout`
+and as timed out: the system keeps such a connection waiting for a better network. On Linux it ends at once.
+
 Leave the two QoS options alone unless you have a reason: a higher level costs more packets and adds no guarantee across
 reconnects. Those come from the client itself, at every level.
 

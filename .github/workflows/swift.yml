@@ -79,6 +79,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # A simulator that starts keeps the whole Mac busy for minutes, so it has the time of the build for that.
+      - run: |
+          xcrun simctl create GrainWire 'iPhone 17'
+          xcrun simctl boot GrainWire
       - run: swift --version
       - run: dotnet build ../../tests/GrainWire.TestHost -f net11.0
       - run: swift test --xunit-output test-results.xml
@@ -88,6 +92,7 @@ jobs:
       - run: |
           dotnet ../../tests/GrainWire.TestHost/bin/Debug/net11.0/GrainWire.TestHost.dll --port 5080 &
           curl --silent --show-error --fail --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:5080/health
-          xcodebuild test -scheme GrainWire -destination 'platform=iOS Simulator,name=iPhone 17'
+          xcrun simctl bootstatus GrainWire
+          xcodebuild test -scheme GrainWire -destination 'platform=iOS Simulator,name=GrainWire' -parallel-testing-enabled NO
         env:
           TEST_RUNNER_GRAINWIRE_TEST_PORT: 5080
