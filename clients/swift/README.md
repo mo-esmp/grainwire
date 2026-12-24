@@ -227,6 +227,8 @@ and as timed out: the system keeps such a connection waiting for a better networ
 Leave the two QoS options alone unless you have a reason: a higher level costs more packets and adds no guarantee across
 reconnects. Those come from the client itself, at every level.
 
+The client adds about 5 MB to an iOS app, which is 2 MB to download.
+
 ## Compatibility
 
 | Client | Wire protocol | Not in this client yet |
