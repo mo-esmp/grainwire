@@ -5,6 +5,7 @@ import { ConnectError, NotConnectedError, NotSentError, OutcomeUnknownError, Rej
 import { decode, encode } from "./msgpack.js";
 import { defaultOrderingOptions, keptEvents, OrderingEngine } from "./ordering.js";
 import type { OrderingAction } from "./ordering.js";
+import { largestPacket, PacketSizes } from "./packet-size.js";
 import { inboxTopic, isClosed, isReply, isSnapshot, Types } from "./protocol.js";
 import type { ClosedEnvelope, ClosedReason, EventEnvelope, Member, PresenceData, ReplyEnvelope, SnapshotEnvelope } from "./protocol.js";
 
@@ -56,6 +57,13 @@ export interface ConnectOptions {
   maxReconnectDelayMs?: number;
   /** How long the first connection may take. Default 10 s. */
   connectTimeoutMs?: number;
+  /**
+   * The largest MQTT packet the client accepts, which bounds the largest snapshot, event or reply: 4,096 to 268,435,460
+   * bytes. Default 1,048,576 (1 MiB). The server is told the limit. A larger packet ends the connection, and the client
+   * reconnects as after any other loss. A browser has read the whole WebSocket message by then. The events of a room
+   * that wait for a missing one have 16 times as many bytes at most.
+   */
+  maxIncomingMessageBytes?: number;
   /**
    * The MQTT quality of service that requests (joins, commands, syncs) are published with: 1 or 2. Default 1.
    * A level holds inside one connection only. QoS 2 costs two more packets for every request and adds no guarantee
@@ -245,9 +253,22 @@ interface Settings {
   retryIntervalMs: number;
   reconnectDelayMs: number;
   maxReconnectDelayMs: number;
+  maxIncomingMessageBytes: number;
   commandQos: 1 | 2;
   inboxQos: 0 | 1 | 2;
 }
+
+/** How large a message the client must at least accept. */
+const leastIncomingBytes = 4_096;
+
+/** What a WebSocket message may have beyond the largest packet, since it can hold more than one. */
+const morePacketsBytes = 1_048_576;
+
+/**
+ * The most messages of the app that wait for a slow connection. The client's own, a join say, have as many places
+ * again, so that the app cannot take all of them.
+ */
+const maxUnsent = 1_000;
 
 /** MQTT 5's "maximum connect time": the reason code the gateway closes a connection with when its token expires. */
 const tokenExpired = 0xa0;
@@ -353,6 +374,8 @@ export class GrainWireClient {
   private connections = 0;
   /** The highest QoS the server of the current connection takes, as its CONNACK said; 2 when it said nothing. */
   private serverMaxQos = 2;
+  /** The messages of the current connection that the server has not acknowledged yet. */
+  private unacknowledged = 0;
   /**
    * What the last CONNACK granted. It stays when that connection ends: MQTT.js can still hand over messages that had
    * arrived on it, and it drops them once the next connection is started, so that none is read in the next one's format.
@@ -377,6 +400,11 @@ export class GrainWireClient {
     if (inboxQos !== 0 && inboxQos !== 1 && inboxQos !== 2) throw new RangeError("inboxQos must be 0, 1 or 2.");
     if (options.format !== undefined && options.format !== "json" && options.format !== "msgpack") throw new RangeError('format must be "json" or "msgpack".');
     ensurePatience(options.requestTimeoutMs, "requestTimeoutMs");
+    const maxIncomingMessageBytes = options.maxIncomingMessageBytes ?? 1_048_576;
+    if (!Number.isSafeInteger(maxIncomingMessageBytes) || maxIncomingMessageBytes < leastIncomingBytes || maxIncomingMessageBytes > largestPacket) {
+      throw new RangeError(`maxIncomingMessageBytes must be a whole number from ${leastIncomingBytes} to ${largestPacket}.`);
+    }
+
     this.clientId = options.clientId ?? defaultClientId();
     this.settings = {
       syncIntervalMs: options.syncIntervalMs ?? defaultOrderingOptions.syncIntervalMs,
@@ -385,6 +413,7 @@ export class GrainWireClient {
       retryIntervalMs: options.retryIntervalMs ?? 3_000,
       reconnectDelayMs: options.reconnectDelayMs ?? 500,
       maxReconnectDelayMs: options.maxReconnectDelayMs ?? 15_000,
+      maxIncomingMessageBytes,
       commandQos,
       inboxQos,
     };
@@ -572,18 +601,19 @@ export class GrainWireClient {
       };
       this.pending.set(cmd, pending);
       // A command this connection will never take is not kept waiting: publishing it says so.
-      if (!this.waitsForRoom(pending) || this.neverSent()) this.publish(pending);
+      if (!this.waitsForRoom(pending) || this._neverSent()) this.publish(pending);
     });
   }
 
   /** @internal Fire-and-forget. */
   send(room: Room<unknown>, path: string, body: Record<string, unknown>): void {
     if (this._state !== "connected") throw new NotConnectedError();
-    const notSent = this.neverSent();
+    const notSent = this._neverSent();
     if (notSent) throw notSent;
 
     // The gateway would refuse it, and nobody would hear of that: there is no reply to a command sent this way.
     if (!room._takesCommands) throw new NotConnectedError("The room has not been joined again yet.");
+    if (this.unacknowledged >= maxUnsent) throw queueIsFull();
     this.publishNow(`rooms/${room.key}/${path}`, write({ ...body, cmd: newId(), noreply: true }, this.format));
   }
 
@@ -633,6 +663,7 @@ export class GrainWireClient {
         resolve();
       };
 
+      const largest = this.settings.maxIncomingMessageBytes;
       this.mqtt = mqtt.connect(endpoint(this.options.url, this.options.format ?? "json"), {
         ...this.options.mqtt,
         clientId: this.clientId,
@@ -640,11 +671,31 @@ export class GrainWireClient {
         password,
         protocolVersion: 5,
         clean: true,
-        properties: { sessionExpiryInterval: 0 },
+        properties: { sessionExpiryInterval: 0, maximumPacketSize: largest },
+        // In Node.js. A browser reads a message whatever its size.
+        wsOptions: { maxPayload: largest + morePacketsBytes, ...this.options.mqtt?.wsOptions },
         reconnectPeriod: 0, // reconnecting is done here, so the token can be refreshed and the delay can back off
         resubscribe: false,
         queueQoSZero: false,
         connectTimeout: this.options.connectTimeoutMs ?? 10_000,
+      });
+
+      const watchSizes = (): void => {
+        const sizes = new PacketSizes(largest);
+        const stream = this.mqtt.stream;
+        stream.on("data", (bytes: Uint8Array) => {
+          const size = sizes.tooLarge(bytes);
+          if (size === undefined) return;
+          fail(new ConnectError(`The server sent a message of ${size} bytes, and maxIncomingMessageBytes is ${largest}.`, undefined));
+          stream.destroy();
+        });
+      };
+
+      // Every attempt to connect has a new stream. The first one is there already, and the others are when their
+      // CONNECT goes out.
+      watchSizes();
+      this.mqtt.on("packetsend", (packet) => {
+        if (packet.cmd === "connect") watchSizes();
       });
 
       this.mqtt.on("connect", (connack) => {
@@ -681,6 +732,7 @@ export class GrainWireClient {
           // From the first connection that offers it, the channel is one of the rooms the client follows.
           if (this.userChannelOffered) this.rooms.set(this.userRoom.key, this.userRoom);
           this.connections++;
+          this.unacknowledged = 0;
           this.setState("connected");
           if (settled) {
             void this.resume();
@@ -810,7 +862,8 @@ export class GrainWireClient {
     }
 
     pending.lastSentAt = now;
-    const notSent = this.neverSent();
+    const places = pending.kind === "command" ? maxUnsent : 2 * maxUnsent;
+    const notSent = this._neverSent() ?? (this.unacknowledged >= places ? queueIsFull() : undefined);
     if (!notSent) {
       this.publishNow(pending.topic, inFormat(pending.payload, this.format));
       pending.mayHaveArrived = true;
@@ -819,21 +872,26 @@ export class GrainWireClient {
     }
 
     // Nothing was sent. When no earlier attempt can have reached the server, the outcome is known: tell the caller
-    // now, instead of sending in vain until the request times out. A request that may have arrived on an earlier
-    // connection still waits for its reply or its deadline.
+    // now, instead of sending in vain until the request times out. A request that may have arrived already still waits
+    // for its reply or its deadline.
     if (!pending.mayHaveArrived) this.settle(pending, undefined, notSent);
   }
 
   private publishNow(topic: string, payload: Payload): void {
+    const connection = this.connections;
+    this.unacknowledged++;
     // MQTT.js takes any Uint8Array, in Node and in a browser, although its types name Node's Buffer.
-    this.mqtt.publish(topic, payload as Parameters<MqttClient["publish"]>[1], { qos: this.settings.commandQos });
+    this.mqtt.publish(topic, payload as Parameters<MqttClient["publish"]>[1], { qos: this.settings.commandQos }, () => {
+      if (this.connections === connection) this.unacknowledged--;
+    });
   }
 
   /**
    * The error for a message this connection will never take: the server said in its CONNACK that it takes no
    * message at the QoS of `commandQos`. Publishing it all the same would only make the server close the connection.
+   * @internal
    */
-  private neverSent(): NotSentError | undefined {
+  _neverSent(): NotSentError | undefined {
     if (this.settings.commandQos <= this.serverMaxQos) return undefined;
     return new NotSentError(`The server does not take messages at MQTT QoS ${this.settings.commandQos}, which commandQos asks for. The request was not sent.`);
   }
@@ -853,7 +911,7 @@ export class GrainWireClient {
       return;
     }
 
-    this.rooms.get(message.room)?._receive(message as EventEnvelope | SnapshotEnvelope | ClosedEnvelope, Date.now());
+    this.rooms.get(message.room)?._receive(message as EventEnvelope | SnapshotEnvelope | ClosedEnvelope, Date.now(), payload.length);
   }
 
   private receiveReply(reply: ReplyEnvelope): void {
@@ -911,6 +969,8 @@ export class Room<TView = unknown> {
   private readonly closedHandlers = new Set<(info: ClosedInfo) => void>();
   private _view: TView | undefined;
   private _members: Member[] = [];
+  /** The least those members take in a message. */
+  private membersSize = 0;
   private _you: Member | undefined;
   private _closedReason: ClosedReason | "left" | undefined;
   private attached = false;
@@ -952,7 +1012,7 @@ export class Room<TView = unknown> {
     readonly type: string,
     readonly id: string,
     private readonly joinData: unknown,
-    private readonly settings: { gapWaitMs: number; syncIntervalMs: number; reconnectDelayMs: number; maxReconnectDelayMs: number; requestTimeoutMs: number },
+    private readonly settings: { gapWaitMs: number; syncIntervalMs: number; reconnectDelayMs: number; maxReconnectDelayMs: number; requestTimeoutMs: number; maxIncomingMessageBytes: number },
     /**
      * True for the user channel: a room that never ends for the client. Whatever takes it away on the server, the
      * client joins it again, and the server creates it anew if it has to.
@@ -961,7 +1021,8 @@ export class Room<TView = unknown> {
   ) {
     this.key = `${type}/${id}`;
     this.rejoinDelay = settings.reconnectDelayMs;
-    this.engine = new OrderingEngine({ ...defaultOrderingOptions, gapWaitMs: settings.gapWaitMs, syncIntervalMs: settings.syncIntervalMs }, Date.now());
+    const { gapWaitMs, syncIntervalMs, maxIncomingMessageBytes } = settings;
+    this.engine = new OrderingEngine({ ...defaultOrderingOptions, gapWaitMs, syncIntervalMs, maxBufferedBytes: 16 * maxIncomingMessageBytes }, Date.now());
   }
 
   /** The latest snapshot of the room as this player may see it. Events are not applied to it: that is the app's job. */
@@ -1241,15 +1302,15 @@ export class Room<TView = unknown> {
       // This connection will never take the join: its QoS is more than the server accepts. Another try on it could
       // not succeed, and each one would make a new request only to fail it. The room stays as it is, and the next
       // connection, whose server may accept more, joins again.
-      if (error instanceof NotSentError) return;
+      if (this.client._neverSent()) return;
 
       // No reply in time. If the connection is gone, the reconnect joins again; if it is up, the next tick does.
       this.retryRejoinLater();
     }
   }
 
-  /** @internal */
-  _receive(envelope: EventEnvelope | SnapshotEnvelope | ClosedEnvelope, now: number): void {
+  /** @internal `size` is how many bytes the message has. */
+  _receive(envelope: EventEnvelope | SnapshotEnvelope | ClosedEnvelope, now: number, size: number): void {
     if (this.closed) return;
     if (isClosed(envelope)) {
       this._close(envelope.d.reason, envelope.d.message, true);
@@ -1257,7 +1318,7 @@ export class Room<TView = unknown> {
     }
 
     if (isSnapshot(envelope) && this.client._connected) this.accepted = true;
-    const actions = isSnapshot(envelope) ? this.engine.receiveSnapshot(envelope, now) : this.engine.receiveEvent(envelope, now);
+    const actions = isSnapshot(envelope) ? this.engine.receiveSnapshot(envelope, now) : this.engine.receiveEvent(envelope, now, size);
     this.apply(actions);
   }
 
@@ -1342,6 +1403,7 @@ export class Room<TView = unknown> {
         const snapshot = action.snapshot;
         this._view = snapshot.d as TView;
         this._members = [...snapshot.members];
+        this.membersSize = this._members.reduce((size, member) => size + sizeOf(member), 0);
         this._you = snapshot.you;
         for (const waiter of [...this.readyWaiters]) waiter.resolve();
         this.readyWaiters.clear();
@@ -1374,8 +1436,9 @@ export class Room<TView = unknown> {
   private deliver(event: EventEnvelope): void {
     if (event.t === Types.presence) {
       const presence = event.d as PresenceData;
-      const others = this._members.filter((m) => m.player !== presence.player);
-      this._members = presence.status === "left" ? others : [...others, { player: presence.player, role: presence.role, status: presence.status }];
+      // Checked, since the size of a member is that of its texts.
+      if (typeof presence.player !== "string") return;
+      this.keepMember({ player: presence.player, role: typeof presence.role === "string" ? presence.role : undefined, status: presence.status });
       if (this._you && presence.player === this._you.player) this._you = { ...this._you, role: presence.role, status: presence.status };
       for (const handler of [...this.presenceHandlers]) handler(presence);
       return;
@@ -1383,6 +1446,26 @@ export class Room<TView = unknown> {
 
     if (event.t.startsWith("$")) return;
     this.dispatch(event.t, event.d, typeof event.h === "number" ? { seq: event.seq, h: event.h } : { seq: event.seq });
+  }
+
+  /**
+   * Takes a member's new state into the list. A snapshot lists every member, so a list that would not fit in the
+   * largest message the client accepts is none that a room can have: the member is left out of it then, until a
+   * snapshot has them.
+   */
+  private keepMember(changed: Member): void {
+    const members = this._members.filter((member) => {
+      if (member.player !== changed.player) return true;
+      this.membersSize -= sizeOf(member);
+      return false;
+    });
+
+    if (changed.status !== "left" && this.membersSize + sizeOf(changed) <= this.settings.maxIncomingMessageBytes) {
+      this.membersSize += sizeOf(changed);
+      members.push(changed);
+    }
+
+    this._members = members;
   }
 
   private dispatch(name: string, data: unknown, meta: EventMeta): void {
@@ -1403,6 +1486,15 @@ export class Room<TView = unknown> {
     if (this._closedReason !== undefined) throw new RoomClosedError(this._closedReason);
     if (!this.client._connected) throw new NotConnectedError();
   }
+}
+
+function queueIsFull(): NotSentError {
+  return new NotSentError(`${maxUnsent} messages are waiting for the connection already. This one was not sent.`);
+}
+
+/** The least a member takes in a message: 20 bytes and the texts, in any format. */
+function sizeOf(member: Member): number {
+  return 20 + member.player.length + (member.role?.length ?? 0);
 }
 
 function interpret(reply: ReplyEnvelope): unknown {

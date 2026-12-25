@@ -4,7 +4,7 @@ import type { GrainWireClient } from "../src/client.js";
 import type { ReplyEnvelope, SnapshotEnvelope } from "../src/protocol.js";
 
 const key = "counter/r1";
-const settings = { gapWaitMs: 250, syncIntervalMs: 15_000, reconnectDelayMs: 500, maxReconnectDelayMs: 15_000, requestTimeoutMs: 15_000 };
+const settings = { gapWaitMs: 250, syncIntervalMs: 15_000, reconnectDelayMs: 500, maxReconnectDelayMs: 15_000, requestTimeoutMs: 15_000, maxIncomingMessageBytes: 1_048_576 };
 
 const ok: ReplyEnvelope = { t: "$reply", room: key, status: "ok", code: "joined" };
 const unavailable: ReplyEnvelope = { t: "$reply", room: key, status: "error", code: "unavailable" };
@@ -18,6 +18,7 @@ function roomWith(answerJoin: () => ReplyEnvelope | Promise<ReplyEnvelope>): { r
     _connected: true,
     _forget(): void {},
     _sendWaitingCommands(): void {},
+    _neverSent(): undefined {},
     send(): void {},
     request(kind: string): Promise<ReplyEnvelope> {
       if (kind === "join") {
@@ -33,7 +34,7 @@ function roomWith(answerJoin: () => ReplyEnvelope | Promise<ReplyEnvelope>): { r
 
   // Joined and following the room, then the connection dropped and came back.
   room._joined(Date.now());
-  room._receive(snapshot, Date.now());
+  room._receive(snapshot, Date.now(), 0);
   room._disconnected();
   return { room, joins, others };
 }

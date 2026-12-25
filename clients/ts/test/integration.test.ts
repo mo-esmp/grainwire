@@ -674,6 +674,20 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     return response.text();
   }
 
+  it("C42: reconnects and goes on after a message larger than it accepts", async () => {
+    const player = `user-${newId()}`;
+    const client = await open(player, { maxIncomingMessageBytes: 4_096 });
+    const room = await client.join<CounterView>("counter", newId(), { create: true });
+    const states: string[] = [];
+    client.onStateChange((state) => states.push(state));
+
+    // The server does not keep it. One that it keeps would come again with every snapshot.
+    expect(await notify(player, "g1", false, 5_000)).toBe("Sent");
+    await until(() => states.length === 2, "a new connection");
+    expect(states).toEqual(["reconnecting", "connected"]);
+    expect(await room.request<number>("add", { amount: 1 })).toBe(1);
+  });
+
   it("C22: gets notices from server code on every tab of its user from the moment it is connected", async () => {
     const player = `user-${newId()}`;
     const seen1: string[] = [];

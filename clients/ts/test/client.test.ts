@@ -40,8 +40,11 @@ const gateway = vi.hoisted(() => {
   const subscribed: { topic: string; qos: number | undefined }[] = [];
   const reconnects: number[] = [];
   const urls: string[] = [];
+  /** The acknowledgements the client waits for, while the gateway gives none. */
+  const network = { slow: false, unacknowledged: [] as (() => void)[] };
   const socket = {
     options: {},
+    stream: { on: (): void => undefined },
     on(event: string, handler: (...args: unknown[]) => void): unknown {
       handlers.set(event, handler);
       return socket;
@@ -50,10 +53,12 @@ const gateway = vi.hoisted(() => {
       subscribed.push({ topic, qos: options.qos });
       done(null, [{ qos: options.qos ?? 0 }]);
     },
-    publish(topic: string, payload: string | Uint8Array, options?: { qos?: number }): void {
+    publish(topic: string, payload: string | Uint8Array, options: { qos?: number } | undefined, acknowledged: () => void): void {
       const text = typeof payload === "string";
       const body = (text ? JSON.parse(payload) : decodeMessagePack(payload)) as Record<string, unknown> & { cmd: string };
       published.push({ topic, cmd: body.cmd, at: Date.now(), qos: options?.qos, body, format: text ? "json" : "msgpack" });
+      if (network.slow) network.unacknowledged.push(acknowledged);
+      else acknowledged();
     },
     reconnect(): void {
       reconnects.push(Date.now());
@@ -61,7 +66,7 @@ const gateway = vi.hoisted(() => {
     end: ended,
     endAsync: (): Promise<void> => Promise.resolve(),
   };
-  return { handlers, published, subscribed, reconnects, urls, socket };
+  return { handlers, published, subscribed, reconnects, urls, network, socket };
 });
 
 vi.mock("mqtt", () => ({
@@ -134,6 +139,8 @@ beforeEach(() => {
   gateway.subscribed.length = 0;
   gateway.reconnects.length = 0;
   gateway.urls.length = 0;
+  gateway.network.slow = false;
+  gateway.network.unacknowledged.length = 0;
   ended.mockClear();
 });
 
@@ -743,6 +750,135 @@ describe("a command sent without waiting for its reply", () => {
     void opened.room.request("add").catch(() => undefined);
     await reply(await untilSent("cmd/add", 1), { status: "error", code: "not-joined" });
     expect(() => opened.room.send("add")).toThrow(NotConnectedError);
+  });
+});
+
+describe("a network that takes nothing", () => {
+  it("has 1000 messages of the app waiting for it at most", async () => {
+    const { room } = await joined();
+    gateway.network.slow = true;
+    const waiting = room.request("add").catch((error: unknown) => error);
+    for (let i = 1; i < 1_000; i++) room.send("fill");
+    expect(() => room.send("add")).toThrow(NotSentError);
+    await expect(room.request("add")).rejects.toThrow("1000 messages are waiting for the connection already. This one was not sent.");
+    expect(sent("cmd/add").length).toBe(1);
+
+    // One that may have arrived already keeps waiting, and goes out when there is room again.
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(sent("cmd/add").length).toBe(1);
+    for (const acknowledge of gateway.network.unacknowledged.splice(0)) acknowledge();
+    expect((await untilSent("cmd/add", 2)).cmd).toBe(sent("cmd/add")[0]!.cmd);
+    await reply(sent("cmd/add")[1]!, { status: "ok", d: 3 });
+    expect(await waiting).toBe(3);
+    room.send("add");
+  });
+
+  it("leaves places for the messages of the client itself, and a new connection starts with none taken", async () => {
+    const { client, room } = await joined();
+    gateway.network.slow = true;
+    for (let i = 0; i < 1_000; i++) room.send("fill");
+    const syncing = room.sync();
+    expect(sent("sys/sync").length).toBe(1);
+    await reply(sent("sys/sync")[0]!, { status: "ok", code: "in-sync" });
+    await syncing;
+
+    // The acknowledgements of the old connection say nothing about the new one.
+    gateway.handlers.get("close")?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const old = gateway.network.unacknowledged.splice(0);
+    gateway.handlers.get("connect")?.({ properties: { userProperties: { "gw-player": "alice" } } });
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 2), { status: "ok", code: "joined" });
+    expect(client.state).toBe("connected");
+    for (const acknowledge of old) acknowledge();
+    for (let i = 1; i < 1_000; i++) room.send("fill"); // the join is one that waits
+    expect(() => room.send("fill")).toThrow(NotSentError);
+  });
+
+  it("has a room joined again as soon as there is a place", async () => {
+    const { client, room } = await joined();
+    gateway.network.slow = true;
+    for (let i = 0; i < 1_000; i++) room.send("fill");
+    const leaving = Array.from({ length: 1_000 }, (_, i) => client.request("leave", `counter/x${i}`, "sys/leave", {}));
+    for (const leave of leaving) leave.catch(() => undefined);
+
+    // The gateway does not know the connection is in the room, and the join finds no place.
+    const adding = room.request("add").catch((error: unknown) => error);
+    expect(await adding).toBeInstanceOf(NotSentError);
+    room._notJoined();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent("sys/join").length).toBe(1);
+    for (const acknowledge of gateway.network.unacknowledged.splice(0)) acknowledge();
+    await untilSent("sys/join", 2);
+  });
+});
+
+describe("what a server can make the client keep", () => {
+  /** Delivers a message that has this many bytes, with something in it that the client ignores. */
+  function deliverSized(envelope: object, bytes: number): Promise<void> {
+    const pad = "x".repeat(bytes - JSON.stringify({ ...envelope, pad: "" }).length);
+    return deliver({ ...envelope, pad });
+  }
+
+  async function joinedWith(options: Partial<ConnectOptions>): Promise<Room<Counter>> {
+    const client = await connected(options);
+    const joining = client.join<Counter>("counter", "r1");
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 1), { status: "ok", code: "joined" });
+    return joining;
+  }
+
+  it("limits the events that wait for a missing one by their size too", async () => {
+    const room = await joinedWith({ maxIncomingMessageBytes: 4_096 });
+    const seen = watch(room);
+    seen.length = 0;
+
+    // 16 times 4,096 bytes may wait: 16 of these events. The first is pushed out by the 17th.
+    for (let seq = 2; seq <= 18; seq++) await deliverSized(changed(seq, seq), 4_000);
+    await deliver(changed(1, 1));
+    const sync = await untilSent("sys/sync", 1);
+    expect(sync.body.seq).toBe(1);
+    await deliver(snapshotAt(2, 2));
+    await reply(sync, { status: "ok", code: "resynced", ri: "i1", se: "e1", at: 2 });
+    expect(seen).toEqual(["E1#1", "S2", ...Array.from({ length: 16 }, (_, i) => `E${i + 3}#${i + 3}`)]);
+  });
+
+  it("C43: keeps no more members than a snapshot could list", async () => {
+    const room = await joinedWith({ maxIncomingMessageBytes: 4_096 });
+    let told = 0;
+    room.onPresence(() => told++);
+    let seq = 0;
+    const player = (number: number): string => `p${String(number).padStart(2, "0")}${"x".repeat(97)}`;
+    const present = (number: number, status = "online"): Promise<void> =>
+      deliver({ t: "$presence", room: key, ri: "i1", se: "e1", seq: ++seq, d: { player: player(number), status, role: "abcdefgh" } });
+    const names = (): string[] => room.members.map((member) => member.player.slice(0, 3));
+
+    // Each takes 128 bytes at least, so 32 of them fill a message.
+    for (let number = 0; number < 40; number++) await present(number);
+    expect(told).toBe(40);
+    expect(names()).toEqual(Array.from({ length: 32 }, (_, i) => player(i).slice(0, 3)));
+
+    // One that is there changes, one leaves, and another one takes the place.
+    await present(5, "reconnecting");
+    await present(0, "left");
+    await present(50);
+    await present(51);
+    expect(told).toBe(44);
+    expect(room.members.length).toBe(32);
+    expect(names().slice(-2)).toEqual(["p05", "p50"]);
+
+    // A snapshot counts anew.
+    seq = 50;
+    await deliver({ ...snapshotAt(50, 0), members: [{ player: player(1), role: "abcdefgh", status: "online" }] });
+    for (let number = 1; number < 40; number++) await present(number);
+    expect(names()).toEqual(Array.from({ length: 32 }, (_, i) => player(i + 1).slice(0, 3)));
+  });
+
+  it("does not list a member whose name or role is no text", async () => {
+    const room = await joinedWith({});
+    await deliver({ t: "$presence", room: key, ri: "i1", se: "e1", seq: 1, d: { player: { a: 1 }, status: "online" } });
+    await deliver({ t: "$presence", room: key, ri: "i1", se: "e1", seq: 2, d: { player: "bob", role: { a: 1 }, status: "online" } });
+    expect(room.members).toEqual([{ player: "bob", role: undefined, status: "online" }]);
   });
 });
 
