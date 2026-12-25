@@ -182,9 +182,8 @@ public class OrderingEngineTests
         // An event of e2 shows that something is wrong. The server answers the sync with e2's snapshot and "resynced".
         Assert.Empty(engine.ReceiveEvent(Event(6, "e2"), 20));
         Assert.Equal("sync", Seqs(engine.Tick(300)));
-        long asked = engine.SnapshotsReceived;
         Assert.Empty(engine.ReceiveSnapshot(Snapshot(5, "e2"), 320));
-        Assert.Equal("S5,6", Seqs(engine.ConfirmResynced(asked, now: 321)));
+        Assert.Equal("S5,6", Seqs(engine.ConfirmResynced("i1", "e2", 5, now: 321)));
         Assert.Equal(new StreamPosition("i1", "e2", 6), engine.Current);
 
         // Now e1 is the stream that was left.
@@ -193,21 +192,26 @@ public class OrderingEngineTests
     }
 
     [Fact]
-    public void Stays_away_from_a_stream_it_left_when_the_sync_was_answered_with_another_snapshot()
+    public void Stays_away_from_a_stream_it_left_unless_the_server_names_the_very_snapshot_that_was_refused()
     {
         OrderingEngine engine = new(s_options, 0);
         engine.ReceiveSnapshot(Snapshot(0), 0);
         engine.ReceiveSnapshot(Snapshot(0, "e2"), 10);
 
-        // Refused before the sync was sent: it cannot be the answer, even when no time passed in between.
-        Assert.Empty(engine.ReceiveSnapshot(Snapshot(0), 20));
-        Assert.Empty(engine.ConfirmResynced(engine.SnapshotsReceived, now: 20));
+        // A late snapshot of the stream that is over, while a sync is on its way. The answer to the sync was lost, and
+        // the reply names it: not the one that came.
+        Assert.Empty(engine.ReceiveSnapshot(Snapshot(0), 220));
+        Assert.Empty(engine.ConfirmResynced("i1", "e2", 3, now: 230));
+        Assert.Empty(engine.ConfirmResynced("i1", "e1", 1, now: 231));
+
+        // A reply that names no snapshot, from an older server, overrides nothing.
+        Assert.Empty(engine.ConfirmResynced(null, null, null, now: 232));
+        Assert.Equal(new StreamPosition("i1", "e2", 0), engine.Current);
 
         // The answer was a snapshot of the stream the client follows; a late one of the old stream came right after it.
-        long asked = engine.SnapshotsReceived;
-        Assert.Equal("S3", Seqs(engine.ReceiveSnapshot(Snapshot(3, "e2"), 220)));
-        Assert.Empty(engine.ReceiveSnapshot(Snapshot(0), 225));
-        Assert.Empty(engine.ConfirmResynced(asked, now: 230));
+        Assert.Equal("S3", Seqs(engine.ReceiveSnapshot(Snapshot(3, "e2"), 240)));
+        Assert.Empty(engine.ReceiveSnapshot(Snapshot(0), 245));
+        Assert.Empty(engine.ConfirmResynced("i1", "e2", 3, now: 250));
         Assert.Equal(new StreamPosition("i1", "e2", 3), engine.Current);
     }
 
@@ -584,11 +588,10 @@ public class OrderingEngineTests
         {
             int id = ++_syncs;
             long askedAt = _now;
-            long snapshotsBefore = _engine.SnapshotsReceived;
             SnapshotEnvelope answer = Snapshot(_position, $"e{_epoch}");
             long delay = reliable ? 1 : _step.Duplicate ? 30 : 30 + _step.Late;
             Send(delay, Arrival(answer));
-            Send(delay, now => id == _syncs && now - askedAt < 5_000 ? _engine.ConfirmResynced(snapshotsBefore, now) : []);
+            Send(delay, now => id == _syncs && now - askedAt < 5_000 ? _engine.ConfirmResynced(answer.Incarnation, answer.Epoch, answer.At, now) : []);
             if (!reliable && _step.Duplicate)
             {
                 Send(delay + 7 + _step.Late, Arrival(answer));

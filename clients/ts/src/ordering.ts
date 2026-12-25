@@ -110,16 +110,9 @@ export class OrderingEngine {
         return [];
       }
 
-      // The room did not know this client's place, and its history has moved past it. Kept events may have been
-      // missed, unless the snapshot is of the stream the client follows, at the very position the client has
-      // reached: then every event sent to this player is here already. Otherwise the snapshot is held back and the
-      // room is asked with the place; its answer carries the catch-up (see confirmInSync for the other answer).
-      if (
-        snapshot.ri === this.ri &&
-        typeof snapshot.after !== "number" &&
-        historyOf(snapshot) > this.history &&
-        !(snapshot.se === this.se && snapshot.at === this.position)
-      ) {
+      if (this.couldHideKeptEvents(snapshot)) {
+        // Held back, and the room is asked with the place; its answer carries the catch-up (see confirmInSync for the
+        // other answer).
         this.held = snapshot;
         this.lastSyncAt = now;
         return [{ kind: "sync" }];
@@ -195,6 +188,13 @@ export class OrderingEngine {
     // names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
     const refused = this.refused;
     if (!refused || refused.ri !== sent.ri || refused.se !== sent.se || refused.at !== sent.at) return [];
+    if (this.couldHideKeptEvents(refused)) {
+      // The sync named no place, since the client has seen no kept event. The next one does, and tick sends it.
+      this.held = refused;
+      this.refused = undefined;
+      return [];
+    }
+
     return this.accept(refused, now);
   }
 
@@ -206,6 +206,20 @@ export class OrderingEngine {
     if (!behind && !idle) return [];
     this.lastSyncAt = now;
     return [{ kind: "sync" }];
+  }
+
+  /**
+   * True for a snapshot without a catch-up whose history has moved past the client's place: the room did not know that
+   * place. Kept events may have been missed, unless the snapshot is of the stream the client follows, at the very
+   * position the client has reached: then every event sent to this player is here already.
+   */
+  private couldHideKeptEvents(snapshot: SnapshotEnvelope): boolean {
+    return (
+      snapshot.ri === this.ri &&
+      typeof snapshot.after !== "number" &&
+      historyOf(snapshot) > this.history &&
+      !(snapshot.se === this.se && snapshot.at === this.position)
+    );
   }
 
   private reached(event: EventEnvelope): void {

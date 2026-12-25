@@ -27,7 +27,6 @@ public abstract class Room
         new(StringComparer.Ordinal);
 
     private readonly List<ReadyWaiter> _readyWaiters = [];
-    private readonly List<Action> _syncWaiters = [];
     private ImmutableArray<Action<string, JsonElement, EventMeta>> _anyHandlers = [];
     private ImmutableArray<Action<PresenceChange>> _presenceHandlers = [];
     private ImmutableArray<Action<ClosedInfo>> _closedHandlers = [];
@@ -36,8 +35,11 @@ public abstract class Room
     private Member? _you;
     private RoomClosedReason? _closedReason;
     private bool _attached;
+
+    // A snapshot came while the connection was not joined yet: the server has accepted the join, and its reply is next.
+    private bool _accepted;
     private bool _joinedOnce;
-    private bool _syncing;
+    private TaskCompletionSource? _syncing;
     private TimeSpan _rejoinDelay;
     private long? _nextRejoinAt;
 
@@ -234,12 +236,15 @@ public abstract class Room
     /// </summary>
     /// <param name="name">The command name, as in <c>[OnMessage("move")]</c> on the server.</param>
     /// <param name="data">The command payload, serialized as JSON.</param>
-    /// <param name="timeout">How long to wait for a reply. Defaults to <see cref="GrainWireClientOptions.RequestTimeout"/>.</param>
+    /// <param name="timeout">
+    /// How long to wait for a reply, at most 5 minutes. Defaults to <see cref="GrainWireClientOptions.RequestTimeout"/>.
+    /// </param>
     /// <param name="cancellationToken">Stops waiting and re-sending. A command that was already sent may still be applied.</param>
     /// <exception cref="RejectedException">The room refused the command.</exception>
     /// <exception cref="RoomException">The command could not be processed.</exception>
     /// <exception cref="OutcomeUnknownException">
-    /// No reply arrived in time. Until then the command is re-sent with the same command id, so it cannot run twice.
+    /// No reply arrived in time, or before the client was closed. Until then the command is re-sent with the same command
+    /// id, so it cannot run twice.
     /// </exception>
     /// <exception cref="RoomClosedException">The room is closed for this client.</exception>
     /// <exception cref="NotConnectedException">There is no connection right now.</exception>
@@ -261,7 +266,11 @@ public abstract class Room
 
     /// <summary>Sends a command without waiting for a reply. Nothing reports whether it was applied.</summary>
     /// <exception cref="RoomClosedException">The room is closed for this client.</exception>
-    /// <exception cref="NotConnectedException">There is no connection right now.</exception>
+    /// <exception cref="NotConnectedException">
+    /// It was not sent: there is no connection right now, or there is a new one and the room has not been joined again
+    /// on it yet. That can be so while <see cref="GrainWireClient.State"/> is <see cref="ConnectionState.Connected"/>,
+    /// also in a handler of <see cref="GrainWireClient.StateChanged"/>. A request waits for the room instead.
+    /// </exception>
     /// <exception cref="NotSentException">
     /// The server does not take the command as it is: its MQTT QoS, its size, or data that the connection's format cannot
     /// carry.
@@ -273,6 +282,13 @@ public abstract class Room
         lock (Client.Gate)
         {
             EnsureOpenLocked();
+
+            // The gateway would refuse it, and nobody would hear of that: there is no reply to a command sent this way.
+            if (!TakesCommandsLocked)
+            {
+                throw Client.QoSRefusedLocked ?? (Exception)new NotConnectedException("The room has not been joined again yet.");
+            }
+
             byte[] payload = ClientPayload.Command(GrainWireClient.NewCommandId(), _engine.Current.Incarnation,
                 dataJson, noReply: true);
             if (!Client.TryPublishLocked(Wire.RoomTopic(Key, Wire.CommandPrefix + name), payload, out NotSentException? never)
@@ -399,14 +415,14 @@ public abstract class Room
     /// <summary>Checks this room against the server now, instead of waiting for the next automatic check.</summary>
     public async Task SyncAsync(CancellationToken cancellationToken = default)
     {
-        TaskCompletionSource done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task over;
         lock (Client.Gate)
         {
             EnsureOpenLocked();
-            RunSyncLocked(() => done.TrySetResult());
+            over = RunSyncLocked();
         }
 
-        await done.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await over.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Stops following the room on this connection. The player stays a member until the server's grace period ends.</summary>
@@ -455,6 +471,12 @@ public abstract class Room
     /// <summary>True while the gateway of the current connection knows this connection is in the room.</summary>
     internal bool IsAttachedLocked => _attached;
 
+    /// <summary>
+    /// True when the server takes a command from this connection now, as far as the client knows. A handler that is
+    /// given the snapshot of a join can send at once: the snapshot comes before the reply.
+    /// </summary>
+    internal bool TakesCommandsLocked => _attached || _accepted;
+
     internal RoomClosedReason? ClosedReasonLocked => _closedReason;
 
     internal void JoinedLocked(long now)
@@ -465,10 +487,13 @@ public abstract class Room
         _rejoinDelay = Client.Options.ReconnectDelay;
         _nextRejoinAt = null;
         _engine.ExpectBaseline(now);
+
+        // What waited for the room goes out now, under its original command ids.
+        Client.SendWaitingCommandsLocked(Key);
         if (_syncOnceJoined)
         {
             _syncOnceJoined = false;
-            RunSyncLocked(null);
+            RunSyncLocked();
         }
     }
 
@@ -477,7 +502,8 @@ public abstract class Room
     /// when the room closes first, and with an <see cref="OutcomeUnknownException"/> when no snapshot arrives by
     /// <paramref name="deadline"/>.
     /// </summary>
-    internal void WhenReadyLocked(long deadline, string commandId, Action<Exception?> done)
+    /// <returns>What waits for that, or null when <paramref name="done"/> was called already.</returns>
+    internal ReadyWaiter? WhenReadyLocked(long deadline, string commandId, Action<Exception?> done)
     {
         if (_engine.Ready)
         {
@@ -489,26 +515,32 @@ public abstract class Room
         }
         else
         {
-            _readyWaiters.Add(new ReadyWaiter(deadline, commandId, done));
+            ReadyWaiter waiter = new(deadline, commandId, done);
+            _readyWaiters.Add(waiter);
+            return waiter;
         }
+
+        return null;
     }
 
     /// <summary>
-    /// Completes once the first snapshot has been processed, so that a page of history asked for next continues from
-    /// it. Fails at once with <see cref="NotConnectedException"/> when there is no connection, and with
-    /// <see cref="OutcomeUnknownException"/> (command id "") when no snapshot arrives within the request timeout.
+    /// For the user channel. Completes once the first snapshot has been processed, so that a page of history asked for
+    /// next continues from it. Fails at once with <see cref="NotConnectedException"/> when there is no connection or its
+    /// server offers no channel, and with <see cref="OutcomeUnknownException"/> (command id "") when no snapshot arrives
+    /// within the request timeout.
     /// </summary>
-    internal Task WhenReadyAsync(CancellationToken cancellationToken)
+    internal async Task WhenReadyAsync(CancellationToken cancellationToken)
     {
         TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ReadyWaiter? waiter;
         lock (Client.Gate)
         {
-            if (!_engine.Ready && !Client.IsConnectedLocked)
+            if (!Client.HasUserChannelLocked)
             {
-                throw new NotConnectedException();
+                throw Client.IsConnectedLocked ? new NotConnectedException("This server does not offer the user channel.") : new NotConnectedException();
             }
 
-            WhenReadyLocked(GrainWireClient.Now + (long)Client.Options.RequestTimeout.TotalMilliseconds, "", error =>
+            waiter = WhenReadyLocked(GrainWireClient.Now + (long)Client.Options.RequestTimeout.TotalMilliseconds, "", error =>
             {
                 if (error is null)
                 {
@@ -521,7 +553,20 @@ public abstract class Room
             });
         }
 
-        return ready.Task.WaitAsync(cancellationToken);
+        try
+        {
+            await ready.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (waiter is not null)
+        {
+            // Without this, calls that were given up would pile up here until the snapshot arrives.
+            lock (Client.Gate)
+            {
+                _readyWaiters.Remove(waiter);
+            }
+
+            throw;
+        }
     }
 
     internal void ExpireWaitersLocked(long now)
@@ -553,8 +598,7 @@ public abstract class Room
     internal void DisconnectedLocked()
     {
         _syncOnceJoined = false; // the reconnect joins again, and that join names the place
-        _attached = false;
-        _syncing = false;
+        DetachLocked();
         _nextRejoinAt = null; // the reconnect joins again
     }
 
@@ -566,7 +610,8 @@ public abstract class Room
     /// </summary>
     internal void RejoinLocked(Action? then)
     {
-        if (_closedReason is not null)
+        // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
+        if (_closedReason is not null || (IsUserChannel && !Client.HasUserChannelLocked))
         {
             then?.Invoke();
             return;
@@ -652,23 +697,22 @@ public abstract class Room
     }
 
     /// <summary>
-    /// The gateway answered a command with "not-joined": it does not know this connection is in the room. Joins again
-    /// and calls <paramref name="then"/> when that attempt is over. When a join is already waiting for its next try,
-    /// nothing is started and <paramref name="then"/> is not called: the room's commands are sent again once it is back.
+    /// The gateway answered a command with "not-joined": it does not know this connection is in the room. Joins again,
+    /// unless a join is already waiting for its next try. The room's commands are sent again once it is back.
     /// </summary>
-    internal void NotJoinedLocked(Action then)
+    internal void NotJoinedLocked()
     {
         if (_closedReason is null)
         {
             // Detached, so that a join which fails for a passing reason is tried again (see RetryRejoinLaterLocked).
-            _attached = false;
+            DetachLocked();
             if (_nextRejoinAt is not null)
             {
                 return;
             }
         }
 
-        RejoinLocked(then);
+        RejoinLocked(null);
     }
 
     internal void ReceiveLocked(InboxEnvelope envelope, long now)
@@ -684,6 +728,7 @@ public abstract class Room
                 CloseLocked(closed.Reason, closed.Message, notify: true);
                 break;
             case SnapshotEnvelope snapshot:
+                _accepted |= Client.IsConnectedLocked;
                 ApplyLocked(_engine.ReceiveSnapshot(snapshot, now));
                 break;
             case EventEnvelope @event:
@@ -706,30 +751,23 @@ public abstract class Room
             if (_nextRejoinAt is { } due && now >= due)
             {
                 _nextRejoinAt = null;
-                RejoinLocked(() =>
-                {
-                    // Commands that were waiting for the room go out again now, under their original ids.
-                    if (_attached)
-                    {
-                        Client.ResendCommandsLocked(Key);
-                    }
-                });
+                RejoinLocked(null);
             }
 
             return;
         }
 
         // The app has caught up with what was queued: get the state as it is now, and carry on from there.
-        if (_skipping && !_syncing && Client.Callbacks.HasCaughtUp &&
+        if (_skipping && _syncing is null && Client.Callbacks.HasCaughtUp &&
             (_snapshotAskedAt is not { } askedAt || now - askedAt >= SnapshotRetryMs))
         {
             _snapshotAskedAt = now;
-            RunSyncLocked(null, fresh: true);
+            RunSyncLocked(fresh: true);
         }
 
         if (_engine.Tick(now).Count > 0)
         {
-            RunSyncLocked(null);
+            RunSyncLocked();
         }
     }
 
@@ -752,14 +790,14 @@ public abstract class Room
             // Every player has a channel, so one that is gone (lost with its silo, say) is joined again, which creates
             // it anew. Its handlers stay. Its place belonged to the channel that is gone: the next join asks for the new
             // one's kept notices from the start.
-            _attached = false;
+            DetachLocked();
             _channelPlaceLost = true;
             RetryRejoinLaterLocked();
             return;
         }
 
         _closedReason = reason;
-        _attached = false;
+        DetachLocked();
         Client.ForgetLocked(this);
         FailWaitersLocked(new RoomClosedException(reason));
         if (notify && reason != RoomClosedReason.Left)
@@ -818,6 +856,11 @@ public abstract class Room
         CancellationToken cancellationToken)
     {
         Wire.EnsureName(name, nameof(name));
+        if (timeout is { } patience)
+        {
+            GrainWireClientOptions.EnsurePatience(patience, nameof(timeout));
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         byte[]? dataJson = Payloads.Serialize(data, Client.Options.SerializerOptions!);
         TaskCompletionSource<JsonElement> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -876,28 +919,22 @@ public abstract class Room
         return false;
     }
 
-    /// <param name="done">Called when the sync is over, whatever its outcome.</param>
     /// <param name="fresh">Ask for a snapshot even when the client has every event.</param>
-    private void RunSyncLocked(Action? done, bool fresh = false)
+    /// <returns>Completes when the sync is over, whatever its outcome. All who ask while one is under way share it.</returns>
+    private Task RunSyncLocked(bool fresh = false)
     {
         if (_closedReason is not null || !_attached)
         {
-            done?.Invoke();
-            return;
+            return Task.CompletedTask;
         }
 
-        if (done is not null)
+        if (_syncing is not null)
         {
-            _syncWaiters.Add(done);
+            return _syncing.Task;
         }
 
-        if (_syncing)
-        {
-            return;
-        }
-
-        _syncing = true;
-        long snapshotsBefore = _engine.SnapshotsReceived;
+        TaskCompletionSource over = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _syncing = over;
         StreamPosition position = _engine.Current;
         long seq = _engine.Ready && !fresh ? position.Seq : -1;
         PendingRequest? pending = Client.RequestLocked(RequestKind.Sync, Key, Wire.Sync,
@@ -914,7 +951,7 @@ public abstract class Room
                         }
                         else if (reply.Code == Wire.Resynced)
                         {
-                            ApplyLocked(_engine.ConfirmResynced(snapshotsBefore, GrainWireClient.Now));
+                            ApplyLocked(_engine.ConfirmResynced(reply.Incarnation, reply.Epoch, reply.At, GrainWireClient.Now));
                         }
                     }
                     else if (reply.Code == Wire.RoomNotFound)
@@ -927,7 +964,7 @@ public abstract class Room
                     }
                     else if (reply.Code == Wire.NotJoined)
                     {
-                        _attached = false;
+                        DetachLocked();
                         RejoinLocked(null);
                     }
                 }
@@ -944,17 +981,20 @@ public abstract class Room
         {
             ClientMetrics.Synced();
         }
+
+        return over.Task;
     }
 
     private void FinishSyncLocked()
     {
-        _syncing = false;
-        Action[] waiters = [.. _syncWaiters];
-        _syncWaiters.Clear();
-        foreach (Action waiter in waiters)
-        {
-            waiter();
-        }
+        _syncing?.TrySetResult();
+        _syncing = null;
+    }
+
+    private void DetachLocked()
+    {
+        _attached = false;
+        _accepted = false;
     }
 
     /// <summary>Schedules another join, a little later each time (with jitter, so many clients do not all return at once).</summary>
@@ -1024,7 +1064,7 @@ public abstract class Room
                     // so it waits for the join to end.
                     if (_attached)
                     {
-                        RunSyncLocked(null);
+                        RunSyncLocked();
                     }
                     else
                     {

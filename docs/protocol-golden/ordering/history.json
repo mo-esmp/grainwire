@@ -1,0 +1,139 @@
+{
+  "about": "Kept events, the client's place in a room's history and the catch-up of a snapshot: docs/protocol.md, section 5.1.",
+  "traces": [
+    {
+      "name": "a client names no place until it has seen a kept event",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"], "current": {"ri": "i1", "se": "e1", "seq": 0}},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1}, "gives": ["event i1/e1/1"], "current": {"ri": "i1", "se": "e1", "seq": 1}},
+        {"ms": 2, "event": {"ri": "i1", "se": "e1", "seq": 2, "h": 7}, "gives": ["event i1/e1/2"], "current": {"ri": "i1", "se": "e1", "seq": 2, "h": 7}},
+        {"ms": 3, "event": {"ri": "i1", "se": "e1", "seq": 3}, "gives": ["event i1/e1/3"], "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 7}},
+        {"ms": 4, "snapshot": {"ri": "i1", "se": "e1", "at": 3, "h": 9, "after": 7, "missed": []}, "gives": ["snapshot i1/e1/3"], "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 9}}
+      ]
+    },
+    {
+      "name": "missed kept events come before the snapshot that carries them, and none comes twice",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 2}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 3}, "gives": ["event i1/e1/1"]},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 6, "after": 2, "missed": [3, 4, 6]}, "gives": ["replayed 4", "replayed 6", "snapshot i1/e2/0"], "current": {"ri": "i1", "se": "e2", "seq": 0, "h": 6}},
+        {"ms": 11, "event": {"ri": "i1", "se": "e2", "seq": 1, "h": 7}, "gives": ["event i1/e2/1"]},
+        {"ms": 12, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 6, "after": 2, "missed": [3, 4, 6]}, "current": {"ri": "i1", "se": "e2", "seq": 1, "h": 7}}
+      ]
+    },
+    {
+      "name": "events held for the snapshot follow its catch-up",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 2}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 10, "event": {"ri": "i1", "se": "e2", "seq": 2, "h": 5}},
+        {"ms": 20, "snapshot": {"ri": "i1", "se": "e2", "at": 1, "h": 4, "after": 2, "missed": [3, 4]}, "gives": ["replayed 3", "replayed 4", "snapshot i1/e2/1", "event i1/e2/2"], "current": {"ri": "i1", "se": "e2", "seq": 2, "h": 5}}
+      ]
+    },
+    {
+      "name": "the app is told of a gap the room names",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 2}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 1, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 9, "after": 2, "missed": [8, 9], "gap": true}, "gives": ["replayed 8", "replayed 9", "snapshot i1/e2/0 gap"], "current": {"ri": "i1", "se": "e2", "seq": 0, "h": 9}}
+      ]
+    },
+    {
+      "name": "the app is told of a gap when the catch-up starts after the client's place",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 4}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 2, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 12, "after": 9, "missed": [12]}, "gives": ["replayed 12", "snapshot i1/e2/0 gap"]},
+        {"ms": 3, "snapshot": {"ri": "i1", "se": "e3", "at": 0, "h": 12, "after": 12, "missed": []}, "gives": ["snapshot i1/e3/0"], "current": {"ri": "i1", "se": "e3", "seq": 0, "h": 12}}
+      ]
+    },
+    {
+      "name": "a snapshot without a catch-up that could hide kept events is held back, and the room is asked until it answers",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 2}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 3}, "gives": ["event i1/e1/1"]},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 5}, "gives": ["sync"], "current": {"ri": "i1", "se": "e1", "seq": 1, "h": 3}},
+        {"ms": 2010, "gives": ["sync"]},
+        {"ms": 2020, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 5, "after": 3, "missed": [4, 5]}, "gives": ["replayed 4", "replayed 5", "snapshot i1/e2/0"], "current": {"ri": "i1", "se": "e2", "seq": 0, "h": 5}},
+        {"ms": 2020, "resynced": {"ri": "i1", "se": "e2", "at": 0}},
+        {"ms": 5000, "event": {"ri": "i1", "se": "e2", "seq": 1}, "gives": ["event i1/e2/1"]}
+      ]
+    },
+    {
+      "name": "a client that has seen no kept event names place 0 while it holds a snapshot back",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"], "current": {"ri": "i1", "se": "e1", "seq": 0}},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 2}, "gives": ["sync"], "current": {"ri": "i1", "se": "e1", "seq": 0, "h": 0}},
+        {"ms": 30, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 2, "after": 0, "missed": [1, 2]}, "gives": ["replayed 1", "replayed 2", "snapshot i1/e2/0"], "current": {"ri": "i1", "se": "e2", "seq": 0, "h": 2}}
+      ]
+    },
+    {
+      "name": "a snapshot of the client's own stream that is ahead of it is held back too",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 2}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e1", "at": 3, "h": 4}, "gives": ["sync"], "current": {"ri": "i1", "se": "e1", "seq": 0, "h": 2}},
+        {"ms": 20, "snapshot": {"ri": "i1", "se": "e1", "at": 3, "h": 4, "after": 2, "missed": [4]}, "gives": ["replayed 4", "snapshot i1/e1/3"], "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 4}}
+      ]
+    },
+    {
+      "name": "a snapshot at the client's own position hides nothing and is applied",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 2}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 3}, "gives": ["event i1/e1/1"]},
+        {"ms": 2, "snapshot": {"ri": "i1", "se": "e1", "at": 1, "h": 8}, "gives": ["snapshot i1/e1/1"], "current": {"ri": "i1", "se": "e1", "seq": 1, "h": 8}}
+      ]
+    },
+    {
+      "name": "a new incarnation starts the history over",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 8}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 3, "snapshot": {"ri": "i2", "se": "e9", "at": 0, "h": 1}, "gives": ["snapshot i2/e9/0"], "current": {"ri": "i2", "se": "e9", "seq": 0, "h": 1}}
+      ]
+    },
+    {
+      "name": "a snapshot of a new incarnation is applied however much it has kept",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 8}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 3, "snapshot": {"ri": "i2", "se": "e9", "at": 0, "h": 12}, "gives": ["snapshot i2/e9/0"], "current": {"ri": "i2", "se": "e9", "seq": 0, "h": 12}}
+      ]
+    },
+    {
+      "name": "the first snapshot is never held back",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 4, "h": 100}, "gives": ["snapshot i1/e1/4"], "current": {"ri": "i1", "se": "e1", "seq": 4, "h": 100}}
+      ]
+    },
+    {
+      "name": "a held snapshot is applied when the server says the client is in sync",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 2}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e1", "at": 2, "h": 5}, "gives": ["sync"]},
+        {"ms": 11, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 4}, "gives": ["event i1/e1/1"]},
+        {"ms": 12, "event": {"ri": "i1", "se": "e1", "seq": 2}, "gives": ["event i1/e1/2"]},
+        {"ms": 20, "inSync": true, "gives": ["snapshot i1/e1/2"], "current": {"ri": "i1", "se": "e1", "seq": 2, "h": 5}},
+        {"ms": 5000, "event": {"ri": "i1", "se": "e1", "seq": 3}, "gives": ["event i1/e1/3"]}
+      ]
+    },
+    {
+      "name": "of a held snapshot the client has passed when the server says it is in sync, only the place is taken",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 2, "h": 5}, "gives": ["snapshot i1/e1/2"]},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e1", "at": 3, "h": 9}, "gives": ["sync"]},
+        {"ms": 11, "event": {"ri": "i1", "se": "e1", "seq": 3}, "gives": ["event i1/e1/3"]},
+        {"ms": 12, "event": {"ri": "i1", "se": "e1", "seq": 4}, "gives": ["event i1/e1/4"]},
+        {"ms": 20, "inSync": true, "current": {"ri": "i1", "se": "e1", "seq": 4, "h": 9}},
+        {"ms": 5000, "inSync": true, "current": {"ri": "i1", "se": "e1", "seq": 4, "h": 9}}
+      ]
+    },
+    {
+      "name": "a snapshot the server names after all is held back like any other when it could hide kept events",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e2", "at": 0}, "gives": ["snapshot i1/e2/0"]},
+        {"ms": 10, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"], "current": {"ri": "i1", "se": "e1", "seq": 0}},
+        {"ms": 15010, "gives": ["sync"]},
+        {"ms": 15020, "snapshot": {"ri": "i1", "se": "e2", "at": 1, "h": 1}},
+        {"ms": 15020, "resynced": {"ri": "i1", "se": "e2", "at": 1}, "current": {"ri": "i1", "se": "e1", "seq": 0, "h": 0}},
+        {"ms": 17010, "gives": ["sync"]},
+        {"ms": 17020, "snapshot": {"ri": "i1", "se": "e2", "at": 1, "h": 1, "after": 0, "missed": [1]}},
+        {"ms": 17020, "resynced": {"ri": "i1", "se": "e2", "at": 1}, "gives": ["replayed 1", "snapshot i1/e2/1"], "current": {"ri": "i1", "se": "e2", "seq": 1, "h": 1}}
+      ]
+    }
+  ]
+}

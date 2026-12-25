@@ -27,6 +27,15 @@ internal static partial class Wire
     /// <summary>The CONNACK user property that carries the player id the server derived from the credentials.</summary>
     public const string PlayerProperty = "gw-player";
 
+    /// <summary>The CONNACK user property that names the version of the protocol the server speaks on this connection.</summary>
+    public const string ProtocolProperty = "gw-protocol";
+
+    /// <summary>
+    /// The version of the protocol this client speaks. A server that sends no <see cref="ProtocolProperty"/> speaks it too:
+    /// the property came after the first servers.
+    /// </summary>
+    public const string ProtocolVersion = "1";
+
     /// <summary>The CONNACK user property that says the server offers this connection a user channel.</summary>
     public const string UserChannelProperty = "gw-user-channel";
 

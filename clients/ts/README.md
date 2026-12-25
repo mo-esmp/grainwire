@@ -38,7 +38,8 @@ try {
 - **A channel for each user.** When the server has user channels, `client.user` gets the notices
   server code sends this user, outside any room. See [The user channel](#the-user-channel).
 - **No offline queue.** While disconnected, `request()` and `send()` fail fast with
-  `NotConnectedError`, so your UI can say so.
+  `NotConnectedError`, so your UI can say so. After a reconnect `send()` fails in the same way until its room is
+  joined again; `request()` waits for the room.
 
 Events are not applied to `room.view` for you: `view` is the latest snapshot. Apply events to
 your own state in the `on(...)` handlers, and replace it in `onSnapshot`.
@@ -165,8 +166,8 @@ parameter included.
 |---|---|
 | `RejectedError` (`code`, `reason`) | The room refused the command. Nothing changed. |
 | `RoomError` (`code`, `reason`) | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
-| `OutcomeUnknownError` | No reply in time. The command may or may not have been applied. |
-| `NotConnectedError` | Not sent: there is no connection right now. |
+| `OutcomeUnknownError` | No reply in time, or before the client was closed. The command may or may not have been applied. |
+| `NotConnectedError` | Not sent: there is no connection right now, or, for `send()`, the room has not been joined again yet. |
 | `NotSentError` | Not sent, and trying again would not help: the server takes no message at the QoS of `commandQos`. Nothing changed. |
 | `RoomClosedError` | The room is closed for this client. |
 
@@ -180,7 +181,7 @@ parameter included.
 | `clientId` | per-tab random id | Kept in `sessionStorage`, so a reconnect is recognised as the same tab |
 | `syncIntervalMs` | 15000 | How long a room may be silent before it is checked against the server |
 | `gapWaitMs` | 250 | How long to wait for a missing event before asking for a snapshot |
-| `requestTimeoutMs` | 15000 | How long `request()` waits before `OutcomeUnknownError` |
+| `requestTimeoutMs` | 15000 | How long `request()` waits before `OutcomeUnknownError`. 5 minutes at most: the server remembers a command for 10 |
 | `retryIntervalMs` | 3000 | How often a request without a reply is re-sent |
 | `reconnectDelayMs` / `maxReconnectDelayMs` | 500 / 15000 | Reconnect back-off: the wait doubles from the first value up to the second, and starts again once a connection has lasted as long as the second, or when the server closed it because its token expired |
 | `commandQos` | 1 | The MQTT QoS requests are published with: 1 or 2 |

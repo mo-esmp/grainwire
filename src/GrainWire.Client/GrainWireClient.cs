@@ -149,10 +149,19 @@ public sealed class GrainWireClient : IAsyncDisposable
         }
     }
 
+    /// <summary>Whether there is a connection, and its server offers a user channel.</summary>
+    internal bool HasUserChannelLocked => _state == ConnectionState.Connected && _userChannelOffered;
+
     /// <summary>The client's clock: milliseconds that never go backwards.</summary>
     internal static long Now => Environment.TickCount64;
 
     internal Lock Gate { get; } = new();
+
+    /// <summary>
+    /// The error for every message on this connection, once a first one has shown that the server does not take them at
+    /// <see cref="GrainWireClientOptions.CommandQoS"/>. No room can be joined again on such a connection.
+    /// </summary>
+    internal NotSentException? QoSRefusedLocked { get; private set; }
 
     internal GrainWireClientOptions Options { get; }
 
@@ -267,7 +276,10 @@ public sealed class GrainWireClient : IAsyncDisposable
     public Task<Room<JsonElement>> JoinAsync(string type, string id, JoinOptions? options = null, CancellationToken cancellationToken = default) =>
         JoinAsync<JsonElement>(type, id, options, cancellationToken);
 
-    /// <summary>Closes the connection. Rooms stop receiving events; requests in flight fail with <see cref="NotConnectedException"/>.</summary>
+    /// <summary>
+    /// Closes the connection. Rooms stop receiving events. A request that was sent and has no reply yet fails with
+    /// <see cref="OutcomeUnknownException"/>, everything else that waits with <see cref="NotConnectedException"/>.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         MqttWireClient? mqtt;
@@ -285,7 +297,9 @@ public sealed class GrainWireClient : IAsyncDisposable
             NotConnectedException error = new();
             foreach (PendingRequest pending in _pending.Values.ToArray())
             {
-                SettleLocked(pending, null, error);
+                // The server may have the command: "not sent" would invite the app to send it again under another id.
+                bool mayHaveRun = pending.Kind == RequestKind.Command && pending.MayHaveArrived;
+                SettleLocked(pending, null, mayHaveRun ? new OutcomeUnknownException(pending.CommandId) : error);
             }
 
             foreach (Room room in _rooms.Values.ToArray())
@@ -329,10 +343,12 @@ public sealed class GrainWireClient : IAsyncDisposable
         }
 
         // Commands in flight keep waiting for their own reply: the notice that closed the room can overtake the reply
-        // to the very command that closed it. Only the room's housekeeping requests are abandoned.
+        // to the very command that closed it. Only the room's housekeeping requests are abandoned, and the commands that
+        // were still waiting to be sent.
         foreach (PendingRequest pending in _pending.Values.ToArray())
         {
-            if (pending.RoomKey == room.Key && pending.Kind is RequestKind.Sync or RequestKind.Join)
+            bool housekeeping = pending.RoomKey == room.Key && pending.Kind is RequestKind.Sync or RequestKind.Join;
+            if (housekeeping || (ReferenceEquals(pending.Room, room) && !pending.MayHaveArrived))
             {
                 SettleLocked(pending, null, new RoomClosedException(room.ClosedReasonLocked ?? RoomClosedReason.Left));
             }
@@ -344,7 +360,7 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// or with the reason there is none. That can be before this returns: a request the connection will never take
     /// is settled at once with a <see cref="NotSentException"/>. Returns null, without calling it, when the request
     /// cannot be sent because there is no connection. A command names the room it is sent through in
-    /// <paramref name="room"/>.
+    /// <paramref name="room"/>, and is held back until that room is joined.
     /// </summary>
     internal PendingRequest? RequestLocked(RequestKind kind, string roomKey, string path, Func<string, byte[]> payload, TimeSpan? timeout, Action<ReplyEnvelope?, Exception?> settled, Room? room = null)
     {
@@ -356,10 +372,21 @@ public sealed class GrainWireClient : IAsyncDisposable
 
         string commandId = NewCommandId();
         long now = Now;
-        long deadline = now + (long)(timeout ?? Options.RequestTimeout).TotalMilliseconds;
-        PendingRequest pending = new(commandId, kind, roomKey, Wire.RoomTopic(roomKey, path), payload(commandId), deadline, settled) { Room = room };
+        TimeSpan patience = timeout ?? Options.RequestTimeout;
+        long deadline = now + (long)patience.TotalMilliseconds;
+        PendingRequest pending = new(commandId, kind, roomKey, Wire.RoomTopic(roomKey, path), payload(commandId), deadline, settled)
+        {
+            Room = room,
+            ExpiresAt = Later(Options.TimeOfDay.GetUtcNow(), patience),
+        };
         _pending.Add(commandId, pending);
-        PublishLocked(pending);
+
+        // A command this connection will never take is not kept waiting: publishing it says so.
+        if (!WaitsForRoomLocked(pending) || QoSRefusedLocked is not null)
+        {
+            PublishLocked(pending);
+        }
+
         return pending;
     }
 
@@ -415,6 +442,11 @@ public sealed class GrainWireClient : IAsyncDisposable
         }
 
         never = refused is { } status ? NeverSent(status) : null;
+        if (refused == MqttRequestStatus.QoSNotSupported)
+        {
+            QoSRefusedLocked = never;
+        }
+
         return refused is null;
     }
 
@@ -472,6 +504,19 @@ public sealed class GrainWireClient : IAsyncDisposable
         JoinOperation operation = new(room);
         _rooms[room.Key] = room;
         _joining[room.Key] = operation;
+
+        // A leave of this room must not go out again from here on, whether the app asked for it or it cleans up after an
+        // earlier join. The server cannot tell which join a leave belongs to, so a second copy that arrives after this
+        // join would end this membership, while the room here believes it is joined. The copy already sent is ahead of
+        // this join and does no harm.
+        foreach (PendingRequest pending in _pending.Values.ToArray())
+        {
+            if (pending.Kind == RequestKind.Leave && pending.RoomKey == room.Key)
+            {
+                SettleLocked(pending, null, null);
+            }
+        }
+
         RequestLocked(RequestKind.Join, room.Key, Wire.Join, commandId => ClientPayload.Join(commandId, create, optionsJson, dataJson), null, (reply, error) =>
         {
             Exception? failure = reply is null ? error : ToException(reply);
@@ -608,6 +653,7 @@ public sealed class GrainWireClient : IAsyncDisposable
             }
 
             string? player = null;
+            string? unknownProtocol = null;
             bool userChannel = false;
             WireFormat format = WireFormat.Json;
             IReadOnlyList<MqttWireUserProperty> properties = connected.UserProperties;
@@ -616,6 +662,14 @@ public sealed class GrainWireClient : IAsyncDisposable
                 if (properties[i].Name == Wire.PlayerProperty)
                 {
                     player ??= properties[i].Value;
+                }
+                else if (properties[i].Name == Wire.ProtocolProperty)
+                {
+                    // A property can come more than once: every value counts, whatever their order.
+                    if (properties[i].Value != Wire.ProtocolVersion)
+                    {
+                        unknownProtocol ??= properties[i].Value;
+                    }
                 }
                 else if (properties[i].Name == Wire.UserChannelProperty)
                 {
@@ -626,6 +680,15 @@ public sealed class GrainWireClient : IAsyncDisposable
                     // Whatever was asked: the server has decided, and writes and reads this connection so.
                     format = WireFormat.MessagePack;
                 }
+            }
+
+            // Nothing is sent or read in a protocol this client does not know. After a first connection the client keeps
+            // trying, with its back-off: while servers are being updated, the next one may speak this version.
+            if (unknownProtocol is not null)
+            {
+                throw new ConnectException(
+                    $"The server speaks version {unknownProtocol} of the GrainWire protocol, and this client speaks version {Wire.ProtocolVersion}.",
+                    null);
             }
 
             inbox.Format = format;
@@ -654,6 +717,7 @@ public sealed class GrainWireClient : IAsyncDisposable
                 // LoseConnectionLocked).
                 previous = _mqtt;
                 _mqtt = mqtt;
+                QoSRefusedLocked = null;
                 _format = format;
                 _playerId = player;
                 _userChannelOffered = userChannel;
@@ -838,17 +902,26 @@ public sealed class GrainWireClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// After a (re)connect: join every room again, then re-send what has no reply yet, with the original command ids. A
-    /// room that could not be joined yet keeps its commands until it is back.
+    /// After a (re)connect: join every room again. Each sends what has no reply yet once it is back, with the original
+    /// command ids. When all have tried, the commands of rooms that are closed go out too.
     /// </summary>
     private void ResumeLocked()
     {
-        // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
-        Room[] rooms = [.. _rooms.Values.Where(room => room.NeedsRejoinLocked && (_userChannelOffered || !room.IsUserChannel))];
+        // A join of the user channel that was on its way when the last connection ended is given up when this server does
+        // not offer the channel. The other joins go out again on this connection.
+        if (!_userChannelOffered)
+        {
+            foreach (PendingRequest pending in _pending.Values.Where(pending => pending.Kind == RequestKind.Join && pending.RoomKey == _userRoom.Key).ToArray())
+            {
+                SettleLocked(pending, null, new OutcomeUnknownException(pending.CommandId));
+            }
+        }
+
+        Room[] rooms = [.. _rooms.Values.Where(room => room.NeedsRejoinLocked)];
         int waiting = rooms.Length;
         if (waiting == 0)
         {
-            ResendCommandsLocked();
+            SendWaitingCommandsLocked();
             return;
         }
 
@@ -858,17 +931,18 @@ public sealed class GrainWireClient : IAsyncDisposable
             {
                 if (--waiting == 0)
                 {
-                    ResendCommandsLocked();
+                    SendWaitingCommandsLocked();
                 }
             });
         }
     }
 
     /// <summary>
-    /// Sends the commands that still wait for a reply again, under their original command ids: all of them, or only
-    /// those of one room. Commands of a room that is not joined at the moment stay back (see WaitsForRoomLocked).
+    /// Sends the commands that wait for a reply and were not sent on this connection yet, under their original command
+    /// ids: all of them, or only those of one room. Commands of a room that is not joined at the moment stay back (see
+    /// WaitsForRoomLocked).
     /// </summary>
-    internal void ResendCommandsLocked(string? roomKey = null)
+    internal void SendWaitingCommandsLocked(string? roomKey = null)
     {
         if (_state != ConnectionState.Connected)
         {
@@ -877,7 +951,8 @@ public sealed class GrainWireClient : IAsyncDisposable
 
         foreach (PendingRequest pending in _pending.Values.ToArray())
         {
-            if (pending.Kind == RequestKind.Command && (roomKey is null || pending.RoomKey == roomKey) && !WaitsForRoomLocked(pending))
+            if (pending.Kind == RequestKind.Command && !ReferenceEquals(pending.SentOn, _mqtt)
+                && (roomKey is null || pending.RoomKey == roomKey) && !WaitsForRoomLocked(pending))
             {
                 PublishLocked(pending);
             }
@@ -886,12 +961,12 @@ public sealed class GrainWireClient : IAsyncDisposable
 
     /// <summary>
     /// True for a command whose room is not joined on the server just now, as far as the client knows. Sending it would
-    /// only bring back "not-joined"; the room sends it once it is back. A command of a room that has closed has no room
-    /// to wait for and is sent, so that its own reply can still arrive: also when the same room has been joined anew
+    /// only bring back "not-joined"; it is sent once the room is back (see Room.JoinedLocked). A command of a room that
+    /// has closed has no room to wait for and is sent, so that its own reply can still arrive: also when the same room has been joined anew
     /// since, because that is another room object, which the command was not sent through.
     /// </summary>
     private bool WaitsForRoomLocked(PendingRequest pending) =>
-        pending.Room is { IsAttachedLocked: false } room && _rooms.TryGetValue(room.Key, out Room? known) && ReferenceEquals(known, room);
+        pending.Room is { TakesCommandsLocked: false } room && _rooms.TryGetValue(room.Key, out Room? known) && ReferenceEquals(known, room);
 
     private void SetStateLocked(ConnectionState state)
     {
@@ -906,6 +981,12 @@ public sealed class GrainWireClient : IAsyncDisposable
             foreach (Room room in _rooms.Values)
             {
                 room.DisconnectedLocked();
+            }
+
+            // A sync says nothing about the next connection, and must not end one that is made there.
+            foreach (PendingRequest pending in _pending.Values.Where(pending => pending.Kind == RequestKind.Sync).ToArray())
+            {
+                SettleLocked(pending, null, new NotConnectedException());
             }
         }
 
@@ -922,13 +1003,22 @@ public sealed class GrainWireClient : IAsyncDisposable
 
     private void PublishLocked(PendingRequest pending)
     {
-        pending.LastSentAt = Now;
-
         // While there is no connection it stays pending, and is sent after the reconnect.
         if (_state != ConnectionState.Connected)
         {
             return;
         }
+
+        // The ticker can be late: it stands still while the device sleeps. The server remembers a command id for 10
+        // minutes only, so a command that is sent again long after its time was up could run twice.
+        long now = Now;
+        if (pending.IsOverdue(now, Options.TimeOfDay.GetUtcNow()))
+        {
+            SettleLocked(pending, null, new OutcomeUnknownException(pending.CommandId));
+            return;
+        }
+
+        pending.LastSentAt = now;
 
         if (TryPublishLocked(pending.Topic, pending.Payload, out NotSentException? never))
         {
@@ -939,6 +1029,7 @@ public sealed class GrainWireClient : IAsyncDisposable
             }
 
             pending.MayHaveArrived = true;
+            pending.SentOn = _mqtt;
             return;
         }
 
@@ -991,23 +1082,22 @@ public sealed class GrainWireClient : IAsyncDisposable
                 return;
             }
 
-            // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then re-send.
+            // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then
+            // re-send. If the join fails for now, the room tries again later and sends its commands once it is back.
             if (reply.Code == Wire.NotJoined && _rooms.TryGetValue(pending.RoomKey, out Room? room))
             {
-                // If the join fails for now, the room tries again later and re-sends its commands once it is back.
-                room.NotJoinedLocked(() =>
-                {
-                    if (room.IsAttachedLocked && _pending.ContainsKey(pending.CommandId))
-                    {
-                        PublishLocked(pending);
-                    }
-                });
+                pending.SentOn = null;
+                room.NotJoinedLocked();
                 return;
             }
         }
 
         SettleLocked(pending, reply, null);
     }
+
+    /// <summary>The moment <paramref name="patience"/> from now, or the last one there is when that is too far away.</summary>
+    private static DateTimeOffset Later(DateTimeOffset now, TimeSpan patience) =>
+        patience < DateTimeOffset.MaxValue - now ? now + patience : DateTimeOffset.MaxValue;
 
     private void SettleLocked(PendingRequest pending, ReplyEnvelope? reply, Exception? error)
     {
@@ -1052,6 +1142,7 @@ public sealed class GrainWireClient : IAsyncDisposable
         }
 
         long retryAfter = (long)Options.RetryInterval.TotalMilliseconds;
+        DateTimeOffset timeOfDay = _pending.Count == 0 ? default : Options.TimeOfDay.GetUtcNow();
         foreach (PendingRequest pending in _pending.Values.ToArray())
         {
             if (!_pending.ContainsKey(pending.CommandId))
@@ -1059,7 +1150,7 @@ public sealed class GrainWireClient : IAsyncDisposable
                 continue;
             }
 
-            if (now >= pending.Deadline)
+            if (pending.IsOverdue(now, timeOfDay))
             {
                 SettleLocked(pending, null, new OutcomeUnknownException(pending.CommandId));
             }

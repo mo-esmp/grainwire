@@ -1,4 +1,5 @@
-﻿using GrainWire.Protocol;
+﻿using System.Diagnostics;
+using GrainWire.Protocol;
 using GrainWire.Server.Internal;
 
 namespace GrainWire.Tests;
@@ -24,9 +25,13 @@ public class BatchSequencerTests
         return (sequencer, published);
     }
 
-    private static async Task<List<string>> Settle(List<string> published, int count, int timeoutMs = 2000)
+    /// <summary>
+    /// Waits until so many batches are published, and returns what is published then. The timeout is far longer than a
+    /// busy machine stops for, and only a failing test waits for all of it.
+    /// </summary>
+    private static async Task<List<string>> Settle(List<string> published, int count)
     {
-        DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
         while (DateTime.UtcNow < deadline)
         {
             lock (published)
@@ -63,9 +68,13 @@ public class BatchSequencerTests
     {
         (BatchSequencer? sequencer, List<string>? published) = Create();
         sequencer.Accept(Batch(1));
+        long start = Stopwatch.GetTimestamp();
         sequencer.Accept(Batch(3));
-        Assert.Equal(["e1:1"], await Settle(published, 2, timeoutMs: 60));
         Assert.Equal(["e1:1", "e1:3"], await Settle(published, 2));
+
+        // Only a lower bound, which a pause of the test process cannot break. It is below the 150 ms of the gap,
+        // because a timer may fire a little early.
+        Assert.True(Stopwatch.GetElapsedTime(start) >= TimeSpan.FromMilliseconds(100), "batch 3 did not wait for batch 2");
 
         sequencer.Accept(Batch(2));   // too late now
         sequencer.Accept(Batch(3));   // duplicate

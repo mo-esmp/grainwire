@@ -10,8 +10,13 @@ Thanks for your interest in GrainWire. Issues and pull requests are welcome.
 | `src/GrainWire.Server` | The MQTT gateway |
 | `src/GrainWire.Client` | `GrainWire.Client`, the .NET client |
 | `clients/ts` | `@grainwire/client`, the browser client |
+| `clients/dart` | `grainwire`, the Dart and Flutter client |
+| `clients/kotlin` | `grainwire-client`, the Kotlin and Java client |
+| `clients/swift` | `GrainWire`, the Swift client |
+| `clients/python` | `grainwire`, the Python client |
+| `clients/go` | `grainwire`, the Go client |
 | `tests/GrainWire.Tests` | .NET tests: room pipeline, persistence, wire format, gateway, failover, the .NET client |
-| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript tests |
+| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript, Dart, Kotlin, Swift, Python and Go tests |
 | `tests/blazor-e2e` | The browser tests of the samples' Blazor clients |
 | `samples/Chess` | The chess sample and its browser test |
 | `bench/GrainWire.Bench` | The benchmark |
@@ -48,6 +53,37 @@ cd clients/ts && npm ci && npm test
 
 The host they start runs on .NET 11, and so do the servers of the browser tests below. Set
 `GRAINWIRE_TEST_FRAMEWORK=net10.0` to run them on .NET 10.
+
+The Dart client's tests do the same. They need the Dart SDK 3.14 or later, which Flutter brings, and Chrome for the last
+command, which runs them again in a browser:
+
+```bash
+cd clients/dart && dart pub get --no-example && dart test && dart test -p chrome
+```
+
+So do the Kotlin client's. They need a JDK 17 or later:
+
+```bash
+cd clients/kotlin && ./gradlew build
+```
+
+The Swift client's, with Swift 6.2.3 or later:
+
+```bash
+cd clients/swift && swift test
+```
+
+The Python client's, with [uv](https://docs.astral.sh/uv/), which gets the Python it needs:
+
+```bash
+cd clients/python && uv run pytest
+```
+
+And the Go client's, with Go 1.26 or later:
+
+```bash
+cd clients/go && go test ./...
+```
 
 The chess sample's browser test needs Playwright's Chromium once
 (`npx playwright install chromium`):

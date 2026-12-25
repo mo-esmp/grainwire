@@ -35,7 +35,10 @@ export interface ConnectOptions {
   syncIntervalMs?: number;
   /** How long to wait for a missing event before asking for a snapshot. Default 250 ms. */
   gapWaitMs?: number;
-  /** How long `request()` waits for a reply before failing with OutcomeUnknownError. Default 15 s. */
+  /**
+   * How long `request()` waits for a reply before failing with OutcomeUnknownError. Default 15 s, at most 5 minutes: it
+   * is sent again until then, and the server remembers a command for 10 minutes only.
+   */
   requestTimeoutMs?: number;
   /** A request without a reply is re-sent this often, with the same command id. Default 3 s. */
   retryIntervalMs?: number;
@@ -98,6 +101,7 @@ export interface JoinOptions {
 }
 
 export interface RequestOptions {
+  /** How long to wait for the reply, at most 5 minutes; the client's `requestTimeoutMs` when it is not given. */
   timeoutMs?: number;
 }
 
@@ -211,8 +215,8 @@ export interface TypedRoom<C extends RoomContract> extends Omit<Room<C["view"]>,
 /** A message as it is published: JSON text or MessagePack bytes. */
 type Payload = string | Uint8Array;
 
-/** "cleanup" is the leave that follows a join of unknown outcome; it is over once the room is joined anew. */
-type RequestKind = "join" | "sync" | "leave" | "cleanup" | "command";
+/** A "leave" is over once the room is joined anew. */
+type RequestKind = "join" | "sync" | "leave" | "command";
 
 interface Pending {
   cmd: string;
@@ -225,6 +229,11 @@ interface Pending {
   lastSentAt: number;
   /** True once the request was handed to a connection: the server may have it, whatever happened to that connection. */
   mayHaveArrived: boolean;
+  /**
+   * The number of the connection the request was last sent on. Undefined when it was not sent, or when the gateway said
+   * that it did nothing with it: it is then to be sent as soon as its room is joined.
+   */
+  sentOn: number | undefined;
   resolve: (reply: ReplyEnvelope) => void;
   reject: (error: Error) => void;
 }
@@ -242,6 +251,13 @@ interface Settings {
 
 /** MQTT 5's "maximum connect time": the reason code the gateway closes a connection with when its token expires. */
 const tokenExpired = 0xa0;
+
+/**
+ * The CONNACK user property that names the version of the protocol the server speaks, and the version this client speaks.
+ * A server that sends no such property speaks version 1 too: the property came after the first servers.
+ */
+const protocolProperty = "gw-protocol";
+const protocolVersion = "1";
 
 /** The CONNACK user property with which the server offers a user channel, and the channel's room as a client names it. */
 const userChannelProperty = "gw-user-channel";
@@ -262,6 +278,17 @@ function ensureName(value: string, name: string): void {
   if (typeof value !== "string" || !namePattern.test(value)) {
     throw new RangeError(`${name} must be 1 to 128 characters of A-Z, a-z, 0-9, '_', '.', '~' or '-'.`);
   }
+}
+
+/** The longest a request may wait for its reply. */
+const longestPatienceMs = 300_000;
+
+/**
+ * Refuses a wait after which the server may have forgotten the id of a command: sent again then, the command would run a
+ * second time.
+ */
+function ensurePatience(value: number | undefined, name: string): void {
+  if (value !== undefined && !(value <= longestPatienceMs)) throw new RangeError(`${name} must be at most ${longestPatienceMs}.`);
 }
 
 /**
@@ -322,6 +349,8 @@ export class GrainWireClient {
   /** The reason code of the DISCONNECT the server sent on the current connection, if it sent one. */
   private serverReasonCode: number | undefined;
   private closedByUser = false;
+  /** Counts the connections, so that a request knows on which one it was sent. */
+  private connections = 0;
   /** The highest QoS the server of the current connection takes, as its CONNACK said; 2 when it said nothing. */
   private serverMaxQos = 2;
   /**
@@ -347,6 +376,7 @@ export class GrainWireClient {
     if (commandQos !== 1 && commandQos !== 2) throw new RangeError("commandQos must be 1 or 2.");
     if (inboxQos !== 0 && inboxQos !== 1 && inboxQos !== 2) throw new RangeError("inboxQos must be 0, 1 or 2.");
     if (options.format !== undefined && options.format !== "json" && options.format !== "msgpack") throw new RangeError('format must be "json" or "msgpack".');
+    ensurePatience(options.requestTimeoutMs, "requestTimeoutMs");
     this.clientId = options.clientId ?? defaultClientId();
     this.settings = {
       syncIntervalMs: options.syncIntervalMs ?? defaultOrderingOptions.syncIntervalMs,
@@ -448,11 +478,12 @@ export class GrainWireClient {
     const room = new Room<TView>(this, type, id, options.data, this.settings);
     this.rooms.set(key, room as Room<unknown>);
 
-    // A leave that cleans up after an earlier join of this room must not go out again from here on. The server cannot
-    // tell which join a leave belongs to, so a second copy that arrives after this join would end this membership,
-    // while the room here believes it is joined. The copy already sent is ahead of this join and does no harm.
+    // A leave of this room must not go out again from here on, whether the app asked for it or it cleans up after an
+    // earlier join. The server cannot tell which join a leave belongs to, so a second copy that arrives after this join
+    // would end this membership, while the room here believes it is joined. The copy already sent is ahead of this join
+    // and does no harm.
     for (const pending of [...this.pending.values()]) {
-      if (pending.kind === "cleanup" && pending.roomKey === key) this.settle(pending, undefined, undefined);
+      if (pending.kind === "leave" && pending.roomKey === key) this.settle(pending, undefined, undefined);
     }
 
     try {
@@ -471,18 +502,26 @@ export class GrainWireClient {
 
       // The server may have this connection in the room all the same: the reply was lost, or no snapshot followed
       // it. Stop the room's events from coming here. A gateway that never saw the join answers "left" as well.
-      if (outcomeUnknown && this._connected) void this.request("cleanup", key, "sys/leave", {}, 5_000).catch(() => undefined);
+      if (outcomeUnknown && this._connected) void this.request("leave", key, "sys/leave", {}, 5_000).catch(() => undefined);
       throw error;
     }
   }
 
-  /** Closes the connection. Rooms stop receiving events; requests in flight fail. */
+  /**
+   * Closes the connection. Rooms stop receiving events. A request that was sent and has no reply yet fails with
+   * OutcomeUnknownError, everything else that waits with NotConnectedError.
+   */
   async close(): Promise<void> {
     this.closedByUser = true;
     if (this.ticker) clearInterval(this.ticker);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    for (const pending of [...this.pending.values()]) this.settle(pending, undefined, new NotConnectedError());
+    for (const pending of [...this.pending.values()]) {
+      // The server may have the command: "not sent" would invite the app to send it again under another id.
+      const mayHaveRun = pending.kind === "command" && pending.mayHaveArrived;
+      this.settle(pending, undefined, mayHaveRun ? new OutcomeUnknownError(pending.cmd) : new NotConnectedError());
+    }
     this.setState("disconnected");
+    for (const room of this.rooms.values()) room._failReadyWaiters(new NotConnectedError());
     await this.mqtt.endAsync(true).catch(() => undefined);
   }
 
@@ -493,13 +532,20 @@ export class GrainWireClient {
     return this._state === "connected";
   }
 
+  /** @internal Whether the server of the current connection offers a user channel. */
+  get _userChannelOffered(): boolean {
+    return this.userChannelOffered;
+  }
+
   /** @internal */
   _forget(room: Room<unknown>): void {
     if (this.rooms.get(room.key) === room) this.rooms.delete(room.key);
     // Commands in flight keep waiting for their own reply: the notice that closed the room can overtake the reply
-    // to the very command that closed it. Only the room's housekeeping requests are abandoned.
+    // to the very command that closed it. Only the room's housekeeping requests are abandoned, and the commands that
+    // were still waiting to be sent.
     for (const pending of [...this.pending.values()]) {
-      if (pending.roomKey === room.key && (pending.kind === "sync" || pending.kind === "join")) {
+      if (pending.roomKey !== room.key || pending.kind === "leave") continue;
+      if (pending.kind !== "command" || !pending.mayHaveArrived) {
         this.settle(pending, undefined, new RoomClosedError(room.closedReason ?? "left"));
       }
     }
@@ -520,43 +566,49 @@ export class GrainWireClient {
         deadline: now + (timeoutMs ?? this.settings.requestTimeoutMs),
         lastSentAt: now,
         mayHaveArrived: false,
+        sentOn: undefined,
         resolve,
         reject,
       };
       this.pending.set(cmd, pending);
-      this.publish(pending);
+      // A command this connection will never take is not kept waiting: publishing it says so.
+      if (!this.waitsForRoom(pending) || this.neverSent()) this.publish(pending);
     });
   }
 
   /** @internal Fire-and-forget. */
-  send(roomKey: string, path: string, body: Record<string, unknown>): void {
+  send(room: Room<unknown>, path: string, body: Record<string, unknown>): void {
     if (this._state !== "connected") throw new NotConnectedError();
     const notSent = this.neverSent();
     if (notSent) throw notSent;
-    this.publishNow(`rooms/${roomKey}/${path}`, write({ ...body, cmd: newId(), noreply: true }, this.format));
+
+    // The gateway would refuse it, and nobody would hear of that: there is no reply to a command sent this way.
+    if (!room._takesCommands) throw new NotConnectedError("The room has not been joined again yet.");
+    this.publishNow(`rooms/${room.key}/${path}`, write({ ...body, cmd: newId(), noreply: true }, this.format));
   }
 
   /**
-   * @internal Sends the commands that still wait for a reply again, under their original command ids: all of them, or
-   * only those of one room. Commands of a room that is not joined at the moment stay back (see waitsForRoom).
+   * @internal Sends the commands that wait for a reply and were not sent on this connection yet, under their original
+   * command ids: all of them, or only those of one room. Commands of a room that is not joined at the moment stay back
+   * (see waitsForRoom).
    */
-  _resendCommands(roomKey?: string): void {
+  _sendWaitingCommands(roomKey?: string): void {
     if (this._state !== "connected") return;
-    for (const pending of this.pending.values()) {
-      if (pending.kind !== "command" || (roomKey !== undefined && pending.roomKey !== roomKey)) continue;
-      if (!this.waitsForRoom(pending)) this.publish(pending);
+    for (const pending of [...this.pending.values()]) {
+      if (pending.kind !== "command" || pending.sentOn === this.connections) continue;
+      if ((roomKey === undefined || pending.roomKey === roomKey) && !this.waitsForRoom(pending)) this.publish(pending);
     }
   }
 
   /**
    * True for a command whose room is not joined on the server just now, as far as the client knows. Sending it would
-   * only bring back "not-joined"; the room sends it once it is back. A command of a room that has closed has no room
-   * to wait for and is sent, so that its own reply can still arrive.
+   * only bring back "not-joined"; it is sent once the room is back (see Room._joined). A command of a room that has
+   * closed has no room to wait for and is sent, so that its own reply can still arrive.
    */
   private waitsForRoom(pending: Pending): boolean {
     if (pending.kind !== "command") return false;
     const room = this.rooms.get(pending.roomKey);
-    return room !== undefined && !room._attached;
+    return room !== undefined && !room._takesCommands;
   }
 
   // ---------------------------------------------------------------- connection
@@ -597,6 +649,17 @@ export class GrainWireClient {
 
       this.mqtt.on("connect", (connack) => {
         this.serverReasonCode = undefined;
+        // Nothing is sent or read in a protocol this client does not know. After a first connection the client keeps
+        // trying, with its back-off: while servers are being updated, the next one may speak this version.
+        // A property can come more than once: every value counts, whatever their order.
+        const protocol = connack.properties?.userProperties?.[protocolProperty] ?? [];
+        const unknown = (Array.isArray(protocol) ? protocol : [protocol]).find((version) => version !== protocolVersion);
+        if (unknown !== undefined) {
+          fail(new ConnectError(`The server speaks version ${unknown} of the GrainWire protocol, and this client speaks version ${protocolVersion}.`, undefined));
+          if (settled) this.mqtt.end(true);
+          return;
+        }
+
         const player = connack.properties?.userProperties?.["gw-player"];
         this._playerId = Array.isArray(player) ? player[0] : player;
         this.userChannelOffered = connack.properties?.userProperties?.[userChannelProperty] !== undefined;
@@ -617,6 +680,7 @@ export class GrainWireClient {
           this.connectedAt = Date.now();
           // From the first connection that offers it, the channel is one of the rooms the client follows.
           if (this.userChannelOffered) this.rooms.set(this.userRoom.key, this.userRoom);
+          this.connections++;
           this.setState("connected");
           if (settled) {
             void this.resume();
@@ -701,14 +765,21 @@ export class GrainWireClient {
   }
 
   /**
-   * After a reconnect: join every room again, then re-send what has no reply yet, with the original command ids. A
-   * room that could not be joined yet keeps its commands until it is back.
+   * After a reconnect: join every room again. Each sends what has no reply yet once it is back, with the original
+   * command ids. When all have tried, the commands of rooms that are closed go out too.
    */
   private async resume(): Promise<void> {
-    // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
-    const rooms = [...this.rooms.values()].filter((room) => room._needsRejoin && (this.userChannelOffered || !room._userChannel));
+    // A join of the user channel that was on its way when the last connection ended is given up when this server does not
+    // offer the channel. The other joins go out again on this connection.
+    if (!this.userChannelOffered) {
+      for (const pending of [...this.pending.values()]) {
+        if (pending.kind === "join" && pending.roomKey === this.userRoom.key) this.settle(pending, undefined, new OutcomeUnknownError(pending.cmd));
+      }
+    }
+
+    const rooms = [...this.rooms.values()].filter((room) => room._needsRejoin);
     await Promise.allSettled(rooms.map((room) => room._rejoin()));
-    this._resendCommands();
+    this._sendWaitingCommands();
   }
 
   private setState(state: ConnectionState): void {
@@ -716,6 +787,10 @@ export class GrainWireClient {
     this._state = state;
     if (state !== "connected") {
       for (const room of this.rooms.values()) room._disconnected();
+      // A sync says nothing about the next connection, and must not end one that is made there.
+      for (const pending of [...this.pending.values()]) {
+        if (pending.kind === "sync") this.settle(pending, undefined, new NotConnectedError());
+      }
     }
 
     for (const listener of [...this.listeners]) listener(state);
@@ -724,12 +799,22 @@ export class GrainWireClient {
   // ---------------------------------------------------------------- messages
 
   private publish(pending: Pending): void {
-    pending.lastSentAt = Date.now();
+    const now = Date.now();
     if (this._state !== "connected") return; // it stays pending and is sent after the reconnect
+
+    // Timers can be late: they stand still while a device sleeps. The server remembers a command id for 10 minutes
+    // only, so a command that is sent again long after its time was up could run twice.
+    if (now >= pending.deadline) {
+      this.settle(pending, undefined, new OutcomeUnknownError(pending.cmd));
+      return;
+    }
+
+    pending.lastSentAt = now;
     const notSent = this.neverSent();
     if (!notSent) {
       this.publishNow(pending.topic, inFormat(pending.payload, this.format));
       pending.mayHaveArrived = true;
+      pending.sentOn = this.connections;
       return;
     }
 
@@ -783,10 +868,9 @@ export class GrainWireClient {
       if (reply.code === "not-joined") {
         const room = this.rooms.get(pending.roomKey);
         if (room) {
-          // If the join fails for now, the room tries again later and re-sends its commands once it is back.
-          void room._notJoined().then(() => {
-            if (room._attached && this.pending.has(pending.cmd)) this.publish(pending);
-          });
+          // If the join fails for now, the room tries again later and sends its commands once it is back.
+          pending.sentOn = undefined;
+          room._notJoined();
           return;
         }
       }
@@ -830,6 +914,9 @@ export class Room<TView = unknown> {
   private _you: Member | undefined;
   private _closedReason: ClosedReason | "left" | undefined;
   private attached = false;
+
+  /** A snapshot came while the connection was not joined yet: the server has accepted the join, and its reply is next. */
+  private accepted = false;
   private joinedOnce = false;
   /** The user channel was taken away on the server: its place is no use in the channel that replaces it. */
   private placeLost = false;
@@ -937,19 +1024,24 @@ export class Room<TView = unknown> {
   /**
    * Sends a command and waits for the outcome. Resolves with the handler's return value once the command has
    * committed. Rejects with RejectedError when the room refused it, RoomError when it could not be processed, and
-   * OutcomeUnknownError when no reply arrived in time (it is re-sent with the same command id until then, so it
-   * cannot run twice).
+   * OutcomeUnknownError when no reply arrived in time or before the client was closed (it is re-sent with the same
+   * command id until then, so it cannot run twice).
    */
   async request<TResult = unknown>(name: string, data?: unknown, options: RequestOptions = {}): Promise<TResult> {
     this.ensureOpen();
+    ensurePatience(options.timeoutMs, "timeoutMs");
     const reply = await this.client.request("command", this.key, `cmd/${name}`, { ri: this.engine.current.ri, d: data }, options.timeoutMs);
     return this.interpret(reply) as TResult;
   }
 
-  /** Sends a command without waiting for a reply. */
+  /**
+   * Sends a command without waiting for a reply. Throws NotConnectedError when it was not sent: there is no connection,
+   * or there is a new one and the room has not been joined again on it yet. That can be so while the client's `state`
+   * is "connected", also in a handler of `onStateChange`. A `request` waits for the room instead.
+   */
   send(name: string, data?: unknown): void {
     this.ensureOpen();
-    this.client.send(this.key, `cmd/${name}`, { ri: this.engine.current.ri, d: data });
+    this.client.send(this as Room<unknown>, `cmd/${name}`, { ri: this.engine.current.ri, d: data });
   }
 
   /**
@@ -1020,14 +1112,12 @@ export class Room<TView = unknown> {
     return !this.closed && !this.attached && (this.joinedOnce || this.permanent);
   }
 
-  /** @internal True for the user channel. */
-  get _userChannel(): boolean {
-    return this.permanent;
-  }
-
-  /** @internal True while this connection is joined to the room on the server, as far as the client knows. */
-  get _attached(): boolean {
-    return this.attached;
+  /**
+   * @internal True when the server takes a command from this connection now, as far as the client knows. A handler that
+   * is given the snapshot of a join can send at once: the snapshot comes before the reply.
+   */
+  get _takesCommands(): boolean {
+    return this.attached || this.accepted;
   }
 
   /** @internal */
@@ -1038,6 +1128,8 @@ export class Room<TView = unknown> {
     this.rejoinDelay = this.settings.reconnectDelayMs;
     this.nextRejoinAt = undefined;
     this.engine.expectBaseline(now);
+    // What waited for the room goes out now, under its original command ids.
+    this.client._sendWaitingCommands(this.key);
     if (this.syncOnceJoined) {
       this.syncOnceJoined = false;
       void this.runSync();
@@ -1071,27 +1163,33 @@ export class Room<TView = unknown> {
   }
 
   /**
-   * @internal Resolves once the first snapshot has been processed, so that a page of history asked for next continues
-   * from it. Rejects at once with NotConnectedError when there is no connection, and with OutcomeUnknownError (command
-   * id "") when no snapshot arrives within the request timeout.
+   * @internal For the user channel. Resolves once the first snapshot has been processed, so that a page of history
+   * asked for next continues from it. Rejects at once with NotConnectedError when there is no connection or its server
+   * offers no channel, and with OutcomeUnknownError (command id "") when no snapshot arrives within the request timeout.
    */
   _whenFirstSnapshot(): Promise<void> {
-    if (this.engine.ready) return Promise.resolve();
     if (!this.client._connected) return Promise.reject(new NotConnectedError());
+    if (!this.client.user) return Promise.reject(new NotConnectedError("This server does not offer the user channel."));
     return this._whenReady(this.settings.requestTimeoutMs, "");
   }
 
   /** @internal */
+  _failReadyWaiters(error: Error): void {
+    for (const waiter of [...this.readyWaiters]) waiter.reject(error);
+    this.readyWaiters.clear();
+  }
+
+  /** @internal */
   _disconnected(): void {
-    this.attached = false;
-    this.syncing = false;
+    this.detach();
     this.nextRejoinAt = undefined; // the reconnect joins again
     this.syncOnceJoined = false; // and that join names the place
   }
 
   /** @internal Joins again after a reconnect. The server keeps the seat and sends a fresh snapshot. */
   _rejoin(): Promise<void> {
-    if (this.closed) return Promise.resolve();
+    // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
+    if (this.closed || (this.permanent && !this.client._userChannelOffered)) return Promise.resolve();
     if (this.rejoining) return this.rejoining;
 
     // Cleared in a continuation, which always runs after the assignment below, even when the attempt fails at once.
@@ -1104,17 +1202,16 @@ export class Room<TView = unknown> {
 
   /**
    * @internal The gateway answered a command with "not-joined": it does not know this connection is in the room. Joins
-   * again and resolves when that attempt is over. When a join is already waiting for its next try, nothing is started:
-   * the room's commands are sent again once it is back.
+   * again, unless a join is already waiting for its next try. The room's commands are sent again once it is back.
    */
-  _notJoined(): Promise<void> {
+  _notJoined(): void {
     if (!this.closed) {
       // Detached, so that a join which fails for a passing reason is tried again (see retryRejoinLater).
-      this.attached = false;
-      if (this.nextRejoinAt !== undefined) return Promise.resolve();
+      this.detach();
+      if (this.nextRejoinAt !== undefined) return;
     }
 
-    return this._rejoin();
+    void this._rejoin();
   }
 
   private async rejoinOnce(): Promise<void> {
@@ -1159,6 +1256,7 @@ export class Room<TView = unknown> {
       return;
     }
 
+    if (isSnapshot(envelope) && this.client._connected) this.accepted = true;
     const actions = isSnapshot(envelope) ? this.engine.receiveSnapshot(envelope, now) : this.engine.receiveEvent(envelope, now);
     this.apply(actions);
   }
@@ -1171,10 +1269,7 @@ export class Room<TView = unknown> {
       // would stay detached, and silently stale, until the connection happened to drop.
       if (this.nextRejoinAt !== undefined && now >= this.nextRejoinAt) {
         this.nextRejoinAt = undefined;
-        void this._rejoin().then(() => {
-          // Commands that were waiting for the room go out again now, under their original ids.
-          if (this.attached) this.client._resendCommands(this.key);
-        });
+        void this._rejoin();
       }
 
       return;
@@ -1190,20 +1285,24 @@ export class Room<TView = unknown> {
       // Every player has a channel, so one that is gone (lost with its silo, say) is joined again, which creates it
       // anew. Its handlers stay. Its place belonged to the channel that is gone: the next join asks for the new one's
       // kept notices from the start.
-      this.attached = false;
+      this.detach();
       this.placeLost = true;
       this.retryRejoinLater();
       return;
     }
 
     this._closedReason = reason;
-    this.attached = false;
+    this.detach();
     this.client._forget(this as Room<unknown>);
-    for (const waiter of [...this.readyWaiters]) waiter.reject(new RoomClosedError(reason));
-    this.readyWaiters.clear();
+    this._failReadyWaiters(new RoomClosedError(reason));
     if (notify && reason !== "left") {
       for (const handler of [...this.closedHandlers]) handler({ reason, message });
     }
+  }
+
+  private detach(): void {
+    this.attached = false;
+    this.accepted = false;
   }
 
   /** Schedules another join, a little later each time (with jitter, so many clients do not all return at once). */
@@ -1227,7 +1326,7 @@ export class Room<TView = unknown> {
       } else if (reply.code === "not-member") {
         this._close("removed", undefined, true);
       } else if (reply.code === "not-joined") {
-        this.attached = false;
+        this.detach();
         void this._rejoin();
       }
     } catch {
@@ -1384,7 +1483,8 @@ export class UserChannel {
   /**
    * Reads a page of the notices the server kept for this user (`keep: true`), backwards, oldest first in the page. They
    * are returned, not passed to the handlers. See `Room.history`. Waits for the channel's first snapshot: pages without
-   * `before` continue from where it starts. Rejects with NotConnectedError when there is no connection.
+   * `before` continue from where it starts. Rejects with NotConnectedError when there is no connection, or when its
+   * server does not offer the channel.
    */
   async history<TData = unknown>(options: HistoryOptions = {}): Promise<HistoryPage<TData>> {
     await this.room._whenFirstSnapshot();

@@ -71,6 +71,16 @@ public sealed class ScriptedGateway : IAsyncDisposable
         set => _script.GrantsMessagePack = value;
     }
 
+    /// <summary>
+    /// The versions of the protocol the CONNACK of the next connection names, each in a property of its own; none, as at
+    /// the start, for a gateway from before the property.
+    /// </summary>
+    public string[] ProtocolVersions
+    {
+        get => _script.ProtocolVersions;
+        set => _script.ProtocolVersions = value;
+    }
+
     /// <summary>The query of each connection a client asked for so far, without the question mark.</summary>
     public List<string> Queries()
     {
@@ -197,7 +207,10 @@ public sealed class ScriptedGateway : IAsyncDisposable
     });
 
     /// <param name="d">The handler's return value, as JSON text.</param>
-    public Task Reply(string clientId, string commandId, string status = "ok", string? code = null, string? d = null)
+    /// <param name="se">With <paramref name="at"/>: the snapshot the server sent just before the reply, as a join and a
+    /// "resynced" name it.</param>
+    /// <param name="at">See <paramref name="se"/>.</param>
+    public Task Reply(string clientId, string commandId, string status = "ok", string? code = null, string? d = null, string? se = null, long? at = null)
     {
         JsonObject reply = new() { ["t"] = "$reply", ["room"] = Room, ["cmd"] = commandId, ["status"] = status };
         if (code is not null)
@@ -206,6 +219,16 @@ public sealed class ScriptedGateway : IAsyncDisposable
         }
 
         reply["ri"] = "i1";
+        if (se is not null)
+        {
+            reply["se"] = se;
+        }
+
+        if (at is not null)
+        {
+            reply["at"] = at;
+        }
+
         if (d is not null)
         {
             reply["d"] = JsonNode.Parse(d);
@@ -280,6 +303,8 @@ public sealed class ScriptedGateway : IAsyncDisposable
 
         public bool GrantsMessagePack { get; set; }
 
+        public string[] ProtocolVersions { get; set; } = [];
+
         public ValueTask<MqttConnectResult> OnConnectAsync(MqttConnectRequest request, CancellationToken cancellationToken)
         {
             string query = request.HttpContext.Request.QueryString.Value ?? "";
@@ -290,6 +315,11 @@ public sealed class ScriptedGateway : IAsyncDisposable
 
             bool messagePack = GrantsMessagePack && request.HttpContext.Request.Query["gw-format"] == "msgpack";
             List<MqttWireUserProperty> properties = [];
+            foreach (string version in ProtocolVersions)
+            {
+                properties.Add(new MqttWireUserProperty("gw-protocol", version));
+            }
+
             if (OffersUserChannel)
             {
                 properties.Add(new MqttWireUserProperty("gw-user-channel", "1"));

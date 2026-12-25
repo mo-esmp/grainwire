@@ -1,0 +1,1601 @@
+:root {
+  color-scheme: dark;
+  --ink: #211d15;
+  --phos: #bef09e;
+  --glass: #07130d;
+  --ochre: #e0a33c;
+  --cream: #f3dcae;
+}
+
+* {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: #05080c;
+  color: #efe7d6;
+  font:
+    500 16px/1.4 "Saira Semi Condensed",
+    "Arial Narrow",
+    sans-serif;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+:focus-visible {
+  outline: 3px solid var(--ochre);
+  outline-offset: 2px;
+}
+
+h1,
+h2 {
+  margin: 0;
+  font:
+    400 34px/1.1 Gloock,
+    Georgia,
+    serif;
+  color: var(--cream);
+  text-wrap: balance;
+}
+
+main,
+#agent,
+#hacker {
+  height: 100%;
+}
+
+/* The gallery is on the screen from the start: it is also what the first page looks at. */
+[data-screen="hacker"] #agent,
+body:not([data-screen="hacker"]) #hacker {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- the agent */
+
+#agent {
+  position: relative;
+  overflow: hidden;
+}
+
+#stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: manipulation;
+}
+
+[data-screen="agent"] #stage {
+  cursor: crosshair;
+}
+
+/* The keyboard's way to walk. It shows once it has the focus. */
+#places {
+  position: absolute;
+  left: 18px;
+  top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#places:not(:focus-within) {
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+}
+
+[data-screen="home"] #places {
+  display: none;
+}
+
+#places button {
+  height: 44px;
+  padding: 0 16px;
+  border-radius: 8px;
+  background: #1b2127;
+}
+
+/* What the agent has before them, and over it what they know. */
+#low {
+  position: absolute;
+  left: 18px;
+  bottom: 18px;
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  max-width: calc(100% - 36px);
+  pointer-events: none;
+}
+
+#low > * {
+  pointer-events: auto;
+}
+
+#known {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 7px 14px;
+  border-radius: 8px;
+  background: #11161ae0;
+  color: #f1e9d8;
+}
+
+#known b {
+  color: #ffd77c;
+}
+
+#known svg,
+#plate svg {
+  width: 24px;
+  height: 24px;
+  fill: var(--phos);
+}
+
+#hand {
+  padding: 12px 14px;
+  background: linear-gradient(#34383b, #1f2224);
+  border-radius: 10px;
+  box-shadow:
+    inset 0 1px 0 #6a7074,
+    0 10px 30px #000a;
+}
+
+#hand p {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
+#hand small {
+  display: block;
+  max-width: 260px;
+  margin-top: 7px;
+  font-size: 14.5px;
+  line-height: 1.3;
+  color: #d4d6d2;
+}
+
+#hand small:empty {
+  display: none;
+}
+
+#hand canvas {
+  display: block;
+  height: min(30vh, 250px);
+  max-width: 100%;
+  border: 6px solid #a9782a;
+  border-radius: 3px;
+}
+
+#hand blockquote {
+  margin: 0;
+  max-width: 250px;
+  padding: 14px 18px;
+  background: #f6edcf;
+  color: #25305e;
+  transform: rotate(-1.2deg);
+  font:
+    600 25px/1.15 Caveat,
+    cursive;
+}
+
+#plate {
+  display: flex;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 7px;
+  background: #0d1012;
+}
+
+#plate svg {
+  width: 62px;
+  height: 62px;
+}
+
+#dials {
+  display: flex;
+  gap: 7px;
+}
+
+#dials button {
+  width: 68px;
+  padding: 8px 0 4px;
+  border-radius: 7px;
+  background: #0d1012;
+  box-shadow: inset 0 2px 5px #000;
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+}
+
+#dials svg {
+  width: 27px;
+  height: 27px;
+  fill: var(--phos);
+  filter: drop-shadow(0 0 5px #9be57588);
+}
+
+#dials b {
+  font-size: 30px;
+  line-height: 1.15;
+  font-weight: 600;
+  color: #f1e6cb;
+  font-variant-numeric: tabular-nums;
+}
+
+.deed {
+  width: 100%;
+  min-width: 190px;
+  height: 46px;
+  margin-top: 8px;
+  border-radius: 7px;
+  background: linear-gradient(#e9bd63, #a9782a);
+  color: #1d1507;
+  font-weight: 700;
+}
+
+#hand.wrong {
+  animation: shake 0.4s;
+}
+
+@keyframes shake {
+  20%,
+  60% {
+    transform: translateX(-7px);
+  }
+
+  40%,
+  80% {
+    transform: translateX(7px);
+  }
+}
+
+/* ---------------------------------------------------------------- the hacker */
+
+#hacker {
+  background: radial-gradient(120% 80% at 62% 0, #4b3a22, #1a140d 70%);
+  padding: 10px;
+  container-type: size;
+}
+
+.desk {
+  height: 100%;
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 14px;
+  color: var(--ink);
+  background: radial-gradient(90% 70% at 60% 0, #d8cba9 0, transparent 75%), linear-gradient(#aa9f84, #776e59);
+  box-shadow:
+    inset 0 2px 0 #ece1c4,
+    inset 0 -5px 10px #3d372a88,
+    0 10px 40px #000;
+  grid-template:
+    "map map map" minmax(0, 1fr)
+    "mons mons mons" auto
+    "meter keys note" auto
+    "radio radio radio" auto / minmax(0, 0.92fr) minmax(0, 1.2fr) minmax(0, 0.86fr);
+}
+
+.crt {
+  position: relative;
+  overflow: hidden;
+  background: var(--glass);
+  border-radius: 18px/14px;
+  border: 7px solid #24221d;
+  box-shadow:
+    0 1px 0 #efe5ca,
+    inset 0 0 0 1px #000;
+}
+
+.crt canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.crt:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(#0000 0 2px, #0003 2px 3px), radial-gradient(130% 120% at 50% 45%, #0000 55%, #000b),
+    linear-gradient(155deg, #ffffff1f, #fff0 26%);
+  border-radius: inherit;
+}
+
+.big {
+  grid-area: map;
+}
+
+.big canvas {
+  position: absolute;
+  inset: 34px 0 48px;
+  height: calc(100% - 82px);
+}
+
+.bar {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 34px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 16px;
+  color: var(--glass);
+  background: var(--phos);
+  font-weight: 700;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+.alarm .bar {
+  background: #ff7852;
+}
+
+/* What stands for the needle on a phone, and the tab for the cameras there. */
+.level,
+[data-paper="cameras"]:is(button) {
+  display: none;
+}
+
+.mons {
+  grid-area: mons;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mon {
+  margin: 0;
+}
+
+.mon .crt {
+  aspect-ratio: 4/3;
+  border-width: 5px;
+  border-radius: 14px/12px;
+}
+
+.mon figcaption {
+  padding-top: 3px;
+  overflow: hidden;
+  font-size: 14.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mon time,
+.mon i {
+  position: absolute;
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 600;
+  color: #e6f7dd;
+  text-shadow:
+    0 0 4px #000,
+    0 0 2px #000;
+  font-variant-numeric: tabular-nums;
+}
+
+.mon time {
+  right: 9px;
+  bottom: 5px;
+}
+
+.mon i {
+  left: 7px;
+  top: 6px;
+  display: none;
+  padding: 0 7px;
+  border-radius: 3px;
+  background: var(--ochre);
+  color: #17130c;
+  text-shadow: none;
+}
+
+.mon.loop i {
+  display: block;
+}
+
+.meter {
+  grid-area: meter;
+  position: relative;
+  align-self: center;
+  border-radius: 10px;
+  border: 5px solid #24221d;
+  background: #24221d;
+  box-shadow: 0 1px 0 #efe5ca;
+}
+
+.meter svg {
+  display: block;
+  width: 100%;
+  max-height: 150px;
+}
+
+.meter text {
+  font:
+    600 15px "Saira Semi Condensed",
+    sans-serif;
+  text-anchor: middle;
+  fill: #2a2418;
+}
+
+#needle {
+  transform-origin: 100px 132px;
+}
+
+.lamp {
+  position: absolute;
+  right: 10px;
+  bottom: 5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #a5503f, #4a130b);
+}
+
+.alarm .lamp {
+  background: radial-gradient(circle at 40% 35%, #fff0d8, #ff4a26 45%);
+  box-shadow: 0 0 22px 7px #ff4a26aa;
+}
+
+.keys {
+  grid-area: keys;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  align-content: center;
+  gap: 6px;
+}
+
+.keys button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 2px;
+  text-align: left;
+  line-height: 1.15;
+  border-radius: 7px;
+}
+
+.keys b {
+  font-weight: 600;
+}
+
+.keys small {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.keys span {
+  position: relative;
+  flex: none;
+  width: 58px;
+  height: 32px;
+  border-radius: 7px;
+  background: linear-gradient(90deg, #191713 50%, #2c2923 50%);
+  box-shadow:
+    inset 0 0 0 2px #0a0907,
+    0 1px 0 #efe5ca;
+}
+
+.keys span:before {
+  content: "";
+  position: absolute;
+  inset: 4px 30px 4px 4px;
+  border-radius: 4px;
+  background: linear-gradient(#6e685b, #37332a);
+  box-shadow: 0 2px 3px #000;
+  transition:
+    transform 0.13s,
+    background 0.13s;
+}
+
+.keys [aria-checked="true"] span:before {
+  transform: translateX(26px);
+  background: linear-gradient(#ffdc93, #d98f22);
+  box-shadow:
+    0 0 12px #ffbe55bb,
+    0 2px 3px #000;
+}
+
+.papers {
+  grid-area: note;
+  align-self: center;
+}
+
+#tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 6px;
+}
+
+#tabs button {
+  flex: 1 1 0;
+  height: 34px;
+  padding: 0 6px;
+  border-radius: 7px 7px 0 0;
+  background: #c9ba78;
+  color: #25305e;
+  font-weight: 600;
+  font-size: 15px;
+}
+
+#tabs [aria-selected="true"] {
+  background: #f3e59b;
+}
+
+.escape #tabs {
+  display: none;
+}
+
+#paper {
+  padding: 9px 12px 8px;
+  background: #f3e59b;
+  color: #25305e;
+  box-shadow: 0 7px 12px #0006;
+}
+
+#paper p {
+  margin: 0;
+  font:
+    600 22px/1 Caveat,
+    cursive;
+}
+
+#paper ul {
+  list-style: none;
+  margin: 5px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 1px 18px;
+}
+
+#paper li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+#paper svg {
+  width: 20px;
+  height: 20px;
+  fill: #25305e;
+}
+
+.note li {
+  font:
+    600 27px/1.1 Caveat,
+    cursive;
+}
+
+.book ul,
+.note ul,
+.catalogue ul {
+  grid-template-columns: 1fr 1fr;
+}
+
+.book li {
+  justify-content: space-between;
+  border-bottom: 1px solid #25305e33;
+  font-size: 15.5px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.catalogue ul {
+  gap: 7px 12px;
+}
+
+.catalogue li {
+  font-size: 14px;
+  line-height: 1.2;
+}
+
+.catalogue li b {
+  display: block;
+}
+
+.catalogue canvas {
+  flex: none;
+  height: 62px;
+}
+
+#paper.breakers {
+  border-radius: 9px;
+  background: #24221d;
+  color: #efe3c4;
+}
+
+.breakers div {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.breakers button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  height: 52px;
+  border-radius: 7px;
+  background: linear-gradient(#5b5648, #37332a);
+  box-shadow: 0 2px 3px #000;
+}
+
+.breakers button:active {
+  background: #37332a;
+  box-shadow: none;
+}
+
+#paper.breakers button svg {
+  width: 25px;
+  height: 25px;
+  fill: #ffdc93;
+}
+
+.jammed button {
+  opacity: 0.4;
+}
+
+.breakers small {
+  display: block;
+  margin-top: 6px;
+  font-size: 14.5px;
+}
+
+.radio {
+  grid-area: radio;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 5px 12px 5px 6px;
+  border-radius: 8px;
+  background: #24221d;
+  color: #efe3c4;
+  box-shadow: 0 1px 0 #efe5ca;
+}
+
+.radio canvas {
+  flex: none;
+  width: 34%;
+  height: 36px;
+  background: var(--glass);
+  border-radius: 5px;
+}
+
+.radio p {
+  margin: 0;
+  font-size: 16.5px;
+}
+
+.alarm .desk {
+  animation: warn 1.5s ease-in-out infinite;
+}
+
+@keyframes warn {
+  50% {
+    box-shadow:
+      inset 0 2px 0 #ece1c4,
+      inset 0 0 120px #e2361caa,
+      0 10px 40px #000;
+  }
+}
+
+/* Wide enough for the cameras beside the map. */
+@container (min-aspect-ratio: 12/10) {
+  .desk {
+    grid-template:
+      "map map mons" minmax(0, 1fr)
+      "map map meter" auto
+      "keys note radio" auto / minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, max(150px, min(33cqw, 76cqh - 296px)));
+  }
+
+  .mons {
+    grid-template-columns: 1fr 1fr;
+    align-content: start;
+  }
+
+  .mon:first-child {
+    grid-column: 1/3;
+  }
+
+  .meter {
+    justify-self: center;
+  }
+
+  .meter svg {
+    width: auto;
+    height: 14cqh;
+  }
+
+  .note ul {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .radio {
+    align-self: center;
+    min-height: 84px;
+  }
+
+  .radio canvas {
+    height: 60px;
+  }
+}
+
+/* ---------------------------------------------------------------- over both */
+
+#banner,
+#toast {
+  position: fixed;
+  left: 50%;
+  z-index: 3;
+  translate: -50%;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  margin: 0;
+  padding: 10px 18px;
+  border-radius: 9px;
+  text-align: center;
+}
+
+#banner {
+  top: 14px;
+  background: #b32d1b;
+  color: #fff;
+  font-weight: 600;
+  font-size: 18px;
+  box-shadow: 0 8px 30px #000a;
+}
+
+#banner b {
+  display: block;
+}
+
+#toast {
+  bottom: 18px;
+  background: #11161ae8;
+  color: #f1e9d8;
+  box-shadow: 0 8px 30px #000a;
+}
+
+/* The time left on the way out. */
+#countdown {
+  position: fixed;
+  top: 74px;
+  left: 50%;
+  z-index: 2;
+  translate: -50%;
+  margin: 0;
+  padding: 0 20px;
+  border-radius: 9px;
+  background: #160706d9;
+  color: #ffb36b;
+  font:
+    700 54px/1.2 "Saira Semi Condensed",
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+#countdown.soon {
+  color: #ff5b3a;
+}
+
+[data-screen="hacker"] #countdown {
+  display: none;
+}
+
+/* What to do next, and the way to the instructions. */
+#coach {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 1;
+  translate: -50%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 6px 6px 16px;
+  border-radius: 9px;
+  background: #11161ae0;
+  color: #f1e9d8;
+}
+
+#tip {
+  margin: 0;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+#help,
+#mute {
+  flex: none;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 7px;
+  background: #2b353e;
+  font-weight: 600;
+}
+
+#mute {
+  width: 44px;
+  margin-right: -8px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+
+#mute svg {
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#mute path:first-child {
+  fill: currentColor;
+}
+
+#mute[aria-pressed="false"] .on,
+#mute[aria-pressed="true"] .off {
+  display: none;
+}
+
+/* On the desk it is the bottom line of the map's screen. */
+.big #coach {
+  inset: auto 0 0;
+  translate: none;
+  justify-content: space-between;
+  width: auto;
+  max-width: none;
+  min-height: 48px;
+  padding: 2px 6px 2px 16px;
+  border-radius: 0;
+  background: #0d2418;
+  color: #d5f7bb;
+}
+
+.big #tip {
+  flex: 1;
+}
+
+.big #help,
+.big #mute {
+  height: 40px;
+  background: #1f4a30;
+}
+
+/* The desk has its note and its radio at the bottom, and only the clock at the top. */
+[data-screen="hacker"] #toast {
+  top: 14px;
+  bottom: auto;
+}
+
+/* The introduction: a wide picture with its line under it. */
+#story {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  align-content: end;
+  gap: 14px;
+  padding: 0 clamp(18px, 7vw, 110px) clamp(16px, 4vh, 40px);
+  background: linear-gradient(#05080c 9vh, #05080c00 calc(9vh + 1px) 62%, #05080cf2 88%);
+}
+
+#story p {
+  margin: 0;
+  max-width: 25em;
+  font:
+    400 clamp(23px, 3.1vw, 36px) / 1.25 Gloock,
+    Georgia,
+    serif;
+  color: var(--cream);
+  text-wrap: balance;
+}
+
+#story p.said {
+  animation: said 0.9s 0.25s ease-out both;
+}
+
+@keyframes said {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+#story div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.dots {
+  display: flex;
+  gap: 8px;
+}
+
+.dots i {
+  width: 26px;
+  height: 3px;
+  border-radius: 2px;
+  background: #5b636a;
+}
+
+.dots .on {
+  background: var(--ochre);
+}
+
+#story small {
+  margin-left: auto;
+  margin-right: 18px;
+  font-size: 15px;
+  color: #cfc7b5;
+}
+
+#story button {
+  height: 46px;
+  padding: 0 20px;
+  border-radius: 8px;
+  background: #1b2127;
+  font-weight: 600;
+}
+
+.settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 34px;
+  margin-top: 22px;
+  color: var(--cream);
+}
+
+.settings label {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 44px;
+  font-size: 17px;
+}
+
+.settings input {
+  accent-color: var(--ochre);
+}
+
+.settings [type="range"] {
+  width: 170px;
+  height: 30px;
+}
+
+.settings [type="checkbox"] {
+  width: 21px;
+  height: 21px;
+  margin: 0;
+}
+
+#sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  align-items: center;
+  overflow: auto;
+  padding: 20px clamp(20px, 7vw, 110px);
+  background: linear-gradient(90deg, #05080cf2, #05080cbf 55%, #05080c59);
+}
+
+/* The first page: the gallery stays in view beside the words. */
+[data-screen="home"] #sheet {
+  background: linear-gradient(90deg, #05080ceb 20%, #05080c00 75%);
+}
+
+/* The street door stays in view, on the other side. */
+[data-stage="won"] #sheet {
+  justify-items: end;
+  background: linear-gradient(270deg, #05080cf2, #05080cbf 40%, #05080c00 72%);
+}
+
+.card {
+  width: min(100%, 460px);
+}
+
+/* A page to read: the instructions. */
+#sheet.wide {
+  align-items: safe center;
+  justify-items: center;
+  background: #05080ce6;
+}
+
+.wide .card {
+  width: min(100%, 920px);
+}
+
+.card * + h2 {
+  margin-top: 30px;
+}
+
+.card h3 {
+  margin: 26px 0 0;
+  font:
+    400 24px/1.1 Gloock,
+    Georgia,
+    serif;
+  color: var(--cream);
+}
+
+.steps {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  gap: 16px 32px;
+}
+
+.steps li {
+  display: flex;
+  gap: 14px;
+  font-size: 17px;
+  line-height: 1.35;
+  text-wrap: pretty;
+}
+
+.steps b {
+  display: block;
+  font-size: 18px;
+  color: var(--cream);
+}
+
+.steps svg {
+  flex: none;
+  width: 92px;
+  height: 69px;
+  border-radius: 8px;
+  background: #18212a;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.steps .floor {
+  fill: #4a3524;
+}
+
+.steps .crate {
+  fill: #a87843;
+}
+
+.steps .agent {
+  fill: #f0b13c;
+}
+
+.steps .guard {
+  fill: #ff7852;
+}
+
+.steps .torch {
+  fill: #ffe2a066;
+}
+
+.steps .beam {
+  fill: #9be57566;
+}
+
+.steps .sees {
+  fill: #ff785255;
+}
+
+.steps .steel {
+  fill: #7f8a92;
+}
+
+.steps .box {
+  fill: #0c1115;
+  stroke: #3d474f;
+}
+
+.steps .knob {
+  fill: #6e685b;
+}
+
+.steps .lit {
+  fill: #ffcf70;
+}
+
+.steps .paper {
+  fill: #f3e59b;
+}
+
+.steps .ink {
+  fill: #25305e;
+  font:
+    600 24px Caveat,
+    cursive;
+}
+
+.steps .small {
+  font:
+    700 9px "Saira Semi Condensed",
+    sans-serif;
+}
+
+.steps .gilt {
+  fill: #a9782a;
+}
+
+.steps .line,
+.steps .ring {
+  stroke: #f3dcae;
+}
+
+.steps .phos {
+  stroke: var(--phos);
+}
+
+.steps .brass {
+  stroke: #d9a84e;
+}
+
+.steps .lock,
+.steps .red {
+  stroke: #e2502e;
+}
+
+.steps .red {
+  stroke-width: 4;
+}
+
+.steps .tick {
+  stroke: #2a2418;
+}
+
+/* The button stays in reach on a screen that is too small for the whole page. */
+.row.stay {
+  position: sticky;
+  bottom: -20px;
+  align-items: center;
+  margin: 10px 0 -20px;
+  padding: 12px 0 20px;
+  background: linear-gradient(#05080c00, #05080c 14px);
+}
+
+.row.stay p {
+  margin: 0;
+}
+
+.card h1 {
+  font-size: clamp(54px, 9vw, 92px);
+  line-height: 0.95;
+  margin-bottom: 14px;
+}
+
+.card p {
+  margin: 12px 0 0;
+  font-size: 18px;
+  text-wrap: pretty;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.row input {
+  flex: 1 1 230px;
+  height: 50px;
+  padding: 0 14px;
+  border: 1px solid #5b636a;
+  border-radius: 8px;
+  background: #0c1115;
+  color: #e9e2d1;
+  font: inherit;
+}
+
+.plain,
+.main {
+  height: 50px;
+  padding: 0 22px;
+  border-radius: 8px;
+  font-weight: 600;
+  display: inline-grid;
+  place-items: center;
+  text-decoration: none;
+}
+
+.main {
+  background: #e8ddc3;
+  color: #17130c;
+}
+
+.plain {
+  background: #263039;
+  color: #f1e9d8;
+}
+
+#debug {
+  position: fixed;
+  right: 8px;
+  bottom: 8px;
+  z-index: 9;
+  margin: 0;
+  padding: 6px 10px;
+  background: #000c;
+  font: 13px/1.4 monospace;
+  pointer-events: none;
+}
+
+@media (max-width: 860px) {
+  /* A tablet held upright: the desk is taller than the screen, and scrolls. */
+  #hacker {
+    overflow: auto;
+  }
+
+  @media (orientation: portrait) {
+    /* Under the tip: the panel is at the bottom, and as wide as the screen. */
+    #countdown {
+      top: 90px;
+    }
+
+    [data-screen="agent"] #toast {
+      top: 92px;
+      bottom: auto;
+    }
+
+    #hacker {
+      container-type: inline-size;
+    }
+
+    .desk {
+      height: auto;
+      grid-template-rows: 300px auto auto auto;
+    }
+  }
+
+  #low {
+    left: 10px;
+    bottom: 10px;
+    max-width: calc(100% - 20px);
+  }
+
+  #hand canvas {
+    height: min(24vh, 200px);
+  }
+
+  #sheet {
+    background: #05080cd9;
+    padding: 20px 18px;
+  }
+
+  #sheet.wide {
+    background: #05080cf5;
+  }
+
+  .steps svg {
+    width: 72px;
+    height: 54px;
+  }
+
+  #tip {
+    font-size: 15px;
+  }
+
+  [data-screen="home"] #sheet,
+  [data-stage="won"] #sheet {
+    align-items: end;
+    justify-items: start;
+    background: linear-gradient(0deg, #05080cf2 35%, #05080c33 80%);
+  }
+}
+
+/* A phone, upright or on its side. */
+@media (max-width: 470px) or (max-height: 470px) {
+  #hacker {
+    container-type: size;
+    padding: 0;
+    overflow: auto;
+  }
+
+  #help {
+    width: 44px;
+    padding: 0;
+  }
+
+  #help span {
+    display: none;
+  }
+
+  #help:before {
+    content: "?";
+    font-size: 21px;
+  }
+}
+
+/* The desk on a phone. All of it is in view at once: the map, the radio under it, the switches, and one paper at a time. The
+   suspicion is in the line over the map, and the cameras are behind a tab. */
+@container (max-width: 470px) or (max-height: 470px) {
+  .desk {
+    height: 100%;
+    min-height: 540px;
+    padding: 7px;
+    gap: 7px;
+    border-radius: 0;
+    grid-template:
+      "map" minmax(0, 1fr)
+      "radio" 47px
+      "keys" auto
+      "note" 202px / minmax(0, 1fr);
+  }
+
+  .crt {
+    border-width: 5px;
+  }
+
+  .meter,
+  .mons {
+    display: none;
+  }
+
+  .level {
+    display: block;
+    flex: 1;
+    max-width: 104px;
+    height: 13px;
+    margin: 0 14px;
+    border: 2px solid var(--glass);
+    border-radius: 4px;
+    overflow: hidden;
+    background: linear-gradient(90deg, #0000 72%, #c2311c88 72%);
+  }
+
+  .level i {
+    display: block;
+    height: 100%;
+    background: var(--glass);
+    transform-origin: 0;
+  }
+
+  .bar {
+    padding: 0 12px;
+  }
+
+  /* The longest tip takes three lines, and the map ends above them. */
+  .big canvas {
+    inset: 34px 0 62px;
+    height: calc(100% - 96px);
+  }
+
+  .big #coach {
+    height: 62px;
+    padding: 2px 6px 2px 11px;
+    gap: 6px;
+  }
+
+  .big #tip {
+    font-size: 14.5px;
+    line-height: 1.2;
+    text-wrap: wrap;
+  }
+
+  .big #mute {
+    margin: 0;
+  }
+
+  .keys {
+    grid-template-columns: 1fr 1fr;
+    gap: 0 8px;
+  }
+
+  .keys button {
+    min-height: 44px;
+    gap: 8px;
+    line-height: 1.1;
+  }
+
+  .keys b {
+    font-size: 15px;
+  }
+
+  .keys small {
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  .keys span {
+    width: 50px;
+  }
+
+  .keys span:before {
+    inset: 4px 26px 4px 4px;
+  }
+
+  .keys [aria-checked="true"] span:before {
+    transform: translateX(22px);
+  }
+
+  .radio p {
+    font-size: 15px;
+    line-height: 1.2;
+  }
+
+  .radio {
+    align-self: stretch;
+    min-height: 0;
+  }
+
+  .radio canvas {
+    width: 21%;
+    height: 36px;
+  }
+
+  .papers {
+    align-self: stretch;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  [data-paper="cameras"]:is(button) {
+    display: block;
+  }
+
+  #tabs {
+    gap: 3px;
+    padding: 0;
+  }
+
+  #tabs button {
+    height: 38px;
+    padding: 0 2px;
+  }
+
+  #paper {
+    grid-row: 2;
+    overflow: auto;
+  }
+
+  /* The tab says it already. */
+  #paper:not(.breakers) p {
+    display: none;
+  }
+
+  #paper ul {
+    height: 100%;
+    margin: 0;
+    align-content: space-evenly;
+  }
+
+  .book li {
+    font-size: 17px;
+  }
+
+  #paper .catalogue ul,
+  .catalogue ul {
+    gap: 4px 10px;
+  }
+
+  .catalogue li {
+    font-size: 13.5px;
+    line-height: 1.12;
+  }
+
+  .catalogue canvas {
+    height: 50px;
+  }
+
+  #paper.breakers {
+    grid-row: 1/3;
+  }
+
+  .breakers button {
+    height: 50px;
+  }
+
+  [data-paper="cameras"]:not(.escape) #paper {
+    visibility: hidden;
+  }
+
+  [data-paper="cameras"]:not(.escape) .mons {
+    grid-area: note;
+    align-self: end;
+    display: grid;
+    grid-template: "one two" 1fr "one three" 1fr / 2fr 1fr;
+    gap: 5px;
+    height: 160px;
+  }
+
+  .mon {
+    position: relative;
+    min-height: 0;
+  }
+
+  .mon:first-child {
+    grid-area: one;
+  }
+
+  .mon .crt {
+    height: 100%;
+    width: 100%;
+    aspect-ratio: auto;
+    border-width: 4px;
+  }
+
+  .mon .crt canvas {
+    object-fit: cover;
+  }
+
+  .mon figcaption {
+    position: absolute;
+    left: 10px;
+    bottom: 6px;
+    padding: 0;
+    font-size: 13px;
+    color: #e6f7dd;
+    text-shadow: 0 0 4px #000;
+  }
+
+  .mon:not(:first-child) time {
+    display: none;
+  }
+}
+
+/* On its side the map is on the left, and what the hands need on the right. */
+@container (max-height: 470px) and (min-width: 471px) {
+  .desk {
+    min-height: 310px;
+    grid-template:
+      "map keys" auto
+      "map note" minmax(0, 1fr)
+      "radio note" 47px / minmax(0, 1.12fr) minmax(0, 1fr);
+  }
+
+  [data-paper="cameras"]:not(.escape) .mons {
+    height: calc(100% - 42px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .alarm .desk {
+    animation: none;
+    box-shadow: inset 0 0 120px #e2361c88;
+  }
+
+  #hand.wrong,
+  #story p.said {
+    animation: none;
+  }
+}

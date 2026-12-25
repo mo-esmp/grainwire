@@ -23,20 +23,23 @@ export class RoomError extends Error {
 }
 
 /**
- * No reply arrived in time. The command may or may not have been applied: this is not a rejection.
- * The room's next snapshot or events will show what happened.
+ * No reply arrived in time, or before the client was closed. The command may or may not have been applied: this is not
+ * a rejection. The room's next snapshot or events will show what happened.
  */
 export class OutcomeUnknownError extends Error {
   constructor(readonly commandId: string) {
-    super("No reply arrived in time; the outcome of the request is unknown.");
+    super("No reply arrived; the outcome of the request is unknown.");
     this.name = "OutcomeUnknownError";
   }
 }
 
-/** The request was not sent because there is no connection right now. */
+/**
+ * The request was not sent because there is no connection right now, or, for a `send()`, because the room has not been
+ * joined again yet after a reconnect.
+ */
 export class NotConnectedError extends Error {
-  constructor() {
-    super("Not connected.");
+  constructor(message = "Not connected.") {
+    super(message);
     this.name = "NotConnectedError";
   }
 }

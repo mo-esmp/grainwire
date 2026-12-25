@@ -1,0 +1,77 @@
+{
+  "about": "For a client that queues the calls of the app's handlers and drops them when the app falls far behind: docs/protocol.md, section 5.1, rule 6. A client that calls its handlers at once has no use for these.",
+  "traces": [
+    {
+      "name": "the place goes back to before the kept events the app was not given, and the catch-up brings them again",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 1}, "gives": ["event i1/e1/1"]},
+        {"ms": 2, "event": {"ri": "i1", "se": "e1", "seq": 2, "h": 2}, "gives": ["event i1/e1/2"]},
+        {"ms": 3, "event": {"ri": "i1", "se": "e1", "seq": 3, "h": 3}, "gives": ["event i1/e1/3"]},
+        {"ms": 4, "notGiven": 3, "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 2}},
+        {"ms": 4, "notGiven": 2, "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 1}},
+        {"ms": 5, "snapshot": {"ri": "i1", "se": "e1", "at": 3, "h": 3}, "gives": ["sync"]},
+        {"ms": 6, "snapshot": {"ri": "i1", "se": "e1", "at": 3, "h": 3, "after": 1, "missed": [2, 3]}, "gives": ["replayed 2", "replayed 3", "snapshot i1/e1/3"], "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 3}}
+      ]
+    },
+    {
+      "name": "a snapshot held back while the app is owed kept events is not applied on in-sync",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 3}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 6, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 4}, "gives": ["event i1/e1/1"]},
+        {"ms": 6, "notGiven": 4},
+        {"ms": 7, "snapshot": {"ri": "i1", "se": "e1", "at": 1, "h": 4}, "gives": ["sync"]},
+        {"ms": 8, "inSync": true, "current": {"ri": "i1", "se": "e1", "seq": 1, "h": 3}},
+        {"ms": 9, "snapshot": {"ri": "i1", "se": "e1", "at": 1, "h": 4, "after": 3, "missed": [4]}, "gives": ["replayed 4", "snapshot i1/e1/1"], "current": {"ri": "i1", "se": "e1", "seq": 1, "h": 4}}
+      ]
+    },
+    {
+      "name": "a client that was not given the very first kept event names place 0",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 1}, "gives": ["event i1/e1/1"]},
+        {"ms": 2, "notGiven": 1, "current": {"ri": "i1", "se": "e1", "seq": 1, "h": 0}}
+      ]
+    },
+    {
+      "name": "a late snapshot that ends before the kept events the app is owed leaves them owed, and the room is asked at once",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 4}, "gives": ["snapshot i1/e2/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e2", "seq": 1, "h": 5}, "gives": ["event i1/e2/1"]},
+        {"ms": 1, "notGiven": 5, "current": {"ri": "i1", "se": "e2", "seq": 1, "h": 4}},
+        {"ms": 2, "snapshot": {"ri": "i1", "se": "e1", "at": 3, "h": 4}, "gives": ["snapshot i1/e1/3", "sync"], "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 4}},
+        {"ms": 3, "snapshot": {"ri": "i1", "se": "e2", "at": 1, "h": 5, "after": 4, "missed": [5]}},
+        {"ms": 3, "resynced": {"ri": "i1", "se": "e2", "at": 1}, "gives": ["replayed 5", "snapshot i1/e2/1"], "current": {"ri": "i1", "se": "e2", "seq": 1, "h": 5}}
+      ]
+    },
+    {
+      "name": "a late snapshot whose catch-up ends before the kept events the app is owed leaves them owed too",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 4}, "gives": ["snapshot i1/e2/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e2", "seq": 1, "h": 5}, "gives": ["event i1/e2/1"]},
+        {"ms": 1, "notGiven": 5},
+        {"ms": 2, "snapshot": {"ri": "i1", "se": "e1", "at": 3, "h": 4, "after": 3, "missed": [4]}, "gives": ["snapshot i1/e1/3", "sync"], "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 4}}
+      ]
+    },
+    {
+      "name": "a catch-up with some of the kept events the app is owed leaves only the rest owed",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 4}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 5}, "gives": ["event i1/e1/1"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 2, "h": 6}, "gives": ["event i1/e1/2"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 3, "h": 7}, "gives": ["event i1/e1/3"]},
+        {"ms": 1, "notGiven": 5, "current": {"ri": "i1", "se": "e1", "seq": 3, "h": 4}},
+        {"ms": 2, "snapshot": {"ri": "i1", "se": "e2", "at": 0, "h": 6, "after": 4, "missed": [5, 6]}, "gives": ["replayed 5", "replayed 6", "snapshot i1/e2/0", "sync"], "current": {"ri": "i1", "se": "e2", "seq": 0, "h": 6}}
+      ]
+    },
+    {
+      "name": "a new incarnation owes the app nothing of the one before",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 4}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 1, "event": {"ri": "i1", "se": "e1", "seq": 1, "h": 5}, "gives": ["event i1/e1/1"]},
+        {"ms": 1, "notGiven": 5},
+        {"ms": 2, "snapshot": {"ri": "i2", "se": "e1", "at": 0, "h": 2}, "gives": ["snapshot i2/e1/0"], "current": {"ri": "i2", "se": "e1", "seq": 0, "h": 2}}
+      ]
+    }
+  ]
+}

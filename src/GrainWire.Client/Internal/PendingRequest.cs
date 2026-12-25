@@ -1,4 +1,5 @@
 ﻿using GrainWire.Client.Protocol;
+using MqttWire;
 
 namespace GrainWire.Client.Internal;
 
@@ -24,6 +25,13 @@ internal sealed class PendingRequest(string commandId, RequestKind kind, string 
     /// <summary>When the request is given up, on the client's clock.</summary>
     public long Deadline { get; } = deadline;
 
+    /// <summary>
+    /// When the request is given up, by the time of day. The client's clock can stand still while the device sleeps.
+    /// </summary>
+    public required DateTimeOffset ExpiresAt { get; init; }
+
+    public bool IsOverdue(long now, DateTimeOffset timeOfDay) => now >= Deadline || timeOfDay >= ExpiresAt;
+
     public long LastSentAt { get; set; }
 
     /// <summary>
@@ -31,6 +39,12 @@ internal sealed class PendingRequest(string commandId, RequestKind kind, string 
     /// connection. While it is false, the request is known not to have left this client.
     /// </summary>
     public bool MayHaveArrived { get; set; }
+
+    /// <summary>
+    /// The connection the request was last sent on. Null when it was not sent, or when the gateway said that it did
+    /// nothing with it: it is then to be sent as soon as its room is joined.
+    /// </summary>
+    public MqttWireClient? SentOn { get; set; }
 
     /// <summary>Called once, under the client's lock, with the reply or with the reason there is none.</summary>
     public Action<ReplyEnvelope?, Exception?> Settled { get; } = settled;

@@ -239,7 +239,8 @@ public class FailoverTests
         List<JsonElement> seenByCarol = await carol.WaitForType(room, "noise");
         Assert.True(seenByCarol.Single().GetRawText().Length > 70_000);
         DateTime deadline = DateTime.UtcNow.AddSeconds(10);
-        while (alice.IsConnected || bob.IsConnected)
+        // The client says that it is not connected a moment before it says why.
+        while (alice.DisconnectReason is null || bob.DisconnectReason is null)
         {
             Assert.True(DateTime.UtcNow < deadline, "the members on the gateway with the small limit were not disconnected");
             await Task.Delay(20);

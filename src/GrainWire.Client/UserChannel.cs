@@ -69,7 +69,7 @@ public sealed class UserChannel
     /// <param name="cancellationToken">Stops waiting for the reply.</param>
     /// <returns>The page, and whether older kept notices may still be read.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="limit"/> is not 1 to 100, or <paramref name="before"/> is less than 1.</exception>
-    /// <exception cref="NotConnectedException">There is no connection.</exception>
+    /// <exception cref="NotConnectedException">There is no connection, or its server does not offer the channel.</exception>
     /// <exception cref="RoomException">The channel could not answer.</exception>
     /// <exception cref="OutcomeUnknownException">No reply arrived in time.</exception>
     public async Task<HistoryPage> GetHistoryAsync(int? limit = null, long? before = null, CancellationToken cancellationToken = default)

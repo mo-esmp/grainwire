@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "Nightjar": {
+      "commandName": "Project",
+      "applicationUrl": "http://localhost:5500",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}

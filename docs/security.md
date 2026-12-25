@@ -139,12 +139,12 @@ With it, the gateway closes the connection when the token expires, with `0xA0` (
 time) and the reason "The token has expired.". It does so at a moment it draws between the expiry
 and `ExpirySpread` after it (5 s by default, at most 5 minutes, `TimeSpan.Zero` for none), never
 before, so that tokens issued together do not all reconnect in the same instant. **A connection
-may outlive its token by at most `ExpirySpread`.** Both GrainWire clients reconnect at once, ask
+may outlive its token by at most `ExpirySpread`.** The GrainWire clients reconnect at once, ask
 their token provider for a token, and join their rooms again; the rooms keep the player's seat
 for their grace period, as for any lost connection. A player whose token cannot be renewed is
 refused on that connect. The close is certain, but its `0xA0` is not: MqttWire sends the
 DISCONNECT only when nothing is being written to the client, and aborts the socket instead while a
-write is in progress, so a busy client may see a plain loss. Both GrainWire clients ask their token
+write is in progress, so a busy client may see a plain loss. The GrainWire clients ask their token
 provider anew on every reconnect, whatever the cause, so the only difference is the wait: the
 ordinary back-off, which starts again from the first delay after a connection that lasted at least
 the longest delay (15 s by default), so only a connection shorter than that waits longer. A
@@ -421,7 +421,7 @@ original is logged.
 - **Client ids.** GrainWire's lines name connections by their client id, as they are, and so does
   [MqttWire](https://github.com/mo-esmp/mqttwire), the MQTT server under the gateway, in its own lines. A client id is
   not a secret (see [What GrainWire enforces](#what-grainwire-enforces)), and the same id in both libraries' lines
-  lets you follow one connection. Both clients make a random one unless the app sets it; do not put anything
+  lets you follow one connection. The clients make a random one unless the app sets it; do not put anything
   private in one.
 - **Names your code chooses.** Command names, event types and deadline names are written as they are, and so is
   an exception's text that holds something private other than the room's id, or a room id shorter than 8
@@ -528,7 +528,7 @@ app.MapGrainWire(endpoint => endpoint.RequireRateLimiting("mqtt-connects"));
 ```
 
 A WebSocket request over the limit is answered with HTTP 429 before MQTT is spoken (the rate
-limiter's default is 503). Both clients see it as a connection that failed: a first connect
+limiter's default is 503). The clients see it as a connection that failed: a first connect
 throws or rejects, and a reconnect tries again with its back-off.
 
 The options are checked when the gateway is mapped and when the host starts. A gateway with an
@@ -603,7 +603,7 @@ These bounds are fixed:
 | Events in one catch-up or one page | 100 | A catch-up carries the newest ones, and the snapshot says there is a gap (`HistoryGap` / `historyGap`). A page ends there and says that older events may still be read (`More` / `more`). |
 | Payload bytes in one catch-up or one page | 32 KiB, and always at least one event | The same. |
 | Stored blocks read for one request | 4 | The same. |
-| `limit` of a page request | 1 to 100, 50 when left out | Both clients throw before anything is sent. The gateway rejects such a request from another client (`bad-payload`). |
+| `limit` of a page request | 1 to 100, 50 when left out | The clients throw before anything is sent. The gateway rejects such a request from another client (`bad-payload`). |
 | Events a gateway takes for one join in all, from asking the room until the join's snapshot, its reply and the held events are sent | A quarter of `MaxOutgoingQueue` (250 messages) and a quarter of `MaxOutgoingBytes` (256 KiB) | The event that does not fit and every later one of that join are dropped, without a copy being made for that member. The client gets the earlier ones, sees the gap in the sequence numbers and catches up with a sync. That goes for an event larger than `MaxOutgoingBytes` too: during a join it is dropped, and the connection stays open. A connection has one join at a time. The same happens to held events that, sent together with the join's snapshot and reply, would pass `MaxOutgoingQueue` or `MaxOutgoingBytes`: they are dropped, where sending them could disconnect a client that has not read its snapshot yet. |
 
 A request for a page of history is a request like any other: it counts against

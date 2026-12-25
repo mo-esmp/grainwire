@@ -1,0 +1,27 @@
+{
+  "name": "nightjar.webclient",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The browser client of the GrainWire heist sample.",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "e2e": "npm run build && playwright test"
+  },
+  "type": "module",
+  "dependencies": {
+    "@fontsource/caveat": "^5.3.1",
+    "@fontsource/gloock": "^5.3.1",
+    "@fontsource/saira-semi-condensed": "^5.3.1",
+    "@grainwire/client": "file:../../../clients/ts",
+    "three": "^0.185.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.62.0",
+    "@types/node": "^26.6.6",
+    "@types/three": "^0.185.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  }
+}

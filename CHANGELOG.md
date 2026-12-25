@@ -199,6 +199,14 @@ First preview.
     room's had no `RoomType`. Client ids are written as before: MqttWire writes them too, and they are not secret.
   - `GrainWire.Dashboard`: a room's page says how the logs name it ("logged as chess/#…"), and the API's answer
     for one room has `logId`.
+- The heist sample, `samples/Nightjar`: a 3D game in the browser for two players who are told different things, an
+  agent in a museum and a hacker with its cameras and the vault's code. It shows private events and views, movement
+  that is sent as one plan and not as a stream of positions, a clock both browsers share and that stops while a player
+  is away, and a seat that belongs to a secret instead of an account.
+  The level is a whole heist: a cloakroom, the main hall, a gallery with four paintings, the vault and the way out
+  against the clock, with two guards on their round and five puzzles that differ each time.
+  It has a short introduction and sound, which is made in code like the pictures, a simple picture for a slow computer,
+  and a desk for the hacker that fits on a phone.
 - `GrainWire.Rules`, a new package ([#52](https://github.com/mo-esmp/grainwire/issues/52)): a room whose rules run as
   an HTTP service in any language ([Rules services](docs/rules-services.md)). A room class is one line,
   `[RoomType("chess")] public sealed class ChessRoom : RulesRoomGrain;`, and `gw.AddRules("chess", rules => ...)`
@@ -503,3 +511,88 @@ First preview.
     `IAuthorizationRequirementData` as raw metadata, in an app without authorization middleware, answers `500` where it
     answers `403` on .NET 10: ASP.NET Core 11 refuses the request first. It is closed on both. See
     [Who may open it](docs/dashboard.md#who-may-open-it).
+- **The protocol has a version** ([#72](https://github.com/mo-esmp/grainwire/issues/72)).
+  - `GrainWire.Server`: CONNACK carries the new user property `gw-protocol` with the value `1`, the version of
+    [the wire protocol](docs/protocol.md) the gateway speaks. No property means version 1 too.
+  - `GrainWire.Client` and `@grainwire/client`: a server that names another version is not connected to. The first
+    connection fails with a `ConnectException` / `ConnectError` that names both versions; after a reconnect the client
+    keeps trying with its back-off, since the next server may speak its version while servers are being updated.
+- **Shared tests for clients** ([#72](https://github.com/mo-esmp/grainwire/issues/72)): ordering traces in
+  `docs/protocol-golden/ordering`, and a numbered list of what every client must do in
+  [What every client is tested for](docs/client-conformance.md). They showed two faults, both rare:
+  - `GrainWire.Client`: fixed: when the snapshot that answers a sync was lost and a late one of an older epoch arrived
+    in its place, the room went back to that older epoch until the next sync. It now applies a snapshot of a stream it
+    has left only when the reply names that very snapshot, as `docs/protocol.md` says and the browser client did.
+    **Breaking:** `OrderingEngine.ConfirmResynced` takes the reply's incarnation, epoch and position in place of a
+    count of snapshots, and `OrderingEngine.SnapshotsReceived` is removed.
+  - `GrainWire.Client` and `@grainwire/client`: fixed: a client that had seen no kept event, and had followed a late
+    snapshot of an epoch it had never seen, could miss kept events without being told of a gap. It now asks the room
+    for them first.
+- `GrainWire.Client` and `@grainwire/client`: three faults in what a client does after a reconnect or a rejoin, found
+  while the client for Dart was reviewed ([#74](https://github.com/mo-esmp/grainwire/issues/74)). They have the numbers
+  C35 to C37 in [What every client is tested for](docs/client-conformance.md).
+  - Fixed: a command whose time ran out while the device slept could be sent again after the reconnect, before its
+    deadline was checked. The server remembers a command id for 10 minutes, so after a longer sleep the command could
+    run twice. Its outcome is now reported as unknown. `GrainWire.Client` goes by the time of day here as well: on some
+    systems its own clock stands still while the device sleeps.
+  - Fixed: a leave whose reply was lost was sent again even when the app had joined the same room anew, and ended the
+    new membership without the client noticing. In `GrainWire.Client` this also happened with the leave that cleans up
+    after a join of unknown outcome.
+  - Fixed: a command sent with `Send` / `send` after a reconnect, before the room was joined again, was lost without a
+    word. `NotConnectedException` / `NotConnectedError` is now thrown, as it is while there is no connection.
+- `GrainWire.Client` and `@grainwire/client`: faults found while the client for Kotlin was reviewed
+  ([#76](https://github.com/mo-esmp/grainwire/issues/76)).
+  - Fixed: a command made after a reconnect, before its room was joined again, was sent at once, only
+    to be answered `not-joined` and sent again later. It now waits for the room, within its own time limit, as a command
+    that already waits for its reply does. When the room turns out to be closed, it fails with `RoomClosedException` /
+    `RoomClosedError` and is not sent.
+  - Changed: after a reconnect, the commands of a room go out as soon as that room is joined again. They waited until
+    the join of every other room had been answered too.
+  - Fixed: a page of the user channel's history (`UserChannel.GetHistoryAsync` / `UserChannel.history`) waited for a
+    snapshot that never comes when the server offers no user channel. It now fails at once with `NotConnectedException` /
+    `NotConnectedError`.
+  - `GrainWire.Client`: fixed: kept events that were dropped because the app's handlers had fallen far behind could be
+    lost without a word, when a snapshot that had been on its way for a long time arrived before the one that brings
+    them again. The client now keeps asking until a snapshot covers them.
+  - `@grainwire/client`: fixed: a page of the user channel's history that waited for the channel's first snapshot never
+    settled when the client was closed. It now fails with `NotConnectedError`.
+- `GrainWire.Client` and `@grainwire/client`: faults found while the client for Swift was reviewed
+  ([#77](https://github.com/mo-esmp/grainwire/issues/77)).
+  - Fixed: a sync that waited for its reply when the connection ended was sent again on the next connection. Its end
+    could then pass for the end of a sync made there. It now ends with its connection: the join after a reconnect brings
+    a snapshot anyway.
+  - Fixed: a join of the user channel that was under way when the connection ended was sent to the next server too, also
+    when that one offers no user channel, and was tried again each time it was refused. The channel now waits for a
+    server that offers it.
+- `GrainWire.Client` and `@grainwire/client`: faults found while the client for Python was reviewed
+  ([#83](https://github.com/mo-esmp/grainwire/issues/83)).
+  - Changed: `RequestTimeout` / `requestTimeoutMs`, and the time limit of one request, can be 5 minutes at most. A request
+    is sent again until its time is up, and a room remembers a command for 10 minutes: with a longer limit, a client that
+    was away for that long could make the command run twice. A longer one is refused with an `ArgumentOutOfRangeException`
+    / a `RangeError`.
+  - Changed: a request that was sent and had no reply yet when the app closed the client fails with
+    `OutcomeUnknownException` / `OutcomeUnknownError`. It failed with `NotConnectedException` / `NotConnectedError`, which
+    says that nothing was sent, although the server could have applied it.
+- `GrainWire.Client`: a fault found while the client for Go was reviewed
+  ([#85](https://github.com/mo-esmp/grainwire/issues/85)).
+  - Fixed: calls to `SyncAsync` that the app had cancelled, and calls to `UserChannel.GetHistoryAsync` that were
+    cancelled before the channel's first snapshot, stayed in memory until the sync was over or the snapshot arrived. An
+    app that asked again and again with a short time limit could pile them up.
+- **A client for Flutter and Dart** ([#74](https://github.com/mo-esmp/grainwire/issues/74)): the package `grainwire` in
+  [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
+  clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a
+  [changelog](clients/dart/CHANGELOG.md) of its own, and is not on pub.dev yet.
+- **A client for Kotlin and Java** ([#76](https://github.com/mo-esmp/grainwire/issues/76)): the package
+  `dev.grainwire:grainwire-client` in [`clients/kotlin`](clients/kotlin/README.md), for Android 7.0 and later and for the
+  JVM. It does what the Dart client does, and `GrainWireAsyncClient` offers it to Java with futures and listeners. It has
+  a version and a [changelog](clients/kotlin/CHANGELOG.md) of its own, and is not on Maven Central yet.
+- **A client for Swift** ([#77](https://github.com/mo-esmp/grainwire/issues/77)): the package `GrainWire` in
+  [`clients/swift`](clients/swift/README.md), for iOS 18 and macOS 15 and later, and for Linux. It does what the Dart and
+  the Kotlin client do. It has a version and a [changelog](clients/swift/CHANGELOG.md) of its own, and is not published yet.
+- **A client for Python** ([#83](https://github.com/mo-esmp/grainwire/issues/83)): the package `grainwire` in
+  [`clients/python`](clients/python/README.md), for Python 3.11 and later, on asyncio. It does what the Dart, the Kotlin and
+  the Swift client do. It has a version and a [changelog](clients/python/CHANGELOG.md) of its own, and is not on PyPI yet.
+- **A client for Go** ([#85](https://github.com/mo-esmp/grainwire/issues/85)): the module
+  `github.com/mo-esmp/grainwire/clients/go` in [`clients/go`](clients/go/README.md), for Go 1.26 and later. It does what the
+  Dart, the Kotlin, the Swift and the Python client do. It has a version and a [changelog](clients/go/CHANGELOG.md) of its
+  own, and has no release yet.

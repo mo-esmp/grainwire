@@ -233,6 +233,10 @@ indent_size = 2
 generated_code = true
 dotnet_analyzer_diagnostic.severity = none
 
+# Dart files: the width dart format always uses
+[*.dart]
+indent_size = 2
+
 # Shell scripts
 [*.sh]
 end_of_line = lf

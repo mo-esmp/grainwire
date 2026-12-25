@@ -135,7 +135,7 @@ public class ClientGoldenTests
     /// <summary>Runs for every file in the directory, so a new example fails here until the client covers it.</summary>
     [Theory]
     [MemberData(nameof(GoldenFiles))]
-    public void Every_example_message_is_read_or_produced_exactly(string name)
+    public void C34_Every_example_message_is_read_or_produced_exactly(string name)
     {
         if (name.StartsWith("client-", StringComparison.Ordinal))
         {
@@ -156,7 +156,7 @@ public class ClientGoldenTests
     }
 
     [Fact]
-    public void The_examples_flow_through_the_ordering_engine()
+    public void C34_The_examples_flow_through_the_ordering_engine()
     {
         // Snapshot at 41, then events 42, 43, 44.
         OrderingEngine engine = new(new OrderingOptions(), 0);
@@ -173,7 +173,7 @@ public class ClientGoldenTests
     }
 
     [Fact]
-    public void Fields_without_a_value_are_left_out_of_what_the_client_publishes()
+    public void C34_Fields_without_a_value_are_left_out_of_what_the_client_publishes()
     {
         Assert.Equal("""{"cmd":"c1","create":false}""", Encoding.UTF8.GetString(ClientPayload.Join("c1", create: false, null, null)));
         Assert.Equal("""{"cmd":"c1"}""", Encoding.UTF8.GetString(ClientPayload.Command("c1", null, null, noReply: false)));
@@ -196,11 +196,11 @@ public class ClientGoldenTests
     [InlineData("""{"t":"moved","room":"chess/abc123","ri":"c1a0","se":"7f30"}""")]
     [InlineData("""{"t":"moved","room":"chess/abc123","seq":1}""")]
     [InlineData("""{"t":"$snapshot","room":"chess/abc123","ri":"c1a0","se":"7f30","at":1}""")]
-    public void Messages_the_client_cannot_place_are_refused_instead_of_guessed_at(string payload) =>
+    public void C34_Messages_the_client_cannot_place_are_refused_instead_of_guessed_at(string payload) =>
         Assert.False(InboxEnvelope.TryParse(Json(payload), out _));
 
     [Fact]
-    public void Kept_events_that_cannot_be_placed_are_left_out_and_odd_history_fields_are_ignored()
+    public void C34_Kept_events_that_cannot_be_placed_are_left_out_and_odd_history_fields_are_ignored()
     {
         const string you = """{"player":"alice","status":"online"}""";
         Assert.True(InboxEnvelope.TryParse(Json($$"""{"t":"$snapshot","room":"chess/abc123","ri":"c1a0","se":"7f30","at":1,"h":"7","after":1.5,"gap":"yes","missed":[{"t":"said"},{"h":3},7,{"t":"said","h":4,"x":[1,{"t":"y"}]},{"t":5,"h":5}],"you":{{you}}}"""), out InboxEnvelope? envelope));
@@ -219,7 +219,7 @@ public class ClientGoldenTests
     }
 
     [Fact]
-    public void Names_and_client_ids_are_checked_before_anything_is_sent()
+    public void C34_Names_and_client_ids_are_checked_before_anything_is_sent()
     {
         Wire.EnsureName("chess", "type");
         Wire.EnsureName("a.b~c_d-9", "id");

@@ -7,3 +7,5 @@
 site/mqttwire/** linguist-generated
 *.png binary
 *.gcdump binary
+*.bat text eol=crlf
+*.jar binary

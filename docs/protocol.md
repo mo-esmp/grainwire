@@ -1,10 +1,12 @@
 # GrainWire wire protocol (v1)
 
-This is the contract between a client and a GrainWire gateway. The TypeScript and .NET clients
-implement it; a third-party client can be built from this document alone.
+This is the contract between a client and a GrainWire gateway. The TypeScript, .NET, Dart,
+Kotlin, Swift, Python and Go clients implement it; a third-party client can be built from this document alone.
 
 Example messages live in [`protocol-golden/`](protocol-golden/). The server tests and the tests
-of both clients read those files, so they cannot drift from this document unnoticed.
+of every client read those files, so they cannot drift from this document unnoticed.
+[What every client is tested for](client-conformance.md) lists what a client has to pass, with traces
+of what arrives and what the app must be given.
 
 ## 1. Transport and session
 
@@ -16,10 +18,10 @@ of both clients read those files, so they cannot drift from this document unnoti
 | Client id | 16–128 characters of `A-Z a-z 0-9 - _`. Random per browser tab, reused when that tab reconnects. Never share it: it names the inbox. A CONNECT with a client id that is open for the **same** player takes that connection's place (the old one is closed with `0x8E`); one that is open for **another** player is refused with `0x85`. |
 | Credentials | `username` / `password` of CONNECT. The password field carries the access token. What they mean is up to the server's authenticator. |
 | Clean Start | `true`. Session Expiry `0`. The broker keeps no session state. |
-| Publish QoS (client → server) | 1 or 2, the client's choice. Both GrainWire clients use 1 unless told otherwise. A publish above the gateway's maximum QoS (announced in CONNACK when it is 1) closes the connection with `0x9B`. QoS 0 is accepted, but a refusal then has no PUBACK to travel in. |
-| Delivery QoS (server → client) | The QoS the client subscribed to its inbox with (0, 1 or 2), capped by the gateway's maximum QoS; the SUBACK says what was granted. Both GrainWire clients subscribe at 0 unless told otherwise. |
+| Publish QoS (client → server) | 1 or 2, the client's choice. The GrainWire clients use 1 unless told otherwise. A publish above the gateway's maximum QoS (announced in CONNACK when it is 1) closes the connection with `0x9B`. QoS 0 is accepted, but a refusal then has no PUBACK to travel in. |
+| Delivery QoS (server → client) | The QoS the client subscribed to its inbox with (0, 1 or 2), capped by the gateway's maximum QoS; the SUBACK says what was granted. The GrainWire clients subscribe at 0 unless told otherwise. |
 | Keep-alive | The client's, up to 60 s. A client that asks for none, or for more, is told 60 s in CONNACK. The server sends no WebSocket pings. |
-| Maximum packet size | Leave it unset. A client that announces less than 4 KiB is refused, and a message that does not fit what a client announced closes its connection with `0x95`. |
+| Maximum packet size | Announce the largest packet the client accepts (the .NET and the Go client: 1 MiB unless told otherwise), or leave it unset to take any. A client that announces less than 4 KiB is refused, and a message that does not fit what a client announced closes its connection with `0x95`. |
 | Retained messages | refused |
 | Will messages | A CONNECT that carries a Will is refused with `0x87` |
 | Not supported | Enhanced authentication (`0x8C`), subscription identifiers (`0xA1`), topic aliases, shared and wildcard subscriptions, stored sessions |
@@ -41,6 +43,24 @@ connection is in MessagePack (section 9); without that property the connection i
 problem information, a reason string of at most 256 bytes. When the server stops, it closes every
 connection with `0x8B` (server shutting down).
 
+**Protocol version.** CONNACK also carries `gw-protocol`, the version of this protocol that the
+gateway speaks on the connection: `1`. A gateway from before this property sends none, and speaks
+version 1 as well.
+
+- A client that finds a version it does not know closes the connection before it subscribes to
+  anything. A first connection fails, and the app is told both versions. After a reconnect the client
+  keeps trying with its ordinary back-off: while servers are being updated, the next one it reaches
+  may speak its version.
+- A gateway names one version. A client that finds the property more than once looks at every value,
+  in any order, and goes on only when it knows them all.
+- A client says nothing about versions today: one that names none in its CONNECT speaks version 1. A
+  client of a later version will name it in the endpoint's query (`gw-protocol=2`), as a client asks
+  for a format (section 9), and a gateway that no longer speaks what a client needs will refuse the
+  CONNECT with `0x84` (unsupported protocol version) and a reason string.
+- What can be added without a new version: message fields, reply codes and CONNACK properties that a
+  client may leave aside. A client ignores a field and a property it does not know, and treats a code it
+  does not know as its `status` says.
+
 **Token expiry.** The server's authenticator may say when the credentials of a connection stop
 being valid. The gateway then closes the connection with DISCONNECT `0xA0` (maximum connect time)
 and the reason string `The token has expired.`, at a moment it draws between the expiry and its
@@ -57,7 +77,7 @@ the connection end with no DISCONNECT at all, like a network failure. A client m
 rely on `0xA0` to renew its credentials: ask for them anew on every reconnect, whatever ended the
 connection, and treat a plain loss with the ordinary back-off. That back-off already starts again
 from the first delay after a connection that lasted at least the longest delay (15 s by default
-in both GrainWire clients), which a connection with a token nearly always has; only a connection
+in the GrainWire clients), which a connection with a token nearly always has; only a connection
 shorter than that keeps the delay it had reached. A client that wants to come back sooner may also
 renew its credentials and reconnect on its own shortly before they expire.
 
@@ -242,6 +262,10 @@ If no reply arrives in time, or no snapshot follows an `ok`, the outcome is unkn
 server may have this connection in the room: publish `sys/leave` before giving up. A gateway
 that never saw the join answers `left` as well.
 
+**Leaving.** A `sys/leave` that has no reply yet is not sent again once the client publishes a new
+`sys/join` for the same room. The server cannot tell which join a leave belongs to, so a second copy
+that arrives after the join would end the new membership.
+
 **Processing the inbox, per room:**
 
 1. A snapshot replaces local state. Set `epoch = se`, `position = at`. Drop buffered events with
@@ -254,7 +278,8 @@ that never saw the join answers `left` as well.
    `ri`, `se` and `at`), apply it. The server has just said that stream is the current one, so
    the stream you were following was the late copy. That a snapshot arrived after the request
    is not enough: the snapshot of the reply can be lost, and a late one of a stream that really
-   is over can arrive in its place. A reply without `se` and `at` overrides nothing.
+   is over can arrive in its place. A reply without `se` and `at` overrides nothing. Before it is
+   applied, rule 4 of section 5.1 holds for it as for any other snapshot.
 2. An event with the current `se`:
    - `seq <= position`: duplicate, drop.
    - `seq == position + 1`: apply, advance.
@@ -270,10 +295,17 @@ that never saw the join answers `left` as well.
 what catches a lost final event.
 
 **Reconnecting.** After the connection is re-established, publish `sys/join` again for every
-room, and re-send every request that has no reply yet, **with its original `cmd`**. A connection
-the server closed with `0xA0` (section 1) is a planned end: reconnect after the shortest delay,
-with credentials asked for anew, whatever the back-off had reached. The `0xA0` may not arrive
-(section 1), so credentials are asked for anew on every reconnect.
+room, and re-send every request that has no reply yet, **with its original `cmd`**. A command waits
+until its room is joined again, and so does one the app makes meanwhile: sent earlier, it would only
+be answered `not-joined`. One whose time is up is not sent again: check that at the moment of
+sending, since timers stand still while a device sleeps and the server remembers a `cmd` for only 10
+minutes (section 6). A command with `noreply` cannot be tried again, so it is not sent at all before
+the room's join has been accepted: tell the app at once. The snapshot, which comes before the reply,
+shows that the join was accepted.
+
+A connection the server closed with `0xA0` (section 1) is a planned end: reconnect after the
+shortest delay, with credentials asked for anew, whatever the back-off had reached. The `0xA0` may
+not arrive (section 1), so credentials are asked for anew on every reconnect.
 
 ### 5.1 Kept events
 
@@ -310,9 +342,12 @@ player and is still kept: in order, once, and before any newer event.
 6. **The place is what the app was given.** A client that drops events it has applied without
    giving them to its app (the .NET client does, when the app's handlers fall far behind) does
    not move the place for a kept event it dropped. Its next sync then names the place before
-   those events, and they come in the `missed` of the snapshot it carries on from. While it
-   owes its app such events, it does not apply a held snapshot on `in-sync` (rule 4): it drops
-   it and asks for a snapshot with its place.
+   those events, and they come in the `missed` of the snapshot it carries on from. It owes them
+   to its app until it has applied a snapshot whose `h` is not below theirs, or one of another
+   incarnation. A snapshot that was on its way for a long time can have a lower `h`: after
+   applying it, the client still owes the rest, names the place before them, and publishes
+   `sys/sync` at once. While it owes its app such events, it does not apply a held snapshot on
+   `in-sync` (rule 4): it drops it and asks for a snapshot with its place.
 
 **Pages.** `sys/history` reads older kept events, backwards. Publish it with `ri` and, to read
 before a position, `before`; the reply (code `history`) has `events`, oldest first, and `next`
@@ -336,7 +371,7 @@ or an event sent to them alone. That includes broadcasts kept before they joined
   in a room, and the results their handlers returned, up to 2 MiB in a room. A retry with the same
   `cmd` returns the recorded outcome and does not run the command again. A retry later than that,
   or after more than 16,384 commands in the room, may run again: stop retrying a `cmd` well inside
-  10 minutes. When the result is no longer kept, or the room cannot read what it remembers just
+  10 minutes. The clients in this repository take no time limit above 5 minutes. When the result is no longer kept, or the room cannot read what it remembers just
   then, it answers `error` with `unavailable`, and the command does not run; retry with the same
   `cmd`, and report the outcome unknown when the request times out.
 - If no reply arrives in time, the outcome is **unknown**, not "rejected". Sync to learn the state.
@@ -555,7 +590,7 @@ a1 64  82                                "d": map of 2
 ### 9.7 Example files
 
 [`protocol-golden/msgpack/`](protocol-golden/msgpack/) holds three kinds of file. The tests of the
-gateway and of both clients read them, and a third-party client can too:
+gateway and of the .NET and TypeScript clients read them, and a third-party client can too:
 
 - **`<name>.hex`**, one for each JSON example in `protocol-golden/`: the MessagePack form of that message
   in lowercase hexadecimal, exactly as a gateway or a GrainWire client writes it.

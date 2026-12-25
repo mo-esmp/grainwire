@@ -19,8 +19,6 @@ public sealed class OrderingEngine
     private readonly List<EventEnvelope> _buffer = [];
     private readonly List<(string Incarnation, string Epoch)> _retired = [];
     private SnapshotEnvelope? _refused;
-    private long _snapshotsReceived;
-    private long _lastAccepted;
     private string? _incarnation;
     private string? _epoch;
     private long _position;
@@ -56,16 +54,9 @@ public sealed class OrderingEngine
     public bool Ready => _hasBaseline;
 
     /// <summary>
-    /// How many snapshots have arrived so far, whatever became of them. Read it when a sync is sent and pass it to
-    /// <see cref="ConfirmResynced"/>: it tells what arrived before the question from what arrived after it, which a
-    /// clock cannot do for two things that happen within one of its ticks.
-    /// </summary>
-    public long SnapshotsReceived => _snapshotsReceived;
-
-    /// <summary>
     /// Says that the app was not given the kept events from history position <paramref name="from"/> on, although
     /// they were applied here: the caller dropped their handler calls. The place the client names to the server goes
-    /// back to just before them, so the next snapshot's catch-up brings them again.
+    /// back to just before them, and stays there until a snapshot's catch-up has brought them again.
     /// </summary>
     /// <param name="from">The position of the first kept event the app was not given.</param>
     public void HistoryNotGiven(long from)
@@ -89,7 +80,6 @@ public sealed class OrderingEngine
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         _lastActivityAt = now;
-        _snapshotsReceived++;
         _refused = null;
         if (_hasBaseline)
         {
@@ -110,14 +100,10 @@ public sealed class OrderingEngine
                 return [];
             }
 
-            // The room did not know this client's place, and its history has moved past it. Kept events may have
-            // been missed, unless the snapshot is of the stream the client follows, at the very position the client
-            // has reached, and the app was given all of it: then every event sent to this player is here already.
-            // Otherwise the snapshot is held back and the room is asked with the place; its answer carries the
-            // catch-up (see ConfirmInSync for the other answer).
-            if (snapshot.Incarnation == _incarnation && snapshot.After is null && (snapshot.History ?? 0) > Place
-                && !(snapshot.Epoch == _epoch && snapshot.At == _position && _notGivenFrom is null))
+            if (CouldHideKeptEvents(snapshot))
             {
+                // Held back, and the room is asked with the place; its answer carries the catch-up (see ConfirmInSync
+                // for the other answer).
                 _held = snapshot;
                 _lastSyncAt = now;
                 return [SyncAction.Instance];
@@ -197,19 +183,31 @@ public sealed class OrderingEngine
     }
 
     /// <summary>
-    /// The server answered a sync with "resynced": just before, it sent a snapshot of the stream that is current. If
-    /// that snapshot was refused because it belongs to a stream the client had left, the client was wrong about which
-    /// of the two streams is over (it had followed a late snapshot of an epoch it had never seen), and the snapshot is
-    /// applied after all.
+    /// The server answered a sync with "resynced": just before, it sent a snapshot of the stream that is current, and
+    /// the reply says which one. If that very snapshot was refused because it belongs to a stream the client had left,
+    /// the client was wrong about which of the two streams is over (it had followed a late snapshot of an epoch it had
+    /// never seen), and the snapshot is applied after all.
     /// </summary>
-    /// <param name="snapshotsReceivedBefore">What <see cref="SnapshotsReceived"/> was when the sync was sent.</param>
+    /// <param name="incarnation">The reply's <c>ri</c>, or null when it has none.</param>
+    /// <param name="epoch">The reply's <c>se</c>, or null when it has none.</param>
+    /// <param name="at">The reply's <c>at</c>, or null when it has none.</param>
     /// <param name="now">The current time.</param>
-    public IReadOnlyList<OrderingAction> ConfirmResynced(long snapshotsReceivedBefore, long now)
+    public IReadOnlyList<OrderingAction> ConfirmResynced(string? incarnation, string? epoch, long? at, long now)
     {
-        // Only the last snapshot to arrive can be the answer (a refused one is forgotten when the next arrives), and
-        // only if it came after the question. When a snapshot was applied since the sync was sent, that one was the answer.
-        if (_refused is not { } snapshot || _snapshotsReceived <= snapshotsReceivedBefore || _lastAccepted > snapshotsReceivedBefore)
+        // That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost,
+        // and a late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot
+        // the reply names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to
+        // arrive is kept.
+        if (_refused is not { } snapshot || snapshot.Incarnation != incarnation || snapshot.Epoch != epoch || snapshot.At != at)
         {
+            return [];
+        }
+
+        if (CouldHideKeptEvents(snapshot))
+        {
+            // The sync named no place, since the client has seen no kept event. The next one does, and Tick sends it.
+            _held = snapshot;
+            _refused = null;
             return [];
         }
 
@@ -229,6 +227,16 @@ public sealed class OrderingEngine
         _lastSyncAt = now;
         return [SyncAction.Instance];
     }
+
+    /// <summary>
+    /// True for a snapshot without a catch-up whose history has moved past the client's place: the room did not know
+    /// that place. Kept events may have been missed, unless the snapshot is of the stream the client follows, at the
+    /// very position the client has reached, and the app was given all of it: then every event sent to this player is
+    /// here already.
+    /// </summary>
+    private bool CouldHideKeptEvents(SnapshotEnvelope snapshot) =>
+        snapshot.Incarnation == _incarnation && snapshot.After is null && (snapshot.History ?? 0) > Place
+        && !(snapshot.Epoch == _epoch && snapshot.At == _position && _notGivenFrom is null);
 
     private bool IsCurrentStream(string incarnation, string epoch) => incarnation == _incarnation && epoch == _epoch;
 
@@ -271,8 +279,11 @@ public sealed class OrderingEngine
             }
         }
 
-        _history = Math.Max(known ? _history : 0, snapshot.History ?? 0);
-        _notGivenFrom = null;
+        // The app is still owed what it was not given beyond the snapshot's own history: a snapshot that was on its way
+        // for a long time says nothing of it. Only another incarnation writes it off.
+        long covered = snapshot.History ?? 0;
+        _notGivenFrom = known && covered < _history && _notGivenFrom is { } from ? Math.Max(from, covered + 1) : null;
+        _history = Math.Max(known ? _history : 0, covered);
         _held = null;
 
         if (_hasBaseline && !IsCurrentStream(snapshot.Incarnation, snapshot.Epoch))
@@ -288,7 +299,6 @@ public sealed class OrderingEngine
 
         _retired.Remove((snapshot.Incarnation, snapshot.Epoch));
         _refused = null;
-        _lastAccepted = _snapshotsReceived;
         _incarnation = snapshot.Incarnation;
         _epoch = snapshot.Epoch;
         _position = snapshot.At;
@@ -298,6 +308,13 @@ public sealed class OrderingEngine
         List<OrderingAction> actions = [new SnapshotAction(snapshot) { Replayed = replayed ?? [], HistoryGap = gap, Place = place }];
         Drain(actions);
         UpdateWaiting(now);
+        if (_notGivenFrom is not null)
+        {
+            // Asked at once: the caller takes a snapshot for the end of what it skipped, and would not ask by itself.
+            _lastSyncAt = now;
+            actions.Add(SyncAction.Instance);
+        }
+
         return actions;
     }
 

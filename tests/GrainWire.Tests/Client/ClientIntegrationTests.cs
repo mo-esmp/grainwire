@@ -103,7 +103,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     [Theory]
     [InlineData(QosLevel.AtLeastOnce, QosLevel.AtMostOnce)]
     [InlineData(QosLevel.ExactlyOnce, QosLevel.ExactlyOnce)]
-    public async Task Joins_sends_commands_and_receives_events_in_order(QosLevel commandQoS, QosLevel inboxQoS)
+    public async Task C01_Joins_sends_commands_and_receives_events_in_order(QosLevel commandQoS, QosLevel inboxQoS)
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice", WithQoS(commandQoS, inboxQoS));
@@ -137,7 +137,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Join_completes_only_once_the_room_has_its_first_snapshot_even_when_that_snapshot_is_lost()
+    public async Task C02_Join_completes_only_once_the_room_has_its_first_snapshot_even_when_that_snapshot_is_lost()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
@@ -153,7 +153,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Refusals_and_failures_are_reported_as_different_exceptions()
+    public async Task C03_Refusals_and_failures_are_reported_as_different_exceptions()
     {
         GrainWireClient alice = await Open("alice");
         RoomException notFound = await Assert.ThrowsAsync<RoomException>(() => alice.JoinAsync("counter", NewId()));
@@ -179,7 +179,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Follows_presence_reconnecting_back_online_and_leaving()
+    public async Task C04_Follows_presence_reconnecting_back_online_and_leaving()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
@@ -201,7 +201,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     [Theory]
     [InlineData(QosLevel.AtLeastOnce, QosLevel.AtMostOnce)]
     [InlineData(QosLevel.ExactlyOnce, QosLevel.ExactlyOnce)]
-    public async Task Reconnects_by_itself_gets_a_fresh_snapshot_and_continues_without_duplicates(QosLevel commandQoS, QosLevel inboxQoS)
+    public async Task C05_Reconnects_by_itself_gets_a_fresh_snapshot_and_continues_without_duplicates(QosLevel commandQoS, QosLevel inboxQoS)
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice", WithQoS(commandQoS, inboxQoS));
@@ -236,7 +236,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
 
     // Failure test #3 of the design.
     [Fact]
-    public async Task Converges_when_the_last_event_is_lost_and_the_room_goes_quiet()
+    public async Task C06_Converges_when_the_last_event_is_lost_and_the_room_goes_quiet()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
@@ -255,7 +255,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Repairs_a_gap_in_the_middle_of_the_stream_through_a_sync()
+    public async Task C07_Repairs_a_gap_in_the_middle_of_the_stream_through_a_sync()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
@@ -281,7 +281,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     [Theory]
     [InlineData(QosLevel.AtLeastOnce, QosLevel.AtMostOnce)]
     [InlineData(QosLevel.ExactlyOnce, QosLevel.ExactlyOnce)]
-    public async Task Sends_a_request_again_when_its_reply_was_lost_and_the_command_still_runs_once(QosLevel commandQoS, QosLevel inboxQoS)
+    public async Task C08_Sends_a_request_again_when_its_reply_was_lost_and_the_command_still_runs_once(QosLevel commandQoS, QosLevel inboxQoS)
     {
         GrainWireClient alice = await Open("alice", options =>
         {
@@ -295,7 +295,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Reports_an_unknown_outcome_not_a_rejection_when_no_reply_ever_arrives()
+    public async Task C09_Reports_an_unknown_outcome_not_a_rejection_when_no_reply_ever_arrives()
     {
         GrainWireClient alice = await Open("alice", options =>
         {
@@ -310,7 +310,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Finishes_a_request_that_was_in_flight_when_the_connection_dropped()
+    public async Task C10_Finishes_a_request_that_was_in_flight_when_the_connection_dropped()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
@@ -330,7 +330,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Fails_fast_instead_of_queueing_while_there_is_no_connection()
+    public async Task C11_Fails_fast_instead_of_queueing_while_there_is_no_connection()
     {
         GrainWireClient alice = await Open("alice", options =>
         {
@@ -348,30 +348,32 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
 
     // Failure test #5 of the design.
     [Fact]
-    public async Task Keeps_a_player_with_two_connections_online_while_both_reconnect()
+    public async Task C12_Keeps_a_player_with_two_connections_online_while_both_reconnect()
     {
         string id = NewId();
         GrainWireClient watcher = await Open("watcher");
-        Room<CounterView> watcherRoom = await watcher.JoinAsync<CounterView>("quick", id, new JoinOptions { Create = true });
+        Room<CounterView> watcherRoom = await watcher.JoinAsync<CounterView>("seconds-grace", id, new JoinOptions { Create = true });
         Seen watcherSees = Seen.Watch(watcherRoom);
         GrainWireClient tab1 = await Open("alice");
         GrainWireClient tab2 = await Open("alice");
-        Seen sees1 = Seen.Watch(await tab1.JoinAsync<CounterView>("quick", id));
-        Seen sees2 = Seen.Watch(await tab2.JoinAsync<CounterView>("quick", id));
+        Seen sees1 = Seen.Watch(await tab1.JoinAsync<CounterView>("seconds-grace", id));
+        Seen sees2 = Seen.Watch(await tab2.JoinAsync<CounterView>("seconds-grace", id));
 
         await Task.WhenAll(server.Disconnect(tab1.ClientId), server.Disconnect(tab2.ClientId));
         await Until(() => sees1.Snapshots.Count >= 2 && sees2.Snapshots.Count >= 2, "both connections come back and rejoin");
-        await Task.Delay(1_200); // longer than this room type's grace period
+        await Task.Delay(3_500); // longer than this room type's grace period
 
         await watcherRoom.RequestAsync("add", new { Amount = 4 });
-        await Until(() => sees1.Values.LastOrDefault() == 4 && sees2.Values.LastOrDefault() == 4, "both connections receive the event");
+        // The sequence number is what the handler records last.
+        await Until(() => sees1.Seqs.Count == 1 && sees2.Seqs.Count == 1, "both connections receive the event");
+        Assert.Equal((4, 4), (sees1.Values.Last(), sees2.Values.Last()));
         Assert.Equal(sees1.Seqs.Last(), sees2.Seqs.Last());
         Assert.DoesNotContain(watcherSees.Presence, p => p is { Player: "alice", Status: MemberStatus.Left });
         Assert.Equal(MemberStatus.Online, watcherRoom.Members.Single(member => member.Player == "alice").Status);
     }
 
     [Fact]
-    public async Task Reconnects_with_a_new_token_when_the_server_closes_for_an_expired_one_and_keeps_its_seat()
+    public async Task C13_Reconnects_with_a_new_token_when_the_server_closes_for_an_expired_one_and_keeps_its_seat()
     {
         string id = NewId();
         int tokens = 0;
@@ -389,7 +391,8 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         ConcurrentQueue<ConnectionState> states = new();
         alice.StateChanged += states.Enqueue;
 
-        await Until(() => Volatile.Read(ref tokens) == 3 && alice.State == ConnectionState.Connected, "alice's token expires twice, and she comes back with a new one each time");
+        // The handler is told of a state a moment after the client has it.
+        await Until(() => Volatile.Read(ref tokens) == 3 && states.Count == 4, "alice's token expires twice, and she comes back with a new one each time");
 
         // Each expiry started the back-off again: the second reconnect waited the first delay, as the first did.
         Assert.Equal(TimeSpan.FromMilliseconds(200), alice.NextReconnectDelay);
@@ -404,7 +407,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task A_rejoin_the_room_cannot_read_closes_the_room_and_is_not_tried_again()
+    public async Task C14_A_rejoin_the_room_cannot_read_closes_the_room_and_is_not_tried_again()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
@@ -430,7 +433,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Tells_the_app_when_it_is_kicked_when_the_room_closes_and_when_the_room_is_lost()
+    public async Task C15_Tells_the_app_when_it_is_kicked_when_the_room_closes_and_when_the_room_is_lost()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
@@ -464,7 +467,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Recovers_a_persistent_room_that_restarted_without_the_app_doing_anything()
+    public async Task C16_Recovers_a_persistent_room_that_restarted_without_the_app_doing_anything()
     {
         GrainWireClient alice = await Open("alice");
         Room<CounterView> room = await alice.JoinAsync<CounterView>("pcounter", NewId(), new JoinOptions { Create = true });
@@ -478,7 +481,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Stops_following_a_room_after_leaving_it()
+    public async Task C17_Stops_following_a_room_after_leaving_it()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
@@ -504,14 +507,14 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     private sealed record Said(string Text, string By);
 
     /// <summary>
-    /// A client that stays away for longer than it takes the "quick" and "quiet" rooms to remove a member. That is half
-    /// a second of grace after the room hears of the lost connection, which it does at once or, when that call is
-    /// lost, when the gateway's lease runs out 0.9 s later. The first reconnect comes after 0.75 to 1.25 times the delay.
+    /// A client that stays away for longer than it takes the "short-grace" and "quiet" rooms to remove a member. That is
+    /// half a second of grace after the room hears of the lost connection. The first reconnect comes after 0.75 to 1.25
+    /// times the delay, late enough that a pause of the test process does not bring the client back before that.
     /// </summary>
     private static void AwayForLong(GrainWireClientOptions options)
     {
-        options.ReconnectDelay = TimeSpan.FromMilliseconds(3000);
-        options.MaxReconnectDelay = TimeSpan.FromMilliseconds(4000);
+        options.ReconnectDelay = TimeSpan.FromMilliseconds(6000);
+        options.MaxReconnectDelay = TimeSpan.FromMilliseconds(8000);
     }
 
     /// <summary>What a room's "said" events told the app, in order: the text, with "(replayed)" behind one that came in a catch-up.</summary>
@@ -527,7 +530,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Gets_every_kept_event_once_and_in_order_across_a_reconnect_and_pages_back_to_older_ones()
+    public async Task C18_Gets_every_kept_event_once_and_in_order_across_a_reconnect_and_pages_back_to_older_ones()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
@@ -571,7 +574,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task Replays_kept_events_that_were_lost_on_the_way_before_the_snapshot_that_repairs_the_gap()
+    public async Task C19_Replays_kept_events_that_were_lost_on_the_way_before_the_snapshot_that_repairs_the_gap()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
@@ -627,7 +630,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     // The same fault, when the client has seen no kept event and so names no place: a snapshot at exactly its old
     // position would pass for proof that it missed nothing.
     [Fact]
-    public async Task A_player_who_was_removed_before_anything_was_kept_gets_what_was_kept_while_they_were_out()
+    public async Task C20_A_player_who_was_removed_before_anything_was_kept_gets_what_was_kept_while_they_were_out()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
@@ -656,15 +659,17 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
 
     // The fault of design 5.7, seen from the client: its snapshot after the new join must not be older than where it is.
     [Fact]
-    public async Task A_player_who_was_removed_while_away_follows_the_room_again_after_coming_back()
+    public async Task C21_A_player_who_was_removed_while_away_follows_the_room_again_after_coming_back()
     {
         string id = NewId();
         GrainWireClient alice = await Open("alice");
 
         GrainWireClient bob = await Open("bob", AwayForLong);
-        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("quick", id, new JoinOptions { Create = true });
+        // Not "quick": with its short lease, a pause of the test process cuts Alice off too, and she gets a snapshot
+        // instead of the news that bob was removed.
+        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("short-grace", id, new JoinOptions { Create = true });
         Seen aliceSees = Seen.Watch(aliceRoom);
-        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("quick", id);
+        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("short-grace", id);
         Seen bobSees = Seen.Watch(bobRoom);
         ConcurrentQueue<string> said = WatchSaid(bobRoom);
         for (int i = 1; i <= 3; i++)
@@ -694,7 +699,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     private sealed record Invite(string Game);
 
     [Fact]
-    public async Task Notices_from_server_code_reach_every_client_of_the_user_from_the_moment_it_is_connected()
+    public async Task C22_Notices_from_server_code_reach_every_client_of_the_user_from_the_moment_it_is_connected()
     {
         string player = "user-" + NewId();
         IRoomCommands commands = server.Node.App.Services.GetRequiredService<IRoomCommands>();
@@ -714,7 +719,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task A_new_client_gets_the_notices_kept_while_the_user_had_nothing_open_before_live_ones()
+    public async Task C23_A_new_client_gets_the_notices_kept_while_the_user_had_nothing_open_before_live_ones()
     {
         string player = "user-" + NewId();
         IRoomCommands commands = server.Node.App.Services.GetRequiredService<IRoomCommands>();
@@ -734,7 +739,7 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     }
 
     [Fact]
-    public async Task History_pages_of_a_new_client_continue_from_its_catch_up()
+    public async Task C24_History_pages_of_a_new_client_continue_from_its_catch_up()
     {
         string player = "user-" + NewId();
         IRoomCommands commands = server.Node.App.Services.GetRequiredService<IRoomCommands>();
