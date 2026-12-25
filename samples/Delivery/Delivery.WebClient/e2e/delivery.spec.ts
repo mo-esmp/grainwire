@@ -124,6 +124,12 @@ test("a visitor takes a job, goes on with it after a reload, and needs the custo
   expect(taken).toBe(true);
   const heading = robin.locator(".job h1");
   await expect(heading).toHaveText(/^Ride to|^Still cooking|^The food is ready/);
+  // The shop cancels Ada's other orders. Nobody would open the door for them, and the next tests need their couriers.
+  const mine = await robin.evaluate(() => localStorage.getItem("gracht.job"));
+  const hers = orders.find((url) => url.endsWith(`/${mine}`));
+  for (const url of orders.filter((other) => other !== hers)) {
+    await robin.request.post(`/api/orders/${url.split("/").pop()}/cancel`, { data: { reason: "The test needs the courier." } });
+  }
   await robin.reload();
   await expect(heading).toHaveText(/^Ride to|^Still cooking|^The food is ready/);
 
@@ -131,8 +137,6 @@ test("a visitor takes a job, goes on with it after a reload, and needs the custo
   await expect(heading).toHaveText(/^Bring it to/);
   await robin.getByRole("button", { name: "I am at the door" }).click({ timeout: 60_000 });
   // A simulated customer tells the code without being asked. When the food is Ada's, she has to.
-  const mine = await robin.evaluate(() => localStorage.getItem("gracht.job"));
-  const hers = orders.find((url) => url.endsWith(`/${mine}`));
   if (hers) {
     await ada.goto(hers);
     await ada.getByRole("button", { name: /^Tell \w+ the code$/ }).click();
