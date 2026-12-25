@@ -56,9 +56,9 @@ const trouble: [string, string][] = [
     </div>
   </section>
   <div class="ground after">
-    <section class="band two">
-      <Image src={dash} alt="The dashboard: a list of active rooms with members and commands" />
-      <div class="prose"><h2>A dashboard for the rooms</h2><p>It lists every active room in the cluster, the troubled ones first. Open one to see its state, its members and its latest problems. Outside development it stays closed until you say who may open it.</p><p><a href="/docs/dashboard/">About the dashboard</a></p></div>
+    <section class="band">
+      <div class="prose"><h2>A dashboard for the rooms</h2><p>See what a cluster is doing while it does it: commands a second, how long they take, which ones fail, and the rooms that are in trouble. Open a room to see its state, its members and its latest problems. Outside development the dashboard stays closed until you say who may open it.</p><p><a href="/docs/dashboard/">About the dashboard</a></p></div>
+      <Image class="wide-shot" src={dash} widths={[640, 1100, 1600, 2400]} sizes="(max-width: 1240px) 94vw, 1160px" alt="The dashboard's overview: tiles with rooms, members and commands a second, two charts, and the commands used most, failing most and slowest" />
     </section>
   </div>
 </Page>

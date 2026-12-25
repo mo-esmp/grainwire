@@ -279,6 +279,7 @@ symbol .cross { fill: none; stroke-width: 3; }
 .two > .code { align-self: start; }
 .prose { display: grid; align-content: start; gap: 15px; max-width: 66ch; }
 .prose h2 { margin-bottom: 6px; font-size: clamp(32px, 3.2vw, 46px); }
+.wide-shot { width: 100%; max-width: 1160px; margin-top: 34px; border: 1px solid var(--line); border-radius: 6px; }
 .ground .code { background: var(--deep); }
 
 /* A lane of dashes between two parts of a page. */
