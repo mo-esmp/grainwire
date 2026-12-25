@@ -486,8 +486,12 @@ spelled the way of each language), sets these limits:
 - The .NET, Go, Python and Rust clients end the connection when the length of too large a packet has
   arrived. In the TypeScript, Dart and Kotlin clients, the library or the browser reads a whole WebSocket
   message before the client can look at it. The Swift client ends the connection at the length of too
-  large a WebSocket frame, but its library has no limit for a packet that is split over many frames.
-  The gateway sends each packet in one.
+  large a WebSocket frame, but its library has no limit for a packet that is split over many frames. The
+  gateway splits every message above 16 KiB, and sends none that is larger than the client accepts.
+- The Swift client leaves a message out when messages of 16 times the option wait for it already. The
+  ordering rules and the retries make up for that, as for one that the network lost.
+- A member's id and role count by their length as the language gives it: UTF-8 bytes in Go, Rust and
+  Swift, characters in the others. It differs only for ids that are not ASCII.
 - What the app keeps itself, and the memory a message takes beside its bytes once it is read, come on
   top.
 

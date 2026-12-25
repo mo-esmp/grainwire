@@ -202,8 +202,8 @@ private final class MQTTNIOConnection: TransportConnection {
         var path = request.url.path(percentEncoded: true)
         if path.isEmpty { path = "/" }
         if let query = request.url.query(percentEncoded: true) { path += "?\(query)" }
-        // GrainWire's gateway sends each packet in a frame of its own. The library ends the connection when the length of a
-        // larger one arrives. It has no limit for a packet in several frames, which is looked at once it is there.
+        // The library ends the connection when the length of a larger frame arrives. It has no limit for a packet in several
+        // frames, as GrainWire's gateway sends those above 16 KiB: such a packet is looked at once it is there.
         let webSocket = MQTTConnectionConfiguration.Transport.WebSocketConfiguration(
             urlPath: path, maxFrameSize: request.largestPacket)
         return MQTTConnectionConfiguration(

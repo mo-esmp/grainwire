@@ -74,7 +74,7 @@ These need a server, or a stand-in for the MQTT library, that sends what the tes
 | C40 | Drop a join of the user channel that was under way when the connection ended, when the next server offers no user channel. Join it again, from its place, once a server does. |
 | C41 | When the app closes the client, report an unknown outcome for a command that was sent and has no reply yet, and that nothing was sent for one that was still held back. |
 | C42 | Announce the largest packet it accepts, and take one of exactly that size. End the connection at a larger one, and reconnect. |
-| C43 | Keep no more members of a room than a snapshot of the largest size it accepts could list, at 20 bytes and the player's id and role for each. Call the presence handlers for the others too, and count anew at each snapshot. |
+| C43 | Keep no more members of a room than a snapshot of the largest size it accepts could list, at 20 bytes and the length of the player's id and role for each, as the language counts it. Call the presence handlers for the others too, and count anew at each snapshot. |
 
 ### Files
 
