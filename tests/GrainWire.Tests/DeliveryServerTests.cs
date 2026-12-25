@@ -73,6 +73,29 @@ public sealed class DeliveryServerTests(DeliveryServerFixture server) : IAsyncLi
         return new Rider(name, client, offers);
     }
 
+    /// <summary>A screen that shows the city.</summary>
+    private async Task<CityRoomWatch> WatchCityAsync()
+    {
+        GrainWireClient watcher = await ConnectAsync(DeliveryServerFixture.NewName("eve"));
+        Room<CityView> city = await watcher.JoinAsync<CityView>(CityMap.Room.Type, CityMap.Room.Id, new JoinOptions { Create = true }).WaitAsync(Wait);
+        return new CityRoomWatch(city);
+    }
+
+    private sealed class CityRoomWatch
+    {
+        private CityView _view;
+
+        public CityRoomWatch(Room<CityView> city)
+        {
+            _view = city.View!;
+            city.On<CityView>("moved", moved => Volatile.Write(ref _view, moved));
+        }
+
+        public CityView View => Volatile.Read(ref _view);
+
+        public Task UntilAsync(Func<CityView, bool> shows, string what) => Polling.Until(() => shows(View), what);
+    }
+
     private sealed record Rider(string Name, GrainWireClient Client, ConcurrentQueue<JobOffer> Offers)
     {
         public async Task<Order> OpenAsync(Order order)
@@ -318,6 +341,27 @@ public sealed class DeliveryServerTests(DeliveryServerFixture server) : IAsyncLi
     }
 
     [Fact]
+    public async Task A_courier_is_free_again_when_the_city_did_not_hear_at_first_that_the_order_is_over()
+    {
+        Rider ben = await RiderAsync();
+        Order ada = await PlaceAsync();
+        await AcceptAsync(ada);
+        await ben.TakeAsync(ada);
+        CityRoomWatch city = await WatchCityAsync();
+        string id = ada.Room.View!.Id;
+        await city.UntilAsync(view => view.Couriers.Any(c => c.Name == ben.Name && c.Order == id), "the courier with the order");
+
+        server.LoseNext(CityRoom.OrderChanged);
+        await TillAsync(id, "cancel", new { reason = "The oven broke." });
+        await Polling.Until(() => server.HasLost, "the lost command");
+        await city.UntilAsync(view => view.Orders.All(o => o.Id != id), "the city without the order");
+
+        Order eve = await PlaceAsync();
+        await AcceptAsync(eve);
+        await ben.TakeAsync(eve);
+    }
+
+    [Fact]
     public async Task A_courier_who_disappears_before_they_have_the_food_loses_the_job_to_another_one()
     {
         Rider ben = await RiderAsync();
@@ -394,20 +438,17 @@ public sealed class DeliveryServerTests(DeliveryServerFixture server) : IAsyncLi
     [Fact]
     public async Task The_city_shows_its_couriers_and_open_orders_and_counts_the_delivered_ones()
     {
-        GrainWireClient watcher = await ConnectAsync(DeliveryServerFixture.NewName("eve"));
-        Room<CityView> city = await watcher.JoinAsync<CityView>(CityMap.Room.Type, CityMap.Room.Id, new JoinOptions { Create = true }).WaitAsync(Wait);
-        int before = city.View!.Delivered;
-        CityView view = city.View;
-        city.On<CityView>("moved", moved => Volatile.Write(ref view, moved));
+        CityRoomWatch city = await WatchCityAsync();
+        int before = city.View.Delivered;
 
         Rider ben = await RiderAsync();
         Order ada = await PlaceAsync();
         await AcceptAsync(ada);
         Order job = await ben.BringAsync(this, ada);
         string id = ada.Room.View!.Id;
-        await Polling.Until(() => Volatile.Read(ref view).Couriers.Any(c => c.Name == ben.Name && c.Order == id), "the courier with the order");
+        await city.UntilAsync(view => view.Couriers.Any(c => c.Name == ben.Name && c.Order == id), "the courier with the order");
         Assert.Equal(OrderStatus.AtDoor, (await ViewAsync(job)).Status);
         await job.HandOver(new HandOverRequest(ada.Room.View!.Code!)).WaitAsync(Wait);
-        await Polling.Until(() => Volatile.Read(ref view).Orders.All(o => o.Id != id) && Volatile.Read(ref view).Delivered == before + 1, "the delivered order");
+        await city.UntilAsync(view => view.Orders.All(o => o.Id != id) && view.Delivered == before + 1, "the delivered order");
     }
 }

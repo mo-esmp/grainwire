@@ -33,6 +33,9 @@ public sealed partial class OrderRoom(IRoomCommands rooms, StreetMap streets, IO
     private const string CourierGone = "courier-gone";
     private const string Close = "close";
 
+    // The order's other commands wait meanwhile.
+    private static readonly TimeSpan s_cityAnswersIn = TimeSpan.FromSeconds(5);
+
     private readonly DeliveryOptions _options = options.Value;
 
     private Shop Shop => ShopCatalog.Find(State.Shop) ?? throw new InvalidOperationException($"The shop '{State.Shop}' is not in the catalog.");
@@ -305,8 +308,7 @@ public sealed partial class OrderRoom(IRoomCommands rooms, StreetMap streets, IO
                 break;
 
             case TellCity:
-                rooms.Post(CityMap.Room, CityRoom.OrderChanged, new OrderChange(
-                    new CityOrder(RoomId, State.Status, State.Shop, Shop.At, State.Door.ToPoint(), State.Courier), State.OfferedTo));
+                await TellCityAsync();
                 break;
 
             case ShopSilent when State.Status == OrderStatus.Placed:
@@ -407,6 +409,24 @@ public sealed partial class OrderRoom(IRoomCommands rooms, StreetMap streets, IO
     {
         BroadcastStep(new OrderStep(kind, State.Status, Now, State.Courier, State.ReadyAt, State.ArrivesAt, text), keep: true);
         Schedule(TellCity, TimeSpan.Zero);
+    }
+
+    /// <summary>
+    /// Tells the city how the order stands and waits until it has heard: it keeps the courier busy until it knows that
+    /// the order is over. When this throws, the deadline is tried again, with how the order stands by then. The city never
+    /// asks an order back and waits, so the two cannot wait for each other.
+    /// </summary>
+    private async Task TellCityAsync()
+    {
+        OrderChange change = new(new CityOrder(RoomId, State.Status, State.Shop, Shop.At, State.Door.ToPoint(), State.Courier), State.OfferedTo);
+        using CancellationTokenSource slow = new(s_cityAnswersIn);
+        RoomCommandResult result = await rooms.SendAsync(CityMap.Room, CityRoom.OrderChanged, change, cancellationToken: slow.Token);
+
+        // A city that is not there, because nobody is in it, keeps no courier.
+        if (result.Status != ReplyStatus.Ok && result.Code != "room-not-found")
+        {
+            throw new InvalidOperationException($"The city did not take the order's news: {result.Code}.");
+        }
     }
 
     private void LookForCourier()
