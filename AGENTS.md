@@ -235,3 +235,18 @@ Follow `.editorconfig`; these supplement it:
 * Pull request title: `#<IssueNumber> - <IssueTitle>`, e.g. `#10 - Step 7: measure GrainWire on MqttWire and write it up`; the squash commit on `main` takes it, with the PR number appended. The description links the issue with `Closes #<IssueNumber>`. A pull request without an issue takes one imperative sentence as its title.
 * Answer each review comment in its thread. Resolve the thread when the change is pushed; leave it open when the answer is a disagreement or a deferral to another issue.
 * Tags, GitHub releases and publishing to nuget.org, npm, pub.dev or Maven Central are the owner's call. Ask first. Nothing has been published yet.
+
+## Code Review Rules
+
+For the review of a pull request. Codex reads them on GitHub, where it reports P0 and P1 findings only.
+
+* Read the linked issue (`Closes #<IssueNumber>`) and evaluate every acceptance criterion; without an issue, use the pull request's description. A missing or partly implemented requirement is P1.
+* Trace authorization through the whole request: `IConnectionAuthenticator`, `Gateway`, then `RoomGrain`, which must itself check the membership, role, sender (`From`) and incarnation the request needs; for the dashboard, `DashboardAccess`. A missing check, or one that only the gateway makes, is P1.
+* After every `await` or lock in `Gateway`, `RoomAttachments` and the clients, check what may have changed meanwhile: the connection closed, the member was kicked, the room was left and joined again. Acting on the old state is P1. Operations inside a `RoomGrain` do not interleave.
+* Follow a success to the client. Once a command has committed, its reply, result and snapshot must be readable in JSON and in MessagePack, not an error, and hold nothing that player may not see (`GetSnapshot(viewer)`, `SendTo`, kept events). A fault here is P1.
+* Check compatibility for what others build on: `docs/protocol.md`, `docs/rules-protocol.md`, and the `[Id]` members in `Storage/` and `Protocol/`, which saved rooms and older silos read. An unintended break is P1; so is a break of the public API that `CHANGELOG.md` does not mention.
+* Look for tests that pass although the behaviour is wrong: a `FakeGateway` or `ScriptedGateway` that stands in for the faulty layer, an assertion that expects the wrong outcome, a test that is skipped. It is P1 when no other test covers the requirement.
+* Follow a request whose reply is lost through pause, reconnect, rejoin and close. A command that can run twice, is sent after its deadline, or is reported as not sent although it may have run is P1.
+* When one client has a fault, look for it in the others (`src/GrainWire.Client` and every folder of `clients/`), and name each one that has it.
+* Follow a failure that repeats: a save, the rules service, a slow network, a kept event that cannot be converted. It is P1 when it blocks what comes after it, loses a kept event or lets a queue grow without a bound.
+* Do not run or trigger tests; review the existing results. They are in the pull request's checks (`ci.yml` and a workflow for each client). CI does not run the samples' browser tests or the benchmarks: their results are in the description. A change to Markdown files alone may start no run.
