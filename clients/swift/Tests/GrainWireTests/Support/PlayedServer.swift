@@ -54,7 +54,7 @@ final class PlayedServer: Sendable {
         typealias OutboundIn = ByteBuffer
     }
 
-    /// Reads the client's packets. All of them are short here, with a length of one byte, and each has a frame of its own.
+    /// Reads the client's packets. All of them are short here, with a length of one byte, but a frame can hold several.
     private final class Packets: ChannelInboundHandler {
         typealias InboundIn = WebSocketFrame
 
@@ -66,7 +66,13 @@ final class PlayedServer: Sendable {
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             let frame = unwrapInboundIn(data)
-            if frame.opcode == .binary { connection.received.add(Array(frame.unmaskedData.readableBytesView)) }
+            var data = frame.unmaskedData
+            if frame.opcode == .pong { connection.answered.add(Array(data.readableBytesView)) }
+            while frame.opcode == .binary, let length = data.getInteger(at: data.readerIndex + 1, as: UInt8.self),
+                let packet = data.readBytes(length: 2 + Int(length))
+            {
+                connection.received.add(packet)
+            }
         }
 
         func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
@@ -83,6 +89,7 @@ final class PlayedServer: Sendable {
 final class PlayedConnection: Sendable {
     fileprivate static let network = "network"
     fileprivate let received = Box<[[UInt8]]>()
+    fileprivate let answered = Box<[[UInt8]]>()
     fileprivate let isOver = Box(false)
     private let channel: any Channel
 
@@ -92,17 +99,26 @@ final class PlayedConnection: Sendable {
 
     var packets: [[UInt8]] { received.value }
 
+    /// What the client answered to WebSocket pings.
+    var pongs: [[UInt8]] { answered.value }
+
     /// Whether the client has ended the connection.
     var ended: Bool { isOver.value }
 
-    /// Sends bytes as one WebSocket message, or the start of a message that has `length` bytes, at most 65,535.
-    func send(_ bytes: [UInt8], of length: Int? = nil) {
+    /// Sends bytes as one WebSocket frame, or the start of a frame that has `length` bytes. The first byte of the
+    /// frame says what is in it: a whole message of binary data unless told otherwise.
+    func send(_ bytes: [UInt8], of length: Int? = nil, first: UInt8 = 0x82) {
         let length = length ?? bytes.count
-        let size = length < 126 ? [UInt8(length)] : [126, UInt8(length >> 8), UInt8(length & 0xff)]
-        let buffer = ByteBuffer(bytes: [0x82] + size + bytes)
-        channel.eventLoop.execute { [channel] in
+        var frame = ByteBuffer(bytes: [first])
+        switch length {
+        case ..<126: frame.writeInteger(UInt8(length))
+        case ...0xffff: frame.writeMultipleIntegers(126 as UInt8, UInt16(length))
+        default: frame.writeMultipleIntegers(127 as UInt8, UInt64(length))
+        }
+        frame.writeBytes(bytes)
+        channel.eventLoop.execute { [channel, frame] in
             guard let network = try? channel.pipeline.syncOperations.context(name: Self.network) else { return }
-            network.writeAndFlush(NIOAny(buffer), promise: nil)
+            network.writeAndFlush(NIOAny(frame), promise: nil)
         }
     }
 

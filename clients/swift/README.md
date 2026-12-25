@@ -240,8 +240,7 @@ The client adds about 5 MB to an iOS app, which is 2 MB to download.
 
 The client passes the same [numbered checks](https://github.com/mo-esmp/grainwire/blob/main/docs/client-conformance.md)
 as the .NET, the TypeScript, the Dart and the Kotlin client. The connection is made with
-[MQTTNIO](https://github.com/swift-server-community/mqtt-nio) 3, which is a release candidate; the package names its exact
-version.
+[SwiftNIO](https://github.com/apple/swift-nio), and the client brings the small part of MQTT 5 it needs itself.
 
 ## License
 

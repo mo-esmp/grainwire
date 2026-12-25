@@ -132,7 +132,12 @@ extension ClientCore {
                     keepAlive: Self.keepAlive,
                     connectTimeout: .milliseconds(settings.connectTimeout),
                     largestPacket: settings.maxIncomingMessageBytes,
-                    onMessage: { payload in self.arrived(payload, on: id) },
+                    onMessages: { payloads, handled in
+                        self.post { core in
+                            for payload in payloads { core.receive(payload, on: id) }
+                            handled()
+                        }
+                    },
                     onClosed: { reasonCode in self.post { $0.connectionEnded(id, reasonCode) } }))
             self.connection = (id, connection)
             let accepted = try await connection.open(

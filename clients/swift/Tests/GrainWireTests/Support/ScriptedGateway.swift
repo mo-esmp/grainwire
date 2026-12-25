@@ -117,7 +117,7 @@ final class ScriptedConnection: TransportConnection {
     }
 
     func deliver(_ payload: Data) {
-        request.onMessage(payload)
+        request.onMessages([payload]) {}
         gateway.settle()
     }
 
@@ -129,7 +129,7 @@ final class ScriptedConnection: TransportConnection {
         return accepted
     }
 
-    func publish(_ topic: String, _ payload: Data, qos: Int, limit: Int) -> Bool {
+    func publish(_ topic: String, _ payload: Data, qos: Int, limit: Int, patience: Duration?) -> Bool {
         if gateway.unsent >= limit { return false }
         gateway.published.add(Published(topic: topic, body: try! JSON(payload), qos: qos, at: gateway.now))
         return true

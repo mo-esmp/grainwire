@@ -56,7 +56,7 @@ public final class GrainWireClient: Sendable {
         onUserChannel: (UserChannel) -> Void = { _ in }
     ) async throws -> GrainWireClient {
         let settings = try Settings(url: url, token: token, options: options)
-        let core = ClientCore(settings: settings, transport: MQTTNIOTransport(), lane: QueueLane())
+        let core = ClientCore(settings: settings, transport: MQTTTransport(), lane: QueueLane())
         return try await connect(core, onUserChannel: onUserChannel)
     }
 
