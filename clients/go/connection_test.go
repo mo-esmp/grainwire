@@ -461,6 +461,29 @@ func Test_a_refusal_says_why(t *testing.T) {
 	}
 }
 
+func Test_a_server_that_refuses_more_than_once_keeps_nobody_waiting(t *testing.T) {
+	t.Parallel()
+	d := scriptedDirect(t, func(server *mqttServer) {
+		expect[packets.Connect](server)
+		// All in one message: they are read one right after the other.
+		server.write(strings.Repeat("\x20\x03\x00\x87\x00", 1000))
+		server.untilClosed()
+	})
+	_, err := d.open("alice", nil)
+	equal(t, "reason code", failsWith[*ConnectError](t, err).ReasonCode, 0x87)
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		d.close()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the connection cannot be closed")
+	}
+	equal(t, "closings", d.closings.count(), 0)
+}
+
 func Test_what_is_not_MQTT_ends_the_connection(t *testing.T) {
 	const message = "\x30\x05\x00\x01a\x00x"
 	for name, sent := range map[string]string{

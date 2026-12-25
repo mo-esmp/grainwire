@@ -48,10 +48,12 @@ type mqttConnection struct {
 	readAll chan struct{}
 	// Closed when the socket is gone too.
 	gone chan struct{}
-	// The CONNACK.
+	// The first CONNACK. There is room for it, so that nothing waits with the mutex held.
 	answer chan *packets.Connack
 
 	mutex sync.Mutex
+	// True once the server has answered the client's first packet.
+	isAnswered bool
 	// True once the server has accepted the connection.
 	isOpen   bool
 	isClosed bool
@@ -528,9 +530,10 @@ func (c *mqttConnection) receivedMessage(message *packets.Publish) bool {
 }
 
 func (c *mqttConnection) connected(answer *packets.Connack) {
-	if c.isOpen || c.isClosed {
+	if c.isAnswered || c.isClosed {
 		return
 	}
+	c.isAnswered = true
 	if answer.ReasonCode < firstRefusal {
 		c.isOpen = true
 		if maximum := answer.Properties.ReceiveMaximum; maximum != nil {
