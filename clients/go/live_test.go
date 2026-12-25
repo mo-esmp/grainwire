@@ -703,7 +703,7 @@ func Test_C23_gives_a_new_client_the_notices_kept_while_the_user_had_nothing_ope
 	equal(t, "seen", seen.all(), []string{"g1 (replayed)", "g2"})
 }
 
-func Test_reconnects_and_goes_on_after_a_message_larger_than_it_accepts(t *testing.T) {
+func Test_C42_reconnects_and_goes_on_after_a_message_larger_than_it_accepts(t *testing.T) {
 	app := live(t)
 	player := "user-" + newID()
 	client := app.open(player, Options{MaxIncomingMessageBytes: 4096, ReconnectDelay: 100 * time.Millisecond})

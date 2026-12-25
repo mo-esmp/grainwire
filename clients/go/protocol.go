@@ -46,6 +46,8 @@ type eventMessage struct {
 	// The event's position in the room's history, or 0 when the room does not keep it.
 	h    int64
 	data json.RawMessage
+	// How many bytes the message has.
+	size int
 }
 
 // keptEvent is a kept event as it is sent again: in the catch-up of a snapshot, or in a page of history.
@@ -70,6 +72,8 @@ type snapshotMessage struct {
 	// True when kept events between after and the first of missed may exist and are not in this snapshot.
 	gap  bool
 	view json.RawMessage
+	// How many bytes the message has.
+	size int
 }
 
 // replyMessage is the answer to a request.
@@ -161,13 +165,15 @@ func readMessage(payload []byte) (string, message, bool) {
 		}
 		return m.Room, message{snapshot: &snapshotMessage{
 			stream: at, at: *m.At, you: you, members: members, h: m.H, after: m.After, missed: keptEvents(m.Missed),
-			gap: m.Gap, view: present(m.D),
+			gap: m.Gap, view: present(m.D), size: len(payload),
 		}}, true
 	default:
 		if m.RI == "" || m.SE == "" || m.Seq == nil {
 			return "", message{}, false
 		}
-		return m.Room, message{event: &eventMessage{stream: at, name: m.T, seq: *m.Seq, h: m.H, data: present(m.D)}}, true
+		return m.Room, message{event: &eventMessage{
+			stream: at, name: m.T, seq: *m.Seq, h: m.H, data: present(m.D), size: len(payload),
+		}}, true
 	}
 }
 

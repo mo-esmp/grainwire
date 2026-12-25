@@ -2,6 +2,7 @@ package grainwire
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -68,6 +69,90 @@ func Test_calls_that_wait_for_a_busy_app_are_limited_and_the_room_carries_on_fro
 		}
 		equal(g, "seen", *app.seen, append(want, "S50", "E51#51"))
 		equal(g, "view", valueOf(room.Snapshot().View), 50)
+	})
+}
+
+func Test_calls_that_wait_for_a_busy_app_are_limited_by_the_size_of_their_messages_too(t *testing.T) {
+	scripted(t, func(g *scriptedGateway) {
+		_, room := g.joined(Options{MaxIncomingMessageBytes: 4096})
+		app := &busyApp{watch(room), make(chan struct{})}
+		// A message counts once, however many handlers it is for.
+		room.On("changed", func(Event) {})
+		room.OnAny(func(Event) {})
+		room.OnSnapshot(func(Snapshot) { <-app.idle })
+		synctest.Wait()
+
+		// 16 times 4,096 bytes may wait: 16 of these events, and not 17.
+		want := []string{"S0"}
+		for seq := 1; seq <= 30; seq++ {
+			g.deliver(sized(changed("e1", seq, seq), 4000))
+			if seq <= 16 {
+				want = append(want, fmt.Sprintf("E%d#%d", seq, seq))
+			}
+		}
+		app.goOn()
+		equal(g, "seen", *app.seen, want)
+		syncs := g.sent("sys/sync")
+		equal(g, "syncs", len(syncs), 1)
+		equal(g, "seq", syncs[0].body["seq"], any(-1.0))
+		g.deliver(snapshotOf("e1", 30, 30))
+		g.reply(syncs[0], resyncedReply)
+
+		// What was called makes room again.
+		want = append(want, "S30")
+		for seq := 31; seq <= 60; seq++ {
+			g.deliver(sized(changed("e1", seq, seq), 4000))
+			want = append(want, fmt.Sprintf("E%d#%d", seq, seq))
+		}
+		equal(g, "seen", *app.seen, want)
+	})
+}
+
+func Test_a_snapshot_counts_for_what_waits_too_among_all_its_calls(t *testing.T) {
+	scripted(t, func(g *scriptedGateway) {
+		_, room := g.joined(Options{MaxIncomingMessageBytes: 4096})
+		app := &busyApp{watch(room), make(chan struct{})}
+		room.OnSnapshot(func(Snapshot) {})
+		room.OnSnapshot(func(Snapshot) { <-app.idle })
+		synctest.Wait()
+		want := []string{"S0"}
+		for at := 1; at <= 20; at++ {
+			g.deliver(sized(snapshotOf("e1", at, at), 4000))
+			if at <= 16 {
+				want = append(want, fmt.Sprintf("S%d", at))
+			}
+		}
+		app.goOn()
+		equal(g, "seen", *app.seen, want)
+		equal(g, "syncs", len(g.sent("sys/sync")), 1)
+	})
+}
+
+func Test_the_app_has_caught_up_once_half_of_the_calls_and_half_of_their_bytes_are_worked_off(t *testing.T) {
+	caughtUp := func(limit int, maxBytes int64) []bool {
+		var lock sync.Mutex
+		var seen []bool
+		over := make(chan struct{})
+		queue := &handlerQueue{lock: &lock, limit: limit, maxBytes: maxBytes, onCaughtUp: func() {}}
+		ask := &handler[int]{call: func(int) {
+			lock.Lock()
+			defer lock.Unlock()
+			seen = append(seen, queue.hasCaughtUp())
+		}}
+		lock.Lock()
+		for range 4 {
+			ask.queue(queue, 0, 25)
+		}
+		(&handler[int]{call: func(int) { close(over) }}).queue(queue, 0, 0)
+		lock.Unlock()
+		<-over
+		return seen
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		// Behind each of the four calls wait 75, 50, 25 and 0 bytes, and 4, 3, 2 and 1 calls.
+		equal(t, "by size", caughtUp(100, 100), []bool{false, true, true, true})
+		equal(t, "by count", caughtUp(4, 1000), []bool{false, false, true, true})
 	})
 }
 

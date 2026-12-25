@@ -33,6 +33,7 @@ func goldenMessage(t *testing.T, name string) message {
 func defaultEngine() *orderingEngine {
 	return newOrderingEngine(orderingOptions{
 		gapWait: 250 * time.Millisecond, syncInterval: 15 * time.Second, syncRetry: syncRetry, maxBuffered: 2000,
+		maxBufferedBytes: 1 << 24,
 	}, 0)
 }
 
@@ -92,7 +93,12 @@ func Test_C34_a_kept_events_position_a_snapshots_catch_up_and_a_page_of_history_
 	equal(t, "the place", *engine.current().h, int64(1010))
 
 	kept := goldenMessage(t, "event-kept").event
-	equal(t, "a kept event", kept, &eventMessage{stream{"c1a0", "7f30"}, "said", 42, 1007, json.RawMessage(`{"text":"hi"}`)})
+	file, err := os.Stat(filepath.Join(goldenFiles, "event-kept.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "a kept event", kept,
+		&eventMessage{stream{"c1a0", "7f30"}, "said", 42, 1007, json.RawMessage(`{"text":"hi"}`), int(file.Size())})
 	page := goldenMessage(t, "reply-history").reply
 	equal(t, "next", page.next, int64(998))
 	equal(t, "positions", [2]int64{page.events[0].H, page.events[1].H}, [2]int64{998, 1001})
