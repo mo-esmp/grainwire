@@ -32,8 +32,6 @@ actor ClientCore {
     nonisolated let lane: any Lane
     nonisolated let settings: Settings
     nonisolated let published = Mutex(Values())
-    /// How many bytes of messages have arrived and wait for the lane.
-    private nonisolated let arriving = Mutex(0)
     let transport: any Transport
 
     /// Where the app's code runs that does not say so itself, and the client's own that waits. Nil for Swift's own threads.
@@ -179,14 +177,15 @@ actor ClientCore {
         var body = body
         body.put("cmd", newID())
         body.put("noreply", true)
-        if !publish("rooms/\(room.key)/\(path)", body.data, .command) { throw Self.queueIsFull }
+        if !publish("rooms/\(room.key)/\(path)", body.data, .command, patience: nil) { throw Self.queueIsFull }
     }
 
     /// Hands a message to the connection. Returns false when too many wait there already. The client's own messages, a join say,
-    /// have as many places again, so that the app cannot take all of them.
-    private func publish(_ topic: String, _ payload: Data, _ kind: PendingRequest.Kind) -> Bool {
+    /// have as many places again, so that the app cannot take all of them. The connection leaves the message out when its turn
+    /// comes only after its patience.
+    private func publish(_ topic: String, _ payload: Data, _ kind: PendingRequest.Kind, patience: Duration?) -> Bool {
         let limit = kind == .command ? Self.maxUnsent : 2 * Self.maxUnsent
-        return connection?.1.publish(topic, payload, qos: settings.commandQoS, limit: limit) ?? true
+        return connection?.1.publish(topic, payload, qos: settings.commandQoS, limit: limit, patience: patience) ?? true
     }
 
     private static let queueIsFull = GrainWireError.notSent(
@@ -224,7 +223,7 @@ actor ClientCore {
         var error = neverSent
         if error == nil {
             wake(by: request.lastSentAt + settings.retryInterval)
-            if publish(request.topic, request.payload, request.kind) {
+            if publish(request.topic, request.payload, request.kind, patience: .milliseconds(request.deadline - now)) {
                 request.mayHaveArrived = true
                 request.sentOn = connection?.id
                 return
@@ -251,25 +250,7 @@ actor ClientCore {
 
     // MARK: - Messages
 
-    /// Takes a message from the connection, on any thread. The lane works off what arrives as fast as it can, and none of the
-    /// app's code holds it up. A server that is faster all the same has its messages left out, as a network may lose them: the
-    /// ordering rules make up for a lost event or snapshot, and a request without a reply is sent again.
-    nonisolated func arrived(_ payload: Data, on id: Int) {
-        // Beside its bytes, a message that waits takes some memory of its own.
-        let size = payload.count + 256
-        let isTaken = arriving.withLock { bytes in
-            if bytes + size > settings.maxWaitingBytes { return false }
-            bytes += size
-            return true
-        }
-        if !isTaken { return }
-        post { core in
-            core.arriving.withLock { $0 -= size }
-            core.receive(payload, on: id)
-        }
-    }
-
-    private func receive(_ payload: Data, on id: Int) {
+    func receive(_ payload: Data, on id: Int) {
         guard connection?.id == id else { return }
         guard let (key, message) = InboxMessage.read(payload) else { return }
         if case .reply(let reply) = message { return receive(reply) }

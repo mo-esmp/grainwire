@@ -444,8 +444,9 @@ public class RoomCommandFilterTests(ClusterFixture fixture)
         (FakeGateway gateway, RoomAddress room, _) = await TwoPlayers();
         FilterScript.Modes[room.Id] = "forget";
 
+        // Not "handler-waiting", which opens before the filter has gone on without the handler.
         Task<RoomReply> first = gateway.Command(room, "alice", "a1", "add-when-released", new AddRequest(5));
-        await FilterScript.Gate(room.Id, "handler-waiting").Task.WaitAsync(s_bound);
+        await FilterScript.Gate(room.Id, "forgot").Task.WaitAsync(s_bound);
         FilterScript.Modes.TryRemove(room.Id, out _);
         Task<RoomReply> second = gateway.Command(room, "bob", "b1", "add", new AddRequest(1));
 

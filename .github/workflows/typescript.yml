@@ -1,0 +1,66 @@
+name: TypeScript client
+
+# On a pull request, runs when the client or a file that every client shares changes. On main, also when the server it
+# talks to changes, so a server change that breaks the client shows after the merge. To see it before, run this workflow
+# by hand on the branch of the pull request.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clients/ts/**'
+      - '!clients/ts/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/typescript.yml'
+  pull_request:
+    paths:
+      - 'clients/ts/**'
+      - '!clients/ts/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - '.github/workflows/typescript.yml'
+  workflow_dispatch:
+
+jobs:
+  # The TypeScript client against the test host, once on each runtime.
+  typescript:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [net10.0, net11.0]
+    env:
+      GRAINWIRE_TEST_FRAMEWORK: ${{ matrix.framework }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: dotnet build tests/GrainWire.TestHost -f ${{ matrix.framework }}
+      - run: npm ci
+        working-directory: clients/ts
+      - run: npm run typecheck
+        working-directory: clients/ts
+      - run: npm run build
+        working-directory: clients/ts
+      # The tests, and then the check that one ran and passed for every number in docs/client-conformance.md.
+      - run: npm run test:conformance
+        working-directory: clients/ts
+      - run: npm pack
+        working-directory: clients/ts

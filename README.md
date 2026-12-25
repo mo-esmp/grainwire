@@ -90,7 +90,7 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
 | `GrainWire.Client` (NuGet) | .NET apps: desktop, mobile, services, bots, tests. Built on [MqttWire](https://github.com/mo-esmp/mqttwire); no Orleans dependency. |
 | `grainwire` (pub.dev) | [Flutter and Dart](clients/dart/README.md) apps: Android, iOS, desktop, the web, servers. Built on mqtt5_client. |
 | `dev.grainwire:grainwire-client` (Maven Central) | [Kotlin and Java](clients/kotlin/README.md) apps: Android, and servers and desktop apps on the JVM. Built on the HiveMQ MQTT client. |
-| `GrainWire` (Swift package) | [Swift](clients/swift/README.md) apps: iOS and macOS, and services on Linux. Built on MQTTNIO. |
+| `GrainWire` (Swift package) | [Swift](clients/swift/README.md) apps: iOS and macOS, and services on Linux. Built on SwiftNIO. |
 | `grainwire` (PyPI) | [Python](clients/python/README.md) programs: bots, services, tools and tests, on asyncio. Built on websockets. |
 | `github.com/mo-esmp/grainwire/clients/go` (Go module) | [Go](clients/go/README.md) programs: services, bots, tools and load tests. Built on coder/websocket and the packets of paho.golang. |
 | `grainwire` (crates.io) | [Rust](clients/rust/README.md) programs: services, bots, games and desktop apps, on Tokio. Built on tokio-tungstenite and rustls. |
