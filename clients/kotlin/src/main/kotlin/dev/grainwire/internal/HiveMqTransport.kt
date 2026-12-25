@@ -15,6 +15,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -28,6 +29,7 @@ private class HiveMqConnection(private val request: TransportRequest) : Transpor
     private enum class State { OPENING, OPEN, ENDED }
 
     private val state = AtomicReference(State.OPENING)
+    private val sending = AtomicInteger()
     private var inboxQos = MqttQos.AT_MOST_ONCE
     private var inbox = ""
 
@@ -65,6 +67,9 @@ private class HiveMqConnection(private val request: TransportRequest) : Transpor
             .cleanStart(true)
             .sessionExpiryInterval(0)
             .keepAlive(request.keepAliveSeconds)
+            .restrictions()
+            .maximumPacketSize(request.largestPacket)
+            .applyRestrictions()
             .simpleAuth()
             .username(username)
             .run { if (password == null) this else password(password.encodeToByteArray()) }
@@ -87,8 +92,12 @@ private class HiveMqConnection(private val request: TransportRequest) : Transpor
 
     override fun publish(topic: String, payload: ByteArray, qos: Int) {
         // Its future fails when the connection has ended: the client finds out from onClosed.
+        sending.incrementAndGet()
         client.publishWith().topic(topic).qos(MqttQos.fromCode(qos)!!).payload(payload).send()
+            .whenComplete { _, _ -> sending.decrementAndGet() }
     }
+
+    override val unacknowledged: Int get() = sending.get()
 
     /** The library sends its keep-alive pings by itself only. Asking for the inbox again changes nothing and is answered. */
     override suspend fun probe() = askForInbox()

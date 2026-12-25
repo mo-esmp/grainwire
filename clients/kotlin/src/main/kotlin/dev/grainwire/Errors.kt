@@ -39,7 +39,8 @@ public class NotConnectedException internal constructor(message: String) : Grain
 
 /**
  * The request was not sent, and sending it again at once would not help: the server takes no message at the MQTT QoS of
- * `commandQos`, or too many requests are waiting for their reply already. Nothing changed.
+ * `commandQos`, or too many requests are waiting for their reply already, or too many messages for a slow connection.
+ * Nothing changed.
  */
 public class NotSentException(message: String) : GrainWireException(message)
 

@@ -17,6 +17,8 @@ pub(crate) struct OrderingOptions {
     pub(crate) sync_retry: Duration,
     /// Events held while waiting for a missing one.
     pub(crate) max_buffered: usize,
+    /// The most bytes those events may have. One event is held whatever its size.
+    pub(crate) max_buffered_bytes: u64,
 }
 
 /// What the client does with something that arrived, or because time has passed.
@@ -69,6 +71,8 @@ pub(crate) struct OrderingEngine {
     /// Events that are out of place, and their keys in the order they arrived.
     buffer: HashMap<(Stream, u64), EventMessage>,
     buffer_order: VecDeque<(Stream, u64)>,
+    /// How many bytes those events have.
+    buffered_bytes: u64,
     refused: Option<Arc<SnapshotMessage>>,
 
     waiting_since: Option<Duration>,
@@ -93,6 +97,7 @@ impl OrderingEngine {
             retired: VecDeque::new(),
             buffer: HashMap::new(),
             buffer_order: VecDeque::new(),
+            buffered_bytes: 0,
             refused: None,
             waiting_since: None,
             last_sync_at: None,
@@ -338,6 +343,14 @@ impl OrderingEngine {
         let (stream, position) = (&self.stream, self.position);
         self.buffer.retain(|(of, seq), _| stream.as_ref() == Some(of) && *seq > position);
         self.buffer_order.retain(|key| self.buffer.contains_key(key));
+        self.buffered_bytes = self.buffer.values().map(|event| event.size as u64).sum();
+    }
+
+    /// Takes one event out of the buffer, and leaves its key.
+    fn take(&mut self, key: &(Stream, u64)) -> Option<EventMessage> {
+        let event = self.buffer.remove(key)?;
+        self.buffered_bytes -= event.size as u64;
+        Some(event)
     }
 
     fn hold(&mut self, event: EventMessage) {
@@ -345,12 +358,14 @@ impl OrderingEngine {
         if self.buffer.contains_key(&key) {
             return;
         }
+        self.buffered_bytes += event.size as u64;
         self.buffer.insert(key.clone(), event);
         self.buffer_order.push_back(key);
-        if self.buffer.len() > self.options.max_buffered {
-            if let Some(oldest) = self.buffer_order.pop_front() {
-                self.buffer.remove(&oldest);
-            }
+        while self.buffer.len() > self.options.max_buffered
+            || (self.buffered_bytes > self.options.max_buffered_bytes && self.buffer.len() > 1)
+        {
+            let Some(oldest) = self.buffer_order.pop_front() else { return };
+            self.take(&oldest);
         }
     }
 
@@ -358,7 +373,7 @@ impl OrderingEngine {
         let before = self.buffer.len();
         if let Some(stream) = self.stream.clone() {
             let mut key = (stream, self.position + 1);
-            while let Some(event) = self.buffer.remove(&key) {
+            while let Some(event) = self.take(&key) {
                 self.advance(&event);
                 actions.push(Action::Give(event));
                 key.1 += 1;

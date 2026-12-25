@@ -15,7 +15,7 @@ struct OrderingTracesTests {
         var description: String
     }
 
-    @Test(arguments: [("stream.json", 19), ("history.json", 15), ("handler-queue.json", 7), ("random.json", 300)])
+    @Test(arguments: [("stream.json", 22), ("history.json", 15), ("handler-queue.json", 7), ("random.json", 300)])
     func `C33 every ordering trace gives the app what it says`(file: String, count: Int) throws {
         let traces = try #require(try JSON(Data(contentsOf: Self.directory.appending(path: file)))["traces"]?.array)
         #expect(traces.count == count)
@@ -48,6 +48,7 @@ struct OrderingTracesTests {
         if let syncInterval = trace["options"]?["syncIntervalMs"]?.integer { options.syncInterval = syncInterval }
         if let syncRetry = trace["options"]?["syncRetryMs"]?.integer { options.syncRetry = syncRetry }
         if let maxBuffered = trace["options"]?["maxBuffered"]?.integer { options.maxBuffered = maxBuffered }
+        if let maxBytes = trace["options"]?["maxBufferedBytes"]?.integer { options.maxBufferedBytes = maxBytes }
         var engine = OrderingEngine(options, now: 0)
         var ticked = 0
 
@@ -72,7 +73,9 @@ struct OrderingTracesTests {
         }
 
         func apply(_ step: JSON, _ ms: Int) throws -> [OrderingAction] {
-            if let event = step["event"], case .event(let event) = try message("changed", event) {
+            if let fields = step["event"], case .event(var event) = try message("changed", fields) {
+                // It counts for as many bytes as the trace says.
+                event.size = fields["bytes"]?.integer ?? 0
                 return engine.receive(event, now: ms)
             }
             if let snapshot = step["snapshot"], case .snapshot(let snapshot) = try message("$snapshot", snapshot) {

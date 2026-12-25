@@ -17,11 +17,13 @@ internal class Handler<F>(val function: F) {
  *
  * @param limit How many calls may wait. The queue does not enforce it: callers ask [hasRoom] before they queue the calls
  * of a message that may be skipped, and queue the few that must not be lost (a closure, a state change) regardless.
+ * @param maxBytes How many bytes the messages those calls are for may have. The same holds for it.
  * @param onError Called with what a handler throws, where the handler ran.
  * @param onCaughtUp Called once after [tellWhenCaughtUp], where the handlers run.
  */
 internal class HandlerQueue(
     private val limit: Int,
+    private val maxBytes: Long,
     dispatcher: CoroutineDispatcher,
     private val onError: (Throwable) -> Unit,
     private val onCaughtUp: () -> Unit,
@@ -31,15 +33,18 @@ internal class HandlerQueue(
     private val lock = Any()
 
     // Guarded by the lock.
-    private val waiting = ArrayDeque<() -> Unit>()
+    private val waiting = ArrayDeque<Call>()
+    private var waitingBytes = 0L
     private var running = false
     private var telling = false
 
     /**
-     * Whether the handler calls of one more message may be queued: they fit under the limit, or nothing is waiting (so a
-     * message with more handlers than the limit is not held back for good).
+     * Whether the handler [calls] of one more message, of [size] bytes, may be queued: they fit under the limits, or nothing
+     * is waiting (so a message with more handlers than the limit is not held back for good).
      */
-    fun hasRoom(calls: Int): Boolean = synchronized(lock) { waiting.isEmpty() || waiting.size + calls <= limit }
+    fun hasRoom(calls: Int, size: Int): Boolean = synchronized(lock) {
+        waiting.isEmpty() || (waiting.size + calls <= limit && waitingBytes + size <= maxBytes)
+    }
 
     /** True once the app has worked off at least half of what may wait. When it has not, [onCaughtUp] tells once it has. */
     fun tellWhenCaughtUp(): Boolean = synchronized(lock) {
@@ -47,11 +52,14 @@ internal class HandlerQueue(
         !telling
     }
 
-    fun <F> add(handler: Handler<F>, call: (F) -> Unit) = add { if (!handler.removed) call(handler.function) }
+    /** Queues a call. [size] is its share of the bytes of the message it is for (see [share]). */
+    fun <F> add(handler: Handler<F>, size: Int = 0, call: (F) -> Unit) =
+        add(Call(size) { if (!handler.removed) call(handler.function) })
 
-    private fun add(call: () -> Unit) {
+    private fun add(call: Call) {
         synchronized(lock) {
             waiting.addLast(call)
+            waitingBytes += call.size
             if (running) return
             running = true
         }
@@ -65,6 +73,7 @@ internal class HandlerQueue(
             var tell = false
             val call = synchronized(lock) {
                 val next = waiting.removeFirstOrNull()
+                if (next != null) waitingBytes -= next.size
                 if (telling && hasCaughtUp) {
                     telling = false
                     tell = true
@@ -77,7 +86,7 @@ internal class HandlerQueue(
             if (tell) onCaughtUp()
             if (call == null) return
             try {
-                call()
+                call.run()
             } catch (error: Throwable) {
                 tellApp(error)
             }
@@ -95,10 +104,15 @@ internal class HandlerQueue(
         thread.uncaughtExceptionHandler.uncaughtException(thread, another)
     }
 
-    private val hasCaughtUp get() = waiting.size <= limit / 2
+    private val hasCaughtUp get() = waiting.size <= limit / 2 && waitingBytes <= maxBytes / 2
 
-    private companion object {
+    private class Call(val size: Int, val run: () -> Unit)
+
+    companion object {
         /** How many handlers are called before other work on the same dispatcher gets a turn. */
-        const val TURN = 32
+        private const val TURN = 32
+
+        /** What each call counts for when a message of [size] bytes is shared by its [calls]. */
+        fun share(size: Int, calls: Int): Int = if (calls == 0 || size == 0) 0 else (size - 1) / calls + 1
     }
 }

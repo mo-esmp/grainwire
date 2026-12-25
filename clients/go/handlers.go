@@ -14,10 +14,13 @@ type handlerQueue struct {
 	// How many calls may wait. The queue does not enforce it: callers ask hasRoom before they queue the calls of a message
 	// that may be skipped, and queue the few that must not be lost (a closure, a state change) regardless.
 	limit int
+	// How many bytes the messages those calls are for may have. The same holds for it.
+	maxBytes int64
 	// Called once after hasCaughtUp was false, when the app has worked off enough.
 	onCaughtUp func()
 
 	calls     []handlerCall
+	bytes     int64
 	isTelling bool
 	isRunning bool
 }
@@ -25,24 +28,39 @@ type handlerQueue struct {
 type handlerCall struct {
 	// Becomes true when the app takes its handler away: it is not called any more then, even for what waits already.
 	isRemoved *bool
-	call      func()
+	// The call's share of the bytes of the message it is for.
+	size int
+	call func()
 }
 
-// hasRoom says whether the handler calls of one more message may be queued: they fit under the limit, or nothing is waiting
-// (so a message with more handlers than the limit is not held back for good).
-func (q *handlerQueue) hasRoom(calls int) bool {
-	return len(q.calls) == 0 || len(q.calls)+calls <= q.limit
+// hasRoom says whether the handler calls of one more message, of size bytes, may be queued: they fit under the limits, or
+// nothing is waiting (so a message with more handlers than the limit is not held back for good).
+func (q *handlerQueue) hasRoom(calls, size int) bool {
+	return len(q.calls) == 0 || len(q.calls)+calls <= q.limit && q.bytes+int64(size) <= q.maxBytes
+}
+
+// shareOf is what each call counts for when a message of size bytes is shared by its calls.
+func shareOf(size, calls int) int {
+	if calls == 0 || size == 0 {
+		return 0
+	}
+	return (size-1)/calls + 1
 }
 
 // hasCaughtUp is true once the app has worked off at least half of what may wait. When it has not, onCaughtUp tells once it
 // has.
 func (q *handlerQueue) hasCaughtUp() bool {
-	q.isTelling = len(q.calls) > q.limit/2
+	q.isTelling = !q.isHalfDone()
 	return !q.isTelling
+}
+
+func (q *handlerQueue) isHalfDone() bool {
+	return len(q.calls) <= q.limit/2 && q.bytes <= q.maxBytes/2
 }
 
 func (q *handlerQueue) add(call handlerCall) {
 	q.calls = append(q.calls, call)
+	q.bytes += int64(call.size)
 	if !q.isRunning {
 		q.isRunning = true
 		go q.run()
@@ -55,7 +73,8 @@ func (q *handlerQueue) run() {
 		next := q.calls[0]
 		q.calls[0] = handlerCall{} // so that nothing holds on to it
 		q.calls = q.calls[1:]
-		if q.isTelling && len(q.calls) <= q.limit/2 {
+		q.bytes -= int64(next.size)
+		if q.isTelling && q.isHalfDone() {
 			q.isTelling = false
 			q.onCaughtUp()
 		}
@@ -91,13 +110,13 @@ func (h *handlers[T]) remove(removed *handler[T]) {
 	*h = slices.DeleteFunc(slices.Clone(*h), func(other *handler[T]) bool { return other == removed })
 }
 
-// queue queues a call of every handler.
-func (h handlers[T]) queue(q *handlerQueue, value T) {
+// queue queues a call of every handler. The share is what each counts for in the queue (see shareOf).
+func (h handlers[T]) queue(q *handlerQueue, value T, share int) {
 	for _, handler := range h {
-		handler.queue(q, value)
+		handler.queue(q, value, share)
 	}
 }
 
-func (h *handler[T]) queue(q *handlerQueue, value T) {
-	q.add(handlerCall{&h.isRemoved, func() { h.call(value) }})
+func (h *handler[T]) queue(q *handlerQueue, value T, share int) {
+	q.add(handlerCall{&h.isRemoved, share, func() { h.call(value) }})
 }

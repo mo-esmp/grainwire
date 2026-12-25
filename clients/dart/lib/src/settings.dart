@@ -16,6 +16,7 @@ final class Settings {
     Duration reconnectDelay = const Duration(milliseconds: 500),
     Duration maxReconnectDelay = const Duration(seconds: 15),
     this.connectTimeout = const Duration(seconds: 10),
+    this.maxIncomingMessageBytes = 1048576,
     this.commandQos = 1,
     this.inboxQos = 0,
   }) : syncInterval = _positive(syncInterval, 'syncInterval'),
@@ -29,6 +30,7 @@ final class Settings {
     }
 
     _positive(connectTimeout, 'connectTimeout');
+    RangeError.checkValueInInterval(maxIncomingMessageBytes, 4096, 268435460, 'maxIncomingMessageBytes');
     RangeError.checkValueInInterval(commandQos, 1, 2, 'commandQos');
     RangeError.checkValueInInterval(inboxQos, 0, 2, 'inboxQos');
   }
@@ -44,6 +46,9 @@ final class Settings {
   final int reconnectDelay;
   final int maxReconnectDelay;
   final Duration connectTimeout;
+
+  /// The largest MQTT packet the client accepts.
+  final int maxIncomingMessageBytes;
   final int commandQos;
   final int inboxQos;
 

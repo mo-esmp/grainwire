@@ -40,11 +40,16 @@ pub(crate) struct RoomCore {
 
     /// What the app sees of the room. A gap that the last snapshot told of is told to a new reader too.
     pub(crate) snapshot: Snapshot,
+    /// The least the members take in a message, and the most.
+    members_size: usize,
+    max_members_size: usize,
     /// Why the room ended for this client.
     pub(crate) closed_reason: Option<ClosedReason>,
     /// The app's readers, in the order they came.
     queues: BTreeMap<u64, Queue<Update>>,
     max_pending_updates: usize,
+    /// How many bytes the messages may have that those updates came in.
+    max_pending_bytes: u64,
     /// The user channel's first reader. It is there before the app asks for it, so that it misses nothing.
     first_queue: Option<u64>,
 
@@ -109,6 +114,11 @@ enum ReadyCall {
     App(oneshot::Sender<Result<(), Error>>),
 }
 
+/// The least the members take in a message: 20 bytes each and the texts, in any format.
+fn least_size(members: &[Member]) -> usize {
+    members.iter().map(|member| 20 + member.player.len() + member.role.as_ref().map_or(0, String::len)).sum()
+}
+
 impl RoomCore {
     fn new(key: Arc<str>, join_data: Option<Arc<RawValue>>, options: &Options, now: Duration) -> Self {
         let ordering = OrderingOptions {
@@ -116,6 +126,7 @@ impl RoomCore {
             sync_interval: options.sync_interval,
             sync_retry: SYNC_RETRY,
             max_buffered: MAX_BUFFERED,
+            max_buffered_bytes: options.max_waiting_bytes(),
         };
         let nobody = Member { player: String::new(), role: None, status: PresenceStatus::Online };
         Self {
@@ -125,9 +136,12 @@ impl RoomCore {
             is_permanent: false,
             engine: OrderingEngine::new(ordering, now),
             snapshot: Snapshot { view: Data::default(), members: Arc::default(), you: nobody, history_gap: false },
+            members_size: 0,
+            max_members_size: options.max_incoming_message_bytes as usize,
             closed_reason: None,
             queues: BTreeMap::new(),
             max_pending_updates: options.max_pending_updates,
+            max_pending_bytes: options.max_waiting_bytes(),
             first_queue: None,
             joining: None,
             is_attached: false,
@@ -179,15 +193,38 @@ impl RoomCore {
         self.is_accepted = false;
     }
 
-    /// Whether so many updates more may be queued: they fit under the limit with every reader, or nothing waits there (so that
-    /// a snapshot with more replayed events than the limit is not held back for good).
-    fn has_room(&self, updates: usize) -> bool {
-        self.queues.values().all(|queue| queue.len() == 0 || queue.len() + updates <= self.max_pending_updates)
+    /// Whether so many updates more may be queued, of one message of `size` bytes: they fit under the limits with every reader,
+    /// or nothing waits there (so that a snapshot with more replayed events than the limit is not held back for good).
+    fn has_room(&self, updates: usize, size: usize) -> bool {
+        self.queues.values().all(|queue| {
+            let fits = queue.len() + updates <= self.max_pending_updates
+                && queue.bytes() + size as u64 <= self.max_pending_bytes;
+            queue.len() == 0 || fits
+        })
     }
 
     /// True once every reader has worked off at least half of what may wait.
     fn has_caught_up(&self) -> bool {
-        self.queues.values().all(|queue| queue.len() <= self.max_pending_updates / 2)
+        self.queues
+            .values()
+            .all(|queue| queue.len() <= self.max_pending_updates / 2 && queue.bytes() <= self.max_pending_bytes / 2)
+    }
+
+    /// Takes a member's new state into the list. A snapshot lists every member, so a list that would not fit in the largest
+    /// message the client accepts is none that a room can have: the member is left out of it then, until a snapshot has them.
+    fn keep(&mut self, changed: &Member) {
+        let (same, mut members): (Vec<_>, Vec<_>) =
+            self.snapshot.members.iter().cloned().partition(|other| other.player == changed.player);
+        self.members_size -= least_size(&same);
+        let size = least_size(std::slice::from_ref(changed));
+        if changed.status != PresenceStatus::Left && self.members_size + size <= self.max_members_size {
+            members.push(changed.clone());
+            self.members_size += size;
+        }
+        self.snapshot.members = members.into();
+        if self.snapshot.you.player == changed.player {
+            self.snapshot.you = changed.clone();
+        }
     }
 
     /// The first moment at which `tick_room` has something to do, if nothing arrives before.
@@ -461,7 +498,7 @@ impl Core {
             if room.is_closed() {
                 self.wakers.extend(queue.end());
             } else if room.engine.is_ready() {
-                self.wakers.extend(queue.push(Update::Snapshot(room.snapshot.clone())));
+                self.wakers.extend(queue.push(Update::Snapshot(room.snapshot.clone()), 0));
             }
             room.queues.insert(number, queue);
         }
@@ -495,10 +532,11 @@ impl Core {
         }
     }
 
-    fn tell(&mut self, id: RoomId, update: &Update) {
+    /// Gives every reader an update. `size` is its share of the bytes of the message it came in.
+    fn tell(&mut self, id: RoomId, update: &Update, size: usize) {
         if let Some(room) = self.rooms.get_mut(&id) {
             for queue in room.queues.values_mut() {
-                self.wakers.extend(queue.push(update.clone()));
+                self.wakers.extend(queue.push(update.clone(), size));
             }
         }
     }
@@ -731,7 +769,7 @@ impl Core {
         self.forget(id, &key, reason);
         self.finish_ready_waiters(id, &Err(Error::RoomClosed { reason }));
         if tells {
-            self.tell(id, &Update::Closed(info));
+            self.tell(id, &Update::Closed(info), 0);
         }
         self.end_readers(id);
     }
@@ -816,6 +854,7 @@ impl Core {
         };
         let Some(room) = self.rooms.get_mut(&id) else { return };
         room.snapshot = snapshot.clone();
+        room.members_size = least_size(&message.members);
 
         // Pages of history asked for without a position end before what the app has been given: after a first snapshot, a new
         // incarnation or a gap, that is where this snapshot's events begin.
@@ -826,7 +865,8 @@ impl Core {
         }
 
         // The kept events the app missed come first, then the state as it is now. They are queued together or not at all.
-        room.is_skipping = !room.has_room(replayed.len() + 1);
+        let updates = replayed.len() + 1;
+        room.is_skipping = !room.has_room(updates, message.size);
         if room.is_skipping {
             // Only what this snapshot brought and the app did not get is owed. A snapshot that replayed nothing and told of no
             // gap leaves no debt: naming an older place for it would replay events the client never missed.
@@ -836,10 +876,11 @@ impl Core {
             self.start_skipping(id);
         } else {
             room.snapshot_asked_at = None;
+            let share = message.size.div_ceil(updates);
             for kept in replayed {
-                self.tell(id, &Update::Event(kept.into_event(true)));
+                self.tell(id, &Update::Event(kept.into_event(true)), share);
             }
-            self.tell(id, &Update::Snapshot(snapshot));
+            self.tell(id, &Update::Snapshot(snapshot), share);
         }
         self.finish_ready_waiters(id, &Ok(()));
     }
@@ -848,12 +889,7 @@ impl Core {
         let Some(room) = self.rooms.get_mut(&id) else { return };
         let update = if event.name == PRESENCE_EVENT {
             let Some(member) = read_member(event.data.as_str()) else { return };
-            let others = room.snapshot.members.iter().filter(|other| other.player != member.player).cloned();
-            let present = (member.status != PresenceStatus::Left).then(|| member.clone());
-            room.snapshot.members = others.chain(present).collect();
-            if room.snapshot.you.player == member.player {
-                room.snapshot.you = member.clone();
-            }
+            room.keep(&member);
             Update::Presence(member)
         } else if event.name.starts_with('$') {
             return;
@@ -871,8 +907,8 @@ impl Core {
         // stream, so its members stay current, but tells the app nothing until a snapshot can be handed to it. What the app
         // sees is what it sees after a reconnect: events, then a snapshot that carries the effects of the events it missed, then
         // the events after it.
-        if !room.is_skipping && room.has_room(1) {
-            self.tell(id, &update);
+        if !room.is_skipping && room.has_room(1, event.size) {
+            self.tell(id, &update, event.size);
             return;
         }
         // The app is owed an event that the room keeps: the engine then names a place before it, and the snapshot the room

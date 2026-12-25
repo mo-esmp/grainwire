@@ -523,7 +523,7 @@ func Test_what_is_not_MQTT_ends_the_connection(t *testing.T) {
 	}
 }
 
-func Test_a_packet_larger_than_the_client_accepts_ends_the_connection_before_it_is_read(t *testing.T) {
+func Test_C42_a_packet_larger_than_the_client_accepts_ends_the_connection_before_it_is_read(t *testing.T) {
 	t.Parallel()
 	const limit = 5000
 	// 3 bytes before the topic, 3 for it, and 1 for the properties.
@@ -565,7 +565,7 @@ func Test_an_app_can_have_the_client_accept_more(t *testing.T) {
 	d.close()
 }
 
-func Test_the_server_is_told_the_largest_packet_the_client_accepts(t *testing.T) {
+func Test_C42_the_server_is_told_the_largest_packet_the_client_accepts(t *testing.T) {
 	t.Parallel()
 	var told log[uint32]
 	url := scriptedServer(t, func(server *mqttServer) {

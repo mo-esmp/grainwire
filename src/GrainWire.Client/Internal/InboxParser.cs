@@ -213,6 +213,7 @@ internal static class InboxParser
                     After = after,
                     Missed = missed ?? [],
                     Gap = gap,
+                    Size = utf8Json.Length,
                 };
 
             default:
@@ -230,6 +231,7 @@ internal static class InboxParser
                     Seq = sequence,
                     Data = data,
                     History = history,
+                    Size = utf8Json.Length,
                 };
         }
     }

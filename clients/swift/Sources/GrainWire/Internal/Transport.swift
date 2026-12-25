@@ -19,6 +19,8 @@ struct TransportRequest: Sendable {
     var keepAlive: Duration
     /// How long the network and the server may take to accept the connection.
     var connectTimeout: Duration
+    /// The size of the largest MQTT packet to accept. The server is told, and a larger one ends the connection.
+    var largestPacket: Int
     /// Called with the payload of every message, one at a time and in order, from any thread.
     var onMessage: @Sendable (Data) -> Void
     /// Called once when an open connection has ended without ``TransportConnection/close()``, from any thread, after the last

@@ -688,7 +688,7 @@ async fn c23_gives_a_new_client_the_notices_kept_while_the_user_had_nothing_open
 }
 
 #[tokio::test]
-async fn reconnects_and_goes_on_after_a_message_larger_than_it_accepts() {
+async fn c42_reconnects_and_goes_on_after_a_message_larger_than_it_accepts() {
     let host = host().await;
     let player = format!("user-{}", new_id());
     let options = options().max_incoming_message_bytes(4096).reconnect_delay(Duration::from_millis(100));

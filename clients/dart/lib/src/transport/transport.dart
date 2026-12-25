@@ -11,6 +11,7 @@ final class TransportRequest {
     required this.url,
     required this.clientId,
     required this.keepAlive,
+    required this.largestPacket,
     required this.onMessage,
     required this.onClosed,
   });
@@ -18,6 +19,9 @@ final class TransportRequest {
   final Uri url;
   final String clientId;
   final Duration keepAlive;
+
+  /// The size of the largest MQTT packet to accept. The server is told, and a larger one ends the connection.
+  final int largestPacket;
 
   /// Called with the payload of every message that arrives, in order.
   final void Function(Uint8List payload) onMessage;
@@ -41,6 +45,9 @@ abstract interface class TransportConnection {
 
   /// Publishes JSON text. Does nothing on a connection that has just ended.
   void publish(String topic, String payload, int qos);
+
+  /// How many published messages the server has not acknowledged yet.
+  int get unacknowledged;
 
   /// Completes when the server has answered a ping.
   Future<void> ping();

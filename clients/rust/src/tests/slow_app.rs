@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use tokio::time::sleep;
 
 use super::scripted::{
-    Acceptance, Gateway, JOINED, RESYNCED, Seen, changed, line, missed, ok, requesting, settle, snapshot, syncing,
-    value_in, watch,
+    Acceptance, Gateway, JOINED, RESYNCED, Seen, changed, line, missed, ok, requesting, settle, sized, snapshot,
+    syncing, value_in, watch,
 };
 use crate::{Client, Options, Room, Update, Updates};
 
@@ -59,6 +59,75 @@ async fn updates_that_wait_for_a_busy_app_are_limited_and_the_room_carries_on_fr
     want.extend(["S50".to_owned(), "E51#51".to_owned()]);
     assert_eq!(seen.all(), want);
     assert_eq!(value_in(&room.snapshot()), 50);
+}
+
+#[tokio::test(start_paused = true)]
+async fn updates_that_wait_for_a_busy_app_are_limited_by_the_size_of_their_messages_too() {
+    let g = Gateway::new();
+    let options = Options::new().max_incoming_message_bytes(4096);
+    let (_client, _room, updates) = g.joined(options, &first()).await;
+
+    // 16 times 4,096 bytes may wait: 16 of these events, and not 17.
+    for seq in 1..=30 {
+        g.deliver(&sized(&changed("e1", seq, i64::try_from(seq).unwrap(), ""), 4000)).await;
+    }
+    let seen = watch(updates).await;
+    let mut want = vec!["S0".to_owned()];
+    want.extend((1..=16).map(|seq| format!("E{seq}#{seq}")));
+    assert_eq!(seen.all(), want);
+    let syncs = g.sent("sys/sync");
+    assert_eq!(syncs.len(), 1);
+    assert_eq!(syncs[0].body["seq"], -1);
+    g.deliver(&snapshot("e1", 30, 30, "")).await;
+    g.reply(&syncs[0], RESYNCED).await;
+
+    // What was read makes room again.
+    want.push("S30".to_owned());
+    for seq in 31..=60 {
+        g.deliver(&sized(&changed("e1", seq, i64::try_from(seq).unwrap(), ""), 4000)).await;
+        want.push(format!("E{seq}#{seq}"));
+    }
+    assert_eq!(seen.all(), want);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_snapshot_counts_for_what_waits_too_and_the_events_it_replays_share_its_size() {
+    let g = Gateway::new();
+    let options = Options::new().max_incoming_message_bytes(4096);
+    let (_client, _room, updates) = g.joined(options, &snapshot("e1", 0, 0, r#""h":0"#)).await;
+    let mut want = vec!["S0".to_owned()];
+    for at in 1..=20 {
+        let catch_up = format!(r#""h":{at},"after":{},{}"#, at - 1, missed(&[(at, i64::try_from(at).unwrap())]));
+        g.deliver(&sized(&snapshot("e1", at, i64::try_from(at).unwrap(), &catch_up), 4000)).await;
+        if at <= 16 {
+            want.extend([format!("E{at}h{at}r"), format!("S{at}")]);
+        }
+    }
+    let seen = watch(updates).await;
+    assert_eq!(seen.all(), want);
+    assert_eq!(g.sent("sys/sync").last().unwrap().body["h"], 16);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_app_has_caught_up_once_half_of_the_updates_and_half_of_their_bytes_are_read() {
+    // By size: 16 times 4,096 bytes may wait, and 8 of these events have fewer than half. By count: 3 are half of 6.
+    for (limit, size, waiting, left) in [(1000, 4000, 16, 8), (6, 200, 6, 3)] {
+        let g = Gateway::new();
+        let options = Options::new().max_incoming_message_bytes(4096).max_pending_updates(limit);
+        let (_client, _room, mut updates) = g.joined(options, &first()).await;
+        updates.next().await.unwrap();
+        for seq in 1..=waiting + 1 {
+            g.deliver(&sized(&changed("e1", seq, 0, ""), size)).await;
+        }
+        for _ in left + 1..waiting {
+            updates.next().await.unwrap();
+        }
+        settle().await;
+        assert!(g.sent("sys/sync").is_empty(), "{size}");
+        updates.next().await.unwrap();
+        settle().await;
+        assert_eq!(g.sent("sys/sync").len(), 1, "{size}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

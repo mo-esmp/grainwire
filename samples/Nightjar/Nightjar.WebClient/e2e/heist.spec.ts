@@ -281,6 +281,11 @@ test("two players bring the Lark out, although one drops out on the way, and nei
     },
   );
 
+  // Safari draws nothing while it builds a shader. All rooms and every light share a few dozen: a light that comes and
+  // goes in the scene, instead of getting dark, would make them some three hundred.
+  for (const page of [inside, outside])
+    expect(await page.locator("#debug").evaluate(({ dataset }) => Number(dataset.shaders))).toBeLessThan(80);
+
   // What came over the wire by now, snapshots after the reconnect included. A page can hide nothing it was sent.
   const [toAgent, toHacker] = [agent.heard(), hacker.heard()];
   expect(toAgent).toContain('"symbols":[');

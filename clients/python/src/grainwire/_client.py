@@ -48,6 +48,7 @@ class GrainWireClient:
         command_qos: int = 1,
         inbox_qos: int = 0,
         max_pending_handler_calls: int = 1000,
+        max_incoming_message_bytes: int = 1_048_576,
         on_handler_error: Callable[[Exception], None] = log_handler_error,
     ) -> "GrainWireClient":
         """Connects to a gateway. The client then keeps the connection up: it reconnects by itself until ``close()``.
@@ -79,6 +80,10 @@ class GrainWireClient:
         :param max_pending_handler_calls: How many handler calls may wait for the app. Once this many wait, a room skips
             ahead: it calls no handlers for its events until the app has caught up, and then carries on from a fresh
             snapshot, as after a reconnect. Events the room keeps are not lost: they are replayed before that snapshot.
+        :param max_incoming_message_bytes: The largest MQTT packet the client accepts, which bounds the largest
+            snapshot, event or reply: 1 MiB by default, from 4,096 to 268,435,460 bytes. The server is told the limit. A
+            larger packet ends the connection, and the client reconnects. The messages that wait for a slow app have 16
+            times as many bytes at most, and so have the events of a room that wait for a missing one.
         :param on_handler_error: Called when a handler raises. The client carries on with the next handler. Unless the
             app sets this, the error goes to the logger ``grainwire``.
         :raises ConnectError: The connection cannot be made.
@@ -100,6 +105,7 @@ class GrainWireClient:
             command_qos=command_qos,
             inbox_qos=inbox_qos,
             max_pending_handler_calls=max_pending_handler_calls,
+            max_incoming_message_bytes=max_incoming_message_bytes,
             on_handler_error=on_handler_error,
         )
         client = cls(ClientCore(settings, MqttConnection))

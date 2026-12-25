@@ -12,6 +12,8 @@ internal fun interface Transport {
  * What a connection needs to know.
  *
  * @property connectTimeout How long the network and the server may take to accept the connection, in milliseconds.
+ * @property largestPacket The size of the largest MQTT packet to accept. The server is told, and a larger one ends the
+ * connection.
  * @property onMessage Called with the payload of every message, one at a time and in order, on any thread. While it does
  * not return, nothing more is read from the network.
  * @property onClosed Called once when an open connection has ended without [TransportConnection.close], on any thread,
@@ -22,6 +24,7 @@ internal class TransportRequest(
     val clientId: String,
     val keepAliveSeconds: Int,
     val connectTimeout: Long,
+    val largestPacket: Int,
     val onMessage: (TransportConnection, ByteArray) -> Unit,
     val onClosed: (TransportConnection, Int?) -> Unit,
 )
@@ -44,6 +47,9 @@ internal interface TransportConnection {
 
     /** Sends a message. It is lost when the connection has ended. */
     fun publish(topic: String, payload: ByteArray, qos: Int)
+
+    /** How many messages were sent that the server has not acknowledged yet. */
+    val unacknowledged: Int
 
     /** Asks the server for a sign of life. Returns when it has answered; may never return when it does not. */
     suspend fun probe()

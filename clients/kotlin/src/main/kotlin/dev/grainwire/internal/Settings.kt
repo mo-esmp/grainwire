@@ -19,6 +19,13 @@ internal class Settings(url: String, options: GrainWireOptions) {
     val reconnectDelay = positive(options.reconnectDelay, "reconnectDelay")
     val maxReconnectDelay = positive(options.maxReconnectDelay, "maxReconnectDelay")
     val connectTimeout = positive(options.connectTimeout, "connectTimeout")
+    val maxIncomingMessageBytes = options.maxIncomingMessageBytes
+
+    /**
+     * The most bytes that may wait for the app, and in each room for a missing event: a few of the largest messages, so that
+     * one of them never fills it alone.
+     */
+    val maxWaitingBytes = 16L * maxIncomingMessageBytes
     val commandQos = options.commandQos
     val inboxQos = options.inboxQos
     val handlerDispatcher: CoroutineDispatcher = AppDispatcher(options.handlerDispatcher)
@@ -30,6 +37,9 @@ internal class Settings(url: String, options: GrainWireOptions) {
         val scheme = this.url.scheme?.lowercase()
         require((scheme == "ws" || scheme == "wss") && !this.url.host.isNullOrEmpty()) {
             "url must be a ws:// or wss:// address, not $url"
+        }
+        require(maxIncomingMessageBytes in 4_096..268_435_460) {
+            "maxIncomingMessageBytes must be 4096 to 268435460, not $maxIncomingMessageBytes"
         }
         require(commandQos in 1..2) { "commandQos must be 1 or 2, not $commandQos" }
         require(inboxQos in 0..2) { "inboxQos must be 0, 1 or 2, not $inboxQos" }

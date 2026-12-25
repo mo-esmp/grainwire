@@ -48,6 +48,7 @@ final class EventMessage extends InboxMessage {
     required this.seq,
     this.h,
     this.data,
+    this.size = 0,
   }) : super(room);
 
   final String name;
@@ -58,6 +59,9 @@ final class EventMessage extends InboxMessage {
   /// The event's position in the room's history, when the room keeps it.
   final int? h;
   final Object? data;
+
+  /// How many bytes the message has.
+  final int size;
 }
 
 /// A kept event as it is sent again: in the catch-up of a snapshot, or in a page of history.
@@ -162,17 +166,17 @@ InboxMessage? readMessage(List<int> payload) {
     return null;
   }
 
-  return messageOf(value);
+  return messageOf(value, payload.length);
 }
 
-/// The message in a decoded JSON value; see [readMessage].
-InboxMessage? messageOf(Object? value) {
+/// The message in a decoded JSON value that was [size] bytes long; see [readMessage].
+InboxMessage? messageOf(Object? value, [int size = 0]) {
   if (value case {'t': final String type, 'room': final String room}) {
     return switch (type) {
       r'$snapshot' => _snapshot(room, value),
       r'$reply' => _reply(room, value),
       r'$closed' => _closed(room, value),
-      _ => _event(type, room, value),
+      _ => _event(type, room, value, size),
     };
   }
 
@@ -203,7 +207,7 @@ List<KeptEvent> keptEventsOf(Object? value) => switch (value) {
   _ => const [],
 };
 
-EventMessage? _event(String type, String room, Map<Object?, Object?> value) => switch (value) {
+EventMessage? _event(String type, String room, Map<Object?, Object?> value, int size) => switch (value) {
   {'ri': final String ri, 'se': final String se, 'seq': final int seq} => EventMessage(
     room: room,
     name: type,
@@ -212,6 +216,7 @@ EventMessage? _event(String type, String room, Map<Object?, Object?> value) => s
     seq: seq,
     h: _int(value['h']),
     data: value['d'],
+    size: size,
   ),
   _ => null,
 };

@@ -11,6 +11,7 @@ final class OrderingOptions {
     this.syncInterval = 15000,
     this.syncRetry = 2000,
     this.maxBuffered = 2000,
+    this.maxBufferedBytes = 16 * 1048576,
   });
 
   /// How long to wait for a missing event before asking the server for a snapshot.
@@ -24,6 +25,9 @@ final class OrderingOptions {
 
   /// Events held while waiting for a missing one.
   final int maxBuffered;
+
+  /// The most bytes those events may have. One event is held whatever its size.
+  final int maxBufferedBytes;
 }
 
 /// What the client does with something that arrived, or because time has passed.
@@ -88,6 +92,7 @@ final class OrderingEngine {
   int _position = 0;
   bool _hasBaseline = false;
   List<EventMessage> _buffer = [];
+  int _bufferedBytes = 0;
   int? _waitingSince;
   int _lastSyncAt = _never;
   int _lastActivityAt;
@@ -296,19 +301,31 @@ final class OrderingEngine {
       for (final event in _buffer)
         if (event.ri == _ri && event.se == _se && event.seq > _position) event,
     ];
+    _bufferedBytes = _buffer.fold(0, (bytes, event) => bytes + event.size);
+  }
+
+  /// Takes one event out of the buffer.
+  EventMessage _take(int index) {
+    final event = _buffer.removeAt(index);
+    _bufferedBytes -= event.size;
+    return event;
   }
 
   void _hold(EventMessage event) {
     if (_buffer.any((held) => held.ri == event.ri && held.se == event.se && held.seq == event.seq)) return;
     _buffer.add(event);
-    if (_buffer.length > _options.maxBuffered) _buffer.removeAt(0);
+    _bufferedBytes += event.size;
+    while (_buffer.length > _options.maxBuffered ||
+        (_bufferedBytes > _options.maxBufferedBytes && _buffer.length > 1)) {
+      _take(0);
+    }
   }
 
   void _drain(List<OrderingAction> actions) {
     while (_buffer.isNotEmpty) {
       final index = _buffer.indexWhere((e) => e.ri == _ri && e.se == _se && e.seq == _position + 1);
       if (index < 0) return;
-      final event = _buffer.removeAt(index);
+      final event = _take(index);
       _position = event.seq;
       _reached(event);
       actions.add(ApplyEvent(event));

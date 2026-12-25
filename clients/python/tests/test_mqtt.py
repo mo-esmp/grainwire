@@ -14,6 +14,8 @@ from grainwire import _mqtt as mqtt
 from grainwire._connection import MqttConnection
 from grainwire._transport import Accepted, TransportRequest
 
+MAX_PACKET = 268_435_460
+
 # Packets
 
 
@@ -27,16 +29,18 @@ def test_a_packets_size_takes_as_many_bytes_as_it_needs() -> None:
     ]:
         packet = mqtt.publish_packet("a", bytes(size - 4), 0, 0)
         assert packet[: len(header)] == header
-        [(first, body)] = mqtt.PacketReader().read(packet)
+        [(first, body)] = mqtt.PacketReader(MAX_PACKET).read(packet)
         assert len(body) == size
         assert mqtt.read_publish(first, body) == (0, 0, bytes(size - 4))
 
 
 def test_the_packets_of_a_client_are_what_the_specification_says() -> None:
-    assert mqtt.connect_packet("id", "alice", "ü", 60) == (
-        b"\x10\x1a\x00\x04MQTT\x05\xc2\x00\x3c\x00\x00\x02id\x00\x05alice\x00\x02\xc3\xbc"
+    assert mqtt.connect_packet("id", "alice", "ü", 60, 0x01020304) == (
+        b"\x10\x1f\x00\x04MQTT\x05\xc2\x00\x3c\x05\x27\x01\x02\x03\x04\x00\x02id\x00\x05alice\x00\x02\xc3\xbc"
     )
-    assert mqtt.connect_packet("id", "", None, 60) == b"\x10\x11\x00\x04MQTT\x05\x82\x00\x3c\x00\x00\x02id\x00\x00"
+    assert mqtt.connect_packet("id", "", None, 60, 4096) == (
+        b"\x10\x16\x00\x04MQTT\x05\x82\x00\x3c\x05\x27\x00\x00\x10\x00\x00\x02id\x00\x00"
+    )
     assert mqtt.subscribe_packet(258, "a/b", 2) == b"\x82\x09\x01\x02\x00\x00\x03a/b\x02"
     assert mqtt.publish_packet("a", b"xy", 0, 0) == b"\x30\x06\x00\x01a\x00xy"
     assert mqtt.publish_packet("a", b"xy", 1, 7) == b"\x32\x08\x00\x01a\x00\x07\x00xy"
@@ -44,7 +48,7 @@ def test_the_packets_of_a_client_are_what_the_specification_says() -> None:
     assert mqtt.acknowledgement(mqtt.PUBACK, 7) == b"\x40\x02\x00\x07"
     assert mqtt.acknowledgement(mqtt.PUBREL, 7) == b"\x62\x02\x00\x07"
     with pytest.raises(ValueError, match="too long"):
-        mqtt.connect_packet("id", "a" * 65_536, None, 60)
+        mqtt.connect_packet("id", "a" * 65_536, None, 60, 4096)
 
 
 def test_packets_are_found_however_they_are_cut() -> None:
@@ -52,7 +56,7 @@ def test_packets_are_found_however_they_are_cut() -> None:
     data = b"".join(packets)
     cuts = random.Random(1)
     for _ in range(200):
-        reader = mqtt.PacketReader()
+        reader = mqtt.PacketReader(MAX_PACKET)
         found: list[bytes] = []
         start = 0
         while start < len(data):
@@ -60,6 +64,21 @@ def test_packets_are_found_however_they_are_cut() -> None:
             found += [mqtt.read_publish(first, body)[2] for first, body in reader.read(data[start:end])]
             start = end
         assert found == [bytes([i]) * size for i, size in enumerate([0, 5, 200, 20_000, 1], 1)]
+
+
+def test_C42_a_packet_larger_than_the_client_accepts_is_an_error_before_it_is_there() -> None:
+    largest = mqtt.publish_packet("t", bytes(4096 - 3 - 4), 0, 0)
+    assert len(largest) == 4096
+    [(first, body)] = mqtt.PacketReader(4096).read(largest)
+    assert len(mqtt.read_publish(first, body)[2]) == 4096 - 3 - 4
+    larger = mqtt.publish_packet("t", bytes(4096 - 3 - 3), 0, 0)
+    for start in [larger, larger[:3], b"\x20\xff\xff\xff\x7f"]:
+        with pytest.raises(mqtt.MalformedPacketError):
+            list(mqtt.PacketReader(4096).read(start))
+    reader = mqtt.PacketReader(4096)
+    assert list(reader.read(larger[:2])) == []
+    with pytest.raises(mqtt.MalformedPacketError):
+        list(reader.read(larger[2:3]))
 
 
 PROPERTIES = (
@@ -107,7 +126,7 @@ def test_a_packet_that_ends_too_early_is_malformed_and_nothing_worse() -> None:
     with pytest.raises(mqtt.MalformedPacketError):
         mqtt.read_suback(b"\x00\x01\x00")
     with pytest.raises(mqtt.MalformedPacketError):
-        list(mqtt.PacketReader().read(b"\x30\xff\xff\xff\xff\x01"))
+        list(mqtt.PacketReader(MAX_PACKET).read(b"\x30\xff\xff\xff\xff\x01"))
 
 
 # A connection
@@ -120,7 +139,7 @@ class Server:
 
     def __init__(self, socket: ServerConnection) -> None:
         self._socket = socket
-        self._reader = mqtt.PacketReader()
+        self._reader = mqtt.PacketReader(MAX_PACKET)
         self._packets: list[tuple[int, bytes]] = []
 
     async def next(self, type: int) -> bytes:
@@ -158,7 +177,9 @@ class Client:
         self.messages: list[bytes] = []
         self.closed: list[int | None] = []
         self.connection = MqttConnection(
-            TransportRequest(f"ws://127.0.0.1:{port}", "id", 60, None, self.messages.append, self.closed.append)
+            TransportRequest(
+                f"ws://127.0.0.1:{port}", "id", 60, MAX_PACKET, None, self.messages.append, self.closed.append
+            )
         )
 
     async def open(self) -> Accepted:

@@ -43,6 +43,13 @@ func changed(se string, seq, value int, extra ...string) string {
 		testRoom, se, seq, value, more(extra))
 }
 
+// sized is a message that has so many bytes, with something in it that the client ignores.
+func sized(message string, size int) string {
+	const start, end = `,"pad":"`, `"}`
+	message = strings.TrimSuffix(message, "}")
+	return message + start + strings.Repeat("x", size-len(message)-len(start)-len(end)) + end
+}
+
 func more(extra []string) string {
 	if len(extra) == 0 {
 		return ""

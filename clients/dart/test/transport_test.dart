@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:grainwire/grainwire.dart';
 import 'package:grainwire/src/transport/mqtt_transport.dart';
@@ -70,6 +71,57 @@ final class Network {
   }
 }
 
+/// One connection to a server that the test plays itself: the MQTT packets the client sent, and a way to send it bytes.
+final class PlayedConnection {
+  PlayedConnection(this._socket) {
+    _socket.listen((data) {
+      _bytes.addAll(data as List<int>);
+      // All the packets here are short, with a length of one byte.
+      while (_bytes.length >= 2 && _bytes.length >= 2 + _bytes[1]) {
+        packets.add(_bytes.sublist(0, 2 + _bytes[1]));
+        _bytes.removeRange(0, 2 + _bytes[1]);
+      }
+    }, onDone: closed.complete);
+  }
+
+  final WebSocket _socket;
+  final List<int> _bytes = [];
+  final List<List<int>> packets = [];
+  final Completer<void> closed = Completer();
+
+  void send(List<int> bytes) => _socket.add(bytes);
+
+  /// Accepts the connection and the subscription to the inbox.
+  Future<void> accept() async {
+    send([0x20, 3, 0, 0, 0]);
+    await until(() => packets.length > 1, 'the subscription');
+    send([0x90, 4, packets[1][2], packets[1][3], 0, 0]);
+  }
+
+  Future<void> close() => _socket.close();
+}
+
+/// A message of this many bytes in all, for a topic "a", at QoS 1 with packet id 9.
+Uint8List message(int size) {
+  final length = size - 4;
+  return Uint8List(size)
+    ..setAll(0, [0x32, length & 0x7f | 0x80, (length >> 7) & 0x7f | 0x80, length >> 14])
+    ..setAll(4, [0, 1, 0x61, 0, 9, 0]);
+}
+
+/// Whether [part] is somewhere in [whole].
+bool holds(List<int> whole, List<int> part) =>
+    [for (var at = 0; at + part.length <= whole.length; at++) whole.sublist(at, at + part.length).join(',')]
+        .contains(part.join(','));
+
+Future<void> until(bool Function() condition, String what) async {
+  final waited = Stopwatch()..start();
+  while (!condition()) {
+    if (waited.elapsed.inSeconds >= 10) fail('Timed out waiting for: $what');
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
 void main() {
   late final int server;
 
@@ -114,6 +166,115 @@ void main() {
     expect((network.opened, network.closed), (2, 1));
   });
 
+  group('the largest message a client accepts', () {
+    late HttpServer played;
+    late List<PlayedConnection> connections;
+
+    setUp(() async {
+      connections = [];
+      played = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      played.listen((request) async {
+        final socket = await WebSocketTransformer.upgrade(request, protocolSelector: (_) => 'mqtt');
+        connections.add(PlayedConnection(socket));
+      });
+    });
+
+    tearDown(() async {
+      for (final connection in connections) {
+        await connection.close();
+      }
+
+      await played.close(force: true);
+    });
+
+    Future<GrainWireClient> connect(int largest) => GrainWireClient.connect(
+      url: Uri.parse('ws://127.0.0.1:${played.port}/mqtt'),
+      clientId: 'c1',
+      reconnectDelay: const Duration(milliseconds: 10),
+      maxIncomingMessageBytes: largest,
+    );
+
+    Future<PlayedConnection> arrived(int number) async {
+      await until(
+        () => connections.length >= number && connections[number - 1].packets.isNotEmpty,
+        'connection $number',
+      );
+      return connections[number - 1];
+    }
+
+    test('C42: is announced, and a larger one ends the connection as soon as its length is there', () async {
+      final connecting = connect(20000);
+      final first = await arrived(1);
+      // The Maximum Packet Size property of the CONNECT.
+      expect(holds(first.packets[0], [0x27, 0, 0, 0x4e, 0x20]), isTrue);
+      await first.accept();
+      final client = await connecting;
+      addTearDown(client.close);
+      final states = <ClientState>[];
+      client.onStateChange(states.add);
+
+      // One of exactly that size, in two parts, which the client acknowledges.
+      final exact = message(20000);
+      first
+        ..send(exact.sublist(0, 7000))
+        ..send(exact.sublist(7000));
+      await until(() => first.packets.any((packet) => packet[0] == 0x40 && packet[3] == 9), 'the acknowledgement');
+
+      // Of a larger one only the start arrives.
+      first.send(message(20001).sublist(0, 10));
+      await (await arrived(2)).accept();
+      await until(() => states.length == 2, 'the new connection');
+      expect(states, [ClientState.reconnecting, ClientState.connected]);
+      await first.closed.future.timeout(const Duration(seconds: 10));
+    });
+
+    test('C42: cannot be exceeded while connecting either', () async {
+      final connecting = connect(20000);
+      final refused = expectLater(
+        connecting,
+        throwsA(
+          isA<ConnectException>().having(
+            (error) => error.message,
+            'message',
+            'The server sent a message of 20001 bytes, and maxIncomingMessageBytes is 20000.',
+          ),
+        ),
+      );
+      (await arrived(1)).send(message(20001));
+      await refused;
+    });
+  });
+
+  test('messages count as waiting for the network until the server acknowledges them', () async {
+    final played = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => played.close(force: true));
+    final arriving = played.first.then(WebSocketTransformer.upgrade).then(PlayedConnection.new);
+    final connection = mqttTransport(
+      TransportRequest(
+        url: Uri.parse('ws://127.0.0.1:${played.port}/mqtt'),
+        clientId: 'c1',
+        keepAlive: const Duration(seconds: 60),
+        largestPacket: 1048576,
+        onMessage: (_) {},
+        onClosed: (_) {},
+      ),
+    );
+    addTearDown(connection.close);
+    final opening = connection.open('alice', null);
+    final server = await arriving;
+    await until(() => server.packets.isNotEmpty, 'the CONNECT');
+    server.send([0x20, 3, 0, 0, 0]);
+    await opening;
+    connection
+      ..publish('a', '{}', 1)
+      ..publish('a', '{}', 1);
+    expect(connection.unacknowledged, 2);
+    await until(() => server.packets.length == 3, 'both messages');
+    final sent = server.packets[1];
+    server.send([0x40, 2, sent[5], sent[6]]);
+    await until(() => connection.unacknowledged == 1, 'the acknowledgement of one');
+  });
+
   test('the reason the server gives for closing arrives', () async {
     final closed = Completer<int?>();
     final connection = mqttTransport(
@@ -121,6 +282,7 @@ void main() {
         url: Uri.parse('ws://127.0.0.1:$server/mqtt'),
         clientId: '0123456789abcdef0123456789abcdef',
         keepAlive: const Duration(seconds: 60),
+        largestPacket: 1048576,
         onMessage: (_) {},
         onClosed: closed.complete,
       ),

@@ -93,6 +93,12 @@ fun changed(seq: Int, value: Int, se: String = "e1", h: Long? = null) = json(
     "d" to value(value),
 )
 
+/** A message that has this many bytes, with something in it that the client ignores. */
+fun sized(message: JsonObject, bytes: Int): JsonObject {
+    val length = JsonObject(message + ("pad" to JsonPrimitive(""))).toString().length
+    return JsonObject(message + ("pad" to JsonPrimitive("x".repeat(bytes - length))))
+}
+
 /** The answers a gateway gives most often. */
 val joinedReply = json("status" to "ok", "code" to "joined")
 val resynced = json("status" to "ok", "code" to "resynced")
@@ -108,7 +114,7 @@ class Published(val topic: String, val body: JsonObject, val qos: Int, val at: L
 /** A connection the client asked for. The test decides what comes of it. */
 internal class ScriptedConnection(
     private val gateway: ScriptedGateway,
-    private val request: TransportRequest,
+    val request: TransportRequest,
     /** When the client asked for it. */
     val at: Long,
 ) : TransportConnection {
@@ -168,6 +174,8 @@ internal class ScriptedConnection(
         gateway.published.add(Published(topic, body, qos, gateway.now))
     }
 
+    override val unacknowledged: Int get() = gateway.unacknowledged
+
     override suspend fun probe() {
         probes++
         if (!gateway.answersProbes) CompletableDeferred<Unit>().await()
@@ -214,6 +222,9 @@ internal class ScriptedGateway {
     val connections = mutableListOf<ScriptedConnection>()
     val published = mutableListOf<Published>()
     var answersProbes = true
+
+    /** How many of the client's messages wait for an acknowledgement, as the connection says. */
+    var unacknowledged = 0
 
     /** Whether a connection ends right after its inbox was subscribed, before the client has seen that it was. */
     var endsOnceSubscribed = false
@@ -295,6 +306,9 @@ internal class ScriptedGateway {
     fun sent(path: String): List<Published> = published.filter { it.topic.endsWith("/$path") }
 
     fun deliver(message: JsonObject) = connection.deliver(message.toString().encodeToByteArray())
+
+    /** Delivers a message that has this many bytes, with something in it that the client ignores. */
+    fun deliverSized(message: JsonObject, bytes: Int) = deliver(sized(message, bytes))
 
     fun reply(to: Published, answer: JsonObject, room: String = ROOM) =
         deliver(JsonObject(json("t" to "\$reply", "room" to room, "cmd" to to.cmd) + answer))

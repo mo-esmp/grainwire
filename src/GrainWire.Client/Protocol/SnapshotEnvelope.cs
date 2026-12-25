@@ -42,4 +42,7 @@ public sealed record SnapshotEnvelope : InboxEnvelope
     /// and are not in this snapshot.
     /// </summary>
     public bool Gap { get; init; }
+
+    /// <summary>How many bytes the message has as JSON.</summary>
+    public int Size { get; init; }
 }

@@ -21,7 +21,7 @@ import java.io.File
 /** The ordering traces that every client's tests run (docs/client-conformance.md says how to read them). */
 class OrderingTracesTest {
     @ParameterizedTest
-    @CsvSource("stream.json, 19", "history.json, 15", "handler-queue.json, 7", "random.json, 300")
+    @CsvSource("stream.json, 22", "history.json, 15", "handler-queue.json, 7", "random.json, 300")
     fun `C33 every ordering trace gives the app what it says`(file: String, count: Int) {
         val traces = Json.parseToJsonElement(File(DIRECTORY, file).readText()).jsonObject.getValue("traces").jsonArray
         assertEquals(count, traces.size)
@@ -58,6 +58,7 @@ class OrderingTracesTest {
                 options.number("syncIntervalMs") ?: defaults.syncInterval,
                 options.number("syncRetryMs") ?: defaults.syncRetry,
                 options.number("maxBuffered")?.toInt() ?: defaults.maxBuffered,
+                options.number("maxBufferedBytes") ?: defaults.maxBufferedBytes,
             ),
             now = 0,
         )
@@ -111,7 +112,7 @@ class OrderingTracesTest {
         silentUntil(last, "after the last step")
     }
 
-    /** The message as the wire has it, read by the client's own parser. */
+    /** The message as the wire has it, read by the client's own parser. It counts for as many bytes as the trace says. */
     private fun message(type: String, fields: JsonElement): InboxMessage {
         val message = fields.jsonObject.toMutableMap()
         message["t"] = JsonPrimitive(type)
@@ -123,7 +124,7 @@ class OrderingTracesTest {
                     JsonArray(missed.jsonArray.map { JsonObject(mapOf("t" to JsonPrimitive("said"), "h" to it)) })
             }
         }
-        return readMessage(JsonObject(message).toString().encodeToByteArray())!!
+        return messageOf(JsonObject(message), fields.jsonObject.number("bytes")?.toInt() ?: 0)!!
     }
 
     private fun shown(actions: List<OrderingAction>): List<String> = actions.flatMap { action ->

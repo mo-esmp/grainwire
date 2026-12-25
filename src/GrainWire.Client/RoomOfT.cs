@@ -75,14 +75,14 @@ public sealed class Room<TView> : Room
         JsonSerializerOptions json = Client.Options.SerializerOptions!;
         Lazy<TView?> view = new(() => Payloads.Deserialize<TView>(data, json));
         _view = view;
-        if (!BeginSnapshotCallsLocked(_snapshotHandlers.Length, action))
+        if (!BeginSnapshotCallsLocked(_snapshotHandlers.Length, action, out int share))
         {
             return;
         }
 
         foreach (Action<TView?, SnapshotInfo> handler in _snapshotHandlers)
         {
-            Client.Callbacks.Enqueue(() => handler(view.Value, info));
+            Client.Callbacks.Enqueue(() => handler(view.Value, info), share);
         }
     }
 }

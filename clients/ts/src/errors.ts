@@ -45,8 +45,9 @@ export class NotConnectedError extends Error {
 }
 
 /**
- * The request was not sent, and trying again would not help: the server does not take it as it is, because the MQTT
- * QoS of `commandQos` is above what the server supports. Nothing changed.
+ * The request was not sent, and trying again at once would not help: the server does not take it as it is, because the
+ * MQTT QoS of `commandQos` is above what the server supports, or 1,000 messages wait for a slow connection already.
+ * Nothing changed.
  */
 export class NotSentError extends Error {
   constructor(message: string) {

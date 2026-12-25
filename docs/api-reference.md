@@ -353,11 +353,11 @@ Connection options:
 | `KeepAlive` | | 15 s | .NET only. The MQTT keep-alive, from 1 s to 65,535 s: a connection that has been quiet this long is checked with a ping, and counts as lost when the server does not answer. |
 | `CommandQoS` | `commandQos` | `AtLeastOnce` / `1` | The MQTT QoS that requests are published with: `QosLevel.AtLeastOnce` (1) or `QosLevel.ExactlyOnce` (2). See [QoS](#qos). |
 | `InboxQoS` | `inboxQos` | `AtMostOnce` / `0` | The MQTT QoS the inbox is subscribed with: `QosLevel.AtMostOnce` (0), `AtLeastOnce` (1) or `ExactlyOnce` (2). See [QoS](#qos). |
-| `MaxIncomingMessageBytes` | | 1,048,576 | Not in TypeScript. The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view or an event can grow past 1 MiB: what does not fit comes again with each join if the room keeps it. |
+| `MaxIncomingMessageBytes` | `maxIncomingMessageBytes` | 1,048,576 | The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view or an event can grow past 1 MiB: what does not fit comes again with each join if the room keeps it. It also bounds [what the client keeps](security.md#what-a-server-can-make-a-client-keep). |
 | `Format` | `format` | `Json` / `"json"` | The format to ask the server for: `WireFormat.Json` / `"json"` or `WireFormat.MessagePack` / `"msgpack"`. See [MessagePack](#messagepack). |
 | `SerializerOptions` | | web defaults | .NET only. How payloads are turned into JSON and back. The default uses camelCase names, which matches the server's default. |
 | `OnHandlerError` | | | .NET only. Called when one of your handlers throws. Without it, such exceptions are ignored. |
-| `MaxPendingHandlerCalls` | | 1000 | .NET only. How many handler calls may wait. Beyond that, the room skips ahead and carries on from a fresh snapshot. Kept events that were skipped are replayed with that snapshot. |
+| `MaxPendingHandlerCalls` | | 1000 | .NET only. How many handler calls may wait, for messages of 16 times `MaxIncomingMessageBytes` in all at most. Beyond that, the room skips ahead and carries on from a fresh snapshot. Kept events that were skipped are replayed with that snapshot. |
 
 #### MessagePack
 

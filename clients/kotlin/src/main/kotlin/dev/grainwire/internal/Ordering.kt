@@ -10,12 +10,14 @@ import kotlin.math.min
  * @property syncInterval A room that has been silent this long is checked against the server.
  * @property syncRetry Minimum time between two sync requests while the client is still behind.
  * @property maxBuffered Events held while waiting for a missing one.
+ * @property maxBufferedBytes The most bytes those events may have. One event is held whatever its size.
  */
 internal class OrderingOptions(
     val gapWait: Long = 250,
     val syncInterval: Long = 15_000,
     val syncRetry: Long = 2_000,
     val maxBuffered: Int = 2_000,
+    val maxBufferedBytes: Long = 16 * 1_048_576,
 )
 
 /** What the client does with something that arrived, or because time has passed. */
@@ -65,6 +67,7 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
 
     private val retired = ArrayDeque<Stream>()
     private val buffer = ArrayList<EventMessage>()
+    private var bufferedBytes = 0L
     private var refused: SnapshotMessage? = null
     private var ri: String? = null
     private var se: String? = null
@@ -305,20 +308,24 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
 
     /** Keeps only the held events that can still follow in the current stream. */
     private fun dropStale() {
-        buffer.removeAll { !it.isCurrent || it.seq <= position }
+        if (buffer.removeAll { !it.isCurrent || it.seq <= position }) bufferedBytes = buffer.sumOf { it.size.toLong() }
     }
+
+    /** Takes one event out of the buffer. */
+    private fun take(index: Int): EventMessage = buffer.removeAt(index).also { bufferedBytes -= it.size }
 
     private fun hold(event: EventMessage) {
         if (buffer.any { it.ri == event.ri && it.se == event.se && it.seq == event.seq }) return
         buffer.add(event)
-        if (buffer.size > options.maxBuffered) buffer.removeAt(0)
+        bufferedBytes += event.size
+        while (buffer.size > options.maxBuffered || (bufferedBytes > options.maxBufferedBytes && buffer.size > 1)) take(0)
     }
 
     private fun drain(actions: MutableList<OrderingAction>) {
         while (true) {
             val index = buffer.indexOfFirst { it.isCurrent && it.seq == position + 1 }
             if (index < 0) return
-            val event = buffer.removeAt(index)
+            val event = take(index)
             advanceTo(event)
             actions.add(ApplyEvent(event))
         }

@@ -206,7 +206,8 @@ First preview.
   The level is a whole heist: a cloakroom, the main hall, a gallery with four paintings, the vault and the way out
   against the clock, with two guards on their round and five puzzles that differ each time.
   It has a short introduction and sound, which is made in code like the pictures, a simple picture for a slow computer,
-  and a desk for the hacker that fits on a phone.
+  and a desk for the hacker that fits on a phone. It builds few shaders, so that it does not stand still in Safari, and
+  a server whose page is not built says how to build it.
 - `GrainWire.Rules`, a new package ([#52](https://github.com/mo-esmp/grainwire/issues/52)): a room whose rules run as
   an HTTP service in any language ([Rules services](docs/rules-services.md)). A room class is one line,
   `[RoomType("chess")] public sealed class ChessRoom : RulesRoomGrain;`, and `gw.AddRules("chess", rules => ...)`
@@ -578,6 +579,25 @@ First preview.
   - Fixed: calls to `SyncAsync` that the app had cancelled, and calls to `UserChannel.GetHistoryAsync` that were
     cancelled before the channel's first snapshot, stayed in memory until the sync was over or the snapshot arrived. An
     app that asked again and again with a short time limit could pile them up.
+- `GrainWire.Client`, `@grainwire/client` and the clients for the other languages: a server can no longer make a client
+  keep more than a known amount of memory ([#90](https://github.com/mo-esmp/grainwire/issues/90)). One option decides it,
+  `MaxIncomingMessageBytes` / `maxIncomingMessageBytes`, 1 MiB by default.
+  [What a server can make a client keep](docs/security.md#what-a-server-can-make-a-client-keep) has the limits, which are
+  the same in every client. Two have the numbers C42 and C43 in
+  [What every client is tested for](docs/client-conformance.md).
+  - `@grainwire/client`: new: the option `maxIncomingMessageBytes`. The server is told the limit, and a larger packet
+    ends the connection. Before, there was no limit in this client. A gateway sends nothing larger than 1 MiB either by
+    default; an app that raised `MaxOutgoingBytes` for larger snapshots must raise this option too.
+  - Changed: the events of a room that wait for a missing one are limited by their size too, to 16 times that option, and
+    not only to 2,000 events.
+  - `GrainWire.Client`: changed: the messages whose handler calls wait for a slow app are limited by their size too, to 16
+    times that option, and not only by `MaxPendingHandlerCalls`.
+  - Changed: the list of a room's members holds no more of them than a snapshot of that size could list. Those left out
+    are still told to the presence handlers, and a snapshot counts anew.
+  - `@grainwire/client`: changed: when 1,000 of the app's messages wait for a slow network, `send()` and `request()` fail
+    with `NotSentError`. They were all kept in memory. The client's own messages, a join say, have as many places again.
+  - `@grainwire/client`: fixed: a presence event with a status that the client does not know showed the member with that
+    status, of any size. The member is online then, as in the other clients.
 - **A client for Flutter and Dart** ([#74](https://github.com/mo-esmp/grainwire/issues/74)): the package `grainwire` in
   [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
   clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a

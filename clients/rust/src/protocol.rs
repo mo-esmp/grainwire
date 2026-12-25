@@ -53,6 +53,8 @@ pub(crate) struct EventMessage {
     /// The event's position in the room's history, or 0 when the room does not keep it.
     pub(crate) h: u64,
     pub(crate) data: Data,
+    /// How many bytes the message has.
+    pub(crate) size: usize,
 }
 
 /// A kept event as it is sent again: in the catch-up of a snapshot, or in a page of history.
@@ -85,6 +87,8 @@ pub(crate) struct SnapshotMessage {
     /// True when kept events between `after` and the first of `missed` may exist and are not in this snapshot.
     pub(crate) gap: bool,
     pub(crate) view: Data,
+    /// How many bytes the message has.
+    pub(crate) size: usize,
 }
 
 /// The answer to a request.
@@ -199,6 +203,7 @@ pub(crate) fn read_message(payload: &[u8]) -> Option<(String, Message)> {
             missed: kept_events(m.missed),
             gap: m.gap.unwrap_or_default(),
             view: Data::new(m.d),
+            size: payload.len(),
         }),
         _ => Message::Event(EventMessage {
             stream: stream?,
@@ -206,6 +211,7 @@ pub(crate) fn read_message(payload: &[u8]) -> Option<(String, Message)> {
             seq: m.seq?,
             h: m.h.unwrap_or_default(),
             data: Data::new(m.d),
+            size: payload.len(),
         }),
     };
     Some((m.room.into_owned(), message))

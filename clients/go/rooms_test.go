@@ -1042,6 +1042,82 @@ func Test_members_follow_presence_and_its_handlers_are_told(t *testing.T) {
 	})
 }
 
+func Test_C43_no_more_members_are_kept_than_a_snapshot_could_list(t *testing.T) {
+	scripted(t, func(g *scriptedGateway) {
+		_, room := g.joined(Options{MaxIncomingMessageBytes: 4096})
+		told := 0
+		room.OnPresence(func(Member) { told++ })
+		member := func(number int, status PresenceStatus) string {
+			return fmt.Sprintf(`{"player":"p%02d%s","status":%q,"role":"abcdefgh"}`, number, strings.Repeat("x", 97), status)
+		}
+		seq := 0
+		present := func(number int, status PresenceStatus) {
+			seq++
+			g.deliver(changed("e1", seq, 0, `"t":"$presence","d":`+member(number, status)))
+		}
+		names := func() []string {
+			var names []string
+			for _, member := range room.Members() {
+				names = append(names, member.Player[:3])
+			}
+			return names
+		}
+		numbered := func(first, last int) []string {
+			var names []string
+			for number := first; number <= last; number++ {
+				names = append(names, fmt.Sprintf("p%02d", number))
+			}
+			return names
+		}
+
+		// Each takes 128 bytes at least, so 32 of them fill a message.
+		for number := range 40 {
+			present(number, StatusOnline)
+		}
+		equal(g, "told", told, 40)
+		equal(g, "members", names(), numbered(0, 31))
+
+		// One that is there changes, one leaves, and another one takes the place.
+		present(5, StatusReconnecting)
+		present(0, StatusLeft)
+		present(50, StatusOnline)
+		present(51, StatusOnline)
+		equal(g, "told", told, 44)
+		equal(g, "members", len(names()), 32)
+		equal(g, "the last ones", names()[30:], []string{"p05", "p50"})
+
+		// A snapshot counts anew.
+		seq = 50
+		g.deliver(snapshotOf("e1", seq, 0, `"members":[`+member(1, StatusOnline)+`]`))
+		for number := 2; number < 40; number++ {
+			present(number, StatusOnline)
+		}
+		equal(g, "members", names(), numbered(1, 32))
+	})
+}
+
+func Test_events_that_wait_for_a_missing_one_are_limited_by_their_size_too(t *testing.T) {
+	scripted(t, func(g *scriptedGateway) {
+		_, room := g.joined(Options{MaxIncomingMessageBytes: 4096})
+		seen := watch(room)
+
+		// 16 times 4,096 bytes may wait: 16 of these events. The first is pushed out by the 17th.
+		want := []string{"S0", "E1#1", "S2"}
+		for seq := 2; seq <= 18; seq++ {
+			g.deliver(sized(changed("e1", seq, seq), 4000))
+			if seq > 2 {
+				want = append(want, fmt.Sprintf("E%d#%d", seq, seq))
+			}
+		}
+		g.deliver(changed("e1", 1, 1))
+		sync := g.untilSent("sys/sync", 1)
+		equal(g, "seq", sync.body["seq"], any(1.0))
+		g.deliver(snapshotOf("e1", 2, 2))
+		g.reply(sync, resyncedReply)
+		equal(g, "seen", *seen, want)
+	})
+}
+
 // Handlers
 
 func Test_a_handler_is_not_called_any_more_once_it_is_removed_even_for_what_waits(t *testing.T) {

@@ -758,6 +758,8 @@ void main() {
       await expectLater(GrainWireClient.connect(url: url, commandQos: 0), throwsRangeError);
       await expectLater(GrainWireClient.connect(url: url, commandQos: 3), throwsRangeError);
       await expectLater(GrainWireClient.connect(url: url, inboxQos: 3), throwsRangeError);
+      await expectLater(GrainWireClient.connect(url: url, maxIncomingMessageBytes: 4095), throwsRangeError);
+      await expectLater(GrainWireClient.connect(url: url, maxIncomingMessageBytes: 268435461), throwsRangeError);
       await expectLater(GrainWireClient.connect(url: url, inboxQos: -1), throwsRangeError);
       await expectLater(GrainWireClient.connect(url: url, gapWait: Duration.zero), throwsArgumentError);
       const tooLong = Duration(minutes: 5, milliseconds: 1);
@@ -911,6 +913,114 @@ void main() {
       expect(waiting.first.value, 'done');
       Outcome(room.request('last'));
       gateway.untilSent('cmd/last', 1);
+    });
+
+    scripted('is not sent when 1,000 messages wait for the network already', (gateway) {
+      final (client: _, :room) = gateway.joined();
+      final waiting = Outcome(room.request('add'));
+      gateway.connection.end();
+      gateway
+        ..pass(500)
+        ..unacknowledged = 1000
+        ..connection.accept();
+
+      // The client's own messages have places of their own: the room is joined again.
+      gateway
+        ..deliver(snapshot)
+        ..reply(gateway.untilSent('sys/join', 2), {'status': 'ok', 'code': 'joined'});
+      expect(() => room.send('add'), throwsA(isA<NotSentException>()));
+      final tooMany = Outcome(room.request('add'));
+      gateway.pass(0);
+      expect(tooMany.value, isA<NotSentException>());
+
+      // One that may have arrived already keeps waiting, and goes out when there is room again.
+      expect(waiting.value, isNull);
+      expect(gateway.sent('cmd/add'), hasLength(1));
+      gateway.unacknowledged = 0;
+      expect(gateway.untilSent('cmd/add', 2).cmd, gateway.sent('cmd/add').first.cmd);
+    });
+
+    scripted('lets the room be joined again later when the network has no place for the join either', (gateway) {
+      final (client: _, :room) = gateway.joined();
+      gateway.connection.end();
+      gateway
+        ..pass(500)
+        ..unacknowledged = 2000
+        ..connection.accept()
+        ..pass(400);
+      expect(gateway.sent('sys/join'), hasLength(1));
+      gateway
+        ..unacknowledged = 0
+        ..untilSent('sys/join', 2);
+      expect(room.isClosed, isFalse);
+    });
+  });
+
+  group('what a server can make the client keep', () {
+    scripted('is limited for the events that wait for a missing one by their size too', (gateway) {
+      final room = gateway.join(gateway.connected(maxIncomingMessageBytes: 4096));
+      final seen = watch(room);
+
+      // 16 times 4,096 bytes may wait: 16 of these events. The first is pushed out by the 17th.
+      for (var seq = 2; seq <= 18; seq++) {
+        gateway.deliverSized(changed(seq, seq), 4000);
+      }
+
+      gateway.deliver(changed(1, 1));
+      final sync = gateway.untilSent('sys/sync', 1);
+      expect(sync.body['seq'], 1);
+      gateway
+        ..deliver(snapshotAt(2, 2))
+        ..reply(sync, {'status': 'ok', 'code': 'resynced', 'ri': 'i1', 'se': 'e1', 'at': 2});
+      expect(seen, ['S0', 'E1#1', 'S2', for (var seq = 3; seq <= 18; seq++) 'E$seq#$seq']);
+    });
+
+    scripted('C43: is not more members than a snapshot could list', (gateway) {
+      final room = gateway.join(gateway.connected(maxIncomingMessageBytes: 4096));
+      var told = 0;
+      room.onPresence((_) => told++);
+      var seq = 0;
+      String player(int number) => 'p${'$number'.padLeft(2, '0')}${'x' * 97}';
+      void present(int number, [String status = 'online']) => gateway.deliver({
+        't': r'$presence',
+        'room': roomKey,
+        'ri': 'i1',
+        'se': 'e1',
+        'seq': ++seq,
+        'd': {'player': player(number), 'status': status, 'role': 'abcdefgh'},
+      });
+      List<String> names() => [for (final member in room.members) member.player.substring(0, 3)];
+
+      // Each takes 128 bytes at least, so 32 of them fill a message.
+      for (var number = 0; number < 40; number++) {
+        present(number);
+      }
+
+      expect(told, 40);
+      expect(names(), [for (var number = 0; number < 32; number++) player(number).substring(0, 3)]);
+
+      // One that is there changes, one leaves, and another one takes the place.
+      present(5, 'reconnecting');
+      present(0, 'left');
+      present(50);
+      present(51);
+      expect(told, 44);
+      expect(names(), hasLength(32));
+      expect(names().skip(30), ['p05', 'p50']);
+
+      // A snapshot counts anew.
+      seq = 50;
+      gateway.deliver({
+        ...snapshotAt(50, 0),
+        'members': [
+          {'player': player(1), 'role': 'abcdefgh', 'status': 'online'},
+        ],
+      });
+      for (var number = 1; number < 40; number++) {
+        present(number);
+      }
+
+      expect(names(), [for (var number = 1; number <= 32; number++) player(number).substring(0, 3)]);
     });
   });
 

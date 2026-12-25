@@ -37,6 +37,8 @@ type roomCore struct {
 	view    json.RawMessage
 	members []Member
 	you     Member
+	// The least the members take in a message.
+	membersSize int
 	// Whether the last snapshot applied told of a gap in the kept events. A handler added later is told too.
 	historyGap bool
 	// Why the room ended for this client; empty while it has not.
@@ -102,6 +104,7 @@ func newRoomCore(client *core, key string, joinData json.RawMessage) *roomCore {
 		joinData: joinData,
 		engine: newOrderingEngine(orderingOptions{
 			gapWait: client.options.GapWait, syncInterval: client.options.SyncInterval, syncRetry: syncRetry, maxBuffered: 2000,
+			maxBufferedBytes: client.options.maxWaitingBytes(),
 		}, client.now()),
 		eventHandlers: map[string]*handlers[Event]{},
 		rejoinDelay:   client.options.ReconnectDelay,
@@ -428,7 +431,7 @@ func (r *roomCore) onSnapshot(call func(Snapshot)) (remove func()) {
 	defer r.client.Unlock()
 	added := r.snapshotHandlers.add(call)
 	if r.engine.isReady() && !r.isClosed() {
-		added.queue(&r.client.handlers, r.snapshot())
+		added.queue(&r.client.handlers, r.snapshot(), 0)
 	}
 	return func() {
 		r.client.Lock()
@@ -625,7 +628,7 @@ func (r *roomCore) close(info ClosedInfo, notify bool) {
 	r.client.forget(r)
 	r.finishReadyWaiters(&RoomClosedError{Reason: info.Reason})
 	if notify {
-		r.closedHandlers.queue(&r.client.handlers, info)
+		r.closedHandlers.queue(&r.client.handlers, info, 0)
 	}
 	r.removeHandlers()
 }
@@ -675,6 +678,10 @@ func (r *roomCore) watchEngine() {
 func (r *roomCore) show(applied *appliedSnapshot) {
 	r.view = applied.view
 	r.members = applied.members
+	r.membersSize = 0
+	for _, member := range r.members {
+		r.membersSize += sizeOf(member)
+	}
 	r.you = applied.you
 	r.historyGap = applied.historyGap
 	r.finishReadyWaiters(nil)
@@ -696,7 +703,7 @@ func (r *roomCore) show(applied *appliedSnapshot) {
 	for _, kept := range applied.replayed {
 		calls += r.handlerCount(kept.T)
 	}
-	r.isSkipping = !queue.hasRoom(max(calls, 1))
+	r.isSkipping = !queue.hasRoom(max(calls, 1), applied.size)
 	if r.isSkipping {
 		// Only what this snapshot brought and the app did not get is owed. A snapshot that replayed nothing and told of no gap
 		// leaves no debt: naming an older place for it would replay events the client never missed.
@@ -708,10 +715,11 @@ func (r *roomCore) show(applied *appliedSnapshot) {
 	}
 
 	r.hasAskedAfresh = false
+	share := shareOf(applied.size, calls)
 	for _, kept := range applied.replayed {
-		r.queue(Event{Name: kept.T, Data: kept.D, HistoryPosition: kept.H, Replayed: true})
+		r.queue(Event{Name: kept.T, Data: kept.D, HistoryPosition: kept.H, Replayed: true}, share)
 	}
-	r.snapshotHandlers.queue(queue, r.snapshot())
+	r.snapshotHandlers.queue(queue, r.snapshot(), share)
 }
 
 func (r *roomCore) give(event *eventMessage) {
@@ -720,32 +728,46 @@ func (r *roomCore) give(event *eventMessage) {
 		if !ok {
 			return
 		}
-		isOther := func(other Member) bool { return other.Player != member.Player }
-		others := make([]Member, 0, len(r.members)+1)
-		for _, other := range r.members {
-			if isOther(other) {
-				others = append(others, other)
-			}
-		}
-		if member.Status != StatusLeft {
-			others = append(others, member)
-		}
-		r.members = others
-		if !isOther(r.you) {
-			r.you = member
-		}
-		if r.canCallHandlers(len(r.presenceHandlers)) {
-			r.presenceHandlers.queue(&r.client.handlers, member)
+		r.keep(member)
+		if calls := len(r.presenceHandlers); r.canCallHandlers(calls, event.size) {
+			r.presenceHandlers.queue(&r.client.handlers, member, shareOf(event.size, calls))
 		}
 	} else if event.name[0] != '$' {
-		if r.canCallHandlers(r.handlerCount(event.name)) {
-			r.queue(Event{Name: event.name, Data: event.data, Seq: event.seq, HistoryPosition: event.h})
+		if calls := r.handlerCount(event.name); r.canCallHandlers(calls, event.size) {
+			r.queue(Event{Name: event.name, Data: event.data, Seq: event.seq, HistoryPosition: event.h}, shareOf(event.size, calls))
 		} else if event.h != 0 {
 			// The app does not get this event, and is owed it, because the room keeps it: the engine then names a place before
 			// it, and the snapshot the room carries on from replays it.
 			r.engine.historyNotGiven(event.h)
 		}
 	}
+}
+
+// keep takes a member's new state into the list. A snapshot lists every member, so a list that would not fit in the largest
+// message the client accepts is none that a room can have: the member is left out of it then, until a snapshot has them.
+func (r *roomCore) keep(changed Member) {
+	others := make([]Member, 0, len(r.members)+1)
+	for _, other := range r.members {
+		if other.Player != changed.Player {
+			others = append(others, other)
+		} else {
+			r.membersSize -= sizeOf(other)
+		}
+	}
+	size := sizeOf(changed)
+	if changed.Status != StatusLeft && r.membersSize+size <= r.client.options.MaxIncomingMessageBytes {
+		others = append(others, changed)
+		r.membersSize += size
+	}
+	r.members = others
+	if r.you.Player == changed.Player {
+		r.you = changed
+	}
+}
+
+// sizeOf is the least a member takes in a message: 20 bytes and the texts, in any format.
+func sizeOf(member Member) int {
+	return 20 + len(member.Player) + len(member.Role)
 }
 
 // Calling the app's handlers
@@ -761,20 +783,21 @@ func (r *roomCore) handlerCount(event string) int {
 	return len(r.handlersOf(event)) + len(r.anyHandlers)
 }
 
-func (r *roomCore) queue(event Event) {
-	r.handlersOf(event.Name).queue(&r.client.handlers, event)
-	r.anyHandlers.queue(&r.client.handlers, event)
+// queue queues the calls of an event's handlers. The share is what each counts for in the queue.
+func (r *roomCore) queue(event Event, share int) {
+	r.handlersOf(event.Name).queue(&r.client.handlers, event, share)
+	r.anyHandlers.queue(&r.client.handlers, event, share)
 }
 
-// canCallHandlers says whether the handler calls of one event may be queued. When the app's handlers are so far behind that
-// they may not, the room starts skipping: it keeps following its stream, so its members and its view stay current, but calls
-// no handlers until a snapshot can be handed to the app. What the app sees is what it sees after a reconnect: events, then a
-// snapshot that carries the effects of the events it missed, then the events after it.
-func (r *roomCore) canCallHandlers(calls int) bool {
+// canCallHandlers says whether the handler calls of one event, of size bytes, may be queued. When the app's handlers are so
+// far behind that they may not, the room starts skipping: it keeps following its stream, so its members and its view stay
+// current, but calls no handlers until a snapshot can be handed to the app. What the app sees is what it sees after a
+// reconnect: events, then a snapshot that carries the effects of the events it missed, then the events after it.
+func (r *roomCore) canCallHandlers(calls, size int) bool {
 	if r.isSkipping {
 		return false
 	}
-	if calls == 0 || r.client.handlers.hasRoom(calls) {
+	if calls == 0 || r.client.handlers.hasRoom(calls, size) {
 		return true
 	}
 	r.isSkipping = true

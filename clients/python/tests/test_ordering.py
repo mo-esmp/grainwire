@@ -38,7 +38,7 @@ def shown(actions: list[OrderingAction]) -> list[str]:
 
 
 def event_of(event: Json) -> EventMessage:
-    return EventMessage("changed", event["ri"], event["se"], event["seq"], event.get("h"))
+    return EventMessage("changed", event["ri"], event["se"], event["seq"], event.get("h"), size=event.get("bytes", 0))
 
 
 def snapshot_of(snapshot: Json) -> SnapshotMessage:
@@ -65,6 +65,7 @@ class Trace:
                 sync_interval=options.get("syncIntervalMs", 15_000),
                 sync_retry=options.get("syncRetryMs", 2_000),
                 max_buffered=options.get("maxBuffered", 2_000),
+                max_buffered_bytes=options.get("maxBufferedBytes", 16 * 1_048_576),
             ),
             0,
         )

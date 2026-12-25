@@ -5,6 +5,7 @@ import dev.grainwire.internal.ApplySnapshot
 import dev.grainwire.internal.ClosedMessage
 import dev.grainwire.internal.EventMessage
 import dev.grainwire.internal.Handler
+import dev.grainwire.internal.HandlerQueue
 import dev.grainwire.internal.InboxMessage
 import dev.grainwire.internal.MAX_PENDING
 import dev.grainwire.internal.OrderingAction
@@ -92,12 +93,18 @@ public class Room internal constructor(
     // Everything below belongs to the client's lane, and so do the internal functions.
     private val settings = client.settings
     private val engine =
-        OrderingEngine(OrderingOptions(settings.gapWait, settings.syncInterval), client.clock.now())
+        OrderingEngine(
+            OrderingOptions(settings.gapWait, settings.syncInterval, maxBufferedBytes = settings.maxWaitingBytes),
+            client.clock.now(),
+        )
     private val eventHandlers = HashMap<String, MutableList<Handler<(JsonElement, EventMeta) -> Unit>>>()
     private val anyHandlers = ArrayList<Handler<(String, JsonElement, EventMeta) -> Unit>>()
     private val snapshotHandlers = ArrayList<Handler<(JsonElement, SnapshotInfo) -> Unit>>()
     private val presenceHandlers = ArrayList<Handler<(Member) -> Unit>>()
     private val closedHandlers = ArrayList<Handler<(ClosedInfo) -> Unit>>()
+
+    /** The least [members] take in a message. */
+    private var membersSize = 0L
 
     /** True while this connection is joined to the room on the server, as far as the client knows. */
     internal var attached = false
@@ -457,7 +464,7 @@ public class Room internal constructor(
             // This connection will never take the join: its QoS is more than the server accepts. Another try on it could not
             // succeed, and each one would make a new request only to fail it. The room stays as it is, and the next
             // connection, whose server may accept more, joins again.
-            error is NotSentException -> Unit
+            reply == null && client.neverSent() != null -> Unit
 
             // No reply in time. If the connection is gone, the reconnect joins again; if it is up, the room tries again later.
             reply == null -> retryRejoinLater()
@@ -652,6 +659,7 @@ public class Room internal constructor(
         val snapshot = applied.snapshot
         view = snapshot.view
         members = snapshot.members
+        membersSize = members.sumOf(::sizeOf)
         you = snapshot.you
         finishReadyWaiters(null)
 
@@ -667,7 +675,7 @@ public class Room internal constructor(
 
         // The kept events the app missed come first, then the state as it is now. They are queued together or not at all.
         val calls = snapshotHandlers.size + applied.replayed.sumOf { handlersOf(it.name) }
-        skipping = !client.handlers.hasRoom(maxOf(calls, 1))
+        skipping = !client.handlers.hasRoom(maxOf(calls, 1), snapshot.size)
         if (skipping) {
             // Only what this snapshot brought and the app did not get is owed. A snapshot that replayed nothing and told of
             // no gap leaves no debt: naming an older place for it would replay events the client never missed.
@@ -677,23 +685,25 @@ public class Room internal constructor(
         }
 
         snapshotAskedAt = null
-        for (kept in applied.replayed) queueEvent(kept.name, kept.data, EventMeta(0, kept.h, replayed = true))
+        val share = HandlerQueue.share(snapshot.size, calls)
+        for (kept in applied.replayed) queueEvent(kept.name, kept.data, EventMeta(0, kept.h, replayed = true), share)
         val info = SnapshotInfo(snapshot.members, snapshot.you, applied.historyGap)
-        for (handler in snapshotHandlers) client.handlers.add(handler) { it(snapshot.view, info) }
+        for (handler in snapshotHandlers) client.handlers.add(handler, share) { it(snapshot.view, info) }
     }
 
     private fun deliver(event: EventMessage) {
         if (event.name == PRESENCE_TYPE) {
             val member = memberOf(event.data) ?: return
-            val others = members.filter { it.player != member.player }
-            members = if (member.status == PresenceStatus.LEFT) others else others + member
+            keep(member)
             if (you?.player == member.player) you = member
-            if (canCallHandlers(presenceHandlers.size)) {
-                for (handler in presenceHandlers) client.handlers.add(handler) { it(member) }
+            if (canCallHandlers(presenceHandlers.size, event.size)) {
+                val share = HandlerQueue.share(event.size, presenceHandlers.size)
+                for (handler in presenceHandlers) client.handlers.add(handler, share) { it(member) }
             }
         } else if (!event.name.startsWith('$')) {
-            if (canCallHandlers(handlersOf(event.name))) {
-                queueEvent(event.name, event.data, EventMeta(event.seq, event.h))
+            val calls = handlersOf(event.name)
+            if (canCallHandlers(calls, event.size)) {
+                queueEvent(event.name, event.data, EventMeta(event.seq, event.h), HandlerQueue.share(event.size, calls))
             } else if (event.h != null) {
                 // The app does not get this event, and is owed it, because the room keeps it: the engine then names a place
                 // before it, and the snapshot the room carries on from replays it.
@@ -702,17 +712,33 @@ public class Room internal constructor(
         }
     }
 
+    /**
+     * Takes a member's new state into the list. A snapshot lists every member, so a list that would not fit in the largest
+     * message the client accepts is none that a room can have: the member is left out of it then, until a snapshot has them.
+     */
+    private fun keep(changed: Member) {
+        val others = members.filter { it.player != changed.player }
+        if (others.size < members.size) membersSize = others.sumOf(::sizeOf)
+        val size = sizeOf(changed)
+        val fits = changed.status != PresenceStatus.LEFT && membersSize + size <= settings.maxIncomingMessageBytes
+        if (fits) membersSize += size
+        members = if (fits) others + changed else others
+    }
+
+    /** The least a member takes in a message: 20 bytes and the texts, in any format. */
+    private fun sizeOf(member: Member): Long = 20L + member.player.length + (member.role?.length ?: 0)
+
     private fun handlersOf(event: String): Int = (eventHandlers[event]?.size ?: 0) + anyHandlers.size
 
     /**
-     * Whether the handler calls of one event may be queued. When the app's handlers are so far behind that they may not, the
-     * room starts skipping: it keeps following its stream, so [members], [you] and [view] stay current, but calls no handlers
-     * until a snapshot can be handed to the app. What the app sees is what it sees after a reconnect: events, then a snapshot
-     * that carries the effects of the events it missed, then the events after it.
+     * Whether the handler [calls] of one event, of [size] bytes, may be queued. When the app's handlers are so far behind
+     * that they may not, the room starts skipping: it keeps following its stream, so [members], [you] and [view] stay
+     * current, but calls no handlers until a snapshot can be handed to the app. What the app sees is what it sees after a
+     * reconnect: events, then a snapshot that carries the effects of the events it missed, then the events after it.
      */
-    private fun canCallHandlers(calls: Int): Boolean {
+    private fun canCallHandlers(calls: Int, size: Int): Boolean {
         if (skipping) return false
-        if (calls == 0 || client.handlers.hasRoom(calls)) return true
+        if (calls == 0 || client.handlers.hasRoom(calls, size)) return true
         skipping = true
         startSkipping()
         return false
@@ -725,9 +751,10 @@ public class Room internal constructor(
         if (askedAt != null || client.handlers.tellWhenCaughtUp()) client.wakeBy(retryAt)
     }
 
-    private fun queueEvent(name: String, data: JsonElement, meta: EventMeta) {
-        eventHandlers[name]?.forEach { handler -> client.handlers.add(handler) { it(data, meta) } }
-        for (handler in anyHandlers) client.handlers.add(handler) { it(name, data, meta) }
+    /** [share] is what each call counts for in the queue. */
+    private fun queueEvent(name: String, data: JsonElement, meta: EventMeta, share: Int) {
+        eventHandlers[name]?.forEach { handler -> client.handlers.add(handler, share) { it(data, meta) } }
+        for (handler in anyHandlers) client.handlers.add(handler, share) { it(name, data, meta) }
     }
 
     /** Starts a page, or puts it in line. Returns what to do when its caller is cancelled. */

@@ -527,7 +527,7 @@ export function createDesk(root: HTMLElement, museum: Museum, { flip, breaker }:
     /** Draws everything that moves. */
     draw(dt: number, world: World, view: HeistView) {
       dpr = Math.min(devicePixelRatio || 1, 2);
-      // One camera in every second picture is enough for a screen of 320 by 240, and it is what costs the most here.
+      // One camera in every second picture, so five pictures a second for each: they are what costs the most here.
       if (++turn % 2 === 0 && mons.clientWidth > 0) drawFeed((turn / 2) % 3, world.looped);
       drawMap(world.time, world, view.sight);
       drawRadio(world.time, dt, world.alarm);

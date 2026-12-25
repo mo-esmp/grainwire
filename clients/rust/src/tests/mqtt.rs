@@ -97,7 +97,7 @@ fn packets_are_read_however_they_are_cut() {
 }
 
 #[test]
-fn a_packet_larger_than_the_client_accepts_is_refused_on_its_first_bytes() {
+fn c42_a_packet_larger_than_the_client_accepts_is_refused_on_its_first_bytes() {
     let packet = written(|out| mqtt::put_publish(out, "a", &[7; 300], 1, 1));
     for size in [1, 100, packet.len()] {
         let cut = |max_packet| {

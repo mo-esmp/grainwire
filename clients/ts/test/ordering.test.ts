@@ -5,7 +5,7 @@ import type { OrderingAction, OrderingOptions } from "../src/ordering.js";
 import type { EventEnvelope, SnapshotEnvelope } from "../src/protocol.js";
 import { simulate } from "./simulation.js";
 
-const options: OrderingOptions = { gapWaitMs: 250, syncIntervalMs: 15_000, syncRetryMs: 2_000, maxBuffered: 2_000 };
+const options: OrderingOptions = { gapWaitMs: 250, syncIntervalMs: 15_000, syncRetryMs: 2_000, maxBuffered: 2_000, maxBufferedBytes: 16_777_216 };
 const room = "counter/r1";
 
 function event(seq: number, se = "e1", ri = "i1"): EventEnvelope {

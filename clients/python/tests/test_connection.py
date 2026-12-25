@@ -325,6 +325,8 @@ async def test_a_request_that_an_earlier_connection_may_have_delivered_keeps_wai
         {"request_timeout": 301},
         {"connect_timeout": float("nan")},
         {"max_pending_handler_calls": 0},
+        {"max_incoming_message_bytes": 4_095},
+        {"max_incoming_message_bytes": 268_435_461},
         {"url": "https://example.com"},
         {"url": "ws://"},
         {"url": "ws://example.com:99999"},

@@ -147,7 +147,7 @@ All of them extend the sealed class `GrainWireException`.
 | `RoomException` (`code`, `reason`) | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
 | `OutcomeUnknownException` (`commandId`) | No reply in time, or before the client was closed. The command may or may not have been applied. |
 | `NotConnectedException` | Not sent: there is no connection right now, or, for `send()`, the room has not been joined again yet. |
-| `NotSentException` | Not sent, and trying again would not help at once: the server takes no message at `commandQos`, or 1,000 requests are waiting already. Nothing changed. |
+| `NotSentException` | Not sent, and trying again would not help at once: the server takes no message at `commandQos`, 1,000 requests are waiting for a reply already, or 1,000 messages for a slow network. Nothing changed. |
 | `RoomClosedException` (`reason`) | The room is closed for this client. |
 | `ConnectException` (`reasonCode`) | The first connection failed. After that the client reconnects by itself. |
 
@@ -172,6 +172,7 @@ and nothing is sent.
 | `connectTimeout` | 10 s | How long a connection attempt may take, the token included |
 | `commandQos` | 1 | The MQTT QoS requests are published with: 1 or 2 |
 | `inboxQos` | 0 | The MQTT QoS the inbox is subscribed with: 0, 1 or 2 |
+| `maxIncomingMessageBytes` | 1,048,576 | The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view or an event can grow past 1 MiB: what does not fit comes again with each join if the room keeps it. The events of a room that wait for a missing one have 16 times as many bytes at most |
 
 Leave the two QoS options alone unless you have a reason: a higher level costs more packets and adds no guarantee across
 reconnects. Those come from the client itself, at every level.

@@ -5,7 +5,7 @@ import itertools
 from typing import Any
 
 import pytest
-from scripted_gateway import JOINED, RESYNCED, ROOM, ScriptedGateway, changed, ok, snapshot, watch
+from scripted_gateway import JOINED, RESYNCED, ROOM, ScriptedGateway, changed, ok, sized, snapshot, watch
 
 from grainwire import GrainWireClient, Room
 
@@ -35,10 +35,10 @@ class App:
 
 
 async def busy(
-    gateway: ScriptedGateway, first: dict[str, Any] | None = None, *, limit: int
+    gateway: ScriptedGateway, first: dict[str, Any] | None = None, *, limit: int, **settings: Any
 ) -> tuple[App, GrainWireClient, Room]:
     """An app that is busy in a handler of the room's first snapshot. ``limit`` calls may wait behind it."""
-    client, room = await gateway.joined(first, max_pending_handler_calls=limit)
+    client, room = await gateway.joined(first, max_pending_handler_calls=limit, **settings)
     app = App(client, room)
     await gateway.settle()
     app.block(room)
@@ -76,6 +76,30 @@ async def test_calls_that_wait_for_a_busy_app_are_limited_and_the_room_carries_o
     # events after it.
     assert app.seen == ["S0", *(f"E{seq}#{seq}" for seq in range(1, 11)), "S50", "E51#51"]
     assert room.view == {"value": 50}
+
+
+async def test_calls_that_wait_for_a_busy_app_are_limited_by_the_size_of_their_messages_too(
+    gateway: ScriptedGateway,
+) -> None:
+    app, _, room = await busy(gateway, limit=1000, max_incoming_message_bytes=4_096)
+    # A message counts once, however many handlers it is for.
+    room.on("changed", lambda *_: None)
+    room.on_any(lambda *_: None)
+
+    # 16 times 4,096 bytes may wait: 16 of these events, and not 17.
+    for seq in range(1, 31):
+        await gateway.deliver(sized(changed(seq, seq), 4_000))
+    assert gateway.sent("sys/sync") == []
+    await app.go_on(gateway)
+    [sync] = gateway.sent("sys/sync")
+    assert sync.body["seq"] == -1
+    await gateway.deliver(snapshot(30, 30))
+    await gateway.reply(sync, RESYNCED)
+
+    # What was called makes room again.
+    for seq in range(31, 61):
+        await gateway.deliver(sized(changed(seq, seq), 4_000))
+    assert app.seen == ["S0", *(f"E{n}#{n}" for n in range(1, 17)), "S30", *(f"E{n}#{n}" for n in range(31, 61))]
 
 
 async def test_kept_events_whose_calls_were_skipped_are_replayed_with_the_snapshot_the_room_carries_on_from(

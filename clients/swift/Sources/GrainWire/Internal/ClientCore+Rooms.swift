@@ -317,11 +317,7 @@ extension ClientCore {
 
     private func show(_ applied: AppliedSnapshot, in room: RoomState) {
         let snapshot = applied.snapshot
-        room.published.change {
-            $0.view = snapshot.view
-            $0.members = snapshot.members
-            $0.you = snapshot.you
-        }
+        room.show(snapshot)
         finishReadyWaiters(of: room, nil)
 
         // Pages of history asked for without a position end before what the app has been given: after a first snapshot, a new
@@ -336,7 +332,7 @@ extension ClientCore {
 
         // The kept events the app missed come first, then the state as it is now. They are queued together or not at all.
         let calls = applied.replayed.reduce(room.snapshotHandlers.count) { $0 + handlerCount(of: $1.name, in: room) }
-        room.isSkipping = !handlers.hasRoom(for: max(calls, 1))
+        room.isSkipping = !handlers.hasRoom(for: max(calls, 1), size: snapshot.size)
         if room.isSkipping {
             // Only what this snapshot brought and the app did not get is owed. A snapshot that replayed nothing and told of no
             // gap leaves no debt: naming an older place for it would replay events the client never missed.
@@ -346,27 +342,27 @@ extension ClientCore {
         }
 
         room.snapshotAskedAt = nil
+        let share = HandlerQueue.share(of: snapshot.size, among: calls)
         for kept in applied.replayed {
-            queue(kept.name, kept.data, EventMeta(seq: 0, historyPosition: kept.h, replayed: true), in: room)
+            queue(kept.name, kept.data, EventMeta(seq: 0, historyPosition: kept.h, replayed: true), share, in: room)
         }
         let info = SnapshotInfo(members: snapshot.members, you: snapshot.you, historyGap: applied.historyGap)
-        for handler in room.snapshotHandlers { handlers.add(handler) { try await $0(snapshot.view, info) } }
+        for handler in room.snapshotHandlers { handlers.add(handler, size: share) { try await $0(snapshot.view, info) } }
     }
 
     private func give(_ event: EventMessage, to room: RoomState) {
         if event.name == Wire.presence {
             guard let member = Member(event.data) else { return }
-            room.published.change { values in
-                values.members.removeAll { $0.player == member.player }
-                if member.status != .left { values.members.append(member) }
-                if values.you?.player == member.player { values.you = member }
-            }
-            if canCallHandlers(room.presenceHandlers.count, of: room) {
-                for handler in room.presenceHandlers { handlers.add(handler) { try await $0(member) } }
+            room.show(member)
+            if canCallHandlers(room.presenceHandlers.count, size: event.size, of: room) {
+                let share = HandlerQueue.share(of: event.size, among: room.presenceHandlers.count)
+                for handler in room.presenceHandlers { handlers.add(handler, size: share) { try await $0(member) } }
             }
         } else if !event.name.hasPrefix("$") {
-            if canCallHandlers(handlerCount(of: event.name, in: room), of: room) {
-                queue(event.name, event.data, EventMeta(seq: event.seq, historyPosition: event.h), in: room)
+            let calls = handlerCount(of: event.name, in: room)
+            if canCallHandlers(calls, size: event.size, of: room) {
+                let share = HandlerQueue.share(of: event.size, among: calls)
+                queue(event.name, event.data, EventMeta(seq: event.seq, historyPosition: event.h), share, in: room)
             } else if let h = event.h {
                 // The app does not get this event, and is owed it, because the room keeps it: the engine then names a place
                 // before it, and the snapshot the room carries on from replays it.
@@ -381,18 +377,19 @@ extension ClientCore {
         room[handlersOf: event].count + room[handlersOf: nil].count
     }
 
-    private func queue(_ name: String, _ data: RawJSON, _ meta: EventMeta, in room: RoomState) {
-        for handler in room[handlersOf: name] { handlers.add(handler) { try await $0(name, data, meta) } }
-        for handler in room[handlersOf: nil] { handlers.add(handler) { try await $0(name, data, meta) } }
+    /// Queues the handler calls of one event. `share` is what each of them counts for in the queue.
+    private func queue(_ name: String, _ data: RawJSON, _ meta: EventMeta, _ share: Int, in room: RoomState) {
+        for handler in room[handlersOf: name] { handlers.add(handler, size: share) { try await $0(name, data, meta) } }
+        for handler in room[handlersOf: nil] { handlers.add(handler, size: share) { try await $0(name, data, meta) } }
     }
 
-    /// Whether the handler calls of one event may be queued. When the app's handlers are so far behind that they may not, the
-    /// room starts skipping: it keeps following its stream, so its members and its view stay current, but calls no handlers
-    /// until a snapshot can be handed to the app. What the app sees is what it sees after a reconnect: events, then a snapshot
-    /// that carries the effects of the events it missed, then the events after it.
-    private func canCallHandlers(_ calls: Int, of room: RoomState) -> Bool {
+    /// Whether the handler calls of one event, of `size` bytes, may be queued. When the app's handlers are so far behind that
+    /// they may not, the room starts skipping: it keeps following its stream, so its members and its view stay current, but
+    /// calls no handlers until a snapshot can be handed to the app. What the app sees is what it sees after a reconnect:
+    /// events, then a snapshot that carries the effects of the events it missed, then the events after it.
+    private func canCallHandlers(_ calls: Int, size: Int, of room: RoomState) -> Bool {
         if room.isSkipping { return false }
-        if calls == 0 || handlers.hasRoom(for: calls) { return true }
+        if calls == 0 || handlers.hasRoom(for: calls, size: size) { return true }
         room.isSkipping = true
         startSkipping(room)
         return false

@@ -40,7 +40,8 @@ enum InboxMessage: Sendable {
     case closed(ClosedInfo)
 }
 
-/// A sequenced event: an app event, or `$presence`. `h` is its position in the room's history, when the room keeps it.
+/// A sequenced event: an app event, or `$presence`. `h` is its position in the room's history, when the room keeps it, and
+/// `size` how many bytes the message has.
 struct EventMessage: Sendable {
     var name: String
     var ri: String
@@ -48,6 +49,7 @@ struct EventMessage: Sendable {
     var seq: Int
     var h: Int?
     var data: RawJSON
+    var size: Int
 }
 
 /// A kept event as it is sent again: in the catch-up of a snapshot, or in a page of history.
@@ -73,6 +75,8 @@ struct SnapshotMessage: Sendable {
     /// True when kept events between `after` and the first of `missed` may exist and are not in this snapshot.
     var gap: Bool
     var view: RawJSON
+    /// How many bytes the message has.
+    var size: Int
 }
 
 /// The answer to a request.
@@ -112,24 +116,24 @@ extension InboxMessage {
         else { return nil }
         let message: InboxMessage? =
             switch type {
-            case "$snapshot": SnapshotMessage(fields).map(InboxMessage.snapshot)
+            case "$snapshot": SnapshotMessage(fields, size: payload.count).map(InboxMessage.snapshot)
             case "$reply": .reply(ReplyMessage(fields))
             case "$closed": .closed(ClosedInfo(fields["d"]))
-            default: EventMessage(type, fields).map(InboxMessage.event)
+            default: EventMessage(type, fields, size: payload.count).map(InboxMessage.event)
             }
         return message.map { (room, $0) }
     }
 }
 
 extension EventMessage {
-    fileprivate init?(_ name: String, _ fields: JSONFields) {
+    fileprivate init?(_ name: String, _ fields: JSONFields, size: Int) {
         guard let ri = fields.string("ri"), let se = fields.string("se"), let seq = fields.integer("seq") else { return nil }
-        self.init(name: name, ri: ri, se: se, seq: seq, h: fields.integer("h"), data: fields["d"] ?? .null)
+        self.init(name: name, ri: ri, se: se, seq: seq, h: fields.integer("h"), data: fields["d"] ?? .null, size: size)
     }
 }
 
 extension SnapshotMessage {
-    fileprivate init?(_ fields: JSONFields) {
+    fileprivate init?(_ fields: JSONFields, size: Int) {
         guard let ri = fields.string("ri"), let se = fields.string("se"), let at = fields.integer("at"),
             let you = Member(fields["you"])
         else { return nil }
@@ -141,7 +145,8 @@ extension SnapshotMessage {
             after: fields.integer("after"),
             missed: KeptEvent.all(fields["missed"]),
             gap: fields.isTrue("gap"),
-            view: fields["d"] ?? .null)
+            view: fields["d"] ?? .null,
+            size: size)
     }
 }
 

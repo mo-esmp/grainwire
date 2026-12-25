@@ -32,6 +32,8 @@ actor ClientCore {
     nonisolated let lane: any Lane
     nonisolated let settings: Settings
     nonisolated let published = Mutex(Values())
+    /// How many bytes of messages have arrived and wait for the lane.
+    private nonisolated let arriving = Mutex(0)
     let transport: any Transport
 
     /// Where the app's code runs that does not say so itself, and the client's own that waits. Nil for Swift's own threads.
@@ -43,6 +45,7 @@ actor ClientCore {
 
     private(set) lazy var handlers = HandlerQueue(
         limit: settings.maxPendingHandlerCalls,
+        maxBytes: settings.maxWaitingBytes,
         executor: handlerExecutor,
         onError: settings.onHandlerError,
         onCaughtUp: { [weak self] in self?.post { $0.handlersCaughtUp() } })
@@ -248,7 +251,25 @@ actor ClientCore {
 
     // MARK: - Messages
 
-    func receive(_ payload: Data, on id: Int) {
+    /// Takes a message from the connection, on any thread. The lane works off what arrives as fast as it can, and none of the
+    /// app's code holds it up. A server that is faster all the same has its messages left out, as a network may lose them: the
+    /// ordering rules make up for a lost event or snapshot, and a request without a reply is sent again.
+    nonisolated func arrived(_ payload: Data, on id: Int) {
+        // Beside its bytes, a message that waits takes some memory of its own.
+        let size = payload.count + 256
+        let isTaken = arriving.withLock { bytes in
+            if bytes + size > settings.maxWaitingBytes { return false }
+            bytes += size
+            return true
+        }
+        if !isTaken { return }
+        post { core in
+            core.arriving.withLock { $0 -= size }
+            core.receive(payload, on: id)
+        }
+    }
+
+    private func receive(_ payload: Data, on id: Int) {
         guard connection?.id == id else { return }
         guard let (key, message) = InboxMessage.read(payload) else { return }
         if case .reply(let reply) = message { return receive(reply) }

@@ -20,6 +20,8 @@ class OrderingOptions:
     """Minimum time between two sync requests while the client is still behind."""
     max_buffered: int = 2_000
     """Events held while waiting for a missing one."""
+    max_buffered_bytes: int = 16 * 1_048_576
+    """The most bytes those events may have. One event is held whatever its size."""
 
 
 @dataclass(slots=True)
@@ -82,6 +84,7 @@ class OrderingEngine:
         self._position = 0
         self._retired: list[tuple[str, str]] = []
         self._buffer: dict[tuple[str, str, int], EventMessage] = {}
+        self._buffered_bytes = 0
         self._refused: SnapshotMessage | None = None
         self._waiting_since: int | None = None
         self._last_sync_at = _NEVER
@@ -324,16 +327,24 @@ class OrderingEngine:
                 for key, event in self._buffer.items()
                 if self._is_current(event) and event.seq > self._position
             }
+            self._buffered_bytes = sum(event.size for event in self._buffer.values())
 
     def _hold(self, event: EventMessage) -> None:
-        self._buffer.setdefault((event.ri, event.se, event.seq), event)
-        if len(self._buffer) > self._options.max_buffered:
-            del self._buffer[next(iter(self._buffer))]
+        key = (event.ri, event.se, event.seq)
+        if key in self._buffer:
+            return
+        self._buffer[key] = event
+        self._buffered_bytes += event.size
+        while len(self._buffer) > self._options.max_buffered or (
+            self._buffered_bytes > self._options.max_buffered_bytes and len(self._buffer) > 1
+        ):
+            self._buffered_bytes -= self._buffer.pop(next(iter(self._buffer))).size
 
     def _drain(self, actions: list[OrderingAction]) -> None:
         if self._stream is None:
             return
         while event := self._buffer.pop((*self._stream, self._position + 1), None):
+            self._buffered_bytes -= event.size
             self._advance(event)
             actions.append(GiveEvent(event))
 

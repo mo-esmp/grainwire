@@ -113,7 +113,7 @@ function simplify(on: boolean): void {
   museum.simplify(on);
   fit(1);
   showSettings();
-  void museum.warm();
+  void prepare();
 }
 
 // Any click or key lets the page make a sound: the first one is on the first page, or on the introduction.
@@ -548,32 +548,42 @@ const whyClosed = ({ reason }: ClosedInfo) =>
 // ---------------------------------------------------------------- drawing
 
 let last = 0;
-let began = 0;
+/** Since when the frames say something about the computer: while the shaders are built, every computer is slow. */
+let tuning = Infinity;
 const times: number[] = [];
+/** The time of a frame from which on the computer is too slow. A phone that saves power draws one every 33 ms at best. */
+const SLOW = 40;
+
+/** Builds the shaders for the picture as it is set, and judges the computer only when they are there. */
+async function prepare(): Promise<void> {
+  tuning = Infinity;
+  await museum.warm();
+  tuning = performance.now() + 4000;
+}
 
 /** Makes the picture less sharp on a computer that is too slow for it, by the usual time of a frame. */
 function tune(now: number, ms: number): void {
-  // Neither the start nor one long pause says anything about the computer.
-  if (body.dataset.screen === "hacker" || now - began < 4000 || ms > 250) return;
+  if (body.dataset.screen === "hacker" || now < tuning) return;
   times.push(ms);
-  if (times.length < 90) return;
-  const usual = times.sort((a, b) => a - b)[45]!;
+  // A very slow computer would take minutes for as many frames as a fast one draws in a moment.
+  if (times.length < 90 && (times.length < 10 || now - tuning < 3000)) return;
+  const usual = times.sort((a, b) => a - b)[times.length >> 1]!;
   times.length = 0;
+  tuning = now;
   const sharpness = museum.scale();
-  if (usual > 30 && sharpness <= 0.65 && !simple && !chosen) {
+  if (usual > SLOW && sharpness <= 0.65 && !simple && !chosen) {
     simplify(true);
     if (side) toast("The picture is simpler now, so that it runs smoothly. You can change it under How to play.", 6);
     return;
   }
 
-  const next = usual > 30 ? Math.max(0.65, sharpness - 0.12) : usual < 14 ? Math.min(1, sharpness + 0.06) : sharpness;
+  const next = usual > SLOW ? Math.max(0.65, sharpness - 0.12) : usual < 20 ? Math.min(1, sharpness + 0.06) : sharpness;
   if (next !== sharpness) fit(next);
 }
 
 function draw(now: number): void {
   const ms = last ? now - last : 16;
   last = now;
-  began ||= now;
   tune(now, ms);
   const dt = Math.min(0.05, ms / 1000);
   const at = performance.timeOrigin + performance.now();
@@ -603,13 +613,20 @@ function draw(now: number): void {
       room: world.room,
       looped: world.looped,
       heard: sound.heard.join(" "),
+      shaders: museum.gl.info.programs?.length,
     });
   }
 }
 
+/**
+ * The least time between two pictures, in milliseconds. Many screens ask for 120 a second, and nobody sees the difference
+ * from 60 here. On the hacker's desk and behind the first page little moves, and about 30 are enough.
+ */
+const pause = () => (side === "agent" || story ? 9 : 26);
+
 function loop(now: number): void {
   // The first pictures take a slow computer seconds. A player who comes by the link gets their seat before that.
-  if (room || ended !== undefined || body.dataset.screen === "home") draw(now);
+  if (now - last > pause() && (room || ended !== undefined || body.dataset.screen === "home")) draw(now);
   requestAnimationFrame(loop);
 }
 
@@ -617,5 +634,5 @@ $("#debug").hidden = !debug;
 showSettings();
 addEventListener("resize", () => fit());
 addEventListener("hashchange", () => void route());
-void route().then(() => museum.warm());
+void route().then(prepare);
 requestAnimationFrame(loop);

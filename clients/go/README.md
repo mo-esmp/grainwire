@@ -86,9 +86,10 @@ remove() // it is not called any more from now on
 - **Handlers that miss nothing.** Add a room's handlers in `JoinOptions.Handlers`: they are there before the first event.
   Those added to the room that `Join` returned miss the events that arrived in between; `OnSnapshot` is called with the
   snapshot the room has.
-- **Handlers that are too slow.** When 1,000 calls wait (`Options.MaxPendingHandlerCalls`), a room skips ahead: it calls no
-  handlers for its events until half of them are done, and then goes on from a fresh snapshot, as after a reconnect. Kept
-  events are not lost: they are replayed before that snapshot.
+- **Handlers that are too slow.** When 1,000 calls wait (`Options.MaxPendingHandlerCalls`), or calls for 16 MiB of messages
+  (16 times `Options.MaxIncomingMessageBytes`), a room skips ahead: it calls no handlers for its events until half of them
+  are done, and then goes on from a fresh snapshot, as after a reconnect. Kept events are not lost: they are replayed
+  before that snapshot.
 - **State that you share** with other goroutines needs a lock of yours: the handlers run beside them.
 - **A panic in a handler** is not recovered, as in any goroutine.
 
@@ -172,7 +173,7 @@ A context ends your wait, not the command: it may have reached the room. The con
 | `CommandQoS` | 1 | The MQTT QoS requests are published with: 1 or 2 |
 | `InboxQoS` | 0 | The MQTT QoS the inbox is subscribed with: 0, 1 or 2 |
 | `MaxPendingHandlerCalls` | 1000 | How many handler calls may wait. See [Handlers](#handlers) |
-| `MaxIncomingMessageBytes` | 1,048,576 | The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view or an event can grow past 1 MiB: what does not fit comes again with each join if the room keeps it |
+| `MaxIncomingMessageBytes` | 1,048,576 | The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view or an event can grow past 1 MiB: what does not fit comes again with each join if the room keeps it. What waits for a slow handler has 16 times as many bytes at most, and so have the events of a room that wait for a missing one |
 
 Leave the two QoS options alone unless you have a reason: a higher level costs more packets and adds no guarantee across
 reconnects. Those come from the client itself, at every level.

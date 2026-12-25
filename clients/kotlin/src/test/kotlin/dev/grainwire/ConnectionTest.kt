@@ -451,6 +451,8 @@ class ConnectionTest {
             { gapWait = 0.seconds },
             { requestTimeout = 1.milliseconds / 2 },
             { maxPendingHandlerCalls = 0 },
+            { maxIncomingMessageBytes = 4_095 },
+            { maxIncomingMessageBytes = 268_435_461 },
         )
         for (configure in wrong) connecting(configure).failedWith<IllegalArgumentException>()
         for (url in listOf("https://example.com", "ws:///mqtt", "example.com/mqtt")) {

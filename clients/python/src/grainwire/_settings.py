@@ -49,6 +49,13 @@ def patience(seconds: float, name: str) -> int:
     return milliseconds(seconds, name)
 
 
+_LEAST_INCOMING_BYTES = 4_096
+"""A server does not take a client that accepts less: its own short messages have to fit."""
+
+_MOST_INCOMING_BYTES = 268_435_460
+"""The largest packet MQTT has."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Settings:
     """All times are in milliseconds."""
@@ -68,6 +75,7 @@ class Settings:
     command_qos: int = 1
     inbox_qos: int = 0
     max_pending_handler_calls: int = 1000
+    max_incoming_message_bytes: int = 1_048_576
     on_handler_error: Callable[[Exception], None] = log_handler_error
 
     def __post_init__(self) -> None:
@@ -80,3 +88,14 @@ class Settings:
             raise ValueError(f"inbox_qos must be 0, 1 or 2, not {self.inbox_qos!r}")
         if self.max_pending_handler_calls < 1:
             raise ValueError(f"max_pending_handler_calls must be positive, not {self.max_pending_handler_calls!r}")
+        if not _LEAST_INCOMING_BYTES <= self.max_incoming_message_bytes <= _MOST_INCOMING_BYTES:
+            raise ValueError(
+                f"max_incoming_message_bytes must be {_LEAST_INCOMING_BYTES} to {_MOST_INCOMING_BYTES}, "
+                f"not {self.max_incoming_message_bytes!r}"
+            )
+
+    @property
+    def max_waiting_bytes(self) -> int:
+        """The most bytes that may wait for the app, and in each room for a missing event: a few of the largest
+        messages, so that one of them never fills it alone."""
+        return 16 * self.max_incoming_message_bytes

@@ -45,7 +45,10 @@ internal fun inboxTopic(clientId: String): String = "clients/$clientId/inbox"
 /** A message the server sent. [room] is the room's key, `type/id`. */
 internal sealed class InboxMessage(val room: String)
 
-/** A sequenced event: an app event, or `$presence`. [h] is its position in the room's history, when the room keeps it. */
+/**
+ * A sequenced event: an app event, or `$presence`. [h] is its position in the room's history, when the room keeps it, and
+ * [size] how many bytes the message has.
+ */
 internal class EventMessage(
     room: String,
     val name: String,
@@ -54,6 +57,7 @@ internal class EventMessage(
     val seq: Long,
     val h: Long? = null,
     val data: JsonElement = JsonNull,
+    val size: Int = 0,
 ) : InboxMessage(room)
 
 /** A kept event as it is sent again: in the catch-up of a snapshot, or in a page of history. */
@@ -67,6 +71,7 @@ internal class KeptEvent(val name: String, val h: Long, val data: JsonElement = 
  * catch-up.
  * @property missed The kept events sent to this player after [after], oldest first.
  * @property gap True when kept events between [after] and the first of [missed] may exist and are not in this snapshot.
+ * @property size How many bytes the message has.
  */
 internal class SnapshotMessage(
     room: String,
@@ -80,6 +85,7 @@ internal class SnapshotMessage(
     val missed: List<KeptEvent> = emptyList(),
     val gap: Boolean = false,
     val view: JsonElement = JsonNull,
+    val size: Int = 0,
 ) : InboxMessage(room)
 
 /**
@@ -118,23 +124,23 @@ internal class ClosedMessage(room: String, val info: ClosedInfo) : InboxMessage(
  * drops such a message, and the ordering rules make up for it if it mattered.
  */
 internal fun readMessage(payload: ByteArray): InboxMessage? = try {
-    messageOf(Json.parseToJsonElement(payload.decodeToString(throwOnInvalidSequence = true)))
+    messageOf(Json.parseToJsonElement(payload.decodeToString(throwOnInvalidSequence = true)), payload.size)
 } catch (_: CharacterCodingException) {
     null
 } catch (_: SerializationException) {
     null
 }
 
-/** The message in a JSON value; see [readMessage]. */
-internal fun messageOf(value: JsonElement): InboxMessage? {
+/** The message in a JSON value that was [size] bytes long; see [readMessage]. */
+internal fun messageOf(value: JsonElement, size: Int = 0): InboxMessage? {
     if (value !is JsonObject) return null
     val type = value.string("t") ?: return null
     val room = value.string("room") ?: return null
     return when (type) {
-        "\$snapshot" -> snapshotOf(room, value)
+        "\$snapshot" -> snapshotOf(room, value, size)
         "\$reply" -> replyOf(room, value)
         "\$closed" -> closedOf(room, value)
-        else -> eventOf(type, room, value)
+        else -> eventOf(type, room, value, size)
     }
 }
 
@@ -164,7 +170,7 @@ private fun keptEventsOf(value: JsonElement?): List<KeptEvent> {
     }
 }
 
-private fun eventOf(type: String, room: String, value: JsonObject): EventMessage? = EventMessage(
+private fun eventOf(type: String, room: String, value: JsonObject, size: Int): EventMessage? = EventMessage(
     room = room,
     name = type,
     ri = value.string("ri") ?: return null,
@@ -172,9 +178,10 @@ private fun eventOf(type: String, room: String, value: JsonObject): EventMessage
     seq = value.long("seq") ?: return null,
     h = value.long("h"),
     data = value["d"] ?: JsonNull,
+    size = size,
 )
 
-private fun snapshotOf(room: String, value: JsonObject): SnapshotMessage? = SnapshotMessage(
+private fun snapshotOf(room: String, value: JsonObject, size: Int): SnapshotMessage? = SnapshotMessage(
     room = room,
     ri = value.string("ri") ?: return null,
     se = value.string("se") ?: return null,
@@ -186,6 +193,7 @@ private fun snapshotOf(room: String, value: JsonObject): SnapshotMessage? = Snap
     missed = keptEventsOf(value["missed"]),
     gap = (value["gap"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true,
     view = value["d"] ?: JsonNull,
+    size = size,
 )
 
 private fun replyOf(room: String, value: JsonObject): ReplyMessage = ReplyMessage(

@@ -19,7 +19,7 @@ interface Trace {
 interface TraceStep {
   ms: number;
   joined?: true;
-  event?: { ri: string; se: string; seq: number; h?: number };
+  event?: { ri: string; se: string; seq: number; h?: number; bytes?: number };
   snapshot?: { ri: string; se: string; at: number; h?: number; after?: number; missed?: number[]; gap?: true };
   inSync?: true;
   resynced?: SentSnapshot;
@@ -57,7 +57,7 @@ function run(trace: Trace): void {
   let ticked = 0;
 
   const apply = (step: TraceStep): OrderingAction[] => {
-    if (step.event) return engine.receiveEvent(eventOf(step.event), step.ms);
+    if (step.event) return engine.receiveEvent(eventOf(step.event), step.ms, step.event.bytes);
     if (step.snapshot) return engine.receiveSnapshot(snapshotOf(step.snapshot), step.ms);
     if (step.resynced) return engine.confirmResynced(step.resynced, step.ms);
     if (step.inSync) return engine.confirmInSync(step.ms);

@@ -16,7 +16,7 @@ public class OrderingTraceTests
     private static readonly string s_directory = Path.Combine(AppContext.BaseDirectory, "golden", "ordering");
 
     [Theory]
-    [InlineData("stream.json", 19)]
+    [InlineData("stream.json", 22)]
     [InlineData("history.json", 15)]
     [InlineData("handler-queue.json", 7)]
     [InlineData("random.json", 300)]
@@ -97,7 +97,8 @@ public class OrderingTraceTests
     {
         if (step.TryGetProperty("event", out JsonElement @event))
         {
-            return engine.ReceiveEvent((EventEnvelope)Message("changed", @event), now);
+            EventEnvelope arrived = (EventEnvelope)Message("changed", @event) with { Size = (int)(Number(@event, "bytes") ?? 0) };
+            return engine.ReceiveEvent(arrived, now);
         }
 
         if (step.TryGetProperty("snapshot", out JsonElement snapshot))
@@ -161,6 +162,7 @@ public class OrderingTraceTests
                 SyncInterval = Time("syncIntervalMs", defaults.SyncInterval),
                 SyncRetry = Time("syncRetryMs", defaults.SyncRetry),
                 MaxBuffered = (int)(Number(options, "maxBuffered") ?? defaults.MaxBuffered),
+                MaxBufferedBytes = Number(options, "maxBufferedBytes") ?? defaults.MaxBufferedBytes,
             }
             : defaults;
 

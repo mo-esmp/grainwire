@@ -45,6 +45,13 @@ pub(super) fn changed(se: &str, seq: u64, value: i64, more: &str) -> String {
     with(fields, more)
 }
 
+/// A message that has so many bytes, with something in it that the client ignores.
+pub(super) fn sized(message: &str, size: usize) -> String {
+    let start = message.strip_suffix('}').unwrap();
+    let pad = "x".repeat(size - start.len() - r#","pad":""}"#.len());
+    format!(r#"{start},"pad":"{pad}"}}"#)
+}
+
 fn with(mut fields: Value, more: &str) -> String {
     let more: Value = serde_json::from_str(&format!("{{{more}}}")).unwrap();
     fields.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
