@@ -11,26 +11,42 @@ namespace DeliverySample.Simulator;
 /// </summary>
 public sealed class SimulatedShop(Shop shop, Phone phone, SimulatorOptions options, ShopSwitches switches)
 {
+    /// <summary>
+    /// How many orders the shop works on at once. While its till has no connection, these are the ones it keeps trying.
+    /// </summary>
+    public const int Cooks = 20;
+
+    // How many more may wait. After that the oldest is dropped: its room cancels it soonest, because nobody accepted it.
+    private const int WaitingOrders = 100;
+
     private static readonly TimeSpan s_firstRetry = TimeSpan.FromSeconds(0.5);
     private static readonly TimeSpan s_longestRetry = TimeSpan.FromSeconds(5);
 
     /// <summary>Is open until canceled.</summary>
     public async Task RunAsync(CancellationToken cancellationToken)
     {
-        Channel<OrderNotice> orders = Channel.CreateUnbounded<OrderNotice>();
+        Channel<OrderNotice> orders = Channel.CreateBounded<OrderNotice>(
+            new BoundedChannelOptions(WaitingOrders) { FullMode = BoundedChannelFullMode.DropOldest });
         await using GrainWireClient client = await phone.ConnectAsync(
             shop.Player, user => user.On<OrderNotice>(Notices.OrderPlaced, order => orders.Writer.TryWrite(order)), cancellationToken);
-        List<Task> cooking = [];
-        await foreach (OrderNotice order in orders.Reader.ReadAllAsync(cancellationToken))
+        try
         {
-            cooking.Add(CookAsync(order.Order, cancellationToken));
-            foreach (Task done in cooking.Where(t => t.IsCompleted).ToList())
-            {
-                cooking.Remove(done);
+            // An error nobody planned for ends the shop, which is logged, and the shop opens again.
+            await await Task.WhenAny(Enumerable.Range(0, Cooks).Select(_ => WorkAsync(orders.Reader, cancellationToken)));
+        }
+        finally
+        {
+            // The other cooks finish what they have accepted, and go.
+            orders.Writer.TryComplete();
+        }
+    }
 
-                // An error nobody planned for ends the shop, which is logged, and the shop opens again.
-                await done;
-            }
+    /// <summary>One cook: an order at a time.</summary>
+    private async Task WorkAsync(ChannelReader<OrderNotice> orders, CancellationToken cancellationToken)
+    {
+        await foreach (OrderNotice order in orders.ReadAllAsync(cancellationToken))
+        {
+            await CookAsync(order.Order, cancellationToken);
         }
     }
 

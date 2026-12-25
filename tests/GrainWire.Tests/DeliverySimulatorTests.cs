@@ -23,6 +23,9 @@ public sealed class DeliverySimulatorTests(DeliverySimulatorTests.PatientServer 
     private static readonly GeoPoint s_door = new(52.3732, 4.88273);
     private static readonly SimulatorOptions s_options = new() { Pace = 60 };
 
+    // Its five minutes take half a second, so that a test waits for the tries and not for the food.
+    private static readonly SimulatorOptions s_quickKitchen = new() { Pace = 600 };
+
     private readonly Shop _shop = ShopCatalog.Find("lantern")!;
 
     private async Task<(GrainWireClient Client, Order Order, ConcurrentQueue<OrderStep> Steps)> PlaceAsync()
@@ -55,15 +58,49 @@ public sealed class DeliverySimulatorTests(DeliverySimulatorTests.PatientServer 
         });
         using HttpClient http = new(till) { BaseAddress = server.Address };
         using CancellationTokenSource stop = new();
-        Task shop = new SimulatedShop(_shop, new Phone(http, server.MqttUrl), s_options, new ShopSwitches()).RunAsync(stop.Token);
+        Task shop = new SimulatedShop(_shop, new Phone(http, server.MqttUrl), s_quickKitchen, new ShopSwitches()).RunAsync(stop.Token);
 
         (GrainWireClient client, _, ConcurrentQueue<OrderStep> steps) = await PlaceAsync();
         await using (client)
         {
+            await Polling.Until(() => steps.Any(s => s.Kind == OrderSteps.Accepted), "the shop to accept");
             await Polling.Until(() => steps.Any(s => s.Kind == OrderSteps.Ready), "the food to be ready");
             Assert.Single(steps, s => s.Kind == OrderSteps.Accepted);
             await StopAsync(stop, shop);
         }
+    }
+
+    [Fact]
+    public async Task A_shop_whose_till_is_down_works_on_a_fixed_number_of_orders_and_on_the_rest_afterwards()
+    {
+        const int Orders = SimulatedShop.Cooks * 2;
+        bool isDown = true;
+        ConcurrentDictionary<string, bool> tried = [];
+        FailingHttp till = new((path, _) =>
+        {
+            tried[path] = true;
+            return Volatile.Read(ref isDown) ? Failure.Unavailable : Failure.None;
+        });
+        using HttpClient http = new(till) { BaseAddress = server.Address };
+        using CancellationTokenSource stop = new();
+        Shop oven = ShopCatalog.Find("night-oven")!;
+
+        // Kept, so that the shop also finds the ones that were placed before it opened.
+        for (int i = 0; i < Orders; i++)
+        {
+            await server.Rooms.SendToUserAsync(new PlayerId(oven.Player), Notices.OrderPlaced, new OrderNotice("none-" + i), keep: true);
+        }
+
+        Task shop = new SimulatedShop(oven, new Phone(http, server.MqttUrl), s_quickKitchen, new ShopSwitches()).RunAsync(stop.Token);
+        await Polling.Until(() => tried.Count >= SimulatedShop.Cooks, "every cook to have an order");
+
+        // Longer than a cook takes to try the first time.
+        await Task.Delay(TimeSpan.FromSeconds(5));
+        Assert.Equal(SimulatedShop.Cooks, tried.Count);
+
+        Volatile.Write(ref isDown, false);
+        await Polling.Until(() => tried.Count == Orders, "the orders that waited");
+        await StopAsync(stop, shop);
     }
 
     [Fact]
@@ -87,6 +124,7 @@ public sealed class DeliverySimulatorTests(DeliverySimulatorTests.PatientServer 
             Assert.Equal(HttpStatusCode.NoContent, (await shop.PostAsync(order + "/accept", JsonContent.Create(new AcceptRequest(90)))).StatusCode);
             await Polling.Until(() => steps.Any(s => s.Kind == OrderSteps.CourierFound), "a courier");
             Assert.Equal(HttpStatusCode.NoContent, (await shop.PostAsync(order + "/ready", null)).StatusCode);
+            await Polling.Until(() => steps.Any(s => s.Kind == OrderSteps.PickedUp), "the courier to have the food");
             await Polling.Until(() => steps.Any(s => s.Kind == OrderSteps.AtDoor), "the courier at the door");
 
             // The customer says the code once.

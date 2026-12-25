@@ -24,7 +24,9 @@ public sealed partial class SimulatedCourier(string name, Phone phone, GeoPoint 
     /// <summary>Works until canceled.</summary>
     public async Task RunAsync(CancellationToken cancellationToken)
     {
-        Channel<JobOffer> offers = Channel.CreateUnbounded<JobOffer>();
+        // The city offers a job only to a courier who is free, so more than a few are old ones.
+        Channel<JobOffer> offers = Channel.CreateBounded<JobOffer>(
+            new BoundedChannelOptions(10) { FullMode = BoundedChannelFullMode.DropOldest });
         await using GrainWireClient client = await phone.ConnectAsync(
             name, user => user.On<JobOffer>(Notices.JobOffered, offer => offers.Writer.TryWrite(offer)), cancellationToken);
         CityRoom city = await CityRoom.JoinAsync(
