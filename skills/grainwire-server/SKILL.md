@@ -25,6 +25,8 @@ builder.UseOrleans(silo =>
 });
 builder.Services.AddSingleton<IConnectionAuthenticator, MyAuthenticator>();
 builder.Services.AddGrainWireGateway(options => options.UserChannels = true);     // UserChannels is off by default
+builder.Services.AddAuthentication().AddCookie();     // your app's own sign-in, for its HTTP endpoints
+builder.Services.AddAuthorizationBuilder().AddPolicy("staff", policy => policy.RequireRole("staff"));
 
 var app = builder.Build();
 app.MapGrainWire();                                   // /mqtt; adds the WebSocket middleware itself
@@ -33,7 +35,7 @@ app.MapPost("/admin/quiz/{id}/close", async (string id, CloseRequest body, IRoom
     RoomCommandResult result = await rooms.SendAsync(new RoomAddress("quiz", id), "admin-close", body, cancellationToken: ct);
     return result.Code == "room-not-found" ? Results.NotFound()       // a command never creates a room
         : result.Status == GrainWire.Protocol.ReplyStatus.Ok ? Results.NoContent() : Results.Problem(result.Reason);
-});
+}).RequireAuthorization("staff");                     // the room trusts SendAsync, so the endpoint must check the caller
 app.Run();
 
 public sealed record CloseRequest(string Reason);
@@ -119,6 +121,8 @@ public sealed class QuizRoom : RoomGrain<QuizState>
 - **Sign-in.** Without an `IConnectionAuthenticator` of yours any user name is accepted, and the app refuses to start
   in Production. Return `AuthenticationResult.Success(new PlayerId(sub), claims, expiresAt)` with the token's expiry:
   the connection is closed then, and the client comes back with a fresh token.
+- **`IConnectionAuthenticator` guards the MQTT connections only.** `IRoomCommands` speaks as the server, which passes
+  `From = CommandSenders.Server`: every HTTP endpoint that uses it needs an authorization of its own.
 - **Reaching a user outside any room**: `rooms.SendToUserAsync(new PlayerId(id), "invite", data, keep: true)`. Without
   `keep`, or without storage for the user channel, it is dropped for a user who is away. The channel keeps 100
   notices, 64 KiB and 7 days by default (`channel.History`).
