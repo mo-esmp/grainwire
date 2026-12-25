@@ -289,9 +289,10 @@ async fn c05_reconnects_by_itself_gets_the_state_back_and_goes_on_without_duplic
         add(&alice_room, 1).await;
         host.disconnect(&bob).await;
         until("bob notices the drop", || states.len() > 0).await;
-        add(&alice_room, 1).await; // bob misses this one
+        add(&alice_room, 1).await; // bob misses this one, or gets it right after he is back
         until("bob reconnects", || states.last() == Some(ClientState::Connected)).await;
-        until("bob gets a snapshot with the missed change", || bob_sees.snapshots.last() == Some(2)).await;
+        until("bob gets a new snapshot", || bob_sees.snapshots.len() >= 2).await;
+        until("bob has the missed change", || bob_sees.values.last() == Some(2)).await;
         until("alice sees bob back", || alice_sees.presence_of("bob", PresenceStatus::Online) > 0).await;
         add(&alice_room, 1).await;
         until("bob receives the next event", || bob_sees.values.last() == Some(3)).await;

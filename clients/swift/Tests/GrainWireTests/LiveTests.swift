@@ -62,9 +62,10 @@ struct LiveTests {
             try await aliceRoom.add()
             try await app.host.disconnect(bob)
             try await until("bob notices the drop") { states.value.contains(.reconnecting) }
-            try await aliceRoom.add()  // bob misses this one
+            try await aliceRoom.add()  // bob misses this one, or gets it right after he is back
             try await until("bob reconnects") { states.value.last == .connected }
-            try await until("bob gets a snapshot with the missed change") { bobSees.snapshots.value.contains(2) }
+            try await until("bob gets a new snapshot") { bobSees.snapshots.value.count >= 2 }
+            try await until("bob has the missed change") { bobSees.values.value.last == 2 }
             try await until("alice sees bob back") { aliceSees.saw("bob", .online) }
             try await aliceRoom.add()
             try await until("bob receives the next event") { bobSees.values.value.last == 3 }

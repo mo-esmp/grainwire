@@ -153,9 +153,10 @@ async def test_C05_reconnects_by_itself_gets_the_state_back_and_goes_on_without_
         await alice_room.request("add", ONE)
         await app.disconnect(bob)
         await until(lambda: ClientState.RECONNECTING in states, "bob notices the drop")
-        await alice_room.request("add", ONE)  # bob misses this one
+        await alice_room.request("add", ONE)  # bob misses this one, or gets it right after he is back
         await until(lambda: states[-1] is ClientState.CONNECTED, "bob reconnects")
-        await until(lambda: 2 in bob_sees.snapshots, "bob gets a snapshot with the missed change")
+        await until(lambda: len(bob_sees.snapshots) >= 2, "bob gets a new snapshot")
+        await until(lambda: bob_sees.values[-1] == 2, "bob has the missed change")
         await until(lambda: alice_sees.count("bob", PresenceStatus.ONLINE), "alice sees bob back")
         await alice_room.request("add", ONE)
         await until(lambda: bob_sees.values[-1] == 3, "bob receives the next event")
