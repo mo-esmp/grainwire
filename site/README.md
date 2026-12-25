@@ -30,8 +30,7 @@ npm run e2e        # builds, then runs the browser tests (npx playwright install
 | `scripts/check-links.mjs` | Fails the build on a link, a picture or an anchor that does not exist |
 
 A link in `/docs` to another docs page becomes a link inside the site; a link to any other file becomes a link to
-GitHub. The pictures in `src/assets/shots` are of the samples and the dashboard, running; `heist.jpg` is of a design
-study.
+GitHub. The pictures in `src/assets/shots` are of the samples and the dashboard, running.
 
 ## MqttWire's docs
 

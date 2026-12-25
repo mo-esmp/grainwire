@@ -1,8 +1,9 @@
 ---
 import { Image } from "astro:assets";
 import heist from "../assets/shots/heist.jpg";
+import { repo } from "../links";
 ---
 <section class="soon">
-  <Image src={heist} alt="A moonlit museum gallery from the heist game’s look test" />
-  <div><h2>Coming next: a heist for two</h2><p>One player is inside the museum, the other is at the control desk. Neither sees what the other sees. It is still being designed, and nothing is playable yet.</p></div>
+  <Image src={heist} alt="The heist sample: the agent stands in a moonlit museum gallery and looks closely at a painting of a harbour" />
+  <div><h2>A heist for two</h2><p>One player is inside the museum, the other is at the control desk. Neither sees what the other sees: the room tells each of them only what they may know, so they have to talk.</p><p><a href={`${repo}/tree/main/samples/Nightjar`}>Source, and how to run it</a></p></div>
 </section>
