@@ -439,10 +439,6 @@ public sealed class SecondsGraceRoom : CounterRoomBase;
 [RoomType("short-lease")]
 public sealed class ShortLeaseRoom : CounterRoomBase;
 
-/// <summary>Persistent with a very short grace period and lease timeout.</summary>
-[RoomType("pquick")]
-public sealed class PersistentQuickRoom : CounterRoomBase;
-
 /// <summary>
 /// Persistent with a very short grace period and the default lease timeout: members are removed quickly, and a pause
 /// of the test process does not cut off the gateway of those who stay.
@@ -791,11 +787,6 @@ public static class TestSilo
             {
                 o.StorageProvider = Storage;
                 o.History.MaxEvents = 10;
-            })
-            .ConfigureRoom("pquick", o =>
-            {
-                Quick(o);
-                o.StorageProvider = Storage;
             })));
     }
 
