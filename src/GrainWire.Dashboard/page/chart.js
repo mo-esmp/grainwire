@@ -26,14 +26,14 @@ function s(tag, attributes = {}) {
   return element;
 }
 
-/** The top of a scale from 0: the next of 1, 2, 2.5, 5 and 10 times a power of ten, so that its half is a short number too. */
+/** The top of a scale from 0: the next of 1, 2, 3, 5 and 10 times a power of ten, so that its half is a short number too. */
 export function scaleTop(value) {
   if (!(value > 0)) {
     return 1;
   }
 
   const power = 10 ** Math.floor(Math.log10(value));
-  return [1, 2, 2.5, 5, 10].map((step) => step * power).find((step) => step >= value * 0.999) ?? 10 * power;
+  return [1, 2, 3, 5, 10].map((step) => step * power).find((step) => step >= value * 0.999) ?? 10 * power;
 }
 
 export class TimeChart {

@@ -193,8 +193,8 @@ export class OverviewView {
       figure("rooms", "rooms-total", "rooms", { href: "#/rooms" }),
       figure("online", "online", "members online", { title: "Each room counts its own members, so a person in two rooms is counted twice." }),
       rateTile,
-      figure("time", "average", "average time", { title: "From the start of a command in its room to its commit, over the last minute." }),
-      figure("failed", "failed", "failed", { title: "The commands of the last minute that failed on the server. One that the room refused has not failed." }),
+      figure("time", "average", "average, 1 min", { title: "From the start of a command in its room to its commit, over the last minute." }),
+      figure("failed", "failed", "failed, 1 min", { title: "The commands of the last minute that failed on the server. One that the room refused has not failed." }),
       figure("attention", "attention-total", "need attention", { href: "#/rooms?attention=true" }),
     );
 
