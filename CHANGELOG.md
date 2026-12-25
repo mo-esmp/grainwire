@@ -568,3 +568,6 @@ First preview.
 - **A client for Swift** ([#77](https://github.com/mo-esmp/grainwire/issues/77)): the package `GrainWire` in
   [`clients/swift`](clients/swift/README.md), for iOS 18 and macOS 15 and later, and for Linux. It does what the Dart and
   the Kotlin client do. It has a version and a [changelog](clients/swift/CHANGELOG.md) of its own, and is not published yet.
+- **A client for Python** ([#83](https://github.com/mo-esmp/grainwire/issues/83)): the package `grainwire` in
+  [`clients/python`](clients/python/README.md), for Python 3.11 and later, on asyncio. It does what the Dart, the Kotlin and
+  the Swift client do. It has a version and a [changelog](clients/python/CHANGELOG.md) of its own, and is not on PyPI yet.

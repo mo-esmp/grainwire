@@ -1,0 +1,78 @@
+name: Python client
+
+# Runs when the client, the server it talks to or the files they share change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clients/python/**'
+      - '!clients/python/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/python.yml'
+  pull_request:
+    paths:
+      - 'clients/python/**'
+      - '!clients/python/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/python.yml'
+
+jobs:
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Python and the oldest websockets the package allows, and the newest ones.
+          - { os: ubuntu-latest, python: '3.11', resolution: lowest-direct }
+          - { os: ubuntu-latest, python: '3.14', resolution: highest }
+          # Its event loop is of another kind.
+          - { os: windows-latest, python: '3.14', resolution: highest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: clients/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: dotnet build ../../tests/GrainWire.TestHost -f net11.0
+      - run: pip install uv
+      - run: uv pip install --system --resolution ${{ matrix.resolution }} --group dev --editable .
+      - run: ruff check
+      - run: ruff format --check
+      - run: mypy
+      - run: pyright
+      # Without a server, and against the test host.
+      - run: pytest --junit-xml test-results.xml
+      # That a test ran and passed for every number in docs/client-conformance.md.
+      - run: node ../check-conformance.mjs test-results.xml

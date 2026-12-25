@@ -13,8 +13,9 @@ Thanks for your interest in GrainWire. Issues and pull requests are welcome.
 | `clients/dart` | `grainwire`, the Dart and Flutter client |
 | `clients/kotlin` | `grainwire-client`, the Kotlin and Java client |
 | `clients/swift` | `GrainWire`, the Swift client |
+| `clients/python` | `grainwire`, the Python client |
 | `tests/GrainWire.Tests` | .NET tests: room pipeline, persistence, wire format, gateway, failover, the .NET client |
-| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript, Dart, Kotlin and Swift tests |
+| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript, Dart, Kotlin, Swift and Python tests |
 | `tests/blazor-e2e` | The browser tests of the samples' Blazor clients |
 | `samples/Chess` | The chess sample and its browser test |
 | `bench/GrainWire.Bench` | The benchmark |
@@ -64,10 +65,16 @@ So do the Kotlin client's. They need a JDK 17 or later:
 cd clients/kotlin && ./gradlew build
 ```
 
-And the Swift client's, with Swift 6.2.3 or later:
+The Swift client's, with Swift 6.2.3 or later:
 
 ```bash
 cd clients/swift && swift test
+```
+
+And the Python client's, with [uv](https://docs.astral.sh/uv/), which gets the Python it needs:
+
+```bash
+cd clients/python && uv run pytest
 ```
 
 The chess sample's browser test needs Playwright's Chromium once

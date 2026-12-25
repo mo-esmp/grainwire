@@ -1,7 +1,7 @@
 # GrainWire wire protocol (v1)
 
 This is the contract between a client and a GrainWire gateway. The TypeScript, .NET, Dart,
-Kotlin and Swift clients implement it; a third-party client can be built from this document alone.
+Kotlin, Swift and Python clients implement it; a third-party client can be built from this document alone.
 
 Example messages live in [`protocol-golden/`](protocol-golden/). The server tests and the tests
 of every client read those files, so they cannot drift from this document unnoticed.
