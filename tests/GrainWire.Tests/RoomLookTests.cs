@@ -462,24 +462,26 @@ public sealed class RoomLookTests(LookClusterFixture fixture, ITestOutputHelper 
     [Fact]
     public async Task Viewers_who_keep_asking_leave_one_look_waiting()
     {
+        // They ask the look itself and not the inspector, whose callers give up after 5 seconds: a machine that stands still
+        // for longer would fail them.
         FakeGateway gateway = NewGateway();
         RoomAddress room = Rooms.New("look");
         await gateway.Join(room, "alice", "a1");
+        RoomSummary summary = SummaryOf(room);
         Task<RoomReply> held = gateway.Command(room, "alice", "a1", "hold");
         try
         {
             await Until(() => CounterRoomBase.Holding.ContainsKey(room.Id), "the hold to start");
 
             // 20 looks, a quarter of a second apart: they span more than two waits of 2 seconds.
-            List<Task<RoomDetails>> looks = [];
+            List<Task> looks = [];
             for (int i = 0; i < 20; i++)
             {
-                looks.Add(Look(room));
+                looks.Add(Assert.ThrowsAsync<TimeoutException>(() => RoomLook.At(summary, RoomLook.Wait)));
                 await Task.Delay(250);
             }
 
-            RoomDetails[] answers = await Task.WhenAll(looks).WaitAsync(s_wait);
-            Assert.All(answers, answer => Assert.Equal(LookOutcome.NoAnswer, answer.Outcome));
+            await Task.WhenAll(looks).WaitAsync(s_wait);
         }
         finally
         {
@@ -487,8 +489,9 @@ public sealed class RoomLookTests(LookClusterFixture fixture, ITestOutputHelper 
             await held.WaitAsync(s_wait);
         }
 
-        // The one look that waited runs after the hold; a new one runs after it, and nothing else waited in between.
-        await Until(() => LookRoomBase.Inspections.GetValueOrDefault(room.Id) >= 1, "the waiting look to run");
+        // The one look that waited runs after the hold; a new one runs after it, and nothing else waited in between. It is
+        // counted a moment before it is over, and who asks in that moment still gets its answer.
+        await Until(() => LookRoomBase.Inspections.GetValueOrDefault(room.Id) >= 1 && summary.Look is null, "the waiting look to end");
         Assert.Equal(LookOutcome.Ok, (await Look(room)).Outcome);
         Assert.Equal(2, LookRoomBase.Inspections.GetValueOrDefault(room.Id));
 
