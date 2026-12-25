@@ -2,6 +2,7 @@
 using GrainWire.Tests.Support;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -21,6 +22,9 @@ public sealed class DeliveryServerFixture : IAsyncLifetime
 
     /// <summary>The server's WebSocket address for GrainWire connections.</summary>
     public Uri MqttUrl => new($"ws://127.0.0.1:{_httpPort}/mqtt");
+
+    /// <summary>Sends commands to the server's rooms as its own code does.</summary>
+    public IRoomCommands Rooms => _app!.Services.GetRequiredService<IRoomCommands>();
 
     /// <summary>A name nobody has used yet on this server, so tests can share it.</summary>
     public static string NewName(string prefix) => prefix + "-" + Interlocked.Increment(ref _names);

@@ -5,6 +5,7 @@ using System.Text.Json;
 using DeliverySample.Contracts;
 using DeliverySample.Server.Cities;
 using GrainWire.Client;
+using GrainWire.Protocol;
 using GrainWire.Tests.Support;
 using JoinOptions = GrainWire.Client.JoinOptions;
 using Order = DeliverySample.Simulator.OrderRoom;
@@ -285,6 +286,35 @@ public sealed class DeliveryServerTests(DeliveryServerFixture server) : IAsyncLi
         Assert.Equal(far.Name, (await ViewAsync(ada)).Courier);
         Assert.Equal("join-rejected", await CodeAsync(() => Order.JoinAsync(near.Client, ada.Room.View!.Id)));
         Assert.Single(near.Offers);
+    }
+
+    [Fact]
+    public async Task An_order_that_asks_again_because_it_never_heard_the_answer_gets_the_courier_kept_for_it()
+    {
+        Rider near = await RiderAsync();
+        Rider next = await RiderAsync(new GeoPoint(52.3725, 4.8955));
+        string order = Guid.NewGuid().ToString("N");
+        async Task<string?> AskAsync(params string[] passed)
+        {
+            RoomCommandResult result = await server.Rooms.SendAsync(CityMap.Room, CityRoom.Assign, new AssignRequest(order, s_shopAt, passed));
+            Assert.Equal(ReplyStatus.Ok, result.Status);
+            return result.Data.As<AssignResult>()!.Courier;
+        }
+
+        Assert.Equal(near.Name, await AskAsync());
+        Assert.Equal(near.Name, await AskAsync());
+
+        // One who passed is not kept for it any longer, and is free for others at once.
+        Assert.Equal(next.Name, await AskAsync(near.Name));
+        string first = order;
+        order = Guid.NewGuid().ToString("N");
+        Assert.Equal(near.Name, await AskAsync());
+
+        foreach (string id in new[] { first, order })
+        {
+            CityOrder over = new(id, OrderStatus.Cancelled, "lantern", s_shopAt, s_door, null);
+            await server.Rooms.SendAsync(CityMap.Room, CityRoom.OrderChanged, new OrderChange(over, null));
+        }
     }
 
     [Fact]

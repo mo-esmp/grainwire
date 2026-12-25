@@ -47,19 +47,29 @@ public sealed partial class CityRoom : RoomGrain<CityState>
 
     /// <summary>
     /// Picks a free courier near the shop, sooner one who had few jobs, and counts them as busy from now on, so that two
-    /// orders at the same moment never get the same one.
+    /// orders at the same moment never get the same one. An order that asks again did not hear the answer, or could not
+    /// save it: it gets the courier who is kept for it already.
     /// </summary>
     [OnMessage(Assign, From = CommandSenders.Server)]
     public AssignResult AssignCourier(AssignRequest request)
     {
-        HashSet<string> busy = [.. State.Orders.Values.Select(o => o.Courier ?? o.OfferedTo).OfType<string>()];
+        bool CanTake(string name) => !request.Passed.Contains(name) && FindMember(new PlayerId(name)) is { IsOnline: true };
+
+        State.Orders.TryGetValue(request.Order, out OpenOrder? order);
+        if (order?.OfferedTo is string kept && State.Couriers.ContainsKey(kept) && CanTake(kept))
+        {
+            order.ChangedAt = Now;
+            return new AssignResult(kept);
+        }
+
+        HashSet<string> busy = [.. State.Orders.Where(o => o.Key != request.Order).Select(o => o.Value.Courier ?? o.Value.OfferedTo).OfType<string>()];
         Spot shop = Spot.From(request.ShopAt);
         string? nearest = null;
         double best = double.MaxValue;
         foreach ((string name, Spot at) in State.Couriers)
         {
             double metres = OrderRules.Metres(at, shop) + (MetresPerOffer * State.Offers.GetValueOrDefault(name));
-            if (metres < best && !busy.Contains(name) && !request.Passed.Contains(name) && FindMember(new PlayerId(name)) is { IsOnline: true })
+            if (metres < best && !busy.Contains(name) && CanTake(name))
             {
                 nearest = name;
                 best = metres;
@@ -68,15 +78,21 @@ public sealed partial class CityRoom : RoomGrain<CityState>
 
         if (nearest is not null)
         {
-            if (!State.Orders.TryGetValue(request.Order, out OpenOrder? order))
+            if (order is null)
             {
                 order = new OpenOrder { ShopAt = shop };
                 State.Orders[request.Order] = order;
             }
 
-            order.OfferedTo = nearest;
             State.Offers[nearest] = State.Offers.GetValueOrDefault(nearest) + 1;
             order.ChangedAt = Now;
+        }
+
+        // An order asks only while it has no courier, so whoever the city still has for it is free again.
+        if (order is not null)
+        {
+            order.Courier = null;
+            order.OfferedTo = nearest;
         }
 
         return new AssignResult(nearest);
