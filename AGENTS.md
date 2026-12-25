@@ -37,6 +37,7 @@ differs from it.
 | `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). It names no type of the MQTT server, so that it also builds against the last gateway on MQTTnet. |
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
 | `docs` | The user docs, the wire protocol (`protocol.md`), its example messages (`protocol-golden/`) and ordering traces (`protocol-golden/ordering/`), what every client is tested for (`client-conformance.md`), the rules protocol (`rules-protocol.md`) and its example messages (`rules-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
+| `skills` | The agent skills for developers who use the packages, one for each package that carries one: `grainwire-server` in `GrainWire.Server`, `grainwire-client` in `GrainWire.Client`. They are not guidelines for work in this repository. |
 | `docs/specs`, `docs/plans`, `docs/adr` | Designs, implementation plans, decision records. [GrainWire on MqttWire](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md) sets the next releases and the order of work. |
 | `.github` | CI (`workflows/ci.yml`) and the issue templates. |
 
@@ -242,6 +243,7 @@ Follow `.editorconfig`; these supplement it:
   * `docs/contracts.md`: whenever a contract attribute, what the generator writes, a check (`GW…`) or the TypeScript a .NET type becomes changes.
   * `docs/security.md`: whenever a limit, a default or a check changes.
   * `docs/dashboard.md`: whenever the dashboard's page, its API or who may open it changes.
+  * `skills`: whenever an API, a default or a behaviour a skill names changes; compile its code against the change. A stale skill makes assistants write wrong code. Keep each under 150 lines: add only what an assistant gets wrong or has to search for, and leave the rest to the docs.
   * `README.md` and the `README.md` of `clients/ts`, `clients/dart`, `clients/kotlin`, `clients/swift`, `clients/python`, `clients/go` and `clients/rust`: whenever usage changes; the `CHANGELOG.md` of the last six too, for what a user of that package can see.
 
 ## Branches, Commits & Pull Requests

@@ -613,3 +613,7 @@ First preview.
   [`clients/rust`](clients/rust/README.md), for Rust 1.85 and later, on Tokio. It does what the Dart, the Kotlin, the Swift,
   the Python and the Go client do. It has a version and a [changelog](clients/rust/CHANGELOG.md) of its own, and is not on
   crates.io yet.
+- `GrainWire.Server` and `GrainWire.Client`: each carries an agent skill, `skills/grainwire-server/SKILL.md` and
+  `skills/grainwire-client/SKILL.md`: what a coding assistant needs to use the package well, and what is easy to get
+  wrong. They can be copied from the repository, or installed from the packages with `dotnet-package-skills`. See
+  [With a coding assistant](README.md#with-a-coding-assistant).

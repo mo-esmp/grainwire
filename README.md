@@ -122,6 +122,16 @@ layer is [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server ov
 - [Feed sample](samples/Feed/README.md): notice feeds whose rooms keep what is posted, so a reader who was away is caught up
 - [Heist sample](samples/Nightjar/README.md): a 3D game for two players who are told different things
 
+## With a coding assistant
+
+`GrainWire.Server` and `GrainWire.Client` each carry a small [agent skill](https://agentskills.io): what an assistant
+needs to use the package well, and what is easy to get wrong. Until the packages are published, copy the folders of
+[`skills`](skills) into your repository, to `.claude/skills` for Claude Code or `.agents/skills` for other assistants.
+`grainwire-client` covers .NET and TypeScript, and points to the READMEs of the other clients. A skill is text your
+assistant follows, so read it first.
+
+Once the packages are on NuGet, `dotnet-package-skills install` copies the skills that match the versions you use.
+
 ## Limits of v1
 
 - Rooms of up to about 1,000 members.
