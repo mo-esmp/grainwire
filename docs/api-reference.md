@@ -276,11 +276,11 @@ The clients do the same work: connect, join rooms, deliver events in order, catc
 reconnect, and retry requests safely. The names differ only by each language's habits.
 
 This section has the .NET and the TypeScript names. The Dart client, for Flutter, the Kotlin client,
-for Android and the JVM, the Swift client, for iOS and macOS, and the Python client have the operations
+for Android and the JVM, the Swift client, for iOS and macOS, the Python and the Go client have the operations
 of the TypeScript client except for MessagePack and typed rooms, and add `pause()` and `resume()`, for
 phones above all. Their READMEs list their names, options and errors:
 [Dart](../clients/dart/README.md), [Kotlin and Java](../clients/kotlin/README.md),
-[Swift](../clients/swift/README.md), [Python](../clients/python/README.md).
+[Swift](../clients/swift/README.md), [Python](../clients/python/README.md), [Go](../clients/go/README.md).
 
 | | .NET | TypeScript |
 |---|---|---|

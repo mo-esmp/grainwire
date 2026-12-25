@@ -580,3 +580,7 @@ First preview.
 - **A client for Python** ([#83](https://github.com/mo-esmp/grainwire/issues/83)): the package `grainwire` in
   [`clients/python`](clients/python/README.md), for Python 3.11 and later, on asyncio. It does what the Dart, the Kotlin and
   the Swift client do. It has a version and a [changelog](clients/python/CHANGELOG.md) of its own, and is not on PyPI yet.
+- **A client for Go** ([#85](https://github.com/mo-esmp/grainwire/issues/85)): the module
+  `github.com/mo-esmp/grainwire/clients/go` in [`clients/go`](clients/go/README.md), for Go 1.26 and later. It does what the
+  Dart, the Kotlin, the Swift and the Python client do. It has a version and a [changelog](clients/go/CHANGELOG.md) of its
+  own, and has no release yet.

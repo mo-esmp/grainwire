@@ -41,6 +41,21 @@ const formats = {
       return events.map((event) => `${JSON.stringify(event)}\n`).join("");
     },
   },
+  "go test": {
+    file: "go.jsonl",
+    write: (tests) => {
+      const actions = { passed: "pass", skipped: "skip", failed: "fail" };
+      const events = tests.flatMap(({ number, outcome }) => {
+        const Test = number ? `Test_${number}_does_what_it_must` : "Test_does_something_of_its_own_unlike_C01";
+        return [
+          { Action: "run", Test },
+          { Action: "output", Test, Output: "=== RUN   Test_C999_printed_by_a_test\n" },
+          { Action: actions[outcome], Test, Elapsed: 0.1 },
+        ];
+      });
+      return [{ Action: "start" }, ...events, { Action: "pass" }].map((event) => `${JSON.stringify(event)}\n`).join("");
+    },
+  },
   "dotnet test": {
     file: "results.trx",
     write: (tests) => {
@@ -155,6 +170,20 @@ it("checks every file by itself", () => {
   const { status, stderr } = check(whole, partial);
   assert.equal(status, 1);
   assert.match(stderr, /partial\.trx: no test ran for C01\./);
+});
+
+it("does not count a Go test that was cut off, or one with a failed test in it", () => {
+  const file = join(folder, "cut-off.jsonl");
+  const events = [
+    { Action: "run", Test: "Test_C01_is_cut_off" },
+    { Action: "run", Test: "Test_C02_has_a_table" },
+    { Action: "skip", Test: "Test_C02_has_a_table/one_row" },
+    { Action: "pass", Test: "Test_C02_has_a_table" },
+  ];
+  writeFileSync(file, formats["go test"].write(complete.slice(2)) + events.map((event) => JSON.stringify(event)).join("\n"));
+  const { stderr } = check(file);
+  assert.match(stderr, /did not pass, so C01 is not checked/);
+  assert.match(stderr, /one_row" did not pass, so C02 is not checked/);
 });
 
 it("reads the files of a folder as one run", () => {

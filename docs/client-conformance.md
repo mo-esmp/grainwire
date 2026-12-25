@@ -14,7 +14,7 @@ There are three kinds of checks:
 
 Each client has at least one test for each number, with the number at the start of the test's name:
 `C07: repairs a gap in the middle of the stream`, `C07_Repairs_a_gap_in_the_middle_of_the_stream`
-in C#, `test_C07_repairs_a_gap_in_the_middle_of_the_stream` in Python, or
+in C#, `test_C07_repairs_a_gap_in_the_middle_of_the_stream` in Python, the same with `Test_` in Go, or
 `C07 repairs a gap in the middle of the stream` in Kotlin and Swift.
 `node clients/check-conformance.mjs <results>...` reads the results of a client's test run and
 fails when no test ran for a number, or when one of its tests was skipped or failed. CI runs it after

@@ -88,6 +88,13 @@
       ]
     },
     {
+      "name": "a snapshot of a new incarnation is applied however much it has kept",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0, "h": 8}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 3, "snapshot": {"ri": "i2", "se": "e9", "at": 0, "h": 12}, "gives": ["snapshot i2/e9/0"], "current": {"ri": "i2", "se": "e9", "seq": 0, "h": 12}}
+      ]
+    },
+    {
       "name": "the first snapshot is never held back",
       "steps": [
         {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 4, "h": 100}, "gives": ["snapshot i1/e1/4"], "current": {"ri": "i1", "se": "e1", "seq": 4, "h": 100}}

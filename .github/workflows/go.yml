@@ -1,0 +1,78 @@
+name: Go client
+
+# Runs when the client, the server it talks to or the files they share change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clients/go/**'
+      - '!clients/go/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/go.yml'
+  pull_request:
+    paths:
+      - 'clients/go/**'
+      - '!clients/go/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/go.yml'
+
+jobs:
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Go the module allows, and the newest one.
+          - { os: ubuntu-latest, go: '1.26.x' }
+          - { os: ubuntu-latest, go: stable }
+          # Its timers and its network are of another kind.
+          - { os: windows-latest, go: stable }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: clients/go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: clients/go/go.sum
+      - run: dotnet build ../../tests/GrainWire.TestHost -f net11.0
+      - run: test -z "$(gofmt -l . | tee /dev/stderr)"
+        if: runner.os == 'Linux'
+      - run: go vet ./...
+      - run: go mod tidy -diff
+      # Without a server, and against the test host.
+      - run: go test -race -count=1 -json ./... | tee test-results.jsonl
+      # That a test ran and passed for every number in docs/client-conformance.md.
+      - run: node ../check-conformance.mjs test-results.jsonl
