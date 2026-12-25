@@ -14,4 +14,7 @@ public sealed record OrderingOptions
 
     /// <summary>Events held while waiting for a missing one. Default 2,000.</summary>
     public int MaxBuffered { get; init; } = 2_000;
+
+    /// <summary>The most bytes those events may have. One event is held whatever its size. Default 16 MiB.</summary>
+    public long MaxBufferedBytes { get; init; } = 16 * 1_048_576;
 }

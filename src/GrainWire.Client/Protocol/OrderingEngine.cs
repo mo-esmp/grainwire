@@ -16,7 +16,9 @@ public sealed class OrderingEngine
     private readonly long _syncInterval;
     private readonly long _syncRetry;
     private readonly int _maxBuffered;
+    private readonly long _maxBufferedBytes;
     private readonly List<EventEnvelope> _buffer = [];
+    private long _bufferedBytes;
     private readonly List<(string Incarnation, string Epoch)> _retired = [];
     private SnapshotEnvelope? _refused;
     private string? _incarnation;
@@ -44,6 +46,7 @@ public sealed class OrderingEngine
         _syncInterval = (long)options.SyncInterval.TotalMilliseconds;
         _syncRetry = (long)options.SyncRetry.TotalMilliseconds;
         _maxBuffered = options.MaxBuffered;
+        _maxBufferedBytes = options.MaxBufferedBytes;
         _lastActivityAt = now;
     }
 
@@ -318,7 +321,19 @@ public sealed class OrderingEngine
         return actions;
     }
 
-    private void DropUnusable() => _buffer.RemoveAll(held => !IsCurrentStream(held.Incarnation, held.Epoch) || held.Seq <= _position);
+    private void DropUnusable()
+    {
+        if (_buffer.RemoveAll(held => !IsCurrentStream(held.Incarnation, held.Epoch) || held.Seq <= _position) > 0)
+        {
+            _bufferedBytes = _buffer.Sum(held => (long)held.Size);
+        }
+    }
+
+    private void RemoveAt(int index)
+    {
+        _bufferedBytes -= _buffer[index].Size;
+        _buffer.RemoveAt(index);
+    }
 
     private void Hold(EventEnvelope @event)
     {
@@ -331,9 +346,10 @@ public sealed class OrderingEngine
         }
 
         _buffer.Add(@event);
-        if (_buffer.Count > _maxBuffered)
+        _bufferedBytes += @event.Size;
+        while (_buffer.Count > _maxBuffered || (_bufferedBytes > _maxBufferedBytes && _buffer.Count > 1))
         {
-            _buffer.RemoveAt(0);
+            RemoveAt(0);
         }
     }
 
@@ -348,7 +364,7 @@ public sealed class OrderingEngine
             }
 
             EventEnvelope next = _buffer[index];
-            _buffer.RemoveAt(index);
+            RemoveAt(index);
             _position = next.Seq;
             Reached(next);
             actions.Add(new EventAction(next));
