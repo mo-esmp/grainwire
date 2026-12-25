@@ -4,6 +4,7 @@ import asyncio
 import itertools
 from typing import Any
 
+import pytest
 from scripted_gateway import JOINED, RESYNCED, ROOM, ScriptedGateway, changed, ok, snapshot, watch
 
 from grainwire import GrainWireClient, Room
@@ -178,6 +179,30 @@ async def test_kept_events_in_a_snapshot_the_app_has_no_place_for_come_with_the_
     await gateway.deliver(snapshot(0, 4, se="e2", h=4, after=2, missed=[(3, 3), (4, 4)]))
     await gateway.reply(sync, RESYNCED)
     assert app.seen == ["S0", "E1#1h1", "E2#2h2", "E3h3r", "E4h4r", "S4"]
+
+
+async def test_a_client_whose_app_stays_behind_does_not_wake_over_and_over(
+    gateway: ScriptedGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _, _ = await busy(gateway, snapshot(h=0), limit=2)
+    for seq in range(1, 4):
+        await gateway.deliver(changed(seq, seq, h=seq))
+    # It has caught up for a moment, and the server does not answer the sync that follows.
+    await app.go_on(gateway)
+    await gateway.until_sent("sys/sync", 1)
+    await gateway.wait(2500)
+    ticks: list[int] = []
+    core = gateway.cores[0]
+    tick = core._tick
+
+    def counted(now: int) -> None:
+        ticks.append(now)
+        tick(now)
+
+    monkeypatch.setattr(core, "_tick", counted)
+    await gateway.wait(2000)
+    # All there is to do is to send the sync again.
+    assert len(ticks) <= 2
 
 
 async def test_the_news_that_a_room_is_closed_or_the_connection_lost_reaches_an_app_that_is_behind(

@@ -603,13 +603,15 @@ class RoomCore:
         if self.is_closed or not self._client.is_connected:
             return
         if self._is_attached:
-            # The app has caught up with what was queued: get the state as it is now, and carry on from there.
+            # The app has caught up with what was queued: get the state as it is now, and carry on from there. Until
+            # then, the queue of handler calls says when that is.
             asked_at = self._snapshot_asked_at
             may_ask = self._sync_waiters is None and (asked_at is None or now >= asked_at + _SNAPSHOT_RETRY)
-            if self.is_skipping and may_ask and self._client.handlers.has_caught_up():
-                self._snapshot_asked_at = now
-                self._client.wake(now + _SNAPSHOT_RETRY)
-                self.sync(fresh=True)
+            if self.is_skipping and may_ask:
+                self._snapshot_asked_at = now if self._client.handlers.has_caught_up() else None
+                if self._snapshot_asked_at is not None:
+                    self._client.wake(now + _SNAPSHOT_RETRY)
+                    self.sync(fresh=True)
 
             self._apply(self._engine.tick(now))
         elif self._next_rejoin_at is not None and now >= self._next_rejoin_at:
@@ -625,8 +627,9 @@ class RoomCore:
             if self._is_attached:
                 if (moment := self._engine.next_tick) is not None:
                     moments.append(moment)
-                # Before the first try, the queue of handler calls says when the app has caught up.
-                if self.is_skipping and self._snapshot_asked_at is not None:
+                # Before the first try, the queue of handler calls says when the app has caught up. A sync says when it
+                # is over.
+                if self.is_skipping and self._snapshot_asked_at is not None and self._sync_waiters is None:
                     moments.append(self._snapshot_asked_at + _SNAPSHOT_RETRY)
             elif self._next_rejoin_at is not None:
                 moments.append(self._next_rejoin_at)
@@ -656,6 +659,9 @@ class RoomCore:
             waiters, self._sync_waiters = self._sync_waiters or [], None
             for waiter in waiters:
                 waiter()
+            # It may have to ask again (see ``next_deadline``).
+            if self.is_skipping:
+                self._start_skipping()
 
         self._client.request(
             Kind.SYNC,
