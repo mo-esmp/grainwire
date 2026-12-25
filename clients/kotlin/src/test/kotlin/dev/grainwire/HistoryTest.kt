@@ -234,7 +234,9 @@ class HistoryTest {
                 start { room.history() }.failedWith<NotSentException>()
                 client.close()
                 settle()
-                pages.forEach { it.failedWith<NotConnectedException>() }
+                // One page is asked for at a time: only the first had been sent.
+                pages.first().failedWith<OutcomeUnknownException>()
+                pages.drop(1).forEach { it.failedWith<NotConnectedException>() }
             }
         }, "little stack", 256 * 1024)
         thread.setUncaughtExceptionHandler { _, error -> failure = error }

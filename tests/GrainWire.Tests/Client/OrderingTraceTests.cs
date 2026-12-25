@@ -17,7 +17,7 @@ public class OrderingTraceTests
 
     [Theory]
     [InlineData("stream.json", 19)]
-    [InlineData("history.json", 14)]
+    [InlineData("history.json", 15)]
     [InlineData("handler-queue.json", 7)]
     [InlineData("random.json", 300)]
     public void C33_Every_trace_gives_the_app_what_it_says(string file, int count)

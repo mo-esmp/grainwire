@@ -1,0 +1,4 @@
+.build/
+.swiftpm/
+*.xcodeproj
+test-results*.xml

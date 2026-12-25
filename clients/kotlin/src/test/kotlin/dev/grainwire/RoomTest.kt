@@ -96,6 +96,41 @@ class RoomTest {
         }
 
     @Test
+    fun `a sync that one caller gives up goes on for the others`() = scripted {
+        val room = join(connected())
+        val givenUp = start { room.sync() }
+        val waiting = start { room.sync() }
+        givenUp.cancel()
+        settle()
+        assertTrue(givenUp.error is CancellationException)
+        assertEquals(1, room.waitingCalls)
+
+        reply(untilSent("sys/sync", 1), json("status" to "ok", "code" to "in-sync"))
+        waiting.value
+        assertEquals(1, sent("sys/sync").size)
+    }
+
+    @Test
+    fun `C39 a sync of an earlier connection is not sent on the next one, and does not end the sync made there`() = scripted {
+        val room = join(connected())
+        val first = start { room.sync() }
+        untilSent("sys/sync", 1)
+        reconnected()
+        first.value
+        deliver(snapshot(se = "e2"))
+        reply(untilSent("sys/join", 2), json("status" to "ok", "code" to "joined"))
+
+        val second = start { room.sync() }
+        val sync = untilSent("sys/sync", 2)
+        // Past the first one's time, and not past the second one's.
+        pass(4500)
+        assertTrue(second.isPending)
+        assertTrue(sent("sys/sync").drop(1).all { it.cmd == sync.cmd })
+        reply(sync, json("status" to "ok", "code" to "in-sync"))
+        second.value
+    }
+
+    @Test
     fun `a snapshot is asked for once a missing event has had its time`() = scripted {
         val room = join(connected())
         val seen = room.watch()

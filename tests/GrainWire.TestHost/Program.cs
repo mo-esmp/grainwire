@@ -12,6 +12,8 @@ using GrainWire.Tests.Support;
 // (ExpiringAuthenticator), and the connection is closed at most 200 ms after that. Never deploy this.
 //
 //   dotnet run -f net11.0 --project tests/GrainWire.TestHost -- --port 5080
+//
+// With "--until-input-ends" it stops when its standard input ends, as it does when the program that started it is gone.
 
 int port = 5080;
 for (int i = 0; i < args.Length - 1; i++)
@@ -118,6 +120,18 @@ app.MapPost("/control/fail-writes", (string roomId, bool on) =>
 // when keep is true.
 app.MapPost("/control/notify", async (string player, string name, string game, bool keep, IRoomCommands rooms, int pad = 0) =>
     Results.Text((await rooms.SendToUserAsync(new PlayerId(player), name, new { game, pad = new string('x', pad) }, keep)).ToString()));
+
+if (args.Contains("--until-input-ends"))
+{
+    _ = Task.Run(() =>
+    {
+        while (Console.In.Read() >= 0)
+        {
+        }
+
+        app.Lifetime.StopApplication();
+    });
+}
 
 await app.RunAsync();
 

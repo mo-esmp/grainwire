@@ -444,6 +444,7 @@ class ConnectionTest {
     fun `the options are checked before anything is sent`() = scripted {
         val wrong = listOf<GrainWireOptions.() -> Unit>(
             { commandQos = 0 },
+            { requestTimeout = 301.seconds },
             { commandQos = 3 },
             { inboxQos = 3 },
             { inboxQos = -1 },
@@ -584,6 +585,20 @@ class ConnectionTest {
     // ---------------------------------------------------------------- closing
 
     @Test
+    fun `C41 a request that was sent has an unknown outcome when the client is closed`() = scripted {
+        val client = connected()
+        val room = join(client)
+        val wasSent = start { room.request("add") }
+        untilSent("cmd/add", 1)
+        reconnected()
+        val heldBack = start { room.request("add") }
+        client.close()
+        settle()
+        assertEquals(sent("cmd/add").single().cmd, wasSent.failedWith<OutcomeUnknownException>().commandId)
+        heldBack.failedWith<NotConnectedException>()
+    }
+
+    @Test
     fun `closing fails what is under way, and what arrives afterwards is not shown`() = scripted {
         val client = connected()
         val states = mutableListOf<ClientState>()
@@ -598,7 +613,7 @@ class ConnectionTest {
         settle()
         assertTrue(connection.closedByClient)
         assertEquals(listOf(ClientState.DISCONNECTED), states)
-        adding.failedWith<NotConnectedException>()
+        adding.failedWith<OutcomeUnknownException>()
         joining.failedWith<NotConnectedException>()
         syncing.value
         deliver(changed(1, 1))

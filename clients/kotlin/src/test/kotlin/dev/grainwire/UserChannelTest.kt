@@ -8,6 +8,7 @@ import dev.grainwire.support.joinedReply
 import dev.grainwire.support.json
 import dev.grainwire.support.scripted
 import dev.grainwire.support.unavailable
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -224,6 +225,46 @@ class UserChannelTest {
             )
             assertEquals(2L - index, page.value.events.single().position)
         }
+    }
+
+    @Test
+    fun `a page that is given up while it waits for the first snapshot leaves nothing behind`() = scripted {
+        val connecting = connecting()
+        connection.accept(offer)
+        reply(untilSent("me/sys/join", 1), joinedReply, room = CHANNEL)
+        val user = connecting.value.user!!
+        val givenUp = start { user.history() }
+        val waiting = start { user.history() }
+        givenUp.cancel()
+        settle()
+        assertTrue(givenUp.error is CancellationException)
+        assertEquals(1, user.room.waitingCalls)
+
+        deliver(channelSnapshot())
+        val page = untilSent("sys/history", 1)
+        reply(page, json("status" to "ok", "code" to "history", "ri" to "i1"), room = CHANNEL)
+        assertEquals(0, waiting.value.events.size)
+        assertEquals(1, sent("sys/history").size)
+    }
+
+    @Test
+    fun `C40 a join of the channel that was under way is not sent to a gateway that offers no channel`() = scripted {
+        val client = offered()
+        val seen = client.user!!.watch()
+        deliver(invite(1, "g1", h = 1))
+        // The connection ends while the channel is being joined again.
+        reconnected(offer)
+        assertEquals(2, sent("me/sys/join").size)
+        reconnected()
+        pass(20_000)
+        assertNull(client.user)
+        assertEquals(2, sent("me/sys/join").size)
+
+        // The next gateway offers it: the channel catches up from its place.
+        reconnected(offer)
+        val rejoin = answerJoin(3, channelSnapshot(se = "e2", h = 2, after = 1, missed = listOf(2 to "g2")))
+        assertEquals(json("cmd" to rejoin.cmd, "create" to false, "ri" to "i1", "h" to 1), rejoin.body)
+        assertEquals(listOf("S", "g1#1", "g2r", "S"), seen)
     }
 
     @Test

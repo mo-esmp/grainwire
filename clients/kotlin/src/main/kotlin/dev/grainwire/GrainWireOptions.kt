@@ -31,7 +31,10 @@ public class GrainWireOptions {
     /** How long to wait for a missing event before asking for a snapshot. */
     public var gapWait: Duration = 250.milliseconds
 
-    /** How long `request()` waits for a reply before it fails with [OutcomeUnknownException]. */
+    /**
+     * How long `request()` waits for a reply before it fails with [OutcomeUnknownException]: 5 minutes at most, since it is
+     * sent again until then, and the server remembers a command for 10 minutes only.
+     */
     public var requestTimeout: Duration = 15.seconds
 
     /** How often a request without a reply is sent again, with the same command id. */

@@ -550,6 +550,28 @@ First preview.
     them again. The client now keeps asking until a snapshot covers them.
   - `@grainwire/client`: fixed: a page of the user channel's history that waited for the channel's first snapshot never
     settled when the client was closed. It now fails with `NotConnectedError`.
+- `GrainWire.Client` and `@grainwire/client`: faults found while the client for Swift was reviewed
+  ([#77](https://github.com/mo-esmp/grainwire/issues/77)).
+  - Fixed: a sync that waited for its reply when the connection ended was sent again on the next connection. Its end
+    could then pass for the end of a sync made there. It now ends with its connection: the join after a reconnect brings
+    a snapshot anyway.
+  - Fixed: a join of the user channel that was under way when the connection ended was sent to the next server too, also
+    when that one offers no user channel, and was tried again each time it was refused. The channel now waits for a
+    server that offers it.
+- `GrainWire.Client` and `@grainwire/client`: faults found while the client for Python was reviewed
+  ([#83](https://github.com/mo-esmp/grainwire/issues/83)).
+  - Changed: `RequestTimeout` / `requestTimeoutMs`, and the time limit of one request, can be 5 minutes at most. A request
+    is sent again until its time is up, and a room remembers a command for 10 minutes: with a longer limit, a client that
+    was away for that long could make the command run twice. A longer one is refused with an `ArgumentOutOfRangeException`
+    / a `RangeError`.
+  - Changed: a request that was sent and had no reply yet when the app closed the client fails with
+    `OutcomeUnknownException` / `OutcomeUnknownError`. It failed with `NotConnectedException` / `NotConnectedError`, which
+    says that nothing was sent, although the server could have applied it.
+- `GrainWire.Client`: a fault found while the client for Go was reviewed
+  ([#85](https://github.com/mo-esmp/grainwire/issues/85)).
+  - Fixed: calls to `SyncAsync` that the app had cancelled, and calls to `UserChannel.GetHistoryAsync` that were
+    cancelled before the channel's first snapshot, stayed in memory until the sync was over or the snapshot arrived. An
+    app that asked again and again with a short time limit could pile them up.
 - **A client for Flutter and Dart** ([#74](https://github.com/mo-esmp/grainwire/issues/74)): the package `grainwire` in
   [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
   clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a
@@ -558,3 +580,17 @@ First preview.
   `dev.grainwire:grainwire-client` in [`clients/kotlin`](clients/kotlin/README.md), for Android 7.0 and later and for the
   JVM. It does what the Dart client does, and `GrainWireAsyncClient` offers it to Java with futures and listeners. It has
   a version and a [changelog](clients/kotlin/CHANGELOG.md) of its own, and is not on Maven Central yet.
+- **A client for Swift** ([#77](https://github.com/mo-esmp/grainwire/issues/77)): the package `GrainWire` in
+  [`clients/swift`](clients/swift/README.md), for iOS 18 and macOS 15 and later, and for Linux. It does what the Dart and
+  the Kotlin client do. It has a version and a [changelog](clients/swift/CHANGELOG.md) of its own, and is not published yet.
+- **A client for Python** ([#83](https://github.com/mo-esmp/grainwire/issues/83)): the package `grainwire` in
+  [`clients/python`](clients/python/README.md), for Python 3.11 and later, on asyncio. It does what the Dart, the Kotlin and
+  the Swift client do. It has a version and a [changelog](clients/python/CHANGELOG.md) of its own, and is not on PyPI yet.
+- **A client for Go** ([#85](https://github.com/mo-esmp/grainwire/issues/85)): the module
+  `github.com/mo-esmp/grainwire/clients/go` in [`clients/go`](clients/go/README.md), for Go 1.26 and later. It does what the
+  Dart, the Kotlin, the Swift and the Python client do. It has a version and a [changelog](clients/go/CHANGELOG.md) of its
+  own, and has no release yet.
+- **A client for Rust** ([#86](https://github.com/mo-esmp/grainwire/issues/86)): the crate `grainwire` in
+  [`clients/rust`](clients/rust/README.md), for Rust 1.85 and later, on Tokio. It does what the Dart, the Kotlin, the Swift,
+  the Python and the Go client do. It has a version and a [changelog](clients/rust/CHANGELOG.md) of its own, and is not on
+  crates.io yet.

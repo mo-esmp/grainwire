@@ -317,14 +317,17 @@ final class GrainWireClient {
     }
   }
 
-  /// Closes the connection for good. Rooms stop receiving events; requests in flight fail with [NotConnectedException].
+  /// Closes the connection for good. Rooms stop receiving events. A request that was sent and has no reply yet fails with
+  /// [OutcomeUnknownException], everything else that waits with [NotConnectedException].
   void close() {
     if (_state == ClientState.disconnected && _starting == null) return;
     _starting = null;
     _dropConnection();
     _stopTimers();
     for (final pending in [..._pending.values]) {
-      _fail(pending, const NotConnectedException());
+      // The server may have the command: "not sent" would invite the app to send it again under another id.
+      final mayHaveRun = pending.kind == _RequestKind.command && pending.mayHaveArrived;
+      _fail(pending, mayHaveRun ? OutcomeUnknownException(pending.cmd) : const NotConnectedException());
     }
 
     _setState(ClientState.disconnected);
@@ -556,15 +559,20 @@ final class GrainWireClient {
   /// After a (re)connect: joins every room again. Each sends what has no reply yet once it is back, with the original
   /// command ids. When all have tried, the commands of rooms that are closed go out too.
   Future<void> _resumeRooms() async {
-    // Joins that were on their way when the last connection ended; the others are made anew here.
+    // Joins that were on their way when the last connection ended; the others are made anew here. That of the user
+    // channel is given up when this server does not offer one.
     for (final pending in [..._pending.values]) {
-      if (pending.kind == _RequestKind.join) _publish(pending);
+      if (pending.kind != _RequestKind.join) continue;
+      if (!_userChannelOffered && pending.roomKey == _userRoom.key) {
+        _fail(pending, OutcomeUnknownException(pending.cmd));
+      } else {
+        _publish(pending);
+      }
     }
 
-    // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
     await Future.wait([
       for (final room in _rooms.values)
-        if (room._needsRejoin && (_userChannelOffered || !room._permanent)) room._rejoin(),
+        if (room._needsRejoin) room._rejoin(),
     ]);
     _sendWaitingCommands();
   }
@@ -598,6 +606,10 @@ final class GrainWireClient {
     } else {
       for (final room in _rooms.values) {
         room._disconnected();
+      }
+      // A sync says nothing about the next connection, and must not end one that is made there.
+      for (final pending in [..._pending.values]) {
+        if (pending.kind == _RequestKind.sync) _fail(pending, const NotConnectedException());
       }
     }
 

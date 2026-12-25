@@ -182,9 +182,10 @@ void main() {
       await aliceRoom.request('add', one);
       await disconnect(bob);
       await until(() => states.contains(ClientState.reconnecting), 'bob notices the drop');
-      await aliceRoom.request('add', one); // bob misses this one
+      await aliceRoom.request('add', one); // bob misses this one, or gets it right after he is back
       await until(() => states.last == ClientState.connected, 'bob reconnects');
-      await until(() => bobSees.snapshots.contains(2), 'bob gets a snapshot with the missed change');
+      await until(() => bobSees.snapshots.length >= 2, 'bob gets a new snapshot');
+      await until(() => bobSees.values.last == 2, 'bob has the missed change');
       await until(() => aliceSees.saw('bob', PresenceStatus.online), 'alice sees bob back');
       await aliceRoom.request('add', one);
       await until(() => bobSees.values.last == 3, 'bob receives the next event');
@@ -337,13 +338,13 @@ void main() {
   test('C12: keeps a player with two clients online while both reconnect', () async {
     final id = newId();
     final watcher = await open('watcher');
-    final watcherRoom = await watcher.join('quick', id, create: true);
+    final watcherRoom = await watcher.join('seconds-grace', id, create: true);
     final watcherSees = Seen(watcherRoom);
     final clients = [await open('alice'), await open('alice')];
-    final sees = [for (final client in clients) Seen(await client.join('quick', id))];
+    final sees = [for (final client in clients) Seen(await client.join('seconds-grace', id))];
     await Future.wait(clients.map(disconnect));
     await until(() => clients.every((c) => c.state == ClientState.connected), 'both reconnect');
-    await pause(1200); // longer than this room type's grace period
+    await pause(3500); // longer than this room type's grace period
 
     await watcherRoom.request('add', {'amount': 4});
     await until(() => sees.every((seen) => seen.values.last == 4), 'both receive the event');

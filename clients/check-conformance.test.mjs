@@ -41,6 +41,32 @@ const formats = {
       return events.map((event) => `${JSON.stringify(event)}\n`).join("");
     },
   },
+  "go test": {
+    file: "go.jsonl",
+    write: (tests) => {
+      const actions = { passed: "pass", skipped: "skip", failed: "fail" };
+      const events = tests.flatMap(({ number, outcome }) => {
+        const Test = number ? `Test_${number}_does_what_it_must` : "Test_does_something_of_its_own_unlike_C01";
+        return [
+          { Action: "run", Test },
+          { Action: "output", Test, Output: "=== RUN   Test_C999_printed_by_a_test\n" },
+          { Action: actions[outcome], Test, Elapsed: 0.1 },
+        ];
+      });
+      return [{ Action: "start" }, ...events, { Action: "pass" }].map((event) => `${JSON.stringify(event)}\n`).join("");
+    },
+  },
+  "cargo test": {
+    file: "results.txt",
+    write: (tests) => {
+      const outcomes = { passed: "ok", skipped: "ignored, it needs a server", failed: "FAILED" };
+      const lines = tests.map(({ number, outcome }) => {
+        const name = number ? `${number.toLowerCase()}_does_what_it_must` : "does_something_of_its_own_unlike_c01_";
+        return `test tests::rooms::${name} ... ${outcomes[outcome]}`;
+      });
+      return ["running 3 tests", ...lines, "test src/lib.rs - (line 8) - compile ... ok", "", "test result: ok."].join("\n");
+    },
+  },
   "dotnet test": {
     file: "results.trx",
     write: (tests) => {
@@ -65,6 +91,35 @@ const formats = {
       });
       const output = '<system-out><![CDATA[<testcase name="C999 printed by a test"/>]]></system-out>';
       return `<testsuite name="dev.grainwire.RoomTest">${cases.join("\n")}${output}</testsuite>`;
+    },
+  },
+  "pytest": {
+    file: "pytest.xml",
+    write: (tests) => {
+      const contents = {
+        skipped: '<skipped type="pytest.skip" message="why">test_rooms.py:1: why</skipped>',
+        failed: '<failure message="assert 1 == 2">def test_C999_x(): &lt;testcase name="test_C999_x"/&gt;</failure>',
+      };
+      const cases = tests.map(({ number, outcome }) => {
+        const name = number ? `test_${number}_does_what_it_must[&quot;C99&quot; - a &gt; b]` : "test_does_something_of_its_own_unlike_C01";
+        const start = `<testcase classname="tests.test_rooms" name="${name}" time="0.001"`;
+        return outcome === "passed" ? `${start} />` : `${start}>${contents[outcome]}</testcase>`;
+      });
+      return `<testsuites name="pytest tests"><testsuite name="pytest" tests="1">${cases.join("")}</testsuite></testsuites>`;
+    },
+  },
+  "Swift Testing": {
+    file: "results-swift-testing.xml",
+    write: (tests) => {
+      const contents = { skipped: "<skipped>why</skipped>", failed: '<failure message="Expectation failed: false (error)" />' };
+      const cases = tests.map(({ number, outcome }) => {
+        // The names are not escaped, and a test with cases has their parameters behind its name.
+        const name = number ? `\`${number} gives "a" & <b> what it must\`(trace:count:)` : "`does something of its own, unlike C01`()";
+        const start = `<testcase classname="GrainWireTests.RoomTests" name="${name}"`;
+        if (outcome === "skipped") return `${start} >\n${contents.skipped}\n</testcase>`;
+        return outcome === "passed" ? `${start} time="0.1" />` : `${start} time="0.1" >\n${contents.failed}\n</testcase>`;
+      });
+      return `<testsuites>\n<testsuite name="TestResults">\n${cases.join("\n")}\n</testsuite>\n</testsuites>`;
     },
   },
 };
@@ -126,6 +181,20 @@ it("checks every file by itself", () => {
   const { status, stderr } = check(whole, partial);
   assert.equal(status, 1);
   assert.match(stderr, /partial\.trx: no test ran for C01\./);
+});
+
+it("does not count a Go test that was cut off, or one with a failed test in it", () => {
+  const file = join(folder, "cut-off.jsonl");
+  const events = [
+    { Action: "run", Test: "Test_C01_is_cut_off" },
+    { Action: "run", Test: "Test_C02_has_a_table" },
+    { Action: "skip", Test: "Test_C02_has_a_table/one_row" },
+    { Action: "pass", Test: "Test_C02_has_a_table" },
+  ];
+  writeFileSync(file, formats["go test"].write(complete.slice(2)) + events.map((event) => JSON.stringify(event)).join("\n"));
+  const { stderr } = check(file);
+  assert.match(stderr, /did not pass, so C01 is not checked/);
+  assert.match(stderr, /one_row" did not pass, so C02 is not checked/);
 });
 
 it("reads the files of a folder as one run", () => {

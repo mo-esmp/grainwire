@@ -411,7 +411,7 @@ public class RoomCoreTests(ClusterFixture fixture)
     [Fact]
     public async Task When_the_grace_period_runs_out_the_player_is_removed()
     {
-        (FakeGateway? gateway, RoomAddress room, string _) = await TwoPlayers("quick");
+        (FakeGateway? gateway, RoomAddress room, string _) = await TwoPlayers("short-grace");
         await gateway.Detach(room, "b1");
 
         List<Delivered> alice = await gateway.WaitFor("a1", e => e.Any(x => x.Type == Wire.Types.Presence && x.Data.GetProperty("status").GetString() == "left"));

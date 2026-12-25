@@ -72,6 +72,30 @@ void main() {
       expect(room.view, {'value': 10});
     });
 
+    scripted('C39: a sync of an earlier connection is not sent on the next one, and does not end the sync made there', (
+      gateway,
+    ) {
+      final (client: _, :room) = gateway.joined();
+      final first = room.sync();
+      gateway
+        ..untilSent('sys/sync', 1)
+        ..reconnected()
+        ..got(first)
+        ..deliver(snapshotAt(0, 0, se: 'e2'))
+        ..reply(gateway.untilSent('sys/join', 2), joinedReply);
+
+      var over = false;
+      final second = room.sync().whenComplete(() => over = true);
+      final sync = gateway.untilSent('sys/sync', 2);
+      // Past the first one's time, and not past the second one's.
+      gateway.pass(4500);
+      expect(over, isFalse);
+      expect([for (final sent in gateway.sent('sys/sync').skip(1)) sent.cmd], everyElement(sync.cmd));
+      gateway
+        ..reply(sync, {'status': 'ok', 'code': 'in-sync'})
+        ..got(second);
+    });
+
     scripted('asks for a snapshot once a missing event has had its time', (gateway) {
       final (client: _, :room) = gateway.joined();
       final seen = watch(room);
@@ -661,6 +685,23 @@ void main() {
     });
   });
 
+  group('close()', () {
+    scripted('C41: reports an unknown outcome for a request that was sent, and not for one that was held back', (
+      gateway,
+    ) {
+      final (:client, :room) = gateway.joined();
+      final wasSent = Outcome(room.request('add'));
+      final request = gateway.untilSent('cmd/add', 1);
+      gateway.reconnected();
+      final heldBack = Outcome(room.request('add'));
+      client.close();
+      gateway.pass(0);
+      expect(wasSent.value, isA<OutcomeUnknownException>().having((e) => e.commandId, 'commandId', request.cmd));
+      expect(heldBack.value, isA<NotConnectedException>());
+      expect(gateway.sent('cmd/add'), hasLength(1));
+    });
+  });
+
   group('the MQTT quality of service', () {
     scripted('is 1 for requests and 0 for the inbox unless the app chooses otherwise', (gateway) {
       final client = gateway.connected();
@@ -719,6 +760,8 @@ void main() {
       await expectLater(GrainWireClient.connect(url: url, inboxQos: 3), throwsRangeError);
       await expectLater(GrainWireClient.connect(url: url, inboxQos: -1), throwsRangeError);
       await expectLater(GrainWireClient.connect(url: url, gapWait: Duration.zero), throwsArgumentError);
+      const tooLong = Duration(minutes: 5, milliseconds: 1);
+      await expectLater(GrainWireClient.connect(url: url, requestTimeout: tooLong), throwsArgumentError);
       await expectLater(GrainWireClient.connect(url: Uri.parse('https://example.com')), throwsArgumentError);
     });
   });

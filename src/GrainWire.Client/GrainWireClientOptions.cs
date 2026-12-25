@@ -12,6 +12,7 @@ public sealed class GrainWireClientOptions
 
     // The largest packet MQTT can carry: a five-byte fixed header and 268,435,455 bytes after it.
     private const int MaxIncomingMessageBytesLimit = 268_435_460;
+    private static readonly TimeSpan s_longestPatience = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan s_minKeepAlive = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan s_maxKeepAlive = TimeSpan.FromSeconds(ushort.MaxValue);
 
@@ -43,7 +44,10 @@ public sealed class GrainWireClientOptions
     /// <summary>How long to wait for a missing event before asking for a snapshot. Default 250 ms.</summary>
     public TimeSpan GapWait { get; set; } = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>How long a request waits for a reply before failing with <see cref="OutcomeUnknownException"/>. Default 15 s.</summary>
+    /// <summary>
+    /// How long a request waits for a reply before failing with <see cref="OutcomeUnknownException"/>. Default 15 s, at
+    /// most 5 minutes: it is sent again until then, and the server remembers a command for 10 minutes only.
+    /// </summary>
     public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>A request without a reply is re-sent this often, with the same command id. Default 3 s.</summary>
@@ -181,6 +185,7 @@ public sealed class GrainWireClientOptions
         Positive(copy.SyncInterval, nameof(SyncInterval));
         Positive(copy.GapWait, nameof(GapWait));
         Positive(copy.RequestTimeout, nameof(RequestTimeout));
+        EnsurePatience(copy.RequestTimeout, nameof(RequestTimeout));
         Positive(copy.RetryInterval, nameof(RetryInterval));
         Positive(copy.ReconnectDelay, nameof(ReconnectDelay));
         Positive(copy.ConnectTimeout, nameof(ConnectTimeout));
@@ -215,6 +220,13 @@ public sealed class GrainWireClientOptions
         copy.SerializerOptions ??= JsonSerializerOptions.Web;
         return copy;
     }
+
+    /// <summary>
+    /// Refuses a wait after which the server may have forgotten the id of a command: sent again then, the command would run
+    /// a second time.
+    /// </summary>
+    internal static void EnsurePatience(TimeSpan value, string name) =>
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value, s_longestPatience, name);
 
     private static void Positive(TimeSpan value, string name)
     {

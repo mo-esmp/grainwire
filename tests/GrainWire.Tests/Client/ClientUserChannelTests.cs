@@ -1,4 +1,6 @@
-﻿using System.Collections.Concurrent;
+﻿using System.Collections;
+using System.Collections.Concurrent;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GrainWire.Client;
@@ -300,6 +302,31 @@ public sealed class ClientUserChannelTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_page_that_is_given_up_while_it_waits_for_the_first_snapshot_leaves_nothing_behind()
+    {
+        Task<GrainWireClient> connecting = GrainWireClient.ConnectAsync(Options(_gateway));
+        await Reply(await UntilJoin(1), "ok", "joined");
+        GrainWireClient client = await connecting.WaitAsync(s_patience);
+        _clients.Add(client);
+        UserChannel user = client.User!;
+        Room room = (Room)typeof(UserChannel).GetField("_room", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(user)!;
+        ICollection waiters = (ICollection)typeof(Room).GetField("_readyWaiters", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(room)!;
+
+        using CancellationTokenSource cancellation = new();
+        Task<HistoryPage> givenUp = user.GetHistoryAsync(cancellationToken: cancellation.Token);
+        Task<HistoryPage> waiting = user.GetHistoryAsync();
+        Assert.Equal(2, waiters.Count);
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => givenUp.WaitAsync(s_patience));
+        Assert.Single(waiters);
+
+        await _gateway.Send(ClientId, Snapshot());
+        await Until(() => HistoryReads().Count == 1, "the page");
+        await _gateway.Send(ClientId, HistoryReply(HistoryReads()[0], 2, "g2", next: null));
+        Assert.Single((await waiting.WaitAsync(s_patience)).Events);
+    }
+
+    [Fact]
     public async Task History_is_paged_from_where_the_first_snapshot_starts_however_early_the_app_asks()
     {
         // The join's reply comes first; the snapshot is late.
@@ -346,6 +373,32 @@ public sealed class ClientUserChannelTests : IAsyncLifetime
         }
 
         return reply;
+    }
+
+    [Fact]
+    public async Task C40_A_join_that_was_under_way_is_not_sent_to_a_gateway_that_offers_no_channel()
+    {
+        ConcurrentQueue<string> seen = null!;
+        GrainWireClient client = await Connect(user => seen = Watch(user));
+        await Notice(1, "g1", history: 1);
+        await Until(() => seen.Count == 2, "the first notice");
+
+        // The connection ends while the channel is being joined again.
+        await _gateway.Disconnect(client.ClientId);
+        await UntilJoin(2);
+        _gateway.OffersUserChannel = false;
+        await _gateway.Disconnect(client.ClientId);
+        await Until(() => client.State == ConnectionState.Connected && client.User is null, "a connection without the channel");
+        await Task.Delay(1_500);
+        Assert.Equal(2, Joins().Count);
+
+        // The next gateway offers it: the channel catches up from its place.
+        _gateway.OffersUserChannel = true;
+        await _gateway.Disconnect(client.ClientId);
+        Published rejoin = await AnswerJoin(3, Snapshot(se: "e2", history: 2, after: 1, missed: [(2, "g2")]));
+        Assert.Equal(("i1", "1"), (Text(rejoin, "ri"), Text(rejoin, "h")));
+        await Until(() => seen.Count == 4, "the catch-up after the channel came back");
+        Assert.Equal(["S", "g1#1", "g2r", "S"], seen);
     }
 
     [Fact]

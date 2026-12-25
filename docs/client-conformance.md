@@ -14,7 +14,8 @@ There are three kinds of checks:
 
 Each client has at least one test for each number, with the number at the start of the test's name:
 `C07: repairs a gap in the middle of the stream`, `C07_Repairs_a_gap_in_the_middle_of_the_stream`
-in C#, or `C07 repairs a gap in the middle of the stream` in Kotlin.
+in C#, `test_C07_repairs_a_gap_in_the_middle_of_the_stream` in Python, the same with `Test_` in Go
+and with `c07_` in Rust, or `C07 repairs a gap in the middle of the stream` in Kotlin and Swift.
 `node clients/check-conformance.mjs <results>...` reads the results of a client's test run and
 fails when no test ran for a number, or when one of its tests was skipped or failed. CI runs it after
 the tests of each client. A number keeps its meaning: a scenario that is dropped leaves its number unused, and a new one takes the next.
@@ -65,10 +66,13 @@ These need a server, or a stand-in for the MQTT library, that sends what the tes
 | C30 | Hold a command back while its room is not joined again yet: one that waits for its reply, and one that is made meanwhile. Send it once the room is joined, and fail it when its own time is up first. |
 | C31 | Leave a room whose join has an unknown outcome: no reply, or no snapshot after it. |
 | C32 | Stay on its epoch when the snapshot that answers a sync is lost and a late one of an older epoch arrives in its place. |
-| C35 | Not send a request again once its time is up, and report an unknown outcome. Also when no timer ran in the meantime because the device slept or the app was paused, and the room is joined again before the first one does. |
+| C35 | Not send a request again once its time is up, and report an unknown outcome. Let no app make that time longer than 5 minutes, since the server remembers a command for 10. Also when no timer ran in the meantime because the device slept or the app was paused, and the room is joined again before the first one does. |
 | C36 | Not send a leave again once its room is joined anew, whether the app asked for the leave or it cleans up after a join of unknown outcome. |
 | C37 | Fail a command without a reply (`noreply`) at once while its room is not joined on the current connection: in the moment the client is connected again, and while the join has to be tried again. Send it from the snapshot of the join on. |
 | C38 | Fail a page of the user channel's history at once while the server of the current connection offers no user channel. |
+| C39 | Drop a sync that waits for its reply when the connection ends: it is not sent on the next connection, and does not end the sync made there. |
+| C40 | Drop a join of the user channel that was under way when the connection ended, when the next server offers no user channel. Join it again, from its place, once a server does. |
+| C41 | When the app closes the client, report an unknown outcome for a command that was sent and has no reply yet, and that nothing was sent for one that was still held back. |
 
 ### Files
 

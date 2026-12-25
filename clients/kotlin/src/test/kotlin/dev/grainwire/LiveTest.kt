@@ -161,9 +161,10 @@ class LiveTest {
             aliceRoom.add()
             TestHost.disconnect(bob)
             until("bob notices the drop") { ClientState.RECONNECTING in states }
-            aliceRoom.add() // bob misses this one
+            aliceRoom.add() // bob misses this one, or gets it right after he is back
             until("bob reconnects") { states.last() == ClientState.CONNECTED }
-            until("bob gets a snapshot with the missed change") { 2 in bobSees.snapshots }
+            until("bob gets a new snapshot") { bobSees.snapshots.size >= 2 }
+            until("bob has the missed change") { bobSees.values.last() == 2 }
             until("alice sees bob back") { aliceSees.saw("bob", PresenceStatus.ONLINE) }
             aliceRoom.add()
             until("bob receives the next event") { bobSees.values.last() == 3 }
@@ -336,19 +337,21 @@ class LiveTest {
     @Test
     fun `C12 keeps a player with two clients online while both reconnect`() = live {
         val id = newId()
-        val watcherRoom = open("watcher").join("quick", id, create = true)
+        val watcherRoom = open("watcher").join("seconds-grace", id, create = true)
         val watcherSees = Seen(watcherRoom)
         val clients = List(2) { open("alice") }
-        val sees = clients.map { Seen(it.join("quick", id)) }
+        val sees = clients.map { Seen(it.join("seconds-grace", id)) }
         val drops = clients.map { client ->
             AtomicInteger().also { drops -> client.onStateChange { if (it == ClientState.RECONNECTING) drops.incrementAndGet() } }
         }
         clients.forEach(TestHost::disconnect)
         until("both reconnect") { drops.all { it.get() == 1 } && clients.all { it.state == ClientState.CONNECTED } }
-        delay(1200) // longer than this room type's grace period
+        delay(3500) // longer than this room type's grace period
 
         watcherRoom.add(4)
-        until("both receive the event") { sees.all { it.values.last() == 4 } }
+        // The sequence number is what the handler records last.
+        until("both receive the event") { sees.all { it.seqs.size == 1 } }
+        assertEquals(listOf(4, 4), sees.map { it.values.last() })
         assertEquals(sees[0].seqs.last(), sees[1].seqs.last())
         assertFalse(watcherSees.saw("alice", PresenceStatus.LEFT))
         assertEquals(PresenceStatus.ONLINE, watcherRoom.members.first { it.player == "alice" }.status)

@@ -346,6 +346,48 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_sync_that_one_caller_gives_up_goes_on_for_the_others()
+    {
+        GrainWireClient client = await Connect();
+        Room<Counter> room = await Join(client);
+        using CancellationTokenSource cancellation = new();
+        Task givenUp = room.SyncAsync(cancellation.Token);
+        Task waiting = room.SyncAsync();
+        Published sync = await _gateway.Next("sys/sync");
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => givenUp.WaitAsync(s_patience));
+        Assert.False(waiting.IsCompleted, "The other caller still waits.");
+        await _gateway.Reply(client.ClientId, sync.CommandId, code: "in-sync");
+        await waiting.WaitAsync(s_patience);
+    }
+
+    [Fact]
+    public async Task C39_A_sync_of_an_earlier_connection_is_not_sent_on_the_next_one_and_does_not_end_the_sync_made_there()
+    {
+        GrainWireClient client = await Connect(options => options.RetryInterval = TimeSpan.FromMilliseconds(200));
+        Room<Counter> room = await Join(client);
+        ConcurrentQueue<string> seen = Watch(room);
+        Task first = room.SyncAsync();
+        Published lost = await _gateway.Next("sys/sync");
+        await _gateway.Disconnect(client.ClientId);
+        await first.WaitAsync(s_patience);
+        Published rejoin = await _gateway.Next("sys/join");
+        await _gateway.Snapshot(client.ClientId, at: 0, value: 0, se: "e2");
+        await _gateway.Reply(client.ClientId, rejoin.CommandId, code: "joined");
+        await _gateway.Event(client.ClientId, seq: 1, value: 1, se: "e2");
+        await Until(() => seen.Contains("E1#1"), "the first event after the rejoin");
+
+        Task second = room.SyncAsync();
+        Published sync = await _gateway.Next("sys/sync");
+        Assert.NotEqual(lost.CommandId, sync.CommandId);
+        await Task.Delay(500);
+        Assert.False(second.IsCompleted, "The second sync still waits for its own reply.");
+        Assert.Single(_gateway.All(), published => published.Topic.EndsWith("/sys/sync", StringComparison.Ordinal) && published.CommandId == lost.CommandId);
+        await _gateway.Reply(client.ClientId, sync.CommandId, code: "in-sync");
+        await second.WaitAsync(s_patience);
+    }
+
+    [Fact]
     public async Task A_closure_notice_that_overtakes_the_reply_does_not_fail_the_command_that_closed_the_room()
     {
         GrainWireClient client = await Connect();
@@ -831,6 +873,41 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task C35_A_command_cannot_wait_until_the_server_has_forgotten_it()
+    {
+        GrainWireClient client = await Connect();
+        Room<Counter> room = await Join(client);
+        TimeSpan tooLong = TimeSpan.FromMinutes(5) + TimeSpan.FromMilliseconds(1);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>("timeout", () => room.RequestAsync("add", timeout: tooLong));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            nameof(GrainWireClientOptions.RequestTimeout), () => Connect(options => options.RequestTimeout = tooLong));
+        Assert.Equal(0, Sent("/cmd/add"));
+
+        Task longest = room.RequestAsync("add", timeout: TimeSpan.FromMinutes(5));
+        Published sent = await _gateway.Next("cmd/add");
+        await _gateway.Reply(client.ClientId, sent.CommandId);
+        await longest.WaitAsync(s_patience);
+    }
+
+    [Fact]
+    public async Task C41_A_request_that_was_sent_has_an_unknown_outcome_when_the_client_is_disposed()
+    {
+        GrainWireClient client = await Connect();
+        Room<Counter> room = await Join(client);
+        Task wasSent = room.RequestAsync("add");
+        Published sent = await _gateway.Next("cmd/add");
+        await _gateway.Disconnect(client.ClientId);
+        await _gateway.Next("sys/join");
+        Task heldBack = room.RequestAsync("add");
+
+        await client.DisposeAsync();
+        OutcomeUnknownException unknown = await Assert.ThrowsAsync<OutcomeUnknownException>(() => wasSent.WaitAsync(s_patience));
+        Assert.Equal(sent.CommandId, unknown.CommandId);
+        await Assert.ThrowsAsync<NotConnectedException>(() => heldBack.WaitAsync(s_patience));
+        Assert.Equal(1, Sent("/cmd/add"));
+    }
+
+    [Fact]
     public async Task C36_A_leave_is_not_sent_again_once_the_room_is_joined_anew()
     {
         GrainWireClient client = await Connect(options => options.RetryInterval = TimeSpan.FromMilliseconds(200));
@@ -1050,7 +1127,7 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         Assert.False(inFlight.IsCompleted, "A request that was sent keeps waiting for the connection to come back.");
 
         await client.DisposeAsync();
-        await Assert.ThrowsAsync<NotConnectedException>(() => inFlight.WaitAsync(s_patience));
+        await Assert.ThrowsAsync<OutcomeUnknownException>(() => inFlight.WaitAsync(s_patience));
         Assert.Equal(ConnectionState.Disconnected, client.State);
         await client.DisposeAsync();
     }

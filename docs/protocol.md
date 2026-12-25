@@ -1,7 +1,7 @@
 # GrainWire wire protocol (v1)
 
-This is the contract between a client and a GrainWire gateway. The TypeScript, .NET, Dart and
-Kotlin clients implement it; a third-party client can be built from this document alone.
+This is the contract between a client and a GrainWire gateway. The TypeScript, .NET, Dart,
+Kotlin, Swift, Python, Go and Rust clients implement it; a third-party client can be built from this document alone.
 
 Example messages live in [`protocol-golden/`](protocol-golden/). The server tests and the tests
 of every client read those files, so they cannot drift from this document unnoticed.
@@ -21,7 +21,7 @@ of what arrives and what the app must be given.
 | Publish QoS (client → server) | 1 or 2, the client's choice. The GrainWire clients use 1 unless told otherwise. A publish above the gateway's maximum QoS (announced in CONNACK when it is 1) closes the connection with `0x9B`. QoS 0 is accepted, but a refusal then has no PUBACK to travel in. |
 | Delivery QoS (server → client) | The QoS the client subscribed to its inbox with (0, 1 or 2), capped by the gateway's maximum QoS; the SUBACK says what was granted. The GrainWire clients subscribe at 0 unless told otherwise. |
 | Keep-alive | The client's, up to 60 s. A client that asks for none, or for more, is told 60 s in CONNACK. The server sends no WebSocket pings. |
-| Maximum packet size | Leave it unset. A client that announces less than 4 KiB is refused, and a message that does not fit what a client announced closes its connection with `0x95`. |
+| Maximum packet size | Announce the largest packet the client accepts (the .NET, the Go and the Rust client: 1 MiB unless told otherwise), or leave it unset to take any. A client that announces less than 4 KiB is refused, and a message that does not fit what a client announced closes its connection with `0x95`. |
 | Retained messages | refused |
 | Will messages | A CONNECT that carries a Will is refused with `0x87` |
 | Not supported | Enhanced authentication (`0x8C`), subscription identifiers (`0xA1`), topic aliases, shared and wildcard subscriptions, stored sessions |
@@ -371,7 +371,7 @@ or an event sent to them alone. That includes broadcasts kept before they joined
   in a room, and the results their handlers returned, up to 2 MiB in a room. A retry with the same
   `cmd` returns the recorded outcome and does not run the command again. A retry later than that,
   or after more than 16,384 commands in the room, may run again: stop retrying a `cmd` well inside
-  10 minutes. When the result is no longer kept, or the room cannot read what it remembers just
+  10 minutes. The clients in this repository take no time limit above 5 minutes. When the result is no longer kept, or the room cannot read what it remembers just
   then, it answers `error` with `unavailable`, and the command does not run; retry with the same
   `cmd`, and report the outcome unknown when the request times out.
 - If no reply arrives in time, the outcome is **unknown**, not "rejected". Sync to learn the state.

@@ -93,7 +93,8 @@ public class GrainWireClient internal constructor(
 
     /** Whether the server of the current connection offers a user channel. */
     @Volatile
-    private var userChannelOffered = false
+    internal var userChannelOffered = false
+        private set
 
     /**
      * The messages that have arrived and wait for the lane. When there are this many, nothing more is read from the network
@@ -232,8 +233,9 @@ public class GrainWireClient internal constructor(
     }
 
     /**
-     * Closes the connection for good. Rooms stop receiving events; requests in flight fail with [NotConnectedException]. It
-     * does not wait: [state] changes a moment later.
+     * Closes the connection for good. Rooms stop receiving events. A request that was sent and has no reply yet fails with
+     * [OutcomeUnknownException], everything else that waits with [NotConnectedException]. It does not wait: [state] changes
+     * a moment later.
      */
     override fun close() {
         lane.post { closeNow(NotConnectedException()) }
@@ -638,13 +640,14 @@ public class GrainWireClient internal constructor(
      * ids. When all have tried, the commands of rooms that are closed go out too, and [done] is called.
      */
     private fun resumeRooms(done: () -> Unit = {}) {
-        // Joins that were on their way when the last connection ended; the others are made anew here.
+        // Joins that were on their way when the last connection ended; the others are made anew here. That of the user channel
+        // is given up when this server does not offer one.
         for (request in pending.values.toList()) {
-            if (request.kind == RequestKind.JOIN) publish(request)
+            if (request.kind != RequestKind.JOIN) continue
+            if (!userChannelOffered && request.roomKey == userRoom.key) abandon(request) else publish(request)
         }
 
-        // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
-        val rejoining = rooms.values.filter { it.needsRejoin && (userChannelOffered || !it.permanent) }
+        val rejoining = rooms.values.filter { it.needsRejoin }
         var left = rejoining.size + 1
         val joined = {
             if (--left == 0) {
@@ -687,6 +690,10 @@ public class GrainWireClient internal constructor(
             wakeBy(clock.now())
         } else {
             rooms.values.forEach(Room::disconnected)
+            // A sync says nothing about the next connection, and must not end one that is made there.
+            for (request in pending.values.toList()) {
+                if (request.kind == RequestKind.SYNC) fail(request, NotConnectedException())
+            }
         }
 
         for (handler in stateHandlers) handlers.add(handler) { it(state) }
@@ -699,7 +706,11 @@ public class GrainWireClient internal constructor(
         starting = null
         dropConnection()
         stopTimers()
-        for (request in pending.values.toList()) fail(request, NotConnectedException())
+        for (request in pending.values.toList()) {
+            // The server may have the command: "not sent" would invite the app to send it again under another id.
+            val mayHaveRun = request.kind == RequestKind.COMMAND && request.mayHaveArrived
+            if (mayHaveRun) abandon(request) else fail(request, NotConnectedException())
+        }
         changeState(ClientState.DISCONNECTED)
         for (room in rooms.values.toList()) room.finishReadyWaiters(NotConnectedException())
         for (operation in joining.values.toList()) finishJoin(operation, NotConnectedException())

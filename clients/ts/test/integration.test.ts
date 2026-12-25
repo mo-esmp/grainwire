@@ -227,10 +227,11 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     await aliceRoom.request("add", { amount: 1 });
     await control(`disconnect?clientId=${bob.clientId}`);
     await until(() => states.includes("reconnecting"), "bob notices the drop");
-    await aliceRoom.request("add", { amount: 1 }); // bob misses this one
+    await aliceRoom.request("add", { amount: 1 }); // bob misses this one, or gets it right after he is back
     await until(() => states.at(-1) === "connected", "bob reconnects");
 
-    await until(() => bobSees.snapshots.includes(2), "bob gets a snapshot with the missed change");
+    await until(() => bobSees.snapshots.length >= 2, "bob gets a new snapshot");
+    await until(() => bobSees.values.at(-1) === 2, "bob has the missed change");
     await until(() => aliceSees.presence.some((p) => p.player === "bob" && p.status === "online"), "alice sees bob back");
     await aliceRoom.request("add", { amount: 1 });
     await until(() => bobSees.values.at(-1) === 3, "bob receives the next event");
@@ -351,18 +352,18 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
   it("C12: keeps a player with two tabs online while both tabs reconnect", async () => {
     const id = newId();
     const watcher = await open("watcher");
-    const watcherRoom = await watcher.join<CounterView>("quick", id, { create: true });
+    const watcherRoom = await watcher.join<CounterView>("seconds-grace", id, { create: true });
     const watcherSees = watch(watcherRoom);
     const tab1 = await open("alice");
     const tab2 = await open("alice");
-    const room1 = await tab1.join<CounterView>("quick", id);
-    const room2 = await tab2.join<CounterView>("quick", id);
+    const room1 = await tab1.join<CounterView>("seconds-grace", id);
+    const room2 = await tab2.join<CounterView>("seconds-grace", id);
     const sees1 = watch(room1);
     const sees2 = watch(room2);
 
     await Promise.all([control(`disconnect?clientId=${tab1.clientId}`), control(`disconnect?clientId=${tab2.clientId}`)]);
     await until(() => tab1.state === "connected" && tab2.state === "connected", "both tabs reconnect");
-    await new Promise((r) => setTimeout(r, 1_200)); // longer than this room type's grace period
+    await new Promise((r) => setTimeout(r, 3_500)); // longer than this room type's grace period
 
     await watcherRoom.request("add", { amount: 4 });
     await until(() => sees1.values.at(-1) === 4 && sees2.values.at(-1) === 4, "both tabs receive the event");

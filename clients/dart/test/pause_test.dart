@@ -110,6 +110,27 @@ void main() {
       expect(gateway.sent('cmd/add'), hasLength(1));
     });
 
+    scripted('C35: reports an unknown outcome before the server forgets the command, however long the app would wait', (
+      gateway,
+    ) {
+      final (:client, :room) = gateway.joined();
+      final tooLong = Outcome(room.request('add', null, const Duration(minutes: 15)));
+      gateway.pass(0);
+      expect(tooLong.value, isA<ArgumentError>());
+      final adding = Outcome(room.request('add', null, const Duration(minutes: 5)));
+      gateway.untilSent('cmd/add', 1);
+      client.pause();
+      gateway
+        ..pass(660000)
+        ..resume(client)
+        ..connection.accept()
+        ..deliver(snapshot)
+        ..reply(gateway.untilSent('sys/join', 2), joinedReply)
+        ..pass(20000);
+      expect(adding.value, isA<OutcomeUnknownException>());
+      expect(gateway.sent('cmd/add'), hasLength(1));
+    });
+
     scripted('does not wait for the back-off', (gateway) {
       final (:client, room: _) = gateway.joined();
       gateway.connection.end();
@@ -181,7 +202,7 @@ void main() {
         ..close();
       gateway.pass(60000);
       expect(client.state, ClientState.disconnected);
-      expect(adding.value, isA<NotConnectedException>());
+      expect(adding.value, isA<OutcomeUnknownException>());
       expect(gateway.connections, hasLength(1));
     });
   });

@@ -352,19 +352,21 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     {
         string id = NewId();
         GrainWireClient watcher = await Open("watcher");
-        Room<CounterView> watcherRoom = await watcher.JoinAsync<CounterView>("quick", id, new JoinOptions { Create = true });
+        Room<CounterView> watcherRoom = await watcher.JoinAsync<CounterView>("seconds-grace", id, new JoinOptions { Create = true });
         Seen watcherSees = Seen.Watch(watcherRoom);
         GrainWireClient tab1 = await Open("alice");
         GrainWireClient tab2 = await Open("alice");
-        Seen sees1 = Seen.Watch(await tab1.JoinAsync<CounterView>("quick", id));
-        Seen sees2 = Seen.Watch(await tab2.JoinAsync<CounterView>("quick", id));
+        Seen sees1 = Seen.Watch(await tab1.JoinAsync<CounterView>("seconds-grace", id));
+        Seen sees2 = Seen.Watch(await tab2.JoinAsync<CounterView>("seconds-grace", id));
 
         await Task.WhenAll(server.Disconnect(tab1.ClientId), server.Disconnect(tab2.ClientId));
         await Until(() => sees1.Snapshots.Count >= 2 && sees2.Snapshots.Count >= 2, "both connections come back and rejoin");
-        await Task.Delay(1_200); // longer than this room type's grace period
+        await Task.Delay(3_500); // longer than this room type's grace period
 
         await watcherRoom.RequestAsync("add", new { Amount = 4 });
-        await Until(() => sees1.Values.LastOrDefault() == 4 && sees2.Values.LastOrDefault() == 4, "both connections receive the event");
+        // The sequence number is what the handler records last.
+        await Until(() => sees1.Seqs.Count == 1 && sees2.Seqs.Count == 1, "both connections receive the event");
+        Assert.Equal((4, 4), (sees1.Values.Last(), sees2.Values.Last()));
         Assert.Equal(sees1.Seqs.Last(), sees2.Seqs.Last());
         Assert.DoesNotContain(watcherSees.Presence, p => p is { Player: "alice", Status: MemberStatus.Left });
         Assert.Equal(MemberStatus.Online, watcherRoom.Members.Single(member => member.Player == "alice").Status);
@@ -389,7 +391,8 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         ConcurrentQueue<ConnectionState> states = new();
         alice.StateChanged += states.Enqueue;
 
-        await Until(() => Volatile.Read(ref tokens) == 3 && alice.State == ConnectionState.Connected, "alice's token expires twice, and she comes back with a new one each time");
+        // The handler is told of a state a moment after the client has it.
+        await Until(() => Volatile.Read(ref tokens) == 3 && states.Count == 4, "alice's token expires twice, and she comes back with a new one each time");
 
         // Each expiry started the back-off again: the second reconnect waited the first delay, as the first did.
         Assert.Equal(TimeSpan.FromMilliseconds(200), alice.NextReconnectDelay);
@@ -504,14 +507,14 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     private sealed record Said(string Text, string By);
 
     /// <summary>
-    /// A client that stays away for longer than it takes the "quick" and "quiet" rooms to remove a member. That is half
-    /// a second of grace after the room hears of the lost connection, which it does at once or, when that call is
-    /// lost, when the gateway's lease runs out 0.9 s later. The first reconnect comes after 0.75 to 1.25 times the delay.
+    /// A client that stays away for longer than it takes the "short-grace" and "quiet" rooms to remove a member. That is
+    /// half a second of grace after the room hears of the lost connection. The first reconnect comes after 0.75 to 1.25
+    /// times the delay, late enough that a pause of the test process does not bring the client back before that.
     /// </summary>
     private static void AwayForLong(GrainWireClientOptions options)
     {
-        options.ReconnectDelay = TimeSpan.FromMilliseconds(3000);
-        options.MaxReconnectDelay = TimeSpan.FromMilliseconds(4000);
+        options.ReconnectDelay = TimeSpan.FromMilliseconds(6000);
+        options.MaxReconnectDelay = TimeSpan.FromMilliseconds(8000);
     }
 
     /// <summary>What a room's "said" events told the app, in order: the text, with "(replayed)" behind one that came in a catch-up.</summary>
@@ -662,9 +665,11 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         GrainWireClient alice = await Open("alice");
 
         GrainWireClient bob = await Open("bob", AwayForLong);
-        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("quick", id, new JoinOptions { Create = true });
+        // Not "quick": with its short lease, a pause of the test process cuts Alice off too, and she gets a snapshot
+        // instead of the news that bob was removed.
+        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("short-grace", id, new JoinOptions { Create = true });
         Seen aliceSees = Seen.Watch(aliceRoom);
-        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("quick", id);
+        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("short-grace", id);
         Seen bobSees = Seen.Watch(bobRoom);
         ConcurrentQueue<string> said = WatchSaid(bobRoom);
         for (int i = 1; i <= 3; i++)
