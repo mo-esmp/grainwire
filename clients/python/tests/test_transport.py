@@ -258,7 +258,8 @@ async def test_an_app_that_sends_faster_than_the_network_is_told_so(server: Live
 
         def flood() -> None:
             for _ in range(5000):
-                room.send("say", {"text": "x" * 10_000})
+                # Not one that comes back to this client: the server closes a connection for which too much waits.
+                room.send("say-to-others", {"text": "x" * 10_000})
 
         with pytest.raises(NotSentError):
             flood()
