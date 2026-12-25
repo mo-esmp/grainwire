@@ -50,3 +50,9 @@ internal class JoinOperation(
 
 /** How many commands may wait for a reply at the same time, and how many pages of a room's history. */
 internal const val MAX_PENDING = 1000
+
+/**
+ * The most messages of the app that wait for a slow connection. The client's own, a join say, have as many places again, so
+ * that the app cannot take all of them.
+ */
+internal const val MAX_UNSENT = 1000

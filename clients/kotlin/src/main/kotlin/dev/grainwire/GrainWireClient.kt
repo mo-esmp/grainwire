@@ -8,6 +8,7 @@ import dev.grainwire.internal.HiveMqTransport
 import dev.grainwire.internal.JoinOperation
 import dev.grainwire.internal.Lane
 import dev.grainwire.internal.MAX_PENDING
+import dev.grainwire.internal.MAX_UNSENT
 import dev.grainwire.internal.PLAYER_PROPERTY
 import dev.grainwire.internal.PROTOCOL_PROPERTY
 import dev.grainwire.internal.PROTOCOL_VERSION
@@ -86,6 +87,7 @@ public class GrainWireClient internal constructor(
     internal val lane = Lane(laneDispatcher)
     internal val handlers = HandlerQueue(
         settings.maxPendingHandlerCalls,
+        settings.maxWaitingBytes,
         settings.handlerDispatcher,
         settings.handlerError,
         onCaughtUp = { lane.post { rooms.values.toList().forEach(Room::handlersCaughtUp) } },
@@ -97,8 +99,9 @@ public class GrainWireClient internal constructor(
         private set
 
     /**
-     * The messages that have arrived and wait for the lane. When there are this many, nothing more is read from the network
-     * until the lane has caught up; none of the app's code runs there, so that is soon.
+     * The messages that have arrived and wait for the lane. When they have taken this many places, nothing more is read from
+     * the network until the lane has caught up; none of the app's code runs there, so that is soon. A large message takes
+     * more than one place, so that all of them together have [Settings.maxWaitingBytes] at most.
      */
     private val arriving = Semaphore(MAX_ARRIVING)
 
@@ -346,6 +349,7 @@ public class GrainWireClient internal constructor(
 
         // The gateway would refuse it, and nobody would hear of that: there is no reply to a command sent this way.
         if (!room.takesCommands) throw NotConnectedException("The room has not been joined again yet.")
+        if (unacknowledged >= MAX_UNSENT) throw queueIsFull()
         val payload = buildJsonObject {
             body()
             put("cmd", newId())
@@ -495,6 +499,7 @@ public class GrainWireClient internal constructor(
                 clientId,
                 KEEP_ALIVE_SECONDS,
                 settings.connectTimeout,
+                settings.maxIncomingMessageBytes,
                 onMessage = ::messageArrived,
                 onClosed = { connection, reasonCode -> lane.post { connectionEnded(connection, reasonCode) } },
             ),
@@ -806,7 +811,8 @@ public class GrainWireClient internal constructor(
         // that is sent again long after its time was up could run twice.
         if (now >= request.deadline) return abandon(request)
         request.lastSentAt = now
-        val notSent = neverSent()
+        val places = if (request.kind == RequestKind.COMMAND) MAX_UNSENT else 2 * MAX_UNSENT
+        val notSent = neverSent() ?: if (unacknowledged >= places) queueIsFull() else null
         if (notSent == null) {
             connection?.publish(request.topic, request.payload, settings.commandQos)
             request.mayHaveArrived = true
@@ -816,16 +822,21 @@ public class GrainWireClient internal constructor(
         }
 
         // Nothing was sent. When no earlier attempt can have reached the server, the outcome is known: tell the caller now,
-        // instead of sending in vain until the request times out. A request that may have arrived on an earlier connection
-        // still waits for its reply or its deadline.
+        // instead of sending in vain until the request times out. A request that may have arrived already still waits for its
+        // reply or its deadline.
         if (!request.mayHaveArrived) fail(request, notSent)
     }
+
+    private val unacknowledged get() = connection?.unacknowledged ?: 0
+
+    private fun queueIsFull() =
+        NotSentException("$MAX_UNSENT messages are waiting for the connection already. This one was not sent.")
 
     /**
      * The exception for a message this connection will never take: the server said in its CONNACK that it takes no message at
      * the QoS of `commandQos`. Publishing it all the same would only make the server close the connection.
      */
-    private fun neverSent(): NotSentException? {
+    internal fun neverSent(): NotSentException? {
         val qos = settings.commandQos
         if (qos <= serverMaxQos) return null
         return NotSentException(
@@ -836,9 +847,10 @@ public class GrainWireClient internal constructor(
     /** Called where the transport reads from the network. */
     private fun messageArrived(connection: TransportConnection, payload: ByteArray) {
         val message = readMessage(payload) ?: return
-        arriving.acquireUninterruptibly()
+        val places = 1 + (payload.size * MAX_ARRIVING.toLong() / settings.maxWaitingBytes).toInt()
+        arriving.acquireUninterruptibly(places)
         lane.post {
-            arriving.release()
+            arriving.release(places)
             if (connection === this.connection) {
                 if (message is ReplyMessage) receiveReply(message) else rooms[message.room]?.receive(message)
             }

@@ -90,6 +90,58 @@ class SlowHandlerTest {
     }
 
     @Test
+    fun `calls that wait for a busy app are limited by the size of their messages too`() = scripted {
+        val app = BusyThread()
+        val room = join(
+            connected {
+                handlerDispatcher = app
+                maxIncomingMessageBytes = 4_096
+            },
+        )
+        val seen = room.watch()
+        // A message counts once, however many handlers it is for.
+        room.on<JsonElement>("changed") { _, _ -> }
+        room.onAny { _, _: JsonElement, _ -> }
+        app.runAll()
+
+        // 16 times 4,096 bytes may wait: 16 of these events, and not 17.
+        for (seq in 1..30) deliverSized(changed(seq, seq), 4_000)
+        app.runAll()
+        settle()
+        assertEquals(listOf("S0") + (1..16).map { "E$it#$it" }, seen)
+        val sync = sent("sys/sync").single()
+        assertEquals(JsonPrimitive(-1), sync.body["seq"])
+        deliver(snapshot(at = 30, value = 30))
+        reply(sync, resynced)
+
+        // What was called makes room again.
+        for (seq in 31..60) {
+            deliverSized(changed(seq, seq), 4_000)
+            app.runAll()
+        }
+        assertEquals(listOf("S30") + (31..60).map { "E$it#$it" }, seen.drop(17))
+    }
+
+    @Test
+    fun `a snapshot counts for what waits too, and the room goes on only once half of it is worked off`() = scripted {
+        val app = BusyThread()
+        val room = join(
+            connected {
+                handlerDispatcher = app
+                maxIncomingMessageBytes = 4_096
+            },
+        )
+        val seen = room.watch()
+        repeat(2) { room.onSnapshot<JsonElement> { _, _ -> } }
+        app.runAll()
+        for (at in 1..20) deliverSized(snapshot(at = at, value = at), 4_000)
+        app.runAll()
+        settle()
+        assertEquals((0..16).map { "S$it" }, seen)
+        assertEquals(1, sent("sys/sync").size)
+    }
+
+    @Test
     fun `kept events whose handler calls were skipped are replayed with the snapshot the room carries on from`() =
         scripted {
             val app = BusyThread()
