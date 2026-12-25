@@ -588,6 +588,8 @@ First preview.
     are still told to the presence handlers, and a snapshot counts anew.
   - `@grainwire/client`: changed: when 1,000 of the app's messages wait for a slow network, `send()` and `request()` fail
     with `NotSentError`. They were all kept in memory. The client's own messages, a join say, have as many places again.
+  - `@grainwire/client`: fixed: a presence event with a status that the client does not know showed the member with that
+    status, of any size. The member is online then, as in the other clients.
 - **A client for Flutter and Dart** ([#74](https://github.com/mo-esmp/grainwire/issues/74)): the package `grainwire` in
   [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
   clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a

@@ -1436,11 +1436,16 @@ export class Room<TView = unknown> {
   private deliver(event: EventEnvelope): void {
     if (event.t === Types.presence) {
       const presence = event.d as PresenceData;
-      // Checked, since the size of a member is that of its texts.
+      // Checked, since the size of a member is that of its player and role, and nothing else of the event is kept.
       if (typeof presence.player !== "string") return;
-      this.keepMember({ player: presence.player, role: typeof presence.role === "string" ? presence.role : undefined, status: presence.status });
-      if (this._you && presence.player === this._you.player) this._you = { ...this._you, role: presence.role, status: presence.status };
-      for (const handler of [...this.presenceHandlers]) handler(presence);
+      const changed: Member = {
+        player: presence.player,
+        role: typeof presence.role === "string" ? presence.role : undefined,
+        status: presence.status === "reconnecting" || presence.status === "left" ? presence.status : "online",
+      };
+      this.keepMember(changed);
+      if (this._you && changed.player === this._you.player) this._you = { ...this._you, ...changed };
+      for (const handler of [...this.presenceHandlers]) handler(changed);
       return;
     }
 

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "../src/client.js";
 import type { ConnectOptions, GrainWireClient, Room, RoomDefinition, UserChannel, WireFormat } from "../src/client.js";
 import { ConnectError, NotConnectedError, NotSentError, OutcomeUnknownError, RejectedError, RoomClosedError } from "../src/errors.js";
-import type { EventEnvelope, ReplyEnvelope, SnapshotEnvelope } from "../src/protocol.js";
+import type { EventEnvelope, PresenceData, ReplyEnvelope, SnapshotEnvelope } from "../src/protocol.js";
 
 const key = "counter/r1";
 
@@ -879,6 +879,20 @@ describe("what a server can make the client keep", () => {
     await deliver({ t: "$presence", room: key, ri: "i1", se: "e1", seq: 1, d: { player: { a: 1 }, status: "online" } });
     await deliver({ t: "$presence", room: key, ri: "i1", se: "e1", seq: 2, d: { player: "bob", role: { a: 1 }, status: "online" } });
     expect(room.members).toEqual([{ player: "bob", role: undefined, status: "online" }]);
+  });
+
+  it("C43: takes a member whose status it does not know for online, and keeps nothing else of what the server says", async () => {
+    const room = await joinedWith({});
+    const told: PresenceData[] = [];
+    room.onPresence((presence) => told.push(presence));
+    const large = "x".repeat(100_000);
+    await deliver({ t: "$presence", room: key, ri: "i1", se: "e1", seq: 1, d: { player: "bob", status: large, more: large } });
+    await deliver({ t: "$presence", room: key, ri: "i1", se: "e1", seq: 2, d: { player: "carol", status: { a: large } } });
+    await deliver({ t: "$presence", room: key, ri: "i1", se: "e1", seq: 3, d: { player: "alice", status: large } });
+    const online = ["bob", "carol", "alice"].map((player) => ({ player, role: undefined, status: "online" }));
+    expect(room.members).toEqual(online);
+    expect(told).toEqual(online);
+    expect(room.you).toEqual({ player: "alice", role: undefined, status: "online" });
   });
 });
 
