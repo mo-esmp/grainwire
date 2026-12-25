@@ -250,6 +250,7 @@ func Test_leaving_tells_the_server_and_ends_the_room_without_calling_its_handler
 		seen, closed := watch(room), watchClosed(room)
 		leaving := start(func() (struct{}, error) { return struct{}{}, room.Leave(g.Context()) })
 		equal(g, "reason", room.ClosedReason(), ReasonLeft)
+		g.joining(client, "r2", nil)
 		check(g, "it waits for the server", !leaving.isOver())
 		g.deliver(changed("e1", 1, 1))
 		g.reply(g.sent("sys/leave")[0], `"status":"ok","code":"left"`)

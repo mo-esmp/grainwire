@@ -300,6 +300,7 @@ func Test_a_quiet_client_wakes_once_per_sync_interval_for_all_of_its_rooms(t *te
 			for _, sync := range g.sent("sys/sync")[answered:] {
 				answered++
 				wakes[sync.at] = true
+				check(g, "it asks for no snapshot", sync.body["seq"] == 0.0)
 				g.reply(sync, inSyncReply)
 			}
 		}
