@@ -53,8 +53,8 @@ public static class FilterScript
 /// room's mode says: "reject" and "throw" before the rest, "skip" in place of it, "send" (to the sender, and to
 /// everyone) before it, "keep" the context, and after the rest "replace" its result, call it "twice", or "reject-after".
 /// "give-up" starts the rest, waits for it only until the test opens the gate "give-up", and then rejects; "forget"
-/// starts the rest and returns without waiting for it. "reject-failure" rejects when the rest failed, and
-/// "reject-any" also when the rest rejected.
+/// starts the rest, opens the gate "forgot", and returns without waiting for the rest. "reject-failure" rejects when the
+/// rest failed, and "reject-any" also when the rest rejected.
 /// </summary>
 public sealed class OuterFilter : IRoomCommandFilter
 {
@@ -95,6 +95,7 @@ public sealed class OuterFilter : IRoomCommandFilter
             case "forget":
                 _ = next(command);
                 FilterScript.Log(room, "A:forgot");
+                FilterScript.Gate(room, "forgot").TrySetResult();
                 return "forgot";
         }
 

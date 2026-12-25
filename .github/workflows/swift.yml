@@ -96,32 +96,3 @@ jobs:
           xcodebuild test -scheme GrainWire -destination 'platform=iOS Simulator,name=GrainWire' -parallel-testing-enabled NO
         env:
           TEST_RUNNER_GRAINWIRE_TEST_PORT: 5080
-
-  # Temporary: what the client adds to an app, with this change and before it.
-  size:
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - run: |
-          git worktree add /tmp/before origin/main
-          measure() { # name, package or nothing
-            mkdir -p /tmp/app-$1/Sources/App && cd /tmp/app-$1
-            if [ -n "$2" ]; then D=".package(path: \"$2\")"; P='.product(name: "GrainWire", package: "swift")'; fi
-            printf '// swift-tools-version: 6.2\nimport PackageDescription\nlet package = Package(name: "App", platforms: [.iOS(.v18)], dependencies: [%s], targets: [.executableTarget(name: "App", dependencies: [%s])])\n' "${D:-}" "${P:-}" > Package.swift
-            if [ -n "$2" ]; then
-              printf 'import Foundation\nimport GrainWire\nlet client = try await GrainWireClient.connect(url: URL(string: CommandLine.arguments[1])!)\nlet room = try await client.join("a", id: "b")\nprint(room, try await room.request("c"))\n' > Sources/App/main.swift
-            else
-              printf 'import Foundation\nprint(try JSONSerialization.jsonObject(with: Data(CommandLine.arguments[1].utf8)))\n' > Sources/App/main.swift
-            fi
-            swift build -c release --triple arm64-apple-ios18.0 --sdk "$(xcrun --sdk iphoneos --show-sdk-path)" 2>&1 | tail -15
-            B=$(find .build -type f -name App -path '*release*' | grep -v dSYM | head -1)
-            strip -x -o App.stripped "$B" || strip -o App.stripped "$B"
-            gzip -9 -k App.stripped
-            echo "SIZE $1 $(stat -f %z App.stripped) $(stat -f %z App.stripped.gz)"
-          }
-          (measure none "")
-          (measure before /tmp/before/clients/swift)
-          (measure after "$GITHUB_WORKSPACE/clients/swift")
