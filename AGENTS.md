@@ -38,6 +38,7 @@ differs from it.
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
 | `docs` | The user docs, the wire protocol (`protocol.md`), its example messages (`protocol-golden/`) and ordering traces (`protocol-golden/ordering/`), what every client is tested for (`client-conformance.md`), the rules protocol (`rules-protocol.md`) and its example messages (`rules-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
 | `site` | The website, grainwire.dev, on Astro and Starlight ([its README](site/README.md)): the home page and its 3D field of rooms and servers (`src/scene`, Three.js, no server), which is behind the other pages too, the pages about features, MqttWire, apps, fit, benchmarks and status, and the docs, which `scripts/docs.mjs` writes from `docs/*.md`, the clients' READMEs and `CHANGELOG.md` at each build, and from the copy of MqttWire's docs in `mqttwire/` (made by `npm run mqttwire`, never edited here). `scripts/docs-pages.mjs` lists the docs pages. |
+| `skills` | The agent skills for developers who use the packages, one for each package that carries one: `grainwire-server` in `GrainWire.Server`, `grainwire-client` in `GrainWire.Client`. They are not guidelines for work in this repository. |
 | `docs/specs`, `docs/plans`, `docs/adr` | Designs, implementation plans, decision records. [GrainWire on MqttWire](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md) sets the next releases and the order of work. |
 | `.github` | CI (`workflows/ci.yml`, and a workflow for each client but the .NET one, and one for the website) and the issue templates. |
 
@@ -253,6 +254,7 @@ Follow `.editorconfig`; these supplement it:
   * `docs/dashboard.md`: whenever the dashboard's page, its API or who may open it changes.
   * `docs/clients.md`: whenever a client is added, or what it needs, where it comes from or what it leaves out changes. A new client also gets a page (`site/scripts/docs-pages.mjs`) and its code in the panel on the home page (`site/src/components/Trial.astro`).
   * `docs/dotnet-client.md`: whenever how an app uses `GrainWire.Client` changes.
+  * `skills`: whenever an API, a default or a behaviour a skill names changes; compile its code against the change. A stale skill makes assistants write wrong code. Keep each under 150 lines: add only what an assistant gets wrong or has to search for, and leave the rest to the docs.
   * `README.md` and the `README.md` of `clients/ts`, `clients/dart`, `clients/kotlin`, `clients/swift`, `clients/python`, `clients/go` and `clients/rust`: whenever usage changes; the `CHANGELOG.md` of the last six too, for what a user of that package can see.
   * `site`: whenever what a page there says changes, such as a feature, a limit, a benchmark figure, the state of the packages or a sample. A new page in `docs` for users is added to `site/scripts/docs-pages.mjs`. A new version of MqttWire in `Directory.Packages.props` brings its docs along (`site/README.md`).
 

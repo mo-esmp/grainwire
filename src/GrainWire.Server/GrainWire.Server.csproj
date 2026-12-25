@@ -13,6 +13,8 @@
     <PackageReference Include="MqttWire.Server" />
     <ProjectReference Include="../GrainWire.Abstractions/GrainWire.Abstractions.csproj" PrivateAssets="none" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <!-- The agent skill of this package. Its name is its own: dotnet-package-skills skips a name two packages share. -->
+    <None Include="../../skills/grainwire-server/**" Pack="true" PackagePath="skills/grainwire-server" />
     <InternalsVisibleTo Include="GrainWire.Tests" />
     <InternalsVisibleTo Include="GrainWire.TestHost" />
   </ItemGroup>

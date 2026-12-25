@@ -104,7 +104,7 @@ app.MapPost("/games/{id}/close", async (string id, IRoomCommands rooms, Cancella
 {
     RoomCommandResult result = await rooms.SendAsync(new RoomAddress("chess", id), "admin-close", new CloseRequest("Closed by an admin."), cancellationToken: ct);
     return result.Status == ReplyStatus.Ok ? Results.NoContent() : Results.Problem(result.Reason);
-});
+}).RequireAuthorization("staff"); // your own policy: the room trusts the server, so the endpoint checks the caller
 
 rooms.Post(new RoomAddress("lobby", "main"), "refresh", notice); // one-way: nothing comes back
 ```
