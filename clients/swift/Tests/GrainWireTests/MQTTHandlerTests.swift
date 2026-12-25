@@ -366,6 +366,27 @@ struct MQTTHandlerTests {
     }
 
     @Test
+    func `the keep-alive waits for an answer that the client had no time to read`() throws {
+        let connection = try Connection.opened()
+        connection.peer.hasTime = false
+        connection.channel.read()
+        connection.advance(200)
+        #expect(connection.channel.isActive)
+        #expect(try connection.sent() == [[0xc0, 0]])
+
+        // Once it reads again the answer has as long as any.
+        connection.peer.hasTime = true
+        connection.handler.resume()
+        try connection.receive([0xd0, 0])
+        connection.advance(44)
+        #expect(try connection.sent() == [])
+        connection.advance(1)
+        #expect(try connection.sent() == [[0xc0, 0]])
+        connection.advance(45)
+        #expect(!connection.channel.isActive)
+    }
+
+    @Test
     func `closing sends what waits, then the goodbye, and gives the server a second`() throws {
         let connection = try Connection.opened([0x21, 0, 2])
         connection.channel.isWritable = false

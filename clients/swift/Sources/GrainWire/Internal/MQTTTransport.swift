@@ -71,8 +71,11 @@ private final class MQTTConnection: TransportConnection, MQTTHandler.Listener {
     }
 
     private func logIn(inbox: String, qos: Int, accept: @Sendable (Accepted) throws -> Void) async throws -> Accepted {
-        for (name, string) in [("clientID", request.clientID), ("username", request.username), ("token", request.password ?? "")]
-        where string.utf8.count > MQTT.longestString {
+        let strings = [
+            ("clientID", request.clientID), ("username", request.username), ("token", request.password ?? ""),
+            ("inbox's topic, which has the clientID in it,", inbox),
+        ]
+        for (name, string) in strings where string.utf8.count > MQTT.longestString {
             throw GrainWireError.connectFailed(
                 "The \(name) has more than the \(MQTT.longestString) bytes that MQTT can carry.", reasonCode: nil)
         }

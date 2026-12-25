@@ -282,6 +282,22 @@ struct TransportTests {
 
     // MARK: - A server that the test plays
 
+    @Test
+    func `the client reads on for as long as it deals with what arrives`() async throws {
+        let server = try await PlayedServer()
+        defer { server.close() }
+        async let connecting = GrainWireClient.connect(url: server.url)
+        let peer = try await server.connection(1)
+        try await accept(peer)
+        let client = try await connecting
+        defer { client.close() }
+
+        // Four times as much as the connection takes in without a word from the client.
+        let count = 1_048_576 / 40_000
+        for _ in 0..<count { peer.send(message(40_000)) }
+        try await until("the acknowledgements") { peer.packets.filter { $0[0] == 0x40 }.count == count }
+    }
+
     /// A connection to a played server, open.
     private func opened(
         _ server: PlayedServer, _ request: TransportRequest
@@ -422,6 +438,15 @@ struct TransportTests {
             throws: GrainWireError.connectFailed(
                 "The token has more than the 65535 bytes that MQTT can carry.", reasonCode: nil)
         ) { try await open(MQTTTransport().makeConnection(long), long) }
+
+        // The longest name for which the topic of the inbox is too long, although the name itself is not.
+        var named = request(URL(string: "ws://127.0.0.1:1/mqtt")!)
+        named.clientID = String(repeating: "x", count: 65_535)
+        await #expect(
+            throws: GrainWireError.connectFailed(
+                "The inbox's topic, which has the clientID in it, has more than the 65535 bytes that MQTT can carry.",
+                reasonCode: nil)
+        ) { try await open(MQTTTransport().makeConnection(named), named) }
     }
 
     // MARK: - TLS

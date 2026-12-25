@@ -328,7 +328,15 @@ final class MQTTHandler: ChannelDuplexHandler {
         if wait <= .zero { return }
         after(TimeAmount(wait)) { handler in
             handler.ping().assumeIsolated().whenSuccess { [weak handler] in handler?.stayAlive(every: wait) }
-            handler.after(TimeAmount(wait)) { $0.close(ChannelError.connectTimeout(TimeAmount(wait)), nil) }
+            handler.awaitAnswer(for: TimeAmount(wait))
+        }
+    }
+
+    /// While nothing is read, the answer may be there, unread.
+    private func awaitAnswer(for wait: TimeAmount) {
+        after(wait) { handler in
+            if handler.isReadHeld { return handler.awaitAnswer(for: wait) }
+            handler.close(ChannelError.connectTimeout(wait), nil)
         }
     }
 

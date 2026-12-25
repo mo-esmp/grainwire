@@ -68,6 +68,8 @@ struct Published {
     let body: JSON
     let qos: Int
     let at: Int
+    /// How long it may wait for the network.
+    let patience: Duration?
 
     var cmd: String { body["cmd"]?.string ?? "" }
 }
@@ -116,9 +118,13 @@ final class ScriptedConnection: TransportConnection {
         gateway.settle()
     }
 
+    /// The client says when it has dealt with a message, since the connection reads on only then.
     func deliver(_ payload: Data) {
-        request.onMessages([payload]) {}
+        let handled = Box(false)
+        request.onMessages([payload]) { handled.value = true }
+        #expect(!handled.value, "a message is dealt with on the client's own thread")
         gateway.settle()
+        #expect(handled.value, "the client has not said that it has dealt with a message")
     }
 
     func open(inbox topic: String, qos: Int, accept: @escaping @Sendable (Accepted) throws -> Void) async throws -> Accepted {
@@ -131,7 +137,7 @@ final class ScriptedConnection: TransportConnection {
 
     func publish(_ topic: String, _ payload: Data, qos: Int, limit: Int, patience: Duration?) -> Bool {
         if gateway.unsent >= limit { return false }
-        gateway.published.add(Published(topic: topic, body: try! JSON(payload), qos: qos, at: gateway.now))
+        gateway.published.add(Published(topic: topic, body: try! JSON(payload), qos: qos, at: gateway.now, patience: patience))
         return true
     }
 
