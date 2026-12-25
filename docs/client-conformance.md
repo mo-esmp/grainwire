@@ -73,6 +73,8 @@ These need a server, or a stand-in for the MQTT library, that sends what the tes
 | C39 | Drop a sync that waits for its reply when the connection ends: it is not sent on the next connection, and does not end the sync made there. |
 | C40 | Drop a join of the user channel that was under way when the connection ended, when the next server offers no user channel. Join it again, from its place, once a server does. |
 | C41 | When the app closes the client, report an unknown outcome for a command that was sent and has no reply yet, and that nothing was sent for one that was still held back. |
+| C42 | Announce the largest packet it accepts, and take one of exactly that size. End the connection at a larger one, and reconnect. |
+| C43 | Keep no more members of a room than a snapshot of the largest size it accepts could list, at 20 bytes and the player's id and role for each. Call the presence handlers for the others too, and count anew at each snapshot. |
 
 ### Files
 
@@ -118,6 +120,7 @@ needs others than these:
 | `syncIntervalMs` | 15000 | A room that has been silent this long is checked with a sync. |
 | `syncRetryMs` | 2000 | The least time between two syncs while the client is behind. |
 | `maxBuffered` | 2000 | Events held while waiting for a missing one. The oldest is dropped. |
+| `maxBufferedBytes` | 16777216 | The most bytes those events may have. The oldest is dropped, but one event is always held. |
 
 A step happens at `ms`, counted from the moment the client starts to follow the room. It has at most
 one of these:
@@ -125,7 +128,7 @@ one of these:
 | Field | What happens |
 |---|---|
 | `joined` | The join was accepted, and no snapshot has come yet. |
-| `event` | An event arrives: `ri`, `se`, `seq`, and `h` when the room keeps it. |
+| `event` | An event arrives: `ri`, `se`, `seq`, and `h` when the room keeps it. `bytes` is the size it counts for; without it, 0. |
 | `snapshot` | A snapshot arrives: `ri`, `se`, `at`, and `h`, `after`, `missed` (the `h` of each event) and `gap` where it has them. |
 | `inSync` | The answer to a sync arrives: `in-sync`. |
 | `resynced` | The answer to a sync arrives: `resynced`, with the reply's `ri`, `se` and `at` (none, for a reply that names no snapshot). |
