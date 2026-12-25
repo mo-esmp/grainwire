@@ -230,14 +230,17 @@ async def test_a_connection_that_stands_still_takes_so_many_messages_and_no_more
         def publish(limit: int, body: dict[str, object] = large) -> bool:
             return direct.publish("x/sys/leave", body, qos=qos, limit=limit)
 
-        # The network's own buffers take some of them, at QoS 0 for good.
-        taken = 0
-        while publish(100) and taken < 2000:
-            taken += 1
-            await asyncio.sleep(0)
+        # The network's own buffers take some of them, at QoS 0 for good, and they can grow for a while.
+        taken = refused = 0
+        while refused < 2 and taken < 2000:
+            if publish(100):
+                taken += 1
+                refused = 0
+                await asyncio.sleep(0)
+            else:
+                refused += 1
+                await asyncio.sleep(0.3)
         assert 100 <= taken < 2000
-        await asyncio.sleep(0.3)
-        assert not publish(100)
         # Those with a higher limit still have places.
         assert publish(200)
 
