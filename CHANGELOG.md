@@ -596,3 +596,7 @@ First preview.
   `github.com/mo-esmp/grainwire/clients/go` in [`clients/go`](clients/go/README.md), for Go 1.26 and later. It does what the
   Dart, the Kotlin, the Swift and the Python client do. It has a version and a [changelog](clients/go/CHANGELOG.md) of its
   own, and has no release yet.
+- **A client for Rust** ([#86](https://github.com/mo-esmp/grainwire/issues/86)): the crate `grainwire` in
+  [`clients/rust`](clients/rust/README.md), for Rust 1.85 and later, on Tokio. It does what the Dart, the Kotlin, the Swift,
+  the Python and the Go client do. It has a version and a [changelog](clients/rust/CHANGELOG.md) of its own, and is not on
+  crates.io yet.

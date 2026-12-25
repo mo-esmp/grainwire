@@ -15,8 +15,9 @@ Thanks for your interest in GrainWire. Issues and pull requests are welcome.
 | `clients/swift` | `GrainWire`, the Swift client |
 | `clients/python` | `grainwire`, the Python client |
 | `clients/go` | `grainwire`, the Go client |
+| `clients/rust` | `grainwire`, the Rust client |
 | `tests/GrainWire.Tests` | .NET tests: room pipeline, persistence, wire format, gateway, failover, the .NET client |
-| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript, Dart, Kotlin, Swift, Python and Go tests |
+| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript, Dart, Kotlin, Swift, Python, Go and Rust tests |
 | `tests/blazor-e2e` | The browser tests of the samples' Blazor clients |
 | `samples/Chess` | The chess sample and its browser test |
 | `bench/GrainWire.Bench` | The benchmark |
@@ -79,10 +80,16 @@ The Python client's, with [uv](https://docs.astral.sh/uv/), which gets the Pytho
 cd clients/python && uv run pytest
 ```
 
-And the Go client's, with Go 1.26 or later:
+The Go client's, with Go 1.26 or later:
 
 ```bash
 cd clients/go && go test ./...
+```
+
+And the Rust client's, with Rust 1.85 or later:
+
+```bash
+cd clients/rust && cargo test
 ```
 
 The chess sample's browser test needs Playwright's Chromium once
