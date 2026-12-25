@@ -396,7 +396,6 @@ public class Room internal constructor(
 
     internal fun disconnected() {
         detach()
-        syncing = false
         nextRejoinAt = null // the reconnect joins again
         syncOnceJoined = false // and that join names the place
     }
@@ -406,7 +405,8 @@ public class Room internal constructor(
      * seat and sends a fresh snapshot.
      */
     internal fun rejoin(done: () -> Unit = {}) {
-        if (isClosed) return done()
+        // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
+        if (isClosed || (permanent && !client.userChannelOffered)) return done()
         val waiters = rejoinWaiters
         if (waiters != null) {
             waiters.add(done)

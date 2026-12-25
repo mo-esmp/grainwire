@@ -902,8 +902,17 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// </summary>
     private void ResumeLocked()
     {
-        // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
-        Room[] rooms = [.. _rooms.Values.Where(room => room.NeedsRejoinLocked && (_userChannelOffered || !room.IsUserChannel))];
+        // A join of the user channel that was on its way when the last connection ended is given up when this server does
+        // not offer the channel. The other joins go out again on this connection.
+        if (!_userChannelOffered)
+        {
+            foreach (PendingRequest pending in _pending.Values.Where(pending => pending.Kind == RequestKind.Join && pending.RoomKey == _userRoom.Key).ToArray())
+            {
+                SettleLocked(pending, null, new OutcomeUnknownException(pending.CommandId));
+            }
+        }
+
+        Room[] rooms = [.. _rooms.Values.Where(room => room.NeedsRejoinLocked)];
         int waiting = rooms.Length;
         if (waiting == 0)
         {
@@ -967,6 +976,12 @@ public sealed class GrainWireClient : IAsyncDisposable
             foreach (Room room in _rooms.Values)
             {
                 room.DisconnectedLocked();
+            }
+
+            // A sync says nothing about the next connection, and must not end one that is made there.
+            foreach (PendingRequest pending in _pending.Values.Where(pending => pending.Kind == RequestKind.Sync).ToArray())
+            {
+                SettleLocked(pending, null, new NotConnectedException());
             }
         }
 

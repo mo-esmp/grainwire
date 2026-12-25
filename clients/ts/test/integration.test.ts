@@ -351,18 +351,18 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
   it("C12: keeps a player with two tabs online while both tabs reconnect", async () => {
     const id = newId();
     const watcher = await open("watcher");
-    const watcherRoom = await watcher.join<CounterView>("quick", id, { create: true });
+    const watcherRoom = await watcher.join<CounterView>("seconds-grace", id, { create: true });
     const watcherSees = watch(watcherRoom);
     const tab1 = await open("alice");
     const tab2 = await open("alice");
-    const room1 = await tab1.join<CounterView>("quick", id);
-    const room2 = await tab2.join<CounterView>("quick", id);
+    const room1 = await tab1.join<CounterView>("seconds-grace", id);
+    const room2 = await tab2.join<CounterView>("seconds-grace", id);
     const sees1 = watch(room1);
     const sees2 = watch(room2);
 
     await Promise.all([control(`disconnect?clientId=${tab1.clientId}`), control(`disconnect?clientId=${tab2.clientId}`)]);
     await until(() => tab1.state === "connected" && tab2.state === "connected", "both tabs reconnect");
-    await new Promise((r) => setTimeout(r, 1_200)); // longer than this room type's grace period
+    await new Promise((r) => setTimeout(r, 3_500)); // longer than this room type's grace period
 
     await watcherRoom.request("add", { amount: 4 });
     await until(() => sees1.values.at(-1) === 4 && sees2.values.at(-1) === 4, "both tabs receive the event");

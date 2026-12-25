@@ -1,20 +1,21 @@
 // Checks, from the results of a client's test run, that a test ran and passed for every number in
 // docs/client-conformance.md. A test has its numbers at the start of its name: "C07: repairs a gap", or
-// C07_Repairs_a_gap in C#, or `C07 repairs a gap` in Kotlin, whose names cannot have a colon; in a client whose tests are
-// grouped, the name of the group can have them.
+// C07_Repairs_a_gap in C#, or `C07 repairs a gap` in Kotlin and Swift: Kotlin's names cannot have a colon. In a
+// client whose tests are grouped, the name of the group can have them.
 //
 //   node clients/check-conformance.mjs <results>...
 //
 // Each argument has the results of one whole run: a .json file of Vitest's JSON reporter, a .trx file of dotnet
-// test, a .jsonl file of dart test (--file-reporter json:<file>.jsonl), or a folder of Gradle's TEST-*.xml files, one for
-// each class (build/test-results/test).
+// test, a .jsonl file of dart test (--file-reporter json:<file>.jsonl), a .xml file of Swift Testing (swift test
+// --xunit-output <name>.xml writes <name>-swift-testing.xml), or a folder of Gradle's TEST-*.xml files, one for each class
+// (build/test-results/test).
 // A number fails when no test has it, and also when one of its tests was skipped or failed.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
 
 /** What reads the results in a file, by its extension: a list of `{ name, numbers, passed }`, one for each test. */
-const readers = { ".json": vitest, ".jsonl": dart, ".trx": dotnet };
+const readers = { ".json": vitest, ".jsonl": dart, ".trx": dotnet, ".xml": swift };
 
 const document = readFileSync(new URL("../docs/client-conformance.md", import.meta.url), "utf8");
 const numbers = [...document.matchAll(/^\| (C\d+) \|/gm)].map((match) => match[1]);
@@ -119,4 +120,14 @@ function gradle(text) {
       passed: !/<(?:failure|error|skipped)\b/.test(content),
     };
   });
+}
+
+function swift(text) {
+  // Swift Testing writes the name of a test as it is, so it can have a quote or a < in it. Its parameters come behind it.
+  const element = /<testcase classname="[^"]*" name="(.*?)"(?: time="[^"]*")? ?(?:\/>|>([\s\S]*?)<\/testcase>)/g;
+  return [...text.matchAll(element)].map(([, name, content = ""]) => ({
+    name,
+    numbers: /^`(C\d+(?:, C\d+)*) /.exec(name)?.[1].split(", ") ?? [],
+    passed: !/<(?:failure|error|skipped)\b/.test(content),
+  }));
 }

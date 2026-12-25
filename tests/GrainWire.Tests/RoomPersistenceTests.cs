@@ -585,18 +585,26 @@ public class RoomPersistenceTests(ClusterFixture fixture)
     {
         FakeGateway gateway = NewGateway();
         (RoomAddress room, string _, string _) = await AliceAndBob(gateway);
-        CounterRoomBase.DeadlineFailures[room.Id] = 1;
+
+        // It throws until the room has been restarted, however long the first part of the test takes.
+        CounterRoomBase.DeadlineFailures[room.Id] = int.MaxValue;
         try
         {
             await gateway.Command(room, "alice", "a1", "schedule", new DelayRequest(100));
 
             // The first attempt throws after changing the state and broadcasting; neither may be seen.
-            await Task.Delay(600);
+            for (int i = 0; i < 200 && CounterRoomBase.DeadlineFailures[room.Id] == int.MaxValue; i++)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.NotEqual(int.MaxValue, CounterRoomBase.DeadlineFailures[room.Id]);
             Assert.DoesNotContain(gateway.For("b1"), e => e.Type == "bumped");
             Assert.Equal(0, FakeGateway.Read<int>((await gateway.Command(room, "alice", "a1", "add", new AddRequest(0))).Data));
 
             // The failed attempt did not remove the deadline from storage, so it also survives a restart.
             await Reactivate(gateway, room);
+            CounterRoomBase.DeadlineFailures[room.Id] = 0;
             await gateway.Renew(room, ("a1", "alice"), ("b1", "bob"));
 
             // The overdue deadline fires as soon as the room runs again, exactly once.

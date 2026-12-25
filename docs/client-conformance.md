@@ -14,7 +14,7 @@ There are three kinds of checks:
 
 Each client has at least one test for each number, with the number at the start of the test's name:
 `C07: repairs a gap in the middle of the stream`, `C07_Repairs_a_gap_in_the_middle_of_the_stream`
-in C#, or `C07 repairs a gap in the middle of the stream` in Kotlin.
+in C#, or `C07 repairs a gap in the middle of the stream` in Kotlin and Swift.
 `node clients/check-conformance.mjs <results>...` reads the results of a client's test run and
 fails when no test ran for a number, or when one of its tests was skipped or failed. CI runs it after
 the tests of each client. A number keeps its meaning: a scenario that is dropped leaves its number unused, and a new one takes the next.
@@ -69,6 +69,8 @@ These need a server, or a stand-in for the MQTT library, that sends what the tes
 | C36 | Not send a leave again once its room is joined anew, whether the app asked for the leave or it cleans up after a join of unknown outcome. |
 | C37 | Fail a command without a reply (`noreply`) at once while its room is not joined on the current connection: in the moment the client is connected again, and while the join has to be tried again. Send it from the snapshot of the join on. |
 | C38 | Fail a page of the user channel's history at once while the server of the current connection offers no user channel. |
+| C39 | Drop a sync that waits for its reply when the connection ends: it is not sent on the next connection, and does not end the sync made there. |
+| C40 | Drop a join of the user channel that was under way when the connection ended, when the next server offers no user channel. Join it again, from its place, once a server does. |
 
 ### Files
 

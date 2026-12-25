@@ -578,7 +578,6 @@ public abstract class Room
     {
         _syncOnceJoined = false; // the reconnect joins again, and that join names the place
         DetachLocked();
-        _syncing = false;
         _nextRejoinAt = null; // the reconnect joins again
     }
 
@@ -590,7 +589,8 @@ public abstract class Room
     /// </summary>
     internal void RejoinLocked(Action? then)
     {
-        if (_closedReason is not null)
+        // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
+        if (_closedReason is not null || (IsUserChannel && !Client.HasUserChannelLocked))
         {
             then?.Invoke();
             return;

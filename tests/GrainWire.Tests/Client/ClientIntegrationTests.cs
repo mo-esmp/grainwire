@@ -352,19 +352,21 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     {
         string id = NewId();
         GrainWireClient watcher = await Open("watcher");
-        Room<CounterView> watcherRoom = await watcher.JoinAsync<CounterView>("quick", id, new JoinOptions { Create = true });
+        Room<CounterView> watcherRoom = await watcher.JoinAsync<CounterView>("seconds-grace", id, new JoinOptions { Create = true });
         Seen watcherSees = Seen.Watch(watcherRoom);
         GrainWireClient tab1 = await Open("alice");
         GrainWireClient tab2 = await Open("alice");
-        Seen sees1 = Seen.Watch(await tab1.JoinAsync<CounterView>("quick", id));
-        Seen sees2 = Seen.Watch(await tab2.JoinAsync<CounterView>("quick", id));
+        Seen sees1 = Seen.Watch(await tab1.JoinAsync<CounterView>("seconds-grace", id));
+        Seen sees2 = Seen.Watch(await tab2.JoinAsync<CounterView>("seconds-grace", id));
 
         await Task.WhenAll(server.Disconnect(tab1.ClientId), server.Disconnect(tab2.ClientId));
         await Until(() => sees1.Snapshots.Count >= 2 && sees2.Snapshots.Count >= 2, "both connections come back and rejoin");
-        await Task.Delay(1_200); // longer than this room type's grace period
+        await Task.Delay(3_500); // longer than this room type's grace period
 
         await watcherRoom.RequestAsync("add", new { Amount = 4 });
-        await Until(() => sees1.Values.LastOrDefault() == 4 && sees2.Values.LastOrDefault() == 4, "both connections receive the event");
+        // The sequence number is what the handler records last.
+        await Until(() => sees1.Seqs.Count == 1 && sees2.Seqs.Count == 1, "both connections receive the event");
+        Assert.Equal((4, 4), (sees1.Values.Last(), sees2.Values.Last()));
         Assert.Equal(sees1.Seqs.Last(), sees2.Seqs.Last());
         Assert.DoesNotContain(watcherSees.Presence, p => p is { Player: "alice", Status: MemberStatus.Left });
         Assert.Equal(MemberStatus.Online, watcherRoom.Members.Single(member => member.Player == "alice").Status);

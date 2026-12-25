@@ -93,7 +93,8 @@ public class GrainWireClient internal constructor(
 
     /** Whether the server of the current connection offers a user channel. */
     @Volatile
-    private var userChannelOffered = false
+    internal var userChannelOffered = false
+        private set
 
     /**
      * The messages that have arrived and wait for the lane. When there are this many, nothing more is read from the network
@@ -638,13 +639,14 @@ public class GrainWireClient internal constructor(
      * ids. When all have tried, the commands of rooms that are closed go out too, and [done] is called.
      */
     private fun resumeRooms(done: () -> Unit = {}) {
-        // Joins that were on their way when the last connection ended; the others are made anew here.
+        // Joins that were on their way when the last connection ended; the others are made anew here. That of the user channel
+        // is given up when this server does not offer one.
         for (request in pending.values.toList()) {
-            if (request.kind == RequestKind.JOIN) publish(request)
+            if (request.kind != RequestKind.JOIN) continue
+            if (!userChannelOffered && request.roomKey == userRoom.key) abandon(request) else publish(request)
         }
 
-        // A server that does not offer the user channel would refuse its join: the channel waits for one that does.
-        val rejoining = rooms.values.filter { it.needsRejoin && (userChannelOffered || !it.permanent) }
+        val rejoining = rooms.values.filter { it.needsRejoin }
         var left = rejoining.size + 1
         val joined = {
             if (--left == 0) {
@@ -687,6 +689,10 @@ public class GrainWireClient internal constructor(
             wakeBy(clock.now())
         } else {
             rooms.values.forEach(Room::disconnected)
+            // A sync says nothing about the next connection, and must not end one that is made there.
+            for (request in pending.values.toList()) {
+                if (request.kind == RequestKind.SYNC) fail(request, NotConnectedException())
+            }
         }
 
         for (handler in stateHandlers) handlers.add(handler) { it(state) }

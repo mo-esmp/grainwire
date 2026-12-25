@@ -549,6 +549,14 @@ First preview.
     them again. The client now keeps asking until a snapshot covers them.
   - `@grainwire/client`: fixed: a page of the user channel's history that waited for the channel's first snapshot never
     settled when the client was closed. It now fails with `NotConnectedError`.
+- `GrainWire.Client` and `@grainwire/client`: faults found while the client for Swift was reviewed
+  ([#77](https://github.com/mo-esmp/grainwire/issues/77)).
+  - Fixed: a sync that waited for its reply when the connection ended was sent again on the next connection. Its end
+    could then pass for the end of a sync made there. It now ends with its connection: the join after a reconnect brings
+    a snapshot anyway.
+  - Fixed: a join of the user channel that was under way when the connection ended was sent to the next server too, also
+    when that one offers no user channel, and was tried again each time it was refused. The channel now waits for a
+    server that offers it.
 - **A client for Flutter and Dart** ([#74](https://github.com/mo-esmp/grainwire/issues/74)): the package `grainwire` in
   [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
   clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a
@@ -557,3 +565,6 @@ First preview.
   `dev.grainwire:grainwire-client` in [`clients/kotlin`](clients/kotlin/README.md), for Android 7.0 and later and for the
   JVM. It does what the Dart client does, and `GrainWireAsyncClient` offers it to Java with futures and listeners. It has
   a version and a [changelog](clients/kotlin/CHANGELOG.md) of its own, and is not on Maven Central yet.
+- **A client for Swift** ([#77](https://github.com/mo-esmp/grainwire/issues/77)): the package `GrainWire` in
+  [`clients/swift`](clients/swift/README.md), for iOS 18 and macOS 15 and later, and for Linux. It does what the Dart and
+  the Kotlin client do. It has a version and a [changelog](clients/swift/CHANGELOG.md) of its own, and is not published yet.

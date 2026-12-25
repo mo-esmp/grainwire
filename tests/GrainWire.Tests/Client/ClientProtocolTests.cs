@@ -346,6 +346,32 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task C39_A_sync_of_an_earlier_connection_is_not_sent_on_the_next_one_and_does_not_end_the_sync_made_there()
+    {
+        GrainWireClient client = await Connect(options => options.RetryInterval = TimeSpan.FromMilliseconds(200));
+        Room<Counter> room = await Join(client);
+        ConcurrentQueue<string> seen = Watch(room);
+        Task first = room.SyncAsync();
+        Published lost = await _gateway.Next("sys/sync");
+        await _gateway.Disconnect(client.ClientId);
+        await first.WaitAsync(s_patience);
+        Published rejoin = await _gateway.Next("sys/join");
+        await _gateway.Snapshot(client.ClientId, at: 0, value: 0, se: "e2");
+        await _gateway.Reply(client.ClientId, rejoin.CommandId, code: "joined");
+        await _gateway.Event(client.ClientId, seq: 1, value: 1, se: "e2");
+        await Until(() => seen.Contains("E1#1"), "the first event after the rejoin");
+
+        Task second = room.SyncAsync();
+        Published sync = await _gateway.Next("sys/sync");
+        Assert.NotEqual(lost.CommandId, sync.CommandId);
+        await Task.Delay(500);
+        Assert.False(second.IsCompleted, "The second sync still waits for its own reply.");
+        Assert.Single(_gateway.All(), published => published.Topic.EndsWith("/sys/sync", StringComparison.Ordinal) && published.CommandId == lost.CommandId);
+        await _gateway.Reply(client.ClientId, sync.CommandId, code: "in-sync");
+        await second.WaitAsync(s_patience);
+    }
+
+    [Fact]
     public async Task A_closure_notice_that_overtakes_the_reply_does_not_fail_the_command_that_closed_the_room()
     {
         GrainWireClient client = await Connect();
