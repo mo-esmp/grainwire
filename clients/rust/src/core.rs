@@ -930,7 +930,7 @@ impl Core {
             if queue.len() >= MAX_STATES {
                 queue.drop_oldest();
             }
-            self.wakers.extend(queue.push(state));
+            self.wakers.extend(queue.push(state, 0));
         }
     }
 

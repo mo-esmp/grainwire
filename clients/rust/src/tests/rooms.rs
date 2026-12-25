@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::scripted::{
     Acceptance, Call, Gateway, IN_SYNC, JOINED, NO_ROOM, NOT_JOINED, RESYNCED, UNAVAILABLE, assert_fails, changed,
-    leaving, ok, requesting, settle, snapshot, start, syncing, value_in, watch, watch_states,
+    leaving, ok, requesting, settle, sized, snapshot, start, syncing, value_in, watch, watch_states,
 };
 use crate::{
     ClientState, ClosedReason, Data, Error, HistoryOptions, JoinOptions, Options, PresenceStatus, Room, Update,
@@ -985,6 +985,65 @@ async fn a_message_that_cannot_be_read_is_dropped_and_the_next_one_is_not() {
     // version of the protocol knows.
     g.deliver_all([changed("e1", 2, 2, r#""t":"$new""#), changed("e1", 3, 3, "")]).await;
     assert_eq!(seen.all(), ["S0", "E3#3"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn c43_no_more_members_are_kept_than_a_snapshot_could_list() {
+    let g = Gateway::new();
+    let options = Options::new().max_incoming_message_bytes(4096);
+    let (_client, room, updates) = g.joined(options, &snapshot("e1", 0, 0, "")).await;
+    let told = watch(updates).await;
+    let member = |number: u32, status: &str| {
+        format!(r#"{{"player":"p{number:02}{}","status":"{status}","role":"abcdefgh"}}"#, "x".repeat(97))
+    };
+    let presence = |seq: u64, number: u32, status: &str| {
+        changed("e1", seq, 0, &format!(r#""t":"$presence","d":{}"#, member(number, status)))
+    };
+    let names = || room.members().iter().map(|member| member.player[1..3].parse().unwrap()).collect::<Vec<u32>>();
+
+    // Each takes 128 bytes at least, so 32 of them fill a message.
+    for number in 0..40 {
+        g.deliver(&presence(u64::from(number) + 1, number, "online")).await;
+    }
+    assert_eq!(told.all().len(), 41);
+    assert_eq!(names(), (0..32).collect::<Vec<_>>());
+
+    // One that is there changes, one leaves, and another one takes the place.
+    g.deliver(&presence(41, 5, "reconnecting")).await;
+    g.deliver(&presence(42, 0, "left")).await;
+    g.deliver(&presence(43, 50, "online")).await;
+    g.deliver(&presence(44, 51, "online")).await;
+    assert_eq!(told.all().len(), 45);
+    assert_eq!(names().len(), 32);
+    assert_eq!(names()[30..], [5, 50]);
+
+    // A snapshot counts anew.
+    g.deliver(&snapshot("e1", 50, 0, &format!(r#""members":[{}]"#, member(1, "online")))).await;
+    for number in 2..40 {
+        g.deliver(&presence(u64::from(number) + 49, number, "online")).await;
+    }
+    assert_eq!(names(), (1..33).collect::<Vec<_>>());
+}
+
+#[tokio::test(start_paused = true)]
+async fn events_that_wait_for_a_missing_one_are_limited_by_their_size_too() {
+    let g = Gateway::new();
+    let options = Options::new().max_incoming_message_bytes(4096);
+    let (_client, _room, updates) = g.joined(options, &snapshot("e1", 0, 0, "")).await;
+    let seen = watch(updates).await;
+
+    // 16 times 4,096 bytes may wait: 16 of these events. The first is pushed out by the 17th.
+    for seq in 2..=18 {
+        g.deliver(&sized(&changed("e1", seq, i64::try_from(seq).unwrap(), ""), 4000)).await;
+    }
+    g.deliver(&changed("e1", 1, 1, "")).await;
+    let sync = g.until_sent("sys/sync", 1).await;
+    assert_eq!(sync.body["seq"], 1);
+    g.deliver(&snapshot("e1", 2, 2, "")).await;
+    g.reply(&sync, RESYNCED).await;
+    let mut want = vec!["S0".to_owned(), "E1#1".to_owned(), "S2".to_owned()];
+    want.extend((3..=18).map(|seq| format!("E{seq}#{seq}")));
+    assert_eq!(seen.all(), want);
 }
 
 #[tokio::test(start_paused = true)]

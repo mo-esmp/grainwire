@@ -45,6 +45,7 @@ fn engine() -> OrderingEngine {
         sync_interval: Duration::from_secs(15),
         sync_retry: Duration::from_secs(2),
         max_buffered: 2000,
+        max_buffered_bytes: 1 << 24,
     };
     OrderingEngine::new(options, Duration::ZERO)
 }

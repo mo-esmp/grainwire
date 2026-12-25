@@ -32,6 +32,7 @@ struct TraceOptions {
     sync_interval_ms: Option<u64>,
     sync_retry_ms: Option<u64>,
     max_buffered: Option<usize>,
+    max_buffered_bytes: Option<u64>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -66,6 +67,9 @@ struct TraceMessage {
     missed: Vec<u64>,
     #[serde(default)]
     gap: bool,
+    /// How many bytes the message counts for.
+    #[serde(default)]
+    bytes: usize,
 }
 
 #[derive(Clone, Deserialize)]
@@ -88,6 +92,7 @@ impl TraceMessage {
             seq: self.seq,
             h: self.h,
             data: Data::default(),
+            size: self.bytes,
         }
     }
 
@@ -103,6 +108,7 @@ impl TraceMessage {
             missed: self.missed.iter().map(kept).collect(),
             gap: self.gap,
             view: Data::default(),
+            size: self.bytes,
         })
     }
 }
@@ -143,6 +149,7 @@ impl Trace {
             sync_interval: ms(self.options.sync_interval_ms.unwrap_or(15_000)),
             sync_retry: ms(self.options.sync_retry_ms.unwrap_or(2_000)),
             max_buffered: self.options.max_buffered.unwrap_or(2_000),
+            max_buffered_bytes: self.options.max_buffered_bytes.unwrap_or(16_777_216),
         };
         let mut run = Run { engine: OrderingEngine::new(options, Duration::ZERO), ticked: 0 };
         let name = &self.name;
@@ -250,8 +257,13 @@ fn a_trace_that_ends_when_something_arrives_is_checked_for_the_tick_of_that_mome
 
 #[test]
 fn a_client_far_behind_holds_no_more_events_than_it_may() {
-    let options =
-        OrderingOptions { gap_wait: ms(250), sync_interval: ms(15_000), sync_retry: ms(2_000), max_buffered: 3 };
+    let options = OrderingOptions {
+        gap_wait: ms(250),
+        sync_interval: ms(15_000),
+        sync_retry: ms(2_000),
+        max_buffered: 3,
+        max_buffered_bytes: 100,
+    };
     let mut engine = OrderingEngine::new(options, Duration::ZERO);
     engine.receive_snapshot(message("e1", 0).snapshot(), Duration::ZERO);
     let mut receive = |seq| shown(&engine.receive_event(message("e1", seq).event(), ms(1)));
