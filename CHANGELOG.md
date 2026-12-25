@@ -566,6 +566,11 @@ First preview.
   - Changed: a request that was sent and had no reply yet when the app closed the client fails with
     `OutcomeUnknownException` / `OutcomeUnknownError`. It failed with `NotConnectedException` / `NotConnectedError`, which
     says that nothing was sent, although the server could have applied it.
+- `GrainWire.Client`: a fault found while the client for Go was reviewed
+  ([#85](https://github.com/mo-esmp/grainwire/issues/85)).
+  - Fixed: calls to `SyncAsync` that the app had cancelled, and calls to `UserChannel.GetHistoryAsync` that were
+    cancelled before the channel's first snapshot, stayed in memory until the sync was over or the snapshot arrived. An
+    app that asked again and again with a short time limit could pile them up.
 - **A client for Flutter and Dart** ([#74](https://github.com/mo-esmp/grainwire/issues/74)): the package `grainwire` in
   [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
   clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a
@@ -580,3 +585,7 @@ First preview.
 - **A client for Python** ([#83](https://github.com/mo-esmp/grainwire/issues/83)): the package `grainwire` in
   [`clients/python`](clients/python/README.md), for Python 3.11 and later, on asyncio. It does what the Dart, the Kotlin and
   the Swift client do. It has a version and a [changelog](clients/python/CHANGELOG.md) of its own, and is not on PyPI yet.
+- **A client for Go** ([#85](https://github.com/mo-esmp/grainwire/issues/85)): the module
+  `github.com/mo-esmp/grainwire/clients/go` in [`clients/go`](clients/go/README.md), for Go 1.26 and later. It does what the
+  Dart, the Kotlin, the Swift and the Python client do. It has a version and a [changelog](clients/go/CHANGELOG.md) of its
+  own, and has no release yet.

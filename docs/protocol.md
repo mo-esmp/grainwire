@@ -1,7 +1,7 @@
 # GrainWire wire protocol (v1)
 
 This is the contract between a client and a GrainWire gateway. The TypeScript, .NET, Dart,
-Kotlin, Swift and Python clients implement it; a third-party client can be built from this document alone.
+Kotlin, Swift, Python and Go clients implement it; a third-party client can be built from this document alone.
 
 Example messages live in [`protocol-golden/`](protocol-golden/). The server tests and the tests
 of every client read those files, so they cannot drift from this document unnoticed.
@@ -21,7 +21,7 @@ of what arrives and what the app must be given.
 | Publish QoS (client → server) | 1 or 2, the client's choice. The GrainWire clients use 1 unless told otherwise. A publish above the gateway's maximum QoS (announced in CONNACK when it is 1) closes the connection with `0x9B`. QoS 0 is accepted, but a refusal then has no PUBACK to travel in. |
 | Delivery QoS (server → client) | The QoS the client subscribed to its inbox with (0, 1 or 2), capped by the gateway's maximum QoS; the SUBACK says what was granted. The GrainWire clients subscribe at 0 unless told otherwise. |
 | Keep-alive | The client's, up to 60 s. A client that asks for none, or for more, is told 60 s in CONNACK. The server sends no WebSocket pings. |
-| Maximum packet size | Leave it unset. A client that announces less than 4 KiB is refused, and a message that does not fit what a client announced closes its connection with `0x95`. |
+| Maximum packet size | Announce the largest packet the client accepts (the .NET and the Go client: 1 MiB unless told otherwise), or leave it unset to take any. A client that announces less than 4 KiB is refused, and a message that does not fit what a client announced closes its connection with `0x95`. |
 | Retained messages | refused |
 | Will messages | A CONNECT that carries a Will is refused with `0x87` |
 | Not supported | Enhanced authentication (`0x8C`), subscription identifiers (`0xA1`), topic aliases, shared and wildcard subscriptions, stored sessions |

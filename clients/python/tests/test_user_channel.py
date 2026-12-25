@@ -247,6 +247,27 @@ async def test_the_channel_follows_the_offer_of_the_current_connection_and_keeps
     assert seen == ["S", "g1#1", "g2r", "S"]
 
 
+async def test_a_page_that_is_given_up_while_it_waits_for_the_first_snapshot_leaves_nothing_behind(
+    gateway: ScriptedGateway,
+) -> None:
+    connecting = await gateway.connecting()
+    await gateway.connection.accept(user_channel=True)
+    await gateway.reply(await gateway.until_sent("me/sys/join", 1), JOINED)
+    user = connecting.result().user
+    assert user is not None
+    given_up, waiting = await gateway.start(user.history()), await gateway.start(user.history())
+    given_up.cancel()
+    await gateway.settle()
+    assert given_up.cancelled()
+    assert len(user._core._ready_waiters) == 1
+
+    await gateway.deliver(channel_snapshot())
+    page = await gateway.until_sent("sys/history", 1)
+    await gateway.reply(page, {"status": "ok", "code": "history", "ri": "i1"})
+    assert not waiting.result().events
+    assert len(gateway.sent("sys/history")) == 1
+
+
 async def test_a_page_that_waits_for_the_first_snapshot_ends_with_the_client(gateway: ScriptedGateway) -> None:
     connecting = await gateway.connecting()
     await gateway.connection.accept(user_channel=True)

@@ -15,7 +15,7 @@ struct OrderingTracesTests {
         var description: String
     }
 
-    @Test(arguments: [("stream.json", 19), ("history.json", 14), ("handler-queue.json", 7), ("random.json", 300)])
+    @Test(arguments: [("stream.json", 19), ("history.json", 15), ("handler-queue.json", 7), ("random.json", 300)])
     func `C33 every ordering trace gives the app what it says`(file: String, count: Int) throws {
         let traces = try #require(try JSON(Data(contentsOf: Self.directory.appending(path: file)))["traces"]?.array)
         #expect(traces.count == count)

@@ -14,8 +14,9 @@ Thanks for your interest in GrainWire. Issues and pull requests are welcome.
 | `clients/kotlin` | `grainwire-client`, the Kotlin and Java client |
 | `clients/swift` | `GrainWire`, the Swift client |
 | `clients/python` | `grainwire`, the Python client |
+| `clients/go` | `grainwire`, the Go client |
 | `tests/GrainWire.Tests` | .NET tests: room pipeline, persistence, wire format, gateway, failover, the .NET client |
-| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript, Dart, Kotlin, Swift and Python tests |
+| `tests/GrainWire.TestHost` | A server with fault injection, used by the TypeScript, Dart, Kotlin, Swift, Python and Go tests |
 | `tests/blazor-e2e` | The browser tests of the samples' Blazor clients |
 | `samples/Chess` | The chess sample and its browser test |
 | `bench/GrainWire.Bench` | The benchmark |
@@ -71,10 +72,16 @@ The Swift client's, with Swift 6.2.3 or later:
 cd clients/swift && swift test
 ```
 
-And the Python client's, with [uv](https://docs.astral.sh/uv/), which gets the Python it needs:
+The Python client's, with [uv](https://docs.astral.sh/uv/), which gets the Python it needs:
 
 ```bash
 cd clients/python && uv run pytest
+```
+
+And the Go client's, with Go 1.26 or later:
+
+```bash
+cd clients/go && go test ./...
 ```
 
 The chess sample's browser test needs Playwright's Chromium once

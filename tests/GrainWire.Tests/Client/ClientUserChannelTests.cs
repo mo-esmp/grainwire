@@ -1,4 +1,6 @@
-﻿using System.Collections.Concurrent;
+﻿using System.Collections;
+using System.Collections.Concurrent;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GrainWire.Client;
@@ -297,6 +299,31 @@ public sealed class ClientUserChannelTests : IAsyncLifetime
         await Notice(1, "g3", history: 2, ri: "i2", se: "e2");
         await Until(() => seen.Count == 5, "the notices of the new channel");
         Assert.Equal(["S", "g1#1", "g2r", "S", "g3#1"], seen);
+    }
+
+    [Fact]
+    public async Task A_page_that_is_given_up_while_it_waits_for_the_first_snapshot_leaves_nothing_behind()
+    {
+        Task<GrainWireClient> connecting = GrainWireClient.ConnectAsync(Options(_gateway));
+        await Reply(await UntilJoin(1), "ok", "joined");
+        GrainWireClient client = await connecting.WaitAsync(s_patience);
+        _clients.Add(client);
+        UserChannel user = client.User!;
+        Room room = (Room)typeof(UserChannel).GetField("_room", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(user)!;
+        ICollection waiters = (ICollection)typeof(Room).GetField("_readyWaiters", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(room)!;
+
+        using CancellationTokenSource cancellation = new();
+        Task<HistoryPage> givenUp = user.GetHistoryAsync(cancellationToken: cancellation.Token);
+        Task<HistoryPage> waiting = user.GetHistoryAsync();
+        Assert.Equal(2, waiters.Count);
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => givenUp.WaitAsync(s_patience));
+        Assert.Single(waiters);
+
+        await _gateway.Send(ClientId, Snapshot());
+        await Until(() => HistoryReads().Count == 1, "the page");
+        await _gateway.Send(ClientId, HistoryReply(HistoryReads()[0], 2, "g2", next: null));
+        Assert.Single((await waiting.WaitAsync(s_patience)).Events);
     }
 
     [Fact]

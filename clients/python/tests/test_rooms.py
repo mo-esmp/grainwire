@@ -95,6 +95,19 @@ async def test_C32_a_room_stays_on_its_epoch_when_the_snapshot_of_a_sync_is_lost
     assert room.view == {"value": 10}
 
 
+async def test_a_sync_that_one_caller_gives_up_goes_on_for_the_others(gateway: ScriptedGateway) -> None:
+    _, room = await gateway.joined()
+    given_up, waiting = await gateway.start(room.sync()), await gateway.start(room.sync())
+    given_up.cancel()
+    await gateway.settle()
+    assert given_up.cancelled()
+    assert len(room._core._sync_waiters or []) == 1
+
+    await gateway.reply(await gateway.until_sent("sys/sync", 1), IN_SYNC)
+    assert waiting.done()
+    assert len(gateway.sent("sys/sync")) == 1
+
+
 async def test_C39_a_sync_of_an_earlier_connection_is_not_sent_on_the_next_one_and_does_not_end_the_sync_made_there(
     gateway: ScriptedGateway,
 ) -> None:

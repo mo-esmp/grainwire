@@ -1,21 +1,22 @@
 // Checks, from the results of a client's test run, that a test ran and passed for every number in
 // docs/client-conformance.md. A test has its numbers at the start of its name: "C07: repairs a gap", or
-// C07_Repairs_a_gap in C#, test_C07_repairs_a_gap in Python, or `C07 repairs a gap` in Kotlin and Swift: Kotlin's
-// names cannot have a colon. In a client whose tests are grouped, the name of the group can have them.
+// C07_Repairs_a_gap in C#, test_C07_repairs_a_gap in Python, Test_C07_repairs_a_gap in Go, or `C07 repairs a gap` in
+// Kotlin and Swift: Kotlin's names cannot have a colon. In a client whose tests are grouped, the name of the group can
+// have them.
 //
 //   node clients/check-conformance.mjs <results>...
 //
 // Each argument has the results of one whole run: a .json file of Vitest's JSON reporter, a .trx file of dotnet
-// test, a .jsonl file of dart test (--file-reporter json:<file>.jsonl), a .xml file of Swift Testing (swift test
-// --xunit-output <name>.xml writes <name>-swift-testing.xml) or of pytest (--junit-xml <file>.xml), or a folder of
-// Gradle's TEST-*.xml files, one for each class (build/test-results/test).
+// test, a .jsonl file of dart test (--file-reporter json:<file>.jsonl) or of go test (-json), a .xml file of Swift
+// Testing (swift test --xunit-output <name>.xml writes <name>-swift-testing.xml) or of pytest (--junit-xml
+// <file>.xml), or a folder of Gradle's TEST-*.xml files, one for each class (build/test-results/test).
 // A number fails when no test has it, and also when one of its tests was skipped or failed.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
 
 /** What reads the results in a file, by its extension: a list of `{ name, numbers, passed }`, one for each test. */
-const readers = { ".json": vitest, ".jsonl": dart, ".trx": dotnet, ".xml": xml };
+const readers = { ".json": vitest, ".jsonl": jsonl, ".trx": dotnet, ".xml": xml };
 
 const document = readFileSync(new URL("../docs/client-conformance.md", import.meta.url), "utf8");
 const numbers = [...document.matchAll(/^\| (C\d+) \|/gm)].map((match) => match[1]);
@@ -89,12 +90,29 @@ function dotnet(text) {
   });
 }
 
-function dart(text) {
+function jsonl(text) {
+  const events = text.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  return events.some((event) => event.Action) ? go(events) : dart(events);
+}
+
+/** A test that ran and has no end was cut off. The tests in a test have its name in front of theirs. */
+function go(events) {
+  const tests = new Map();
+  for (const { Action: action, Test: name } of events) {
+    if (name && ["run", "pass", "fail", "skip"].includes(action)) tests.set(name, action === "pass");
+  }
+
+  return [...tests].map(([name, passed]) => ({
+    name,
+    numbers: /^Test_(C\d+(?:_C\d+)*)_/.exec(name)?.[1].split("_") ?? [],
+    passed,
+  }));
+}
+
+function dart(events) {
   const names = new Map();
   const tests = [];
-  for (const line of text.split("\n")) {
-    if (line === "") continue;
-    const event = JSON.parse(line);
+  for (const event of events) {
     if (event.type === "testStart") names.set(event.test.id, event.test.name);
     if (event.type !== "testDone" || event.hidden) continue;
     // The names of the groups come first, with a space between.

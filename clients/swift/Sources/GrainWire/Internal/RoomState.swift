@@ -26,6 +26,8 @@ final class RoomState {
     struct ReadyWaiter {
         var deadline: Int
         var commandID: String
+        /// The call of the app that waits, if it is one.
+        var call: Outcome<Void>?
         /// Called with nil once the first snapshot has been processed, or with why there is none.
         var done: ((any Error)?) -> Void
     }
@@ -57,7 +59,7 @@ final class RoomState {
     /// The user channel was taken away on the server: its place is no use in the channel that replaces it.
     var placeLost = false
     var isSyncing = false
-    var syncWaiters: [() -> Void] = []
+    var syncWaiters: [Outcome<Void>] = []
 
     /// Called when the rejoin that is under way is over; nil when there is none.
     var rejoinWaiters: [() -> Void]?

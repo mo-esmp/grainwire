@@ -27,7 +27,6 @@ public abstract class Room
         new(StringComparer.Ordinal);
 
     private readonly List<ReadyWaiter> _readyWaiters = [];
-    private readonly List<Action> _syncWaiters = [];
     private ImmutableArray<Action<string, JsonElement, EventMeta>> _anyHandlers = [];
     private ImmutableArray<Action<PresenceChange>> _presenceHandlers = [];
     private ImmutableArray<Action<ClosedInfo>> _closedHandlers = [];
@@ -40,7 +39,7 @@ public abstract class Room
     // A snapshot came while the connection was not joined yet: the server has accepted the join, and its reply is next.
     private bool _accepted;
     private bool _joinedOnce;
-    private bool _syncing;
+    private TaskCompletionSource? _syncing;
     private TimeSpan _rejoinDelay;
     private long? _nextRejoinAt;
 
@@ -416,14 +415,14 @@ public abstract class Room
     /// <summary>Checks this room against the server now, instead of waiting for the next automatic check.</summary>
     public async Task SyncAsync(CancellationToken cancellationToken = default)
     {
-        TaskCompletionSource done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task over;
         lock (Client.Gate)
         {
             EnsureOpenLocked();
-            RunSyncLocked(() => done.TrySetResult());
+            over = RunSyncLocked();
         }
 
-        await done.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await over.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Stops following the room on this connection. The player stays a member until the server's grace period ends.</summary>
@@ -494,7 +493,7 @@ public abstract class Room
         if (_syncOnceJoined)
         {
             _syncOnceJoined = false;
-            RunSyncLocked(null);
+            RunSyncLocked();
         }
     }
 
@@ -503,7 +502,8 @@ public abstract class Room
     /// when the room closes first, and with an <see cref="OutcomeUnknownException"/> when no snapshot arrives by
     /// <paramref name="deadline"/>.
     /// </summary>
-    internal void WhenReadyLocked(long deadline, string commandId, Action<Exception?> done)
+    /// <returns>What waits for that, or null when <paramref name="done"/> was called already.</returns>
+    internal ReadyWaiter? WhenReadyLocked(long deadline, string commandId, Action<Exception?> done)
     {
         if (_engine.Ready)
         {
@@ -515,8 +515,12 @@ public abstract class Room
         }
         else
         {
-            _readyWaiters.Add(new ReadyWaiter(deadline, commandId, done));
+            ReadyWaiter waiter = new(deadline, commandId, done);
+            _readyWaiters.Add(waiter);
+            return waiter;
         }
+
+        return null;
     }
 
     /// <summary>
@@ -525,9 +529,10 @@ public abstract class Room
     /// server offers no channel, and with <see cref="OutcomeUnknownException"/> (command id "") when no snapshot arrives
     /// within the request timeout.
     /// </summary>
-    internal Task WhenReadyAsync(CancellationToken cancellationToken)
+    internal async Task WhenReadyAsync(CancellationToken cancellationToken)
     {
         TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ReadyWaiter? waiter;
         lock (Client.Gate)
         {
             if (!Client.HasUserChannelLocked)
@@ -535,7 +540,7 @@ public abstract class Room
                 throw Client.IsConnectedLocked ? new NotConnectedException("This server does not offer the user channel.") : new NotConnectedException();
             }
 
-            WhenReadyLocked(GrainWireClient.Now + (long)Client.Options.RequestTimeout.TotalMilliseconds, "", error =>
+            waiter = WhenReadyLocked(GrainWireClient.Now + (long)Client.Options.RequestTimeout.TotalMilliseconds, "", error =>
             {
                 if (error is null)
                 {
@@ -548,7 +553,20 @@ public abstract class Room
             });
         }
 
-        return ready.Task.WaitAsync(cancellationToken);
+        try
+        {
+            await ready.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (waiter is not null)
+        {
+            // Without this, calls that were given up would pile up here until the snapshot arrives.
+            lock (Client.Gate)
+            {
+                _readyWaiters.Remove(waiter);
+            }
+
+            throw;
+        }
     }
 
     internal void ExpireWaitersLocked(long now)
@@ -740,16 +758,16 @@ public abstract class Room
         }
 
         // The app has caught up with what was queued: get the state as it is now, and carry on from there.
-        if (_skipping && !_syncing && Client.Callbacks.HasCaughtUp &&
+        if (_skipping && _syncing is null && Client.Callbacks.HasCaughtUp &&
             (_snapshotAskedAt is not { } askedAt || now - askedAt >= SnapshotRetryMs))
         {
             _snapshotAskedAt = now;
-            RunSyncLocked(null, fresh: true);
+            RunSyncLocked(fresh: true);
         }
 
         if (_engine.Tick(now).Count > 0)
         {
-            RunSyncLocked(null);
+            RunSyncLocked();
         }
     }
 
@@ -901,27 +919,22 @@ public abstract class Room
         return false;
     }
 
-    /// <param name="done">Called when the sync is over, whatever its outcome.</param>
     /// <param name="fresh">Ask for a snapshot even when the client has every event.</param>
-    private void RunSyncLocked(Action? done, bool fresh = false)
+    /// <returns>Completes when the sync is over, whatever its outcome. All who ask while one is under way share it.</returns>
+    private Task RunSyncLocked(bool fresh = false)
     {
         if (_closedReason is not null || !_attached)
         {
-            done?.Invoke();
-            return;
+            return Task.CompletedTask;
         }
 
-        if (done is not null)
+        if (_syncing is not null)
         {
-            _syncWaiters.Add(done);
+            return _syncing.Task;
         }
 
-        if (_syncing)
-        {
-            return;
-        }
-
-        _syncing = true;
+        TaskCompletionSource over = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _syncing = over;
         StreamPosition position = _engine.Current;
         long seq = _engine.Ready && !fresh ? position.Seq : -1;
         PendingRequest? pending = Client.RequestLocked(RequestKind.Sync, Key, Wire.Sync,
@@ -968,17 +981,14 @@ public abstract class Room
         {
             ClientMetrics.Synced();
         }
+
+        return over.Task;
     }
 
     private void FinishSyncLocked()
     {
-        _syncing = false;
-        Action[] waiters = [.. _syncWaiters];
-        _syncWaiters.Clear();
-        foreach (Action waiter in waiters)
-        {
-            waiter();
-        }
+        _syncing?.TrySetResult();
+        _syncing = null;
     }
 
     private void DetachLocked()
@@ -1054,7 +1064,7 @@ public abstract class Room
                     // so it waits for the join to end.
                     if (_attached)
                     {
-                        RunSyncLocked(null);
+                        RunSyncLocked();
                     }
                     else
                     {

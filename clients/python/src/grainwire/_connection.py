@@ -26,6 +26,10 @@ _WRITE = 32 * 1024
 
 _NO_RECEIVE_MAXIMUM = 65_535
 
+_MAX_UNSENT_ANSWERS = 100_000
+"""The most answers to packets of the server that may wait for the network. A server that keeps to MQTT leaves at most
+65,535 messages unanswered. One that sends more and reads nothing ends the connection, and does not fill the memory."""
+
 
 @dataclass(eq=False, slots=True)
 class _Message:
@@ -63,6 +67,8 @@ class MqttConnection:
         self._has_outgoing = asyncio.Event()
         # How many of them are messages at QoS 0, which are over once they are written.
         self._unwritten = 0
+        # How many stand for no message. But for a few they are answers to packets of the server.
+        self._unsent_answers = 0
         # Messages the server has not acknowledged, by packet id, and those that wait because it takes no more of them
         # at the same time.
         self._unacknowledged: set[int] = set()
@@ -182,7 +188,9 @@ class MqttConnection:
                 packets, size, unwritten = [], 0, 0
                 while outgoing and size < _WRITE:
                     packet, message = outgoing.popleft()
-                    if message is not None:
+                    if message is None:
+                        self._unsent_answers -= 1
+                    else:
                         unwritten += message.qos == 0
                         if message.is_late is not None and message.is_late():
                             self._acknowledged(message.packet_id)
@@ -198,7 +206,9 @@ class MqttConnection:
         if self._is_closed:
             return
         self._outgoing.append((packet, message))
-        if message is not None and message.qos == 0:
+        if message is None:
+            self._unsent_answers += 1
+        elif message.qos == 0:
             self._unwritten += 1
         self._has_outgoing.set()
 
@@ -214,6 +224,8 @@ class MqttConnection:
 
     def _received(self, first: int, body: bytes) -> int | None:
         """Handles one packet. Returns the reason code when the server ends the connection."""
+        if self._unsent_answers > _MAX_UNSENT_ANSWERS:
+            raise mqtt.MalformedPacketError("The server sends, and does not read the answers.")
         type = first & 0xF0
         if type == mqtt.PUBLISH:
             qos, packet_id, payload = mqtt.read_publish(first, body)

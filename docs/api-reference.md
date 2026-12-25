@@ -276,11 +276,11 @@ The clients do the same work: connect, join rooms, deliver events in order, catc
 reconnect, and retry requests safely. The names differ only by each language's habits.
 
 This section has the .NET and the TypeScript names. The Dart client, for Flutter, the Kotlin client,
-for Android and the JVM, the Swift client, for iOS and macOS, and the Python client have the operations
+for Android and the JVM, the Swift client, for iOS and macOS, the Python and the Go client have the operations
 of the TypeScript client except for MessagePack and typed rooms, and add `pause()` and `resume()`, for
 phones above all. Their READMEs list their names, options and errors:
 [Dart](../clients/dart/README.md), [Kotlin and Java](../clients/kotlin/README.md),
-[Swift](../clients/swift/README.md), [Python](../clients/python/README.md).
+[Swift](../clients/swift/README.md), [Python](../clients/python/README.md), [Go](../clients/go/README.md).
 
 | | .NET | TypeScript |
 |---|---|---|
@@ -351,7 +351,7 @@ Connection options:
 | `KeepAlive` | | 15 s | .NET only. The MQTT keep-alive, from 1 s to 65,535 s: a connection that has been quiet this long is checked with a ping, and counts as lost when the server does not answer. |
 | `CommandQoS` | `commandQos` | `AtLeastOnce` / `1` | The MQTT QoS that requests are published with: `QosLevel.AtLeastOnce` (1) or `QosLevel.ExactlyOnce` (2). See [QoS](#qos). |
 | `InboxQoS` | `inboxQos` | `AtMostOnce` / `0` | The MQTT QoS the inbox is subscribed with: `QosLevel.AtMostOnce` (0), `AtLeastOnce` (1) or `ExactlyOnce` (2). See [QoS](#qos). |
-| `MaxIncomingMessageBytes` | | 1,048,576 | .NET only. The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view can grow past 1 MiB. |
+| `MaxIncomingMessageBytes` | | 1,048,576 | Not in TypeScript. The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view or an event can grow past 1 MiB: what does not fit comes again with each join if the room keeps it. |
 | `Format` | `format` | `Json` / `"json"` | The format to ask the server for: `WireFormat.Json` / `"json"` or `WireFormat.MessagePack` / `"msgpack"`. See [MessagePack](#messagepack). |
 | `SerializerOptions` | | web defaults | .NET only. How payloads are turned into JSON and back. The default uses camelCase names, which matches the server's default. |
 | `OnHandlerError` | | | .NET only. Called when one of your handlers throws. Without it, such exceptions are ignored. |

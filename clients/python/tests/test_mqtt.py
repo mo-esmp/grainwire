@@ -346,6 +346,41 @@ async def test_messages_are_acknowledged_and_given_once() -> None:
         assert client.messages == [b"a", b"b", b"c"]
 
 
+async def test_a_server_that_sends_and_does_not_read_the_answers_loses_the_connection() -> None:
+    read_all, is_stuck, more, over = asyncio.Event(), asyncio.Event(), asyncio.Event(), asyncio.Event()
+    pubrel = mqtt.acknowledgement(mqtt.PUBREL, 7)
+
+    async def script(server: Server) -> None:
+        await server.next(0x10)
+        await server.send(CONNACK)
+        # The answers that a server has read count no more.
+        await server.send(pubrel * 20_000)
+        for _ in range(20_000):
+            await server.next(mqtt.PUBCOMP)
+        server.stand_still()
+        read_all.set()
+        await is_stuck.wait()
+        await server.send(pubrel * 90_000, mqtt.publish_packet("t", b"a", 0, 0))
+        await more.wait()
+        await server.send(pubrel * 20_000)
+        await over.wait()
+        server.go_on()
+
+    async with scripted(script) as client:
+        await client.open()
+        async with asyncio.timeout(20):
+            await read_all.wait()
+        # Windows can take a message of any size at once, but then no other.
+        await until(lambda: client.publish(bytes(20_000_000), qos=0, limit=1) == [False], "a network that is full")
+        is_stuck.set()
+        await until(lambda: client.messages, "the message behind the first ones")
+        assert client.closed == []
+        more.set()
+        await until(lambda: client.closed, "the end")
+        assert client.closed == [None]
+        over.set()
+
+
 async def test_the_keep_alive_is_the_servers_and_finds_a_server_that_does_not_answer() -> None:
     async def script(server: Server) -> None:
         await server.next(0x10)
