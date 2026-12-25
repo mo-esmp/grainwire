@@ -723,6 +723,37 @@ func Test_messages_are_acknowledged_and_given_once(t *testing.T) {
 	equal(t, "messages", d.messages.all(), []map[string]any{{"qos": 0.0}, {"qos": 1.0}, {"qos": 2.0}})
 }
 
+func Test_a_server_that_sends_and_does_not_read_the_answers_loses_the_connection(t *testing.T) {
+	t.Parallel()
+	const pubrel = "\x62\x02\x00\x07"
+	readAll, isStuck, more, over := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	d := scriptedDirect(t, func(server *mqttServer) {
+		server.accept(packets.Properties{})
+		// The answers that a server has read count no more.
+		server.write(strings.Repeat(pubrel, 20_000))
+		for range 20_000 {
+			expect[packets.Pubcomp](server)
+		}
+		close(readAll)
+		<-isStuck
+		server.write(strings.Repeat(pubrel, 90_000) + "\x30\x06\x00\x01a\x00{}")
+		<-more
+		server.write(strings.Repeat(pubrel, 20_000))
+		<-over
+	})
+	d.mustOpen()
+	<-readAll
+	d.publish("t", make([]byte, 20_000_000), 0, 1000, 0) // more than the buffers on the way hold
+	time.Sleep(50 * time.Millisecond)                    // it is on its way
+	close(isStuck)
+	until(t, "the message behind the first ones", func() bool { return d.messages.count() == 1 })
+	equal(t, "closings", d.closings.count(), 0)
+	close(more)
+	until(t, "the end", func() bool { return d.closings.count() == 1 })
+	close(over)
+	equal(t, "closings", d.closings.all(), []int{0})
+}
+
 func Test_an_answer_that_nobody_asked_for_changes_nothing(t *testing.T) {
 	t.Parallel()
 	d := scriptedDirect(t, func(server *mqttServer) {

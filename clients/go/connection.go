@@ -29,6 +29,9 @@ const (
 	maxString = 65_535
 	// The most messages without an acknowledgement that a server takes when it does not say.
 	defaultReceiveMaximum = 65_535
+	// The most answers to packets of the server that may wait for the network. A server that keeps to MQTT leaves at most
+	// 65,535 messages unanswered. One that sends more and reads nothing ends the connection, and does not fill the memory.
+	maxUnsentAnswers = 100_000
 	// The first reason code that is a refusal.
 	firstRefusal = 0x80
 )
@@ -64,6 +67,8 @@ type mqttConnection struct {
 	outgoing    bytes.Buffer
 	timed       []timedPacket
 	hasOutgoing chan struct{}
+	// How many of them answer a packet of the server.
+	unsentAnswers int
 	// Messages the server has not acknowledged, by packet id, and those that wait because it takes no more of them at the
 	// same time.
 	unacknowledged map[uint16]struct{}
@@ -302,6 +307,7 @@ func (c *mqttConnection) write(socket *websocket.Conn) {
 		c.mutex.Lock()
 		buffer, c.outgoing = c.outgoing, buffer
 		timed, c.timed = c.timed, timed[:0]
+		c.unsentAnswers = 0
 		isClosed := c.isClosed
 		c.mutex.Unlock()
 
@@ -377,7 +383,9 @@ func (c *mqttConnection) read(socket *websocket.Conn) {
 			reasonCode = int(disconnect.ReasonCode)
 			break
 		}
-		c.received(packet)
+		if !c.received(packet) {
+			break
+		}
 	}
 
 	c.mutex.Lock()
@@ -445,6 +453,12 @@ func (r *messageReader) Read(p []byte) (int, error) {
 	}
 }
 
+// answerWith adds an answer to a packet of the server to those the writer sends. The mutex is held.
+func (c *mqttConnection) answerWith(packet io.WriterTo) {
+	c.unsentAnswers++
+	c.put(packet)
+}
+
 // put adds a packet to those the writer sends. The mutex is held, as it is for everything below but received.
 func (c *mqttConnection) put(packet io.WriterTo) {
 	if c.isClosed {
@@ -459,10 +473,10 @@ func (c *mqttConnection) put(packet io.WriterTo) {
 
 // What arrives
 
-func (c *mqttConnection) received(packet *packets.ControlPacket) {
+// received is false when too many answers wait for the network: the server sends, and does not read.
+func (c *mqttConnection) received(packet *packets.ControlPacket) bool {
 	if message, ok := packet.Content.(*packets.Publish); ok {
-		c.receivedMessage(message)
-		return
+		return c.receivedMessage(message)
 	}
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
@@ -473,12 +487,12 @@ func (c *mqttConnection) received(packet *packets.ControlPacket) {
 		c.acknowledged(content.PacketID)
 	case *packets.Pubrec:
 		if content.ReasonCode < firstRefusal {
-			c.put(&packets.Pubrel{PacketID: content.PacketID, Properties: &packets.Properties{}})
+			c.answerWith(&packets.Pubrel{PacketID: content.PacketID, Properties: &packets.Properties{}})
 		} else {
 			c.acknowledged(content.PacketID)
 		}
 	case *packets.Pubrel:
-		c.put(&packets.Pubcomp{PacketID: content.PacketID, Properties: &packets.Properties{}})
+		c.answerWith(&packets.Pubcomp{PacketID: content.PacketID, Properties: &packets.Properties{}})
 	case *packets.Pingresp:
 		if len(c.pings) > 0 {
 			close(c.pings[0])
@@ -492,22 +506,25 @@ func (c *mqttConnection) received(packet *packets.ControlPacket) {
 	case *packets.Connack:
 		c.connected(content)
 	}
+	return c.unsentAnswers <= maxUnsentAnswers
 }
 
-func (c *mqttConnection) receivedMessage(message *packets.Publish) {
+func (c *mqttConnection) receivedMessage(message *packets.Publish) bool {
 	c.mutex.Lock()
 	switch message.QoS {
 	case 1:
-		c.put(&packets.Puback{PacketID: message.PacketID, Properties: &packets.Properties{}})
+		c.answerWith(&packets.Puback{PacketID: message.PacketID, Properties: &packets.Properties{}})
 	case 2:
-		c.put(&packets.Pubrec{PacketID: message.PacketID, Properties: &packets.Properties{}})
+		c.answerWith(&packets.Pubrec{PacketID: message.PacketID, Properties: &packets.Properties{}})
 	}
 	isClosed := c.isClosed
+	mayGoOn := c.unsentAnswers <= maxUnsentAnswers
 	c.mutex.Unlock()
 	// At QoS 2 too, and not only once the server has released it: a server sends nothing twice on the same connection.
 	if !isClosed {
 		c.request.onMessage(message.Payload)
 	}
+	return mayGoOn
 }
 
 func (c *mqttConnection) connected(answer *packets.Connack) {
