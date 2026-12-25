@@ -1,6 +1,8 @@
 name: Python client
 
-# Runs when the client, the server it talks to or the files they share change.
+# On a pull request, runs when the client or a file that every client shares changes. On main, also when the server it
+# talks to changes, so a server change that breaks the client shows after the merge. To see it before, run this workflow
+# by hand on the branch of the pull request.
 on:
   push:
     branches: [main]
@@ -27,16 +29,8 @@ on:
       - 'clients/check-conformance.mjs'
       - 'docs/client-conformance.md'
       - 'docs/protocol-golden/**'
-      - 'src/GrainWire.Abstractions/**'
-      - 'src/GrainWire.Contracts/**'
-      - 'src/GrainWire.Contracts.Generators/**'
-      - 'src/GrainWire.Server/**'
-      - 'src/Shared/**'
-      - 'tests/GrainWire.TestHost/**'
-      - 'tests/GrainWire.Tests/Support/**'
-      - 'Directory.*.props'
-      - 'global.json'
       - '.github/workflows/python.yml'
+  workflow_dispatch:
 
 jobs:
   python:
