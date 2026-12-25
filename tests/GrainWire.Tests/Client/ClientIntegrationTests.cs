@@ -507,14 +507,14 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     private sealed record Said(string Text, string By);
 
     /// <summary>
-    /// A client that stays away for longer than it takes the "quick" and "quiet" rooms to remove a member. That is half
-    /// a second of grace after the room hears of the lost connection, which it does at once or, when that call is
-    /// lost, when the gateway's lease runs out 0.9 s later. The first reconnect comes after 0.75 to 1.25 times the delay.
+    /// A client that stays away for longer than it takes the "short-grace" and "quiet" rooms to remove a member. That is
+    /// half a second of grace after the room hears of the lost connection. The first reconnect comes after 0.75 to 1.25
+    /// times the delay, late enough that a pause of the test process does not bring the client back before that.
     /// </summary>
     private static void AwayForLong(GrainWireClientOptions options)
     {
-        options.ReconnectDelay = TimeSpan.FromMilliseconds(3000);
-        options.MaxReconnectDelay = TimeSpan.FromMilliseconds(4000);
+        options.ReconnectDelay = TimeSpan.FromMilliseconds(6000);
+        options.MaxReconnectDelay = TimeSpan.FromMilliseconds(8000);
     }
 
     /// <summary>What a room's "said" events told the app, in order: the text, with "(replayed)" behind one that came in a catch-up.</summary>
@@ -665,9 +665,11 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         GrainWireClient alice = await Open("alice");
 
         GrainWireClient bob = await Open("bob", AwayForLong);
-        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("quick", id, new JoinOptions { Create = true });
+        // Not "quick": with its short lease, a pause of the test process cuts Alice off too, and she gets a snapshot
+        // instead of the news that bob was removed.
+        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("short-grace", id, new JoinOptions { Create = true });
         Seen aliceSees = Seen.Watch(aliceRoom);
-        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("quick", id);
+        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("short-grace", id);
         Seen bobSees = Seen.Watch(bobRoom);
         ConcurrentQueue<string> said = WatchSaid(bobRoom);
         for (int i = 1; i <= 3; i++)
