@@ -15,8 +15,8 @@ export default defineConfig({
   timeout: 120_000,
   expect: { timeout: 20_000 },
   use: { baseURL: `http://127.0.0.1:${port}` },
-  // The courier's test comes before the others: the job it gets must be a simulated customer's, who tells the code. The
-  // customers of the other tests have orders of their own in the same city, and some close their page.
+  // The courier's test comes before the others: whoever gets the food in it has to tell the code. The customers of the
+  // other tests have orders of their own in the same city, and some close their page.
   projects: [
     { name: "courier", grep: /@first/ },
     { name: "customers and shops", grepInvert: /@first/, dependencies: ["courier"] },

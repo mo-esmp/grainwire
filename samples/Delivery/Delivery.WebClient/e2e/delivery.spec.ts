@@ -112,7 +112,16 @@ test("a shop's kitchen can be run by hand, and an order that nobody accepts is c
 test("a visitor takes a job, goes on with it after a reload, and needs the customer's code", { tag: "@first" }, async ({ browser }) => {
   const robin = await person(browser);
   await robin.goto("/#/ride");
-  await robin.getByRole("button", { name: "Take it" }).click({ timeout: 60_000 });
+  await expect(robin.locator(".job h1")).toHaveText(/^Waiting for a job|^A job from/);
+  // The simulated customers may be busy with their food. Ada orders until every courier nearer to a shop has a job.
+  const ada = await person(browser);
+  const orders: string[] = [];
+  let taken = false;
+  for (let i = 0; i < 6 && !taken; i++) {
+    orders.push(await order(ada, "Night Oven Pizza"));
+    taken = await robin.getByRole("button", { name: "Take it" }).click({ timeout: 8_000 }).then(() => true, () => false);
+  }
+  expect(taken).toBe(true);
   const heading = robin.locator(".job h1");
   await expect(heading).toHaveText(/^Ride to|^Still cooking|^The food is ready/);
   await robin.reload();
@@ -121,6 +130,13 @@ test("a visitor takes a job, goes on with it after a reload, and needs the custo
   await robin.getByRole("button", { name: "I have the food" }).click({ timeout: 60_000 });
   await expect(heading).toHaveText(/^Bring it to/);
   await robin.getByRole("button", { name: "I am at the door" }).click({ timeout: 60_000 });
+  // A simulated customer tells the code without being asked. When the food is Ada's, she has to.
+  const mine = await robin.evaluate(() => localStorage.getItem("gracht.job"));
+  const hers = orders.find((url) => url.endsWith(`/${mine}`));
+  if (hers) {
+    await ada.goto(hers);
+    await ada.getByRole("button", { name: /^Tell \w+ the code$/ }).click();
+  }
   await expect(robin.locator(".heard")).toContainText(/The code is \d{4}/);
   const code = /\d{4}/.exec(await robin.locator(".heard").innerText())![0];
   const field = robin.getByRole("textbox", { name: "The customer’s code" });
@@ -170,6 +186,10 @@ test("the city shows every courier on duty, and follows the one that is chosen",
     const box = await watcher.locator(".rider", { hasText: "Ben" }).boundingBox();
     return box ? Math.abs(box.x - 855) + Math.abs(box.y - 400) : 9999;
   }).toBeLessThan(160);
+  // The list is new every second, and the keyboard keeps its place in it.
+  await ben.focus();
+  await watcher.waitForTimeout(3_000);
+  await expect(ben).toBeFocused();
 });
 
 test("an order that opens after the visitor went on is not shown, and is left", async ({ browser }) => {
