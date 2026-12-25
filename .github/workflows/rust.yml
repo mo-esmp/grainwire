@@ -73,11 +73,13 @@ jobs:
             ~/.cargo/registry
             clients/rust/target
           key: rust-${{ matrix.os }}-${{ matrix.rust }}-${{ hashFiles('clients/rust/Cargo.lock') }}
-      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal --component clippy,rustfmt
+      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal
       - run: dotnet build ../../tests/GrainWire.TestHost -f net11.0
-      - run: cargo fmt --check
-        if: runner.os == 'Linux' && matrix.rust == 'stable'
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      # With one version, raised by hand: a new Rust brings new lints, which would fail a change that has nothing to do with them.
+      - run: |
+          rustup toolchain install 1.101 --profile minimal --component clippy,rustfmt
+          cargo +1.101 fmt --check
+          cargo +1.101 clippy --locked --all-targets -- -D warnings
         if: runner.os == 'Linux' && matrix.rust == 'stable'
       - run: cargo doc --locked --no-deps
         if: runner.os == 'Linux' && matrix.rust == 'stable'
