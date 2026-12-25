@@ -105,6 +105,7 @@ layer is [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server ov
 ## Documentation
 
 - [Getting started](docs/getting-started.md): a chat room in fifteen minutes
+- [Agent skills](docs/agent-skills.md): what a coding assistant needs to use GrainWire and MqttWire
 - [Rooms](docs/rooms.md): commands, commands from the server, a step around every command, hooks, roles, private state, kept events, deadlines, saving
 - [Room contracts](docs/contracts.md): declare a room's commands and events once, for the room, .NET clients and TypeScript clients
 - [Clients](docs/clients.md): which of the eight clients fits your app, and what differs
@@ -133,6 +134,7 @@ needs to use the package well, and what is easy to get wrong. Until the packages
 assistant follows, so read it first.
 
 Once the packages are on NuGet, `dotnet-package-skills install` copies the skills that match the versions you use.
+[Agent skills](docs/agent-skills.md) has the commands, and what we measured.
 
 ## Limits of v1
 

@@ -1,5 +1,6 @@
 ---
 import { Image } from "astro:assets";
+import { Code } from "astro:components";
 import Points from "../components/Points.astro";
 import Page from "../layouts/Page.astro";
 import dash from "../assets/shots/dash.jpg";
@@ -34,6 +35,10 @@ const parts: { title: string; items: [string, string, string][] }[] = [
     ["Metrics", "Rooms, members, command times and problems, through .NET’s own metrics.", "/docs/metrics/"],
   ] },
 ];
+const skills = `my-app/
+  .claude/skills/
+    grainwire-server/SKILL.md
+    grainwire-client/SKILL.md`;
 const trouble: [string, string][] = [
   ["A player’s connection drops", "Others see “reconnecting” and the seat is kept for a grace period. The player returns to the current state, even on another server."],
   ["A reply gets lost", "The client sends the command again with the same id. The room remembers it, so the move isn’t played twice."],
@@ -59,6 +64,10 @@ const trouble: [string, string][] = [
     <section class="band">
       <div class="prose"><h2>A dashboard for the rooms</h2><p>See what a cluster is doing while it does it: commands a second, how long they take, which ones fail, and the rooms that are in trouble. Open a room to see its state, its members and its latest problems. Outside development the dashboard stays closed until you say who may open it.</p><p><a href="/docs/dashboard/">About the dashboard</a></p></div>
       <Image class="wide-shot" src={dash} widths={[640, 1100, 1600, 2400]} sizes="(max-width: 1240px) 94vw, 1160px" alt="The dashboard's overview: tiles with rooms, members and commands a second, two charts, and the commands used most, failing most and slowest" />
+    </section>
+    <section class="band two" id="skills">
+      <div class="prose"><h2>Your coding assistant can learn it too</h2><p>The server and the .NET client each come with an agent skill: a short text with a complete example and what is easy to get wrong. Copy it into your project, and an assistant such as Claude Code reads it when your task fits. The client’s skill covers TypeScript as well.</p><p>In our comparison, assistants with the skills used about 17% fewer tokens. <a href="/docs/agent-skills/">How to add them, and what we measured</a></p></div>
+      <div class="code"><Code code={skills} lang="text" theme="night-owl" /></div>
     </section>
   </div>
 </Page>

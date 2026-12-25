@@ -254,7 +254,7 @@ Follow `.editorconfig`; these supplement it:
   * `docs/dashboard.md`: whenever the dashboard's page, its API or who may open it changes.
   * `docs/clients.md`: whenever a client is added, or what it needs, where it comes from or what it leaves out changes. A new client also gets a page (`site/scripts/docs-pages.mjs`) and its code in the panel on the home page (`site/src/components/Trial.astro`).
   * `docs/dotnet-client.md`: whenever how an app uses `GrainWire.Client` changes.
-  * `skills`: whenever an API, a default or a behaviour a skill names changes; compile its code against the change. A stale skill makes assistants write wrong code. Keep each under 150 lines: add only what an assistant gets wrong or has to search for, and leave the rest to the docs.
+  * `skills`: whenever an API, a default or a behaviour a skill names changes; compile its code against the change. A stale skill makes assistants write wrong code. Keep each under 150 lines: add only what an assistant gets wrong or has to search for, and leave the rest to the docs. `docs/agent-skills.md` lists them and says how to add them.
   * `README.md` and the `README.md` of `clients/ts`, `clients/dart`, `clients/kotlin`, `clients/swift`, `clients/python`, `clients/go` and `clients/rust`: whenever usage changes; the `CHANGELOG.md` of the last six too, for what a user of that package can see.
   * `site`: whenever what a page there says changes, such as a feature, a limit, a benchmark figure, the state of the packages or a sample. A new page in `docs` for users is added to `site/scripts/docs-pages.mjs`. A new version of MqttWire in `Directory.Packages.props` brings its docs along (`site/README.md`).
 

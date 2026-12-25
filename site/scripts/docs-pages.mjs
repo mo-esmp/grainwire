@@ -5,6 +5,7 @@
  */
 export const pages = [
   { group: "Start", slug: "getting-started", source: "docs/getting-started.md", title: "Getting started", description: "Build a chat room in about fifteen minutes: a server with one room class, and a web page that talks to it." },
+  { group: "Start", slug: "agent-skills", source: "docs/agent-skills.md", title: "Agent skills", description: "What a coding assistant needs to use GrainWire and MqttWire, how to add it to your project, and what it brings." },
   { group: "Build", slug: "rooms", source: "docs/rooms.md", title: "Rooms", description: "Commands, hooks, roles, private state, kept events, deadlines and saving in a GrainWire room." },
   { group: "Build", slug: "contracts", source: "docs/contracts.md", title: "Room contracts", description: "Declare a room's commands and events once, for the room, .NET clients and TypeScript clients." },
   { group: "Build", slug: "rules-services", source: "docs/rules-services.md", title: "Rules services", description: "A room whose rules run as an HTTP service, in any language." },

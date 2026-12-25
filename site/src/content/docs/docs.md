@@ -12,6 +12,8 @@ editUrl: false
 
 New to GrainWire? [Getting started](/docs/getting-started/) builds a chat room in about fifteen minutes. After that, [Rooms](/docs/rooms/) covers everything a room class can do.
 
+Working with a coding assistant? Give it the [agent skills](/docs/agent-skills/) of the packages you use.
+
 ## Build a room
 
 - [Rooms](/docs/rooms/): commands, roles, private state, kept events, deadlines and saving

@@ -19,6 +19,7 @@ MqttWire is a connection server for MQTT 5 over WebSockets, not a broker. [What 
 - [The server](/docs/mqttwire/server/): the handler, options, sessions and enhanced authentication
 - [The client](/docs/mqttwire/client/): connecting, publishing, reconnecting and Blazor WebAssembly
 - [Routing](/docs/mqttwire/router/): pass messages between clients, with shared subscriptions and retained messages
+- [Agent skills](/docs/agent-skills/): what a coding assistant needs to use MqttWire, for its server and its client
 
 ## Run it
 

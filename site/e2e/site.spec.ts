@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-const pages = ["/", "/features/", "/mqttwire/", "/built-with/", "/is-it-for-you/", "/benchmarks/", "/status/", "/docs/", "/docs/getting-started/", "/docs/rooms/", "/docs/clients/", "/docs/clients/kotlin/", "/docs/mqttwire/", "/docs/mqttwire/mqtt-support/", "/404.html"];
+const pages = ["/", "/features/", "/mqttwire/", "/built-with/", "/is-it-for-you/", "/benchmarks/", "/status/", "/docs/", "/docs/getting-started/", "/docs/agent-skills/", "/docs/rooms/", "/docs/clients/", "/docs/clients/kotlin/", "/docs/mqttwire/", "/docs/mqttwire/mqtt-support/", "/404.html"];
 
 async function openHome(page: Page): Promise<void> {
   // Without motion a change is there at once, and a browser without a graphics card is slow to draw it.
