@@ -32,6 +32,9 @@ public abstract class Room
     private ImmutableArray<Action<ClosedInfo>> _closedHandlers = [];
     private List<Action>? _rejoinWaiters;
     private IReadOnlyList<Member> _members = [];
+
+    // The least those members take in a message.
+    private long _membersSize;
     private Member? _you;
     private RoomClosedReason? _closedReason;
     private bool _attached;
@@ -73,7 +76,12 @@ public abstract class Room
         _joinData = joinData;
         _rejoinDelay = client.Options.ReconnectDelay;
         _engine = new OrderingEngine(
-            new OrderingOptions { GapWait = client.Options.GapWait, SyncInterval = client.Options.SyncInterval },
+            new OrderingOptions
+            {
+                GapWait = client.Options.GapWait,
+                SyncInterval = client.Options.SyncInterval,
+                MaxBufferedBytes = client.Options.MaxWaitingBytes,
+            },
             GrainWireClient.Now);
     }
 
@@ -772,9 +780,9 @@ public abstract class Room
     }
 
     /// <summary>Whether the handler calls of a snapshot may be queued. A snapshot is where a room that was skipping carries on.</summary>
-    private protected bool CanCallSnapshotHandlersLocked(int calls)
+    private bool CanCallSnapshotHandlersLocked(int calls, int size)
     {
-        _skipping = !Client.Callbacks.HasRoom(Math.Max(calls, 1));
+        _skipping = !Client.Callbacks.HasRoom(Math.Max(calls, 1), size);
         return !_skipping;
     }
 
@@ -824,7 +832,8 @@ public abstract class Room
     /// </summary>
     /// <param name="snapshotHandlers">How many snapshot handlers the caller is about to queue.</param>
     /// <param name="action">The snapshot and what is replayed before it.</param>
-    private protected bool BeginSnapshotCallsLocked(int snapshotHandlers, SnapshotAction action)
+    /// <param name="share">What each of those calls counts for in the queue.</param>
+    private protected bool BeginSnapshotCallsLocked(int snapshotHandlers, SnapshotAction action, out int share)
     {
         int calls = snapshotHandlers;
         foreach (HistoryEvent replayed in action.Replayed)
@@ -832,7 +841,8 @@ public abstract class Room
             calls += _eventHandlers.GetValueOrDefault(replayed.Name, []).Length + _anyHandlers.Length;
         }
 
-        if (!CanCallSnapshotHandlersLocked(calls))
+        share = CallbackQueue.Share(action.Snapshot.Size, calls);
+        if (!CanCallSnapshotHandlersLocked(calls, action.Snapshot.Size))
         {
             // Only what this snapshot brought and the app did not get is owed. A snapshot that replayed nothing and
             // told of no gap leaves no debt: naming an older place for it would replay events the client never missed.
@@ -846,7 +856,7 @@ public abstract class Room
 
         foreach (HistoryEvent replayed in action.Replayed)
         {
-            QueueEventHandlersLocked(replayed.Name, replayed.Data, new EventMeta(0, replayed.Position, Replayed: true));
+            QueueEventHandlersLocked(replayed.Name, replayed.Data, new EventMeta(0, replayed.Position, Replayed: true), share);
         }
 
         return true;
@@ -903,14 +913,16 @@ public abstract class Room
     /// (<see cref="CanCallSnapshotHandlersLocked"/>). What the app sees is what it sees after a reconnect: events, then
     /// a snapshot that carries the effects of the events it missed, then the events after it.
     /// </summary>
-    private bool CanCallHandlersLocked(int calls)
+    /// <param name="calls">How many calls there are.</param>
+    /// <param name="size">How many bytes the event has.</param>
+    private bool CanCallHandlersLocked(int calls, int size)
     {
         if (_skipping)
         {
             return false;
         }
 
-        if (calls == 0 || Client.Callbacks.HasRoom(calls))
+        if (calls == 0 || Client.Callbacks.HasRoom(calls, size))
         {
             return true;
         }
@@ -1033,6 +1045,7 @@ public abstract class Room
             {
                 case SnapshotAction { Snapshot: { } snapshot } snapshotAction:
                     _members = Array.AsReadOnly(snapshot.Members.ToArray());
+                    _membersSize = _members.Sum(SizeOf);
                     _you = snapshot.You;
                     ReadyWaiter[] waiters = [.. _readyWaiters];
                     _readyWaiters.Clear();
@@ -1085,23 +1098,18 @@ public abstract class Room
                 return;
             }
 
-            List<Member> members = [.. _members.Where(member => member.Player != presence.Player)];
-            if (presence.Status != MemberStatus.Left)
-            {
-                members.Add(new Member(presence.Player, presence.Role, presence.Status));
-            }
-
-            _members = members.AsReadOnly();
+            KeepMemberLocked(new Member(presence.Player, presence.Role, presence.Status));
             if (_you is { } you && you.Player == presence.Player)
             {
                 _you = you with { Role = presence.Role, Status = presence.Status };
             }
 
-            if (CanCallHandlersLocked(_presenceHandlers.Length))
+            if (CanCallHandlersLocked(_presenceHandlers.Length, @event.Size))
             {
+                int part = CallbackQueue.Share(@event.Size, _presenceHandlers.Length);
                 foreach (Action<PresenceChange> handler in _presenceHandlers)
                 {
-                    Client.Callbacks.Enqueue(() => handler(presence));
+                    Client.Callbacks.Enqueue(() => handler(presence), part);
                 }
             }
 
@@ -1114,7 +1122,8 @@ public abstract class Room
         }
 
         string name = @event.Type;
-        if (!CanCallHandlersLocked(_eventHandlers.GetValueOrDefault(name, []).Length + _anyHandlers.Length))
+        int calls = _eventHandlers.GetValueOrDefault(name, []).Length + _anyHandlers.Length;
+        if (!CanCallHandlersLocked(calls, @event.Size))
         {
             // The app does not get this event. If the room keeps it, the app is owed it: the engine then names a
             // place before it, and the snapshot the room carries on from replays it.
@@ -1126,19 +1135,51 @@ public abstract class Room
             return;
         }
 
-        QueueEventHandlersLocked(name, @event.Data, new EventMeta(@event.Seq, @event.History));
+        QueueEventHandlersLocked(name, @event.Data, new EventMeta(@event.Seq, @event.History), CallbackQueue.Share(@event.Size, calls));
     }
 
-    private void QueueEventHandlersLocked(string name, JsonElement data, EventMeta meta)
+    /// <summary>
+    /// Takes a member's new state into the list. A snapshot lists every member, so a list that would not fit in the
+    /// largest message the client accepts is none that a room can have: the member is left out of it then, until a
+    /// snapshot has them.
+    /// </summary>
+    private void KeepMemberLocked(Member changed)
+    {
+        List<Member> members = new(_members.Count + 1);
+        foreach (Member member in _members)
+        {
+            if (member.Player == changed.Player)
+            {
+                _membersSize -= SizeOf(member);
+            }
+            else
+            {
+                members.Add(member);
+            }
+        }
+
+        if (changed.Status != MemberStatus.Left && _membersSize + SizeOf(changed) <= Client.Options.MaxIncomingMessageBytes)
+        {
+            _membersSize += SizeOf(changed);
+            members.Add(changed);
+        }
+
+        _members = members.AsReadOnly();
+    }
+
+    /// <summary>The least a member takes in a message: 20 bytes and the texts, in any format.</summary>
+    private static long SizeOf(Member member) => 20L + member.Player.Length + (member.Role?.Length ?? 0);
+
+    private void QueueEventHandlersLocked(string name, JsonElement data, EventMeta meta, int share)
     {
         foreach (Action<JsonElement, EventMeta> handler in _eventHandlers.GetValueOrDefault(name, []))
         {
-            Client.Callbacks.Enqueue(() => handler(data, meta));
+            Client.Callbacks.Enqueue(() => handler(data, meta), share);
         }
 
         foreach (Action<string, JsonElement, EventMeta> handler in _anyHandlers)
         {
-            Client.Callbacks.Enqueue(() => handler(name, data, meta));
+            Client.Callbacks.Enqueue(() => handler(name, data, meta), share);
         }
     }
 

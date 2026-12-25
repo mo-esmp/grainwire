@@ -470,6 +470,37 @@ six times as long as the MessagePack it came from. A message whose JSON would be
 `MaxIncomingMessageBytes` is dropped, so what a server can make the client hold stays in proportion
 to the packets it accepts.
 
+### What a server can make a client keep
+
+A client trusts its server, but a fault there, or a room that grew too large, must not fill the memory of
+the app. In every client one option, `MaxIncomingMessageBytes` (1 MiB unless told otherwise, and
+spelled the way of each language), sets these limits:
+
+| What | Limit | Past it |
+|---|---|---|
+| One message | the option | The connection ends, and the client reconnects. The server is told the limit when the client connects, and the gateway sends nothing larger. |
+| Events of a room that wait for a missing one | 16 times the option, and 2,000 events | The oldest is dropped. The snapshot the client asks for makes up for it. |
+| Handler calls that wait for a slow app (updates in Rust; TypeScript and Dart have no such queue) | messages of 16 times the option, and 1,000 calls | The room skips ahead and goes on from a fresh snapshot. |
+| Members of a room | as many as a snapshot of the option's size could list | A member who joins is left out of the list until a snapshot names them. The presence handlers are called all the same. |
+
+- The .NET, Go, Python and Rust clients end the connection when the length of too large a packet has
+  arrived. In the TypeScript, Dart and Kotlin clients, the library or the browser reads a whole WebSocket
+  message before the client can look at it. The Swift client ends the connection at the length of too
+  large a WebSocket frame, but its library has no limit for a packet that is split over many frames. The
+  gateway splits every message above 16 KiB, and sends none that is larger than the client accepts.
+- The Swift client leaves a message out when messages of 16 times the option wait for it already. The
+  ordering rules and the retries make up for that, as for one that the network lost.
+- A member's id and role count by their length as the language gives it: UTF-8 bytes in Go, Rust and
+  Swift, characters in the others. It differs only for ids that are not ASCII.
+- What the app keeps itself, and the memory a message takes beside its bytes once it is read, come on
+  top.
+
+What waits the other way, for a slow network, is limited by count: 1,000 of the app's messages, and as
+many again of the client's own. Past that, a command fails and the app is told that nothing was sent. In
+.NET the limit is the send queue of the MQTT library.
+
+### Slow connections
+
 **A connection that stops reading** is disconnected when the count or the bytes are passed, or
 when one write of at most 64 KB has not completed after 15 seconds. It never delays the other
 members of its rooms.

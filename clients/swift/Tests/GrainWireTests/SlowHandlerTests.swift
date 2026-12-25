@@ -53,6 +53,82 @@ struct SlowHandlerTests {
     }
 
     @Test
+    func `calls that wait for a busy app are limited by the size of their messages too`() throws {
+        try scripted { gateway in
+            let app = VirtualTime()
+            let room = try gateway.join(
+                try gateway.connected {
+                    $0.handlers = app
+                    $0.maxIncomingMessageBytes = 4_096
+                })
+            let seen = room.watch()
+            // A message counts once, however many handlers it is for.
+            room.on("changed") { (_: Counter, _) in }
+            room.onAny { _, _, _ in }
+            gateway.settle()
+            app.settle()
+
+            // 16 times 4,096 bytes may wait: 16 of these events, and not 17.
+            for seq in 1...30 { gateway.deliver(changed(seq, seq), bytes: 4_000) }
+            app.settle()
+            gateway.settle()
+            #expect(seen.value == ["S0"] + (1...16).map { "E\($0)#\($0)" })
+            #expect(gateway.sent("sys/sync").count == 1)
+            let sync = try gateway.untilSent("sys/sync", 1)
+            #expect(sync.body["seq"] == -1)
+            gateway.deliver(snapshot(at: 30, value: 30))
+            gateway.reply(sync, resynced)
+
+            // What was called makes room again.
+            for seq in 31...60 {
+                gateway.deliver(changed(seq, seq), bytes: 4_000)
+                app.settle()
+            }
+            #expect(Array(seen.value.dropFirst(17)) == ["S30"] + (31...60).map { "E\($0)#\($0)" })
+        }
+    }
+
+    @Test
+    func `a snapshot counts for what waits too, among all its calls`() throws {
+        try scripted { gateway in
+            let app = VirtualTime()
+            let room = try gateway.join(
+                try gateway.connected {
+                    $0.handlers = app
+                    $0.maxIncomingMessageBytes = 4_096
+                })
+            let seen = room.watch()
+            for _ in 1...2 { room.onSnapshot { (_: Counter, _) in } }
+            gateway.settle()
+            app.settle()
+            for at in 1...20 { gateway.deliver(snapshot(at: at, value: at), bytes: 4_000) }
+            app.settle()
+            gateway.settle()
+            #expect(seen.value == (0...16).map { "S\($0)" })
+            #expect(gateway.sent("sys/sync").count == 1)
+        }
+    }
+
+    @Test
+    func `the app has caught up once half of the calls and half of their bytes are worked off`() {
+        func caughtUp(limit: Int, maxBytes: Int) -> [Bool] {
+            let app = VirtualTime()
+            let queue = HandlerQueue(
+                limit: limit, maxBytes: maxBytes, executor: app, onError: { _ in }, onCaughtUp: {})
+            let seen = Box<[Bool]>()
+            let ask = Handler<@Sendable () -> Void> { seen.add(queue.hasCaughtUp()) }
+            for _ in 1...4 { queue.add(ask, size: 25) { $0() } }
+            queue.add(Handler<@Sendable () -> Void> {}) { $0() }
+            app.settle()
+            return seen.value
+        }
+
+        // Behind each of the four calls wait 75, 50, 25 and 0 bytes, and 4, 3, 2 and 1 calls.
+        #expect(caughtUp(limit: 100, maxBytes: 100) == [false, true, true, true])
+        #expect(caughtUp(limit: 4, maxBytes: 1000) == [false, false, true, true])
+    }
+
+    @Test
     func `kept events whose handler calls were skipped are replayed with the snapshot the room carries on from`() throws {
         try scripted { gateway in
             let app = VirtualTime()

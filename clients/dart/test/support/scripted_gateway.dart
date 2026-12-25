@@ -101,6 +101,9 @@ final class ScriptedConnection implements TransportConnection {
   }
 
   @override
+  int get unacknowledged => gateway.unacknowledged;
+
+  @override
   Future<void> subscribe(String topic, int qos) async => subscribed.add((topic: topic, qos: qos));
 
   @override
@@ -131,6 +134,9 @@ final class ScriptedGateway {
   final List<ScriptedConnection> connections = [];
   final List<Published> published = [];
   bool answersPings = true;
+
+  /// How many of the client's messages wait for an acknowledgement, as the connection says.
+  int unacknowledged = 0;
   GrainWireClient? _client;
 
   /// How long the device has slept: the client's clock goes on then, and its timers do not.
@@ -155,6 +161,7 @@ final class ScriptedGateway {
     int reconnectDelay = 500,
     int maxReconnectDelay = 15000,
     int connectTimeout = 10000,
+    int maxIncomingMessageBytes = 1048576,
     int commandQos = 1,
     int inboxQos = 0,
   }) {
@@ -168,6 +175,7 @@ final class ScriptedGateway {
         reconnectDelay: Duration(milliseconds: reconnectDelay),
         maxReconnectDelay: Duration(milliseconds: maxReconnectDelay),
         connectTimeout: Duration(milliseconds: connectTimeout),
+        maxIncomingMessageBytes: maxIncomingMessageBytes,
         commandQos: commandQos,
         inboxQos: inboxQos,
       ),
@@ -186,6 +194,7 @@ final class ScriptedGateway {
     int requestTimeout = 15000,
     int reconnectDelay = 500,
     int maxReconnectDelay = 15000,
+    int maxIncomingMessageBytes = 1048576,
     int commandQos = 1,
     int inboxQos = 0,
     int maximumQos = 2,
@@ -195,6 +204,7 @@ final class ScriptedGateway {
       requestTimeout: requestTimeout,
       reconnectDelay: reconnectDelay,
       maxReconnectDelay: maxReconnectDelay,
+      maxIncomingMessageBytes: maxIncomingMessageBytes,
       commandQos: commandQos,
       inboxQos: inboxQos,
     );
@@ -234,6 +244,12 @@ final class ScriptedGateway {
   void deliver(Json message) {
     connection.request.onMessage(utf8.encode(jsonEncode(message)));
     async.flushMicrotasks();
+  }
+
+  /// Delivers a message that has this many bytes, with something in it that the client ignores.
+  void deliverSized(Json message, int bytes) {
+    final pad = 'x' * (bytes - jsonEncode({...message, 'pad': ''}).length);
+    deliver({...message, 'pad': pad});
   }
 
   void deliverBytes(List<int> payload) {

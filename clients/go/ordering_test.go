@@ -22,7 +22,7 @@ type trace struct {
 	Name    string
 	Options struct {
 		GapWaitMs, SyncIntervalMs, SyncRetryMs *int
-		MaxBuffered                            *int
+		MaxBuffered, MaxBufferedBytes          *int
 	}
 	Steps []traceStep
 }
@@ -51,6 +51,8 @@ type traceMessage struct {
 	After  *int64
 	Missed []int64
 	Gap    bool
+	// How many bytes the message counts for.
+	Bytes int
 }
 
 func (m *traceMessage) stream() stream {
@@ -58,7 +60,7 @@ func (m *traceMessage) stream() stream {
 }
 
 func (m *traceMessage) event() *eventMessage {
-	return &eventMessage{stream: m.stream(), name: "changed", seq: m.Seq, h: m.H}
+	return &eventMessage{stream: m.stream(), name: "changed", seq: m.Seq, h: m.H, size: m.Bytes}
 }
 
 func (m *traceMessage) snapshot() *snapshotMessage {
@@ -114,6 +116,8 @@ func (tr *trace) run() error {
 		syncInterval: ms(option(tr.Options.SyncIntervalMs, 15_000)),
 		syncRetry:    ms(option(tr.Options.SyncRetryMs, 2_000)),
 		maxBuffered:  option(tr.Options.MaxBuffered, 2_000),
+
+		maxBufferedBytes: int64(option(tr.Options.MaxBufferedBytes, 16_777_216)),
 	}, 0)}
 
 	for i, step := range tr.Steps {
@@ -244,7 +248,9 @@ func Test_a_trace_that_ends_when_something_arrives_is_checked_for_the_tick_of_th
 
 func Test_a_client_far_behind_holds_no_more_events_than_it_may(t *testing.T) {
 	at := int64(0)
-	engine := newOrderingEngine(orderingOptions{gapWait: 250, syncInterval: 15_000, syncRetry: 2_000, maxBuffered: 3}, 0)
+	engine := newOrderingEngine(orderingOptions{
+		gapWait: 250, syncInterval: 15_000, syncRetry: 2_000, maxBuffered: 3, maxBufferedBytes: 100,
+	}, 0)
 	engine.receiveSnapshot((&traceMessage{RI: "i1", SE: "e1", At: &at}).snapshot(), 0)
 	receive := func(seq int64) []string {
 		return shown(engine.receiveEvent((&traceMessage{RI: "i1", SE: "e1", Seq: seq}).event(), 1))

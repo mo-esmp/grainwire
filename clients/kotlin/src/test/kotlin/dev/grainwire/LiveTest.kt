@@ -582,6 +582,21 @@ class LiveTest {
     }
 
     @Test
+    fun `C42 reconnects and goes on after a message larger than it accepts`() = live {
+        val player = "user-${newId()}"
+        val client = open(player) { maxIncomingMessageBytes = 4_096 }
+        val room = client.join("counter", newId(), create = true)
+        val states = CopyOnWriteArrayList<ClientState>()
+        client.onStateChange(states::add)
+
+        // The server does not keep it. One that it keeps would come again with every snapshot.
+        assertEquals("Sent", TestHost.notify(player, "g1", keep = false, pad = 5_000))
+        until("a new connection") { states.size == 2 }
+        assertEquals(listOf(ClientState.RECONNECTING, ClientState.CONNECTED), states)
+        assertEquals(1, room.add())
+    }
+
+    @Test
     fun `C23 gives a new client the notices kept while the user had nothing open, before live ones`() = live {
         val player = "user-${newId()}"
         assertEquals("Kept", TestHost.notify(player, "g1", keep = true))

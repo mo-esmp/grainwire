@@ -45,6 +45,23 @@ struct LiveTests {
         }
     }
 
+    @Test
+    func `C42 reconnects and goes on after a message larger than it accepts`() async throws {
+        try await live { app in
+            let player = "user-\(newID())"
+            let client = try await app.open(player) { $0.maxIncomingMessageBytes = 4_096 }
+            let room = try await client.join("counter", id: newRoom(), create: true)
+            let states = Box<[ClientState]>()
+            client.onStateChange { states.add($0) }
+
+            // The server does not keep it. One that it keeps would come again with every snapshot.
+            #expect(try await app.host.notify(player, "g1", keep: false, pad: 5_000) == "Sent")
+            try await until("a new connection") { states.value.count == 2 }
+            #expect(states.value == [.reconnecting, .connected])
+            #expect(try await room.add() == 1)
+        }
+    }
+
     @Test(arguments: [(1, 0), (2, 2)])
     func `C05 reconnects by itself, gets the state back, and goes on without duplicates`(
         commandQoS: Int, inboxQoS: Int

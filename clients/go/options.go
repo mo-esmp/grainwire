@@ -82,7 +82,8 @@ type Options struct {
 
 	// MaxIncomingMessageBytes is the largest MQTT packet the client accepts, which bounds the largest snapshot, event or reply:
 	// 1 MiB by default, from 4,096 to 268,435,460 bytes. The server is told the limit. A larger packet ends the connection, and
-	// the client reconnects as after any other loss.
+	// the client reconnects as after any other loss. The messages that wait for a slow app have 16 times as many bytes at
+	// most, and so have the events of a room that wait for a missing one.
 	MaxIncomingMessageBytes int
 }
 
@@ -144,6 +145,12 @@ func (o *Options) withDefaults(address string) (*Options, error) {
 			leastIncomingMessageBytes, mostIncomingMessageBytes, options.MaxIncomingMessageBytes)
 	}
 	return &options, nil
+}
+
+// maxWaitingBytes is how many bytes may wait for the app, and in each room for a missing event: a few of the largest
+// messages, so that one of them never fills it alone.
+func (o *Options) maxWaitingBytes() int64 {
+	return 16 * int64(o.MaxIncomingMessageBytes)
 }
 
 // newID returns 32 random hexadecimal digits.

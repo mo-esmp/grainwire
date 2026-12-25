@@ -58,6 +58,10 @@ const _keepAlive = Duration(seconds: 60);
 /// The most commands that may wait for a reply at the same time.
 const _maxPendingCommands = 1000;
 
+/// The most messages of the app that wait for a slow connection. The client's own, a join say, have as many places again,
+/// so that the app cannot take all of them.
+const _maxUnsent = 1000;
+
 /// A timer this late (in milliseconds) means that the app was suspended or the device slept.
 const _suspended = 5000;
 
@@ -154,6 +158,11 @@ final class GrainWireClient {
   /// It starts again once a connection has lasted as long as [maxReconnectDelay], and when the server closed it because
   /// its token expired. [connectTimeout] limits every attempt, [token] included; the answer to the login may take at most 5 seconds of it.
   ///
+  /// [maxIncomingMessageBytes] is the largest MQTT packet the client accepts, which bounds the largest snapshot, event or
+  /// reply: 1 MiB by default, from 4,096 to 268,435,460 bytes. The server is told the limit. A larger packet ends the
+  /// connection, and the client reconnects. The WebSocket message it came in has been read by then. The events of a room
+  /// that wait for a missing one have 16 times as many bytes at most.
+  ///
   /// [commandQos] is the MQTT quality of service requests are published with, 1 or 2, and [inboxQos] the highest one the
   /// server may deliver at, 0 to 2. A level holds inside one connection only: a higher one costs more packets and adds
   /// no guarantee across reconnects, which come from command ids and sequence numbers.
@@ -170,6 +179,7 @@ final class GrainWireClient {
     Duration reconnectDelay = const Duration(milliseconds: 500),
     Duration maxReconnectDelay = const Duration(seconds: 15),
     Duration connectTimeout = const Duration(seconds: 10),
+    int maxIncomingMessageBytes = 1048576,
     int commandQos = 1,
     int inboxQos = 0,
   }) async => connectThrough(
@@ -186,6 +196,7 @@ final class GrainWireClient {
       reconnectDelay: reconnectDelay,
       maxReconnectDelay: maxReconnectDelay,
       connectTimeout: connectTimeout,
+      maxIncomingMessageBytes: maxIncomingMessageBytes,
       commandQos: commandQos,
       inboxQos: inboxQos,
     ),
@@ -398,6 +409,7 @@ final class GrainWireClient {
 
     // The gateway would refuse it, and nobody would hear of that: there is no reply to a command sent this way.
     if (!room._takesCommands) throw const NotConnectedException('The room has not been joined again yet.');
+    if (_unacknowledged >= _maxUnsent) throw _queueIsFull;
     final payload = jsonEncode({...body, 'cmd': _newId(), 'noreply': true});
     _connection?.publish('rooms/${room.key}/$path', payload, _settings.commandQos);
   }
@@ -452,6 +464,7 @@ final class GrainWireClient {
         url: _settings.url,
         clientId: clientId,
         keepAlive: _keepAlive,
+        largestPacket: _settings.maxIncomingMessageBytes,
         onMessage: _receive,
         onClosed: (reasonCode) => _connectionEnded(connection, reasonCode),
       ),
@@ -706,21 +719,29 @@ final class GrainWireClient {
     // that is sent again long after its time was up could run twice.
     if (now >= pending.deadline) return _fail(pending, OutcomeUnknownException(pending.cmd));
     pending.lastSentAt = now;
-    final notSent = _neverSent();
+    final places = pending.kind == _RequestKind.command ? _maxUnsent : 2 * _maxUnsent;
+    final notSent = _neverSent() ?? (_unacknowledged >= places ? _queueIsFull : null);
+    _wakeBy(pending.lastSentAt + _settings.retryInterval);
     if (notSent == null) {
       _connection?.publish(pending.topic, pending.payload, _settings.commandQos);
       pending
         ..mayHaveArrived = true
         ..sentOn = _connection;
-      _wakeBy(pending.lastSentAt + _settings.retryInterval);
       return;
     }
 
     // Nothing was sent. When no earlier attempt can have reached the server, the outcome is known: tell the caller now,
-    // instead of sending in vain until the request times out. A request that may have arrived on an earlier connection
-    // still waits for its reply or its deadline.
+    // instead of sending in vain until the request times out. A request that may have arrived already still waits for its
+    // reply or its deadline.
     if (!pending.mayHaveArrived) _fail(pending, notSent);
   }
+
+  /// The messages of this connection that the server has not acknowledged yet.
+  int get _unacknowledged => _connection?.unacknowledged ?? 0;
+
+  static const _queueIsFull = NotSentException(
+    '$_maxUnsent messages are waiting for the connection already. This one was not sent.',
+  );
 
   /// The error for a message this connection will never take: the server said in its CONNACK that it takes no message at
   /// the QoS of `commandQos`. Publishing it all the same would only make the server close the connection.

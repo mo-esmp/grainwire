@@ -9,6 +9,8 @@ export interface OrderingOptions {
   syncRetryMs: number;
   /** Events held while waiting for a missing one. */
   maxBuffered: number;
+  /** The most bytes those events may have. One event is held whatever its size. */
+  maxBufferedBytes: number;
 }
 
 export const defaultOrderingOptions: OrderingOptions = {
@@ -16,7 +18,14 @@ export const defaultOrderingOptions: OrderingOptions = {
   syncIntervalMs: 15_000,
   syncRetryMs: 2_000,
   maxBuffered: 2_000,
+  maxBufferedBytes: 16 * 1_048_576,
 };
+
+/** An event that waits, and how many bytes its message has. */
+interface HeldEvent {
+  event: EventEnvelope;
+  size: number;
+}
 
 export type OrderingAction =
   | {
@@ -61,7 +70,8 @@ export class OrderingEngine {
   private se: string | undefined;
   private position = 0;
   private hasBaseline = false;
-  private buffer: EventEnvelope[] = [];
+  private buffer: HeldEvent[] = [];
+  private bufferedBytes = 0;
   private waitingSince: number | undefined;
   private lastSyncAt = Number.NEGATIVE_INFINITY;
   private lastActivityAt: number;
@@ -122,12 +132,13 @@ export class OrderingEngine {
     return this.accept(snapshot, now);
   }
 
-  receiveEvent(event: EventEnvelope, now: number): OrderingAction[] {
+  /** `size` is how many bytes the event's message has. */
+  receiveEvent(event: EventEnvelope, now: number, size = 0): OrderingAction[] {
     this.lastActivityAt = now;
 
     // Before any snapshot, or from another epoch or incarnation: it can only be placed once a snapshot arrives.
     if (!this.hasBaseline || event.ri !== this.ri || event.se !== this.se) {
-      this.hold(event);
+      this.hold(event, size);
       this.waitingSince ??= now;
       return [];
     }
@@ -144,7 +155,7 @@ export class OrderingEngine {
     }
 
     // A gap. Hold the event and give the missing ones a moment to arrive.
-    this.hold(event);
+    this.hold(event, size);
     this.waitingSince ??= now;
     return [];
   }
@@ -159,7 +170,7 @@ export class OrderingEngine {
     // Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is
     // current. Keeping it would make the client ask for a sync again and again. Later events of this stream were sent
     // after the server answered, so they stay: the ones before them arrive, or the next sync brings a snapshot.
-    this.buffer = this.buffer.filter((e) => e.ri === this.ri && e.se === this.se && e.seq > this.position);
+    this.dropUnusable();
 
     // A snapshot was held back because kept events might have been missed. The server says the client has every
     // event sent to it, so none was: the events in between arrived while the sync was on its way. The snapshot's
@@ -256,7 +267,7 @@ export class OrderingEngine {
     this.se = snapshot.se;
     this.position = snapshot.at;
     this.hasBaseline = true;
-    this.buffer = this.buffer.filter((e) => e.ri === this.ri && e.se === this.se && e.seq > this.position);
+    this.dropUnusable();
 
     const actions: OrderingAction[] = [{ kind: "snapshot", snapshot, replayed, historyGap }];
     this.drain(actions);
@@ -264,20 +275,34 @@ export class OrderingEngine {
     return actions;
   }
 
-  private hold(event: EventEnvelope): void {
-    if (this.buffer.some((e) => e.ri === event.ri && e.se === event.se && e.seq === event.seq)) return;
-    this.buffer.push(event);
-    if (this.buffer.length > this.options.maxBuffered) this.buffer.shift();
+  private hold(event: EventEnvelope, size: number): void {
+    if (this.buffer.some(({ event: e }) => e.ri === event.ri && e.se === event.se && e.seq === event.seq)) return;
+    this.buffer.push({ event, size });
+    this.bufferedBytes += size;
+    while (this.buffer.length > this.options.maxBuffered || (this.bufferedBytes > this.options.maxBufferedBytes && this.buffer.length > 1)) this.take(0);
+  }
+
+  /** Takes one event out of the buffer. */
+  private take(index: number): EventEnvelope {
+    const [held] = this.buffer.splice(index, 1);
+    this.bufferedBytes -= held!.size;
+    return held!.event;
+  }
+
+  /** Drops the events that are of another stream than the one the client follows, or that it has already. */
+  private dropUnusable(): void {
+    this.buffer = this.buffer.filter(({ event: e }) => e.ri === this.ri && e.se === this.se && e.seq > this.position);
+    this.bufferedBytes = this.buffer.reduce((bytes, held) => bytes + held.size, 0);
   }
 
   private drain(actions: OrderingAction[]): void {
     for (;;) {
-      const index = this.buffer.findIndex((e) => e.ri === this.ri && e.se === this.se && e.seq === this.position + 1);
+      const index = this.buffer.findIndex(({ event: e }) => e.ri === this.ri && e.se === this.se && e.seq === this.position + 1);
       if (index < 0) return;
-      const [event] = this.buffer.splice(index, 1);
-      this.position = event!.seq;
-      this.reached(event!);
-      actions.push({ kind: "event", event: event! });
+      const event = this.take(index);
+      this.position = event.seq;
+      this.reached(event);
+      actions.push({ kind: "event", event });
     }
   }
 

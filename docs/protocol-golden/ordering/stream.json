@@ -209,6 +209,48 @@
         {"ms": 260, "gives": ["sync"]},
         {"ms": 320, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "gives": ["snapshot i1/e1/3", "event i1/e1/4", "event i1/e1/5", "event i1/e1/6"], "current": {"ri": "i1", "se": "e1", "seq": 6}}
       ]
+    },
+    {
+      "name": "the events held take no more bytes than the limit, the oldest goes first, and a snapshot repairs what was pushed out",
+      "options": {"maxBufferedBytes": 100},
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 2, "event": {"ri": "i1", "se": "e1", "seq": 2, "bytes": 60}},
+        {"ms": 3, "event": {"ri": "i1", "se": "e1", "seq": 3, "bytes": 40}},
+        {"ms": 4, "event": {"ri": "i1", "se": "e1", "seq": 4, "bytes": 1}},
+        {"ms": 10, "event": {"ri": "i1", "se": "e1", "seq": 1, "bytes": 60}, "gives": ["event i1/e1/1"], "current": {"ri": "i1", "se": "e1", "seq": 1}},
+        {"ms": 260, "gives": ["sync"]},
+        {"ms": 320, "snapshot": {"ri": "i1", "se": "e1", "at": 2}, "gives": ["snapshot i1/e1/2", "event i1/e1/3", "event i1/e1/4"], "current": {"ri": "i1", "se": "e1", "seq": 4}}
+      ]
+    },
+    {
+      "name": "one event that is larger than the limit in bytes is held all the same",
+      "options": {"maxBufferedBytes": 100},
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 2, "event": {"ri": "i1", "se": "e1", "seq": 2, "bytes": 60}},
+        {"ms": 3, "event": {"ri": "i1", "se": "e1", "seq": 3, "bytes": 101}},
+        {"ms": 10, "event": {"ri": "i1", "se": "e1", "seq": 1, "bytes": 1}, "gives": ["event i1/e1/1"], "current": {"ri": "i1", "se": "e1", "seq": 1}},
+        {"ms": 260, "gives": ["sync"]},
+        {"ms": 320, "snapshot": {"ri": "i1", "se": "e1", "at": 2}, "gives": ["snapshot i1/e1/2", "event i1/e1/3"], "current": {"ri": "i1", "se": "e1", "seq": 3}}
+      ]
+    },
+    {
+      "name": "only the events held count for the limit in bytes, each once",
+      "options": {"maxBufferedBytes": 100},
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 0}, "gives": ["snapshot i1/e1/0"]},
+        {"ms": 2, "event": {"ri": "i1", "se": "e1", "seq": 2, "bytes": 60}},
+        {"ms": 3, "event": {"ri": "i1", "se": "e1", "seq": 2, "bytes": 60}},
+        {"ms": 4, "event": {"ri": "i1", "se": "e1", "seq": 3, "bytes": 40}},
+        {"ms": 5, "event": {"ri": "i1", "se": "e1", "seq": 1, "bytes": 60}, "gives": ["event i1/e1/1", "event i1/e1/2", "event i1/e1/3"], "current": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 12, "event": {"ri": "i1", "se": "e1", "seq": 5, "bytes": 60}},
+        {"ms": 13, "event": {"ri": "i1", "se": "e1", "seq": 6, "bytes": 40}},
+        {"ms": 15, "snapshot": {"ri": "i1", "se": "e1", "at": 5}, "gives": ["snapshot i1/e1/5", "event i1/e1/6"], "current": {"ri": "i1", "se": "e1", "seq": 6}},
+        {"ms": 22, "event": {"ri": "i1", "se": "e1", "seq": 8, "bytes": 60}},
+        {"ms": 23, "event": {"ri": "i1", "se": "e1", "seq": 9, "bytes": 40}},
+        {"ms": 25, "event": {"ri": "i1", "se": "e1", "seq": 7, "bytes": 1}, "gives": ["event i1/e1/7", "event i1/e1/8", "event i1/e1/9"], "current": {"ri": "i1", "se": "e1", "seq": 9}}
+      ]
     }
   ]
 }

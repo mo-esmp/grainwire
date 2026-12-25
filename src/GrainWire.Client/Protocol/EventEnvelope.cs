@@ -19,4 +19,7 @@ public sealed record EventEnvelope : InboxEnvelope
 
     /// <summary>The event's position in the room's history (<c>h</c>) when the room keeps it, otherwise null.</summary>
     public long? History { get; init; }
+
+    /// <summary>How many bytes the message has as JSON.</summary>
+    public int Size { get; init; }
 }

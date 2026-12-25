@@ -13,11 +13,13 @@ from scripted_gateway import (
     IN_SYNC,
     JOINED,
     NOT_JOINED,
+    RESYNCED,
     ROOM,
     UNAVAILABLE,
     ScriptedGateway,
     changed,
     ok,
+    sized,
     snapshot,
     watch,
 )
@@ -914,6 +916,51 @@ async def test_a_message_that_cannot_be_read_is_dropped_and_the_next_one_is_not(
     # The presence event names no player: it is not shown, and the stream goes on behind it.
     await gateway.deliver(changed(2, 2))
     assert seen == ["S0", "E2#2"]
+
+
+async def test_C43_no_more_members_are_kept_than_a_snapshot_could_list(gateway: ScriptedGateway) -> None:
+    _, room = await gateway.joined(max_incoming_message_bytes=4_096)
+    told: list[str] = []
+    room.on_presence(lambda member: told.append(member.player[:3]))
+
+    async def present(seq: int, number: int, status: str = "online") -> None:
+        data = {"player": f"p{number:02}" + "x" * 97, "status": status, "role": "abcdefgh"}
+        await gateway.deliver(changed(seq, 0) | {"t": "$presence", "d": data})
+
+    # Each takes 128 bytes at least, so 32 of them fill a message.
+    for number in range(40):
+        await present(number + 1, number)
+    assert [member.player[:3] for member in room.members] == [f"p{number:02}" for number in range(32)]
+    assert told == [f"p{number:02}" for number in range(40)]
+
+    # One that is there changes, one leaves, and another one takes the place.
+    await present(41, 5, "reconnecting")
+    await present(42, 0, "left")
+    await present(43, 50)
+    await present(44, 51)
+    names = [member.player[:3] for member in room.members]
+    assert len(names) == 32
+    assert names[-2:] == ["p05", "p50"]
+
+    # A snapshot counts anew.
+    await gateway.deliver(snapshot(50) | {"members": [{"player": "bob", "status": "online"}]})
+    await present(51, 1)
+    assert [member.player[:3] for member in room.members] == ["bob", "p01"]
+
+
+async def test_events_that_wait_for_a_missing_one_are_limited_by_their_size_too(gateway: ScriptedGateway) -> None:
+    _, room = await gateway.joined(max_incoming_message_bytes=4_096)
+    seen = watch(room)
+    await gateway.settle()
+    # 16 times 4,096 bytes may wait: 16 of these events. The first is pushed out by the 17th.
+    for seq in range(2, 19):
+        await gateway.deliver(sized(changed(seq, seq), 4_000))
+    await gateway.deliver(changed(1, 1))
+    assert seen == ["S0", "E1#1"]
+    [sync] = [await gateway.until_sent("sys/sync", 1)]
+    await gateway.deliver(snapshot(2, 2))
+    await gateway.reply(sync, RESYNCED)
+    assert seen == ["S0", "E1#1", "S2", *(f"E{seq}#{seq}" for seq in range(3, 19))]
 
 
 async def test_members_follow_presence_and_its_handlers_are_told(gateway: ScriptedGateway) -> None:

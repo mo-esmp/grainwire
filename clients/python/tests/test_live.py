@@ -626,6 +626,20 @@ async def test_C24_pages_the_history_of_a_new_client_on_from_its_catch_up_howeve
         assert [(kept.position, kept.data["game"]) for page in pages for kept in page.events] == [(2, "g2"), (1, "g1")]
 
 
+async def test_C42_reconnects_and_goes_on_after_a_message_larger_than_it_accepts(server: LiveServer) -> None:
+    async with running(server) as app:
+        player = f"user-{new_id()}"
+        client = await app.open(player, max_incoming_message_bytes=4_096, reconnect_delay=0.1)
+        room = await client.join("counter", new_id(), create=True)
+        states: list[ClientState] = []
+        client.on_state_change(states.append)
+        # The server does not keep it. One that it keeps would come again with every snapshot.
+        assert await server.notify(player, "g1", keep=False, pad=5_000) == "Sent"
+        await until(lambda: len(states) == 2, "a new connection")
+        assert states == [ClientState.RECONNECTING, ClientState.CONNECTED]
+        assert await room.request("add", ONE) == 1
+
+
 async def test_comes_back_with_its_rooms_after_pause_and_resume_and_keeps_its_seat(server: LiveServer) -> None:
     async with running(server) as app:
         id = new_id()

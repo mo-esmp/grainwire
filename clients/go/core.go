@@ -109,7 +109,9 @@ func newCore(address string, options *Options, transport func(transportRequest) 
 		reconnectDelay: options.ReconnectDelay,
 		serverMaxQoS:   2,
 	}
-	c.handlers = handlerQueue{lock: c, limit: options.MaxPendingHandlerCalls, onCaughtUp: c.handlersCaughtUp}
+	c.handlers = handlerQueue{
+		lock: c, limit: options.MaxPendingHandlerCalls, maxBytes: options.maxWaitingBytes(), onCaughtUp: c.handlersCaughtUp,
+	}
 	c.userRoom = newRoomCore(c, userChannelKey, nil)
 	c.userRoom.isPermanent = true
 	return c
@@ -971,7 +973,7 @@ func (c *core) changeTo(state ClientState) {
 			c.finish(request, outcome{err: ErrNotConnected})
 		}
 	}
-	c.stateHandlers.queue(&c.handlers, state)
+	c.stateHandlers.queue(&c.handlers, state, 0)
 }
 
 // checkConnection compares the rooms with the server, and connects anew when the server does not answer. It is for a

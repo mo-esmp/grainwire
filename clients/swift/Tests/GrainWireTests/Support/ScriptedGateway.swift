@@ -48,6 +48,12 @@ func changed(_ seq: Int, _ number: Int, se: String = "e1", h: Int? = nil) -> JSO
     ])
 }
 
+/// A message that has this many bytes, with something in it that the client ignores.
+func sized(_ message: JSON, _ bytes: Int) -> Data {
+    let length = (message + ["pad": ""]).data.count
+    return (message + ["pad": .string(String(repeating: "x", count: bytes - length))]).data
+}
+
 // The answers a gateway gives most often.
 let joinedReply: JSON = ["status": "ok", "code": "joined"]
 let resynced: JSON = ["status": "ok", "code": "resynced"]
@@ -297,6 +303,9 @@ final class ScriptedGateway: Transport {
     func sent(_ path: String) -> [Published] { published.value.filter { $0.topic.hasSuffix("/\(path)") } }
 
     func deliver(_ message: JSON) { connection.deliver(message.data) }
+
+    /// Delivers a message that has this many bytes.
+    func deliver(_ message: JSON, bytes: Int) { connection.deliver(sized(message, bytes)) }
 
     func reply(_ to: Published, _ answer: JSON, room: String = roomKey) {
         deliver(["t": "$reply", "room": .string(room), "cmd": .string(to.cmd)] + answer)

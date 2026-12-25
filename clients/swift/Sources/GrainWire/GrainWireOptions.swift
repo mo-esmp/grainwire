@@ -54,6 +54,11 @@ public struct GrainWireOptions: Sendable {
     /// not lost: they are replayed before that snapshot.
     public var maxPendingHandlerCalls = 1000
 
+    /// The largest MQTT packet the client accepts, which bounds the largest snapshot, event or reply: 4,096 to 268,435,460
+    /// bytes. The server is told the limit. A larger packet ends the connection, and the client reconnects. The messages that
+    /// wait for a slow app have 16 times as many bytes at most, and so have the events of a room that wait for a missing one.
+    public var maxIncomingMessageBytes = 1_048_576
+
     /// Writes what the app sends.
     public var encoder = JSONEncoder()
 

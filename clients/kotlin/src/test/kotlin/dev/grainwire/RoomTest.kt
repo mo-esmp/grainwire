@@ -6,7 +6,9 @@ import dev.grainwire.support.changed
 import dev.grainwire.support.json
 import dev.grainwire.support.joinedReply
 import dev.grainwire.support.ok
+import dev.grainwire.support.resynced
 import dev.grainwire.support.scripted
+import dev.grainwire.support.sized
 import dev.grainwire.support.snapshot
 import dev.grainwire.support.unavailable
 import dev.grainwire.support.value
@@ -18,6 +20,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -31,6 +34,8 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -525,6 +530,117 @@ class RoomTest {
         assertEquals(JsonNull, waiting.first().value)
         start { room.request("last") }
         untilSent("cmd/last", 1)
+    }
+
+    @Test
+    fun `a command is not sent when 1,000 messages wait for the network already`() = scripted {
+        val room = join(connected())
+        val waiting = start { room.request("add") }
+        connection.end()
+        pass(500)
+        unacknowledged = 1000
+        connection.accept()
+
+        // The client's own messages have places of their own: the room is joined again.
+        deliver(snapshot())
+        reply(untilSent("sys/join", 2), joinedReply)
+        start { room.send("add") }.failedWith<NotSentException>()
+        start { room.request("add") }.failedWith<NotSentException>()
+
+        // One that may have arrived already keeps waiting, and goes out when there is room again.
+        assertTrue(waiting.isPending)
+        assertEquals(1, sent("cmd/add").size)
+        unacknowledged = 0
+        assertEquals(sent("cmd/add").first().cmd, untilSent("cmd/add", 2).cmd)
+    }
+
+    @Test
+    fun `a room is joined again later when the network has no place for the join either`() = scripted {
+        val room = join(connected())
+        connection.end()
+        pass(500)
+        unacknowledged = 2000
+        connection.accept()
+        pass(400)
+        assertEquals(1, sent("sys/join").size)
+        unacknowledged = 0
+        untilSent("sys/join", 2)
+        assertFalse(room.isClosed)
+    }
+
+    @Test
+    fun `events that wait for a missing one are limited by their size too`() = scripted {
+        val seen = join(connected { maxIncomingMessageBytes = 4_096 }).watch()
+
+        // 16 times 4,096 bytes may wait: 16 of these events. The first is pushed out by the 17th.
+        for (seq in 2..18) deliverSized(changed(seq, seq), 4_000)
+        deliver(changed(1, 1))
+        val sync = untilSent("sys/sync", 1)
+        assertEquals(JsonPrimitive(1), sync.body["seq"])
+        deliver(snapshot(at = 2, value = 2))
+        reply(sync, resynced)
+        assertEquals(listOf("S0", "E1#1", "S2") + (3..18).map { "E$it#$it" }, seen)
+    }
+
+    @Test
+    fun `C43 no more members are kept than a snapshot could list`() = scripted {
+        val room = join(connected { maxIncomingMessageBytes = 4_096 })
+        var told = 0
+        room.onPresence { told++ }
+        var seq = 0
+        fun player(number: Int) = "p" + number.toString().padStart(2, '0') + "x".repeat(97)
+        fun present(number: Int, status: String = "online") = deliver(
+            json(
+                "t" to "\$presence",
+                "room" to ROOM,
+                "ri" to "i1",
+                "se" to "e1",
+                "seq" to ++seq,
+                "d" to json("player" to player(number), "status" to status, "role" to "abcdefgh"),
+            ),
+        )
+        fun names() = room.members.map { it.player.take(3) }
+
+        // Each takes 128 bytes at least, so 32 of them fill a message.
+        for (number in 0 until 40) present(number)
+        assertEquals(40, told)
+        assertEquals((0 until 32).map { player(it).take(3) }, names())
+
+        // One that is there changes, one leaves, and another one takes the place.
+        present(5, "reconnecting")
+        present(0, "left")
+        present(50)
+        present(51)
+        assertEquals(44, told)
+        assertEquals(32, room.members.size)
+        assertEquals(listOf("p05", "p50"), names().takeLast(2))
+
+        // A snapshot counts anew.
+        seq = 50
+        val member = json("player" to player(1), "role" to "abcdefgh", "status" to "online")
+        deliver(JsonObject(snapshot(at = 50) + json("members" to listOf(member))))
+        for (number in 2 until 40) present(number)
+        assertEquals((1..32).map { player(it).take(3) }, names())
+    }
+
+    @Test
+    fun `messages that have arrived are limited by their size while the client has no time for them`() = scripted {
+        connected { maxIncomingMessageBytes = 4_096 }
+        val arrived = AtomicInteger()
+        val network = thread {
+            for (seq in 1..30) {
+                val message = sized(changed(seq, seq), 4_000).toString().encodeToByteArray()
+                connection.request.onMessage(connection, message)
+                arrived.incrementAndGet()
+            }
+        }
+
+        // The client's own thread does nothing until the test says so.
+        val deadline = System.nanoTime() + 10_000_000_000
+        while (network.state != Thread.State.WAITING && System.nanoTime() < deadline) Thread.sleep(1)
+        assertEquals(16, arrived.get())
+        settleUntil("every message") { arrived.get() == 30 }
+        network.join(10_000)
     }
 
     @Test

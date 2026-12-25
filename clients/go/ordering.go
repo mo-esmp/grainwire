@@ -21,6 +21,8 @@ type orderingOptions struct {
 	syncRetry time.Duration
 	// Events held while waiting for a missing one.
 	maxBuffered int
+	// The most bytes those events may have. One event is held whatever its size.
+	maxBufferedBytes int64
 }
 
 // orderingAction is what the client does with something that arrived, or because time has passed: give the app an event,
@@ -77,7 +79,9 @@ type orderingEngine struct {
 	// Events that are out of place, and their keys in the order they arrived.
 	buffer      map[bufferKey]*eventMessage
 	bufferOrder []bufferKey
-	refused     *snapshotMessage
+	// How many bytes those events have.
+	bufferedBytes int64
+	refused       *snapshotMessage
 
 	isWaiting      bool
 	waitingSince   time.Duration
@@ -347,10 +351,16 @@ func (e *orderingEngine) dropStale() {
 	e.bufferOrder = slices.DeleteFunc(e.bufferOrder, func(key bufferKey) bool {
 		isStale := key.stream != e.stream || key.seq <= e.position
 		if isStale {
-			delete(e.buffer, key)
+			e.take(key)
 		}
 		return isStale
 	})
+}
+
+// take takes one event out of the buffer, and leaves its key.
+func (e *orderingEngine) take(key bufferKey) {
+	e.bufferedBytes -= int64(e.buffer[key].size)
+	delete(e.buffer, key)
 }
 
 func (e *orderingEngine) hold(event *eventMessage) {
@@ -360,8 +370,9 @@ func (e *orderingEngine) hold(event *eventMessage) {
 	}
 	e.buffer[key] = event
 	e.bufferOrder = append(e.bufferOrder, key)
-	if len(e.buffer) > e.options.maxBuffered {
-		delete(e.buffer, e.bufferOrder[0])
+	e.bufferedBytes += int64(event.size)
+	for len(e.buffer) > e.options.maxBuffered || e.bufferedBytes > e.options.maxBufferedBytes && len(e.buffer) > 1 {
+		e.take(e.bufferOrder[0])
 		e.bufferOrder = slices.Delete(e.bufferOrder, 0, 1)
 	}
 }
@@ -374,7 +385,7 @@ func (e *orderingEngine) drain(actions []orderingAction) []orderingAction {
 		if !ok {
 			break
 		}
-		delete(e.buffer, key)
+		e.take(key)
 		e.advance(event)
 		actions = append(actions, orderingAction{event: event})
 	}

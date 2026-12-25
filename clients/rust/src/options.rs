@@ -203,10 +203,17 @@ impl Options {
 
     /// The largest MQTT packet the client accepts, which bounds the largest snapshot, event or reply: 1 MiB by default, from
     /// 4,096 to 268,435,460 bytes. The server is told the limit. A larger packet ends the connection, and the client reconnects
-    /// as after any other loss.
+    /// as after any other loss. The updates that wait in each [`Updates`](crate::Updates) have 16 times as many bytes at most,
+    /// and so have the events of a room that wait for a missing one.
     pub fn max_incoming_message_bytes(mut self, bytes: u32) -> Self {
         self.max_incoming_message_bytes = bytes;
         self
+    }
+
+    /// How many bytes may wait for the app in each [`Updates`](crate::Updates), and in each room for a missing event: a few of
+    /// the largest messages, so that one of them never fills it alone.
+    pub(crate) fn max_waiting_bytes(&self) -> u64 {
+        16 * u64::from(self.max_incoming_message_bytes)
     }
 
     /// The options, or which of them the client does not take.

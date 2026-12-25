@@ -1242,6 +1242,154 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Calls_that_wait_for_a_blocked_handler_are_limited_by_the_size_of_their_messages_too()
+    {
+        GrainWireClient client = await Connect(options => options.MaxIncomingMessageBytes = 4_096);
+        Room<Counter> room = await Join(client);
+        ConcurrentQueue<string> seen = new();
+        using ManualResetEventSlim release = new();
+        room.On<Counter>("changed", (data, meta) => seen.Enqueue($"E{data.Value}#{meta.Seq}"));
+
+        // A message counts once, however many handlers it is for.
+        room.On<Counter>("changed", _ => { });
+        room.OnAny((_, _, _) => { });
+        room.OnSnapshot((view, _) =>
+        {
+            seen.Enqueue("S" + view!.Value);
+            release.Wait(s_patience);
+        });
+        await Until(() => seen.Count == 1, "the handler that does not return");
+
+        // 16 times 4,096 bytes may wait: 16 of these events, and not 17.
+        for (int seq = 1; seq <= 30; seq++)
+        {
+            await SizedEvent(client, seq, bytes: 4_000);
+        }
+
+        await AnswerARequest(client, room);
+        Assert.Equal(16 * 3, client.Callbacks.Count);
+
+        release.Set();
+        Published sync = await _gateway.Next("sys/sync");
+        Assert.Equal(-1, sync.Body.GetProperty("seq").GetInt64());
+        await _gateway.Snapshot(client.ClientId, at: 30, value: 30);
+        await _gateway.Reply(client.ClientId, sync.CommandId, code: "resynced");
+        await Until(() => seen.Count == 18, "the snapshot");
+
+        // What was called makes room again.
+        for (int seq = 31; seq <= 60; seq++)
+        {
+            int expected = seq - 12;
+            await SizedEvent(client, seq, bytes: 4_000);
+            await Until(() => seen.Count == expected, "event " + seq);
+        }
+
+        Assert.Equal(
+            ["S0", .. Enumerable.Range(1, 16).Select(seq => $"E{seq}#{seq}"), "S30", .. Enumerable.Range(31, 30).Select(seq => $"E{seq}#{seq}")],
+            seen);
+    }
+
+    [Fact]
+    public async Task Events_that_wait_for_a_missing_one_are_limited_by_their_size_too()
+    {
+        GrainWireClient client = await Connect(options =>
+        {
+            options.MaxIncomingMessageBytes = 4_096;
+            options.GapWait = TimeSpan.FromSeconds(1);
+        });
+        Room<Counter> room = await Join(client);
+        ConcurrentQueue<string> seen = Watch(room);
+
+        // 16 times 4,096 bytes may wait: 16 of these events. The first is pushed out by the 17th.
+        for (int seq = 2; seq <= 18; seq++)
+        {
+            await SizedEvent(client, seq, bytes: 4_000);
+        }
+
+        await _gateway.Event(client.ClientId, seq: 1, value: 1);
+        Published sync = await _gateway.Next("sys/sync");
+        Assert.Equal(1, sync.Body.GetProperty("seq").GetInt64());
+        await _gateway.Snapshot(client.ClientId, at: 2, value: 2);
+        await _gateway.Reply(client.ClientId, sync.CommandId, code: "resynced");
+        await Until(() => seen.Count == 19, "the events behind the snapshot");
+        Assert.Equal(["S0", "E1#1", "S2", .. Enumerable.Range(3, 16).Select(seq => $"E{seq}#{seq}")], seen);
+    }
+
+    [Fact]
+    public async Task C43_No_more_members_are_kept_than_a_snapshot_could_list()
+    {
+        GrainWireClient client = await Connect(options => options.MaxIncomingMessageBytes = 4_096);
+        Room<Counter> room = await Join(client);
+        ConcurrentQueue<string> told = new();
+        room.OnPresence(change => told.Enqueue(change.Player[..3]));
+        int seq = 0;
+
+        // Each takes 128 bytes at least, so 31 of them fill a message beside Alice.
+        for (int number = 0; number < 40; number++)
+        {
+            await Present(number);
+        }
+
+        await Until(() => told.Count == 40, "every presence event");
+        Assert.Equal(Enumerable.Range(0, 40).Select(number => $"p{number:00}"), told);
+        Assert.Equal(["ali", .. Enumerable.Range(0, 31).Select(number => $"p{number:00}")], Names());
+
+        // One that is there changes, one leaves, and another one takes the place.
+        await Present(5, "reconnecting");
+        await Present(0, "left");
+        await Present(50);
+        await Present(51);
+        await Until(() => told.Count == 44, "the changes");
+        Assert.Equal(32, room.Members.Count);
+        Assert.Equal(["p05", "p50"], Names().TakeLast(2));
+
+        // A snapshot counts anew.
+        await _gateway.Snapshot(client.ClientId, at: 50, value: 0);
+        seq = 50;
+        await Present(1);
+        await Until(() => told.Count == 45, "the event after the snapshot");
+        Assert.Equal(["ali", "p01"], Names());
+
+        Task Present(int number, string status = "online") => _gateway.Send(client.ClientId, new JsonObject
+        {
+            ["t"] = "$presence",
+            ["room"] = ScriptedGateway.Room,
+            ["ri"] = "i1",
+            ["se"] = "e1",
+            ["seq"] = ++seq,
+            ["d"] = new JsonObject { ["player"] = $"p{number:00}{new string('x', 97)}", ["status"] = status, ["role"] = "abcdefgh" },
+        });
+
+        IEnumerable<string> Names() => room.Members.Select(member => member.Player[..3]);
+    }
+
+    /// <summary>An event whose message has this many bytes, with something in it that the client ignores.</summary>
+    private Task SizedEvent(GrainWireClient client, int seq, int bytes)
+    {
+        JsonObject message = new()
+        {
+            ["t"] = "changed",
+            ["room"] = ScriptedGateway.Room,
+            ["ri"] = "i1",
+            ["se"] = "e1",
+            ["seq"] = seq,
+            ["d"] = new JsonObject { ["value"] = seq },
+            ["pad"] = "",
+        };
+        message["pad"] = new string('x', bytes - message.ToJsonString().Length);
+        return _gateway.Send(client.ClientId, message);
+    }
+
+    /// <summary>Returns once the client has read everything that was sent to it before.</summary>
+    private async Task AnswerARequest(GrainWireClient client, Room<Counter> room)
+    {
+        Task<int> probing = room.RequestAsync<int>("add", new { Amount = 0 });
+        Published probe = await _gateway.Next("cmd/add");
+        await _gateway.Reply(client.ClientId, probe.CommandId, d: "50");
+        Assert.Equal(50, await probing.WaitAsync(s_patience));
+    }
+
+    [Fact]
     public async Task A_handler_that_stays_slower_than_the_room_gets_snapshots_and_not_an_ever_longer_queue()
     {
         const int Limit = 5;
@@ -1400,7 +1548,7 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_message_larger_than_the_client_accepts_ends_the_connection_and_the_client_reconnects()
+    public async Task C42_A_message_larger_than_the_client_accepts_ends_the_connection_and_the_client_reconnects()
     {
         ConcurrentQueue<ConnectionState> states = new();
         GrainWireClient client = await Connect(options => options.MaxIncomingMessageBytes = 4_096);

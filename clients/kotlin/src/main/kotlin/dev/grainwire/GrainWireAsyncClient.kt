@@ -143,6 +143,9 @@ public class GrainWireAsyncClient private constructor(
         /** See [GrainWireOptions.connectTimeout]. */
         public fun connectTimeoutMillis(millis: Long): Builder = apply { options.connectTimeout = millis.milliseconds }
 
+        /** See [GrainWireOptions.maxIncomingMessageBytes]. */
+        public fun maxIncomingMessageBytes(bytes: Int): Builder = apply { options.maxIncomingMessageBytes = bytes }
+
         /** See [GrainWireOptions.commandQos]. */
         public fun commandQos(qos: Int): Builder = apply { options.commandQos = qos }
 

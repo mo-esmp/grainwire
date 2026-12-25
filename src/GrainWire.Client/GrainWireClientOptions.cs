@@ -110,6 +110,10 @@ public sealed class GrainWireClientOptions
     /// receive. From 4,096 to 268,435,460. Default 1,048,576 (1 MiB). The server is told the limit; a larger packet
     /// ends the connection, and the client reconnects as after any other loss.
     /// </summary>
+    /// <remarks>
+    /// It also decides how much the client keeps: the messages that wait for the app's handlers have at most 16 times as
+    /// many bytes together, and so have the events of one room that wait for a missing one.
+    /// </remarks>
     public int MaxIncomingMessageBytes { get; set; } = DefaultMaxIncomingMessageBytes;
 
     /// <summary>
@@ -162,10 +166,16 @@ public sealed class GrainWireClientOptions
     /// </summary>
     public Action<UserChannel>? OnUserChannel { get; set; }
 
-    /// <summary>Returns a checked copy, so later changes to these options do not affect a running client.</summary>
+    /// <summary>
+    /// The most bytes that may wait for the app, and in each room for a missing event: a few of the largest messages, so
+    /// that one of them never fills it alone.
+    /// </summary>
+    internal long MaxWaitingBytes => 16L * MaxIncomingMessageBytes;
+
     /// <summary>The time of day, which goes on while the device sleeps. Tests put their own clock here.</summary>
     internal TimeProvider TimeOfDay { get; set; } = TimeProvider.System;
 
+    /// <summary>Returns a checked copy, so later changes to these options do not affect a running client.</summary>
     internal GrainWireClientOptions Validated()
     {
         GrainWireClientOptions copy = (GrainWireClientOptions)MemberwiseClone();

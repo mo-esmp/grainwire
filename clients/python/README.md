@@ -80,9 +80,10 @@ remove()  # on(...) returns a function that takes the handler away again
 - **Handlers that miss nothing.** `room = await client.join(...)` returns with the first snapshot. Handlers added
   right behind it, before the next `await`, miss no event, and `on_snapshot` is called with the snapshot the room
   has. When you must wait for something first, add them in `join(..., handlers=lambda room: room.on(...))`.
-- **Handlers that are too slow.** When 1,000 calls wait (`max_pending_handler_calls`), a room skips ahead: it calls
-  no handlers for its events until half of them are done, and then goes on from a fresh snapshot, as after a
-  reconnect. Kept events are not lost: they are replayed before that snapshot.
+- **Handlers that are too slow.** When 1,000 calls wait (`max_pending_handler_calls`), or calls for 16 MiB of
+  messages (16 times `max_incoming_message_bytes`), a room skips ahead: it calls no handlers for its events until half
+  of them are done, and then goes on from a fresh snapshot, as after a reconnect. Kept events are not lost: they are
+  replayed before that snapshot.
 - **A handler that blocks** (`time.sleep`, a long calculation) blocks the whole event loop, the client with it. Move
   such work to `asyncio.to_thread`.
 - **A handler that raises** stops neither the other handlers nor the client. The error goes to the logger
@@ -169,6 +170,7 @@ All times are in seconds.
 | `command_qos` | 1 | The MQTT QoS requests are published with: 1 or 2 |
 | `inbox_qos` | 0 | The MQTT QoS the inbox is subscribed with: 0, 1 or 2 |
 | `max_pending_handler_calls` | 1000 | How many handler calls may wait. See [Handlers](#handlers) |
+| `max_incoming_message_bytes` | 1,048,576 | The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view or an event can grow past 1 MiB: what does not fit comes again with each join if the room keeps it. What waits for a slow handler has 16 times as many bytes at most, and so have the events of a room that wait for a missing one |
 | `on_handler_error` | the logger `grainwire` | Called with what a handler raises |
 
 Leave the two QoS options alone unless you have a reason: a higher level costs more packets and adds no guarantee across

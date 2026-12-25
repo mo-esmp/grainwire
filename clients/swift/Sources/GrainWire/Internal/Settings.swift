@@ -22,9 +22,14 @@ struct Settings: Sendable {
     let commandQoS: Int
     let inboxQoS: Int
     let maxPendingHandlerCalls: Int
+    let maxIncomingMessageBytes: Int
     let onHandlerError: @Sendable (any Error) -> Void
     let encoder: JSONEncoder
     let decoder: JSONDecoder
+
+    /// The most bytes that may wait for the app, and in each room for a missing event: a few of the largest messages, so that
+    /// one of them never fills it alone.
+    var maxWaitingBytes: Int { 16 * maxIncomingMessageBytes }
 
     init(url: URL, token: TokenProvider?, options: GrainWireOptions) throws {
         guard ["ws", "wss"].contains(url.scheme?.lowercased()), url.host()?.isEmpty == false else {
@@ -40,6 +45,10 @@ struct Settings: Sendable {
             throw GrainWireError.invalidArgument(
                 "maxPendingHandlerCalls must be positive, not \(options.maxPendingHandlerCalls)")
         }
+        guard 4_096...268_435_460 ~= options.maxIncomingMessageBytes else {
+            throw GrainWireError.invalidArgument(
+                "maxIncomingMessageBytes must be 4096 to 268435460, not \(options.maxIncomingMessageBytes)")
+        }
         self.url = url
         self.token = token
         username = options.username
@@ -54,6 +63,7 @@ struct Settings: Sendable {
         commandQoS = options.commandQoS
         inboxQoS = options.inboxQoS
         maxPendingHandlerCalls = options.maxPendingHandlerCalls
+        maxIncomingMessageBytes = options.maxIncomingMessageBytes
         onHandlerError = options.onHandlerError
         encoder = options.encoder
         decoder = options.decoder

@@ -56,7 +56,7 @@ public sealed class GrainWireClient : IAsyncDisposable
     {
         Options = options.Validated();
         ClientId = Options.ClientId!;
-        Callbacks = new CallbackQueue(Options.MaxPendingHandlerCalls, Options.OnHandlerError);
+        Callbacks = new CallbackQueue(Options.MaxPendingHandlerCalls, Options.MaxWaitingBytes, Options.OnHandlerError);
         _reconnectDelay = Options.ReconnectDelay;
 
         _endpoint = Wire.Endpoint(Options.Url, Options.Format);

@@ -168,7 +168,7 @@ parameter included.
 | `RoomError` (`code`, `reason`) | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
 | `OutcomeUnknownError` | No reply in time, or before the client was closed. The command may or may not have been applied. |
 | `NotConnectedError` | Not sent: there is no connection right now, or, for `send()`, the room has not been joined again yet. |
-| `NotSentError` | Not sent, and trying again would not help: the server takes no message at the QoS of `commandQos`. Nothing changed. |
+| `NotSentError` | Not sent, and trying again would not help at once: the server takes no message at the QoS of `commandQos`, or 1,000 messages are waiting for a slow network already. Nothing changed. |
 | `RoomClosedError` | The room is closed for this client. |
 
 ## Options
@@ -186,6 +186,7 @@ parameter included.
 | `reconnectDelayMs` / `maxReconnectDelayMs` | 500 / 15000 | Reconnect back-off: the wait doubles from the first value up to the second, and starts again once a connection has lasted as long as the second, or when the server closed it because its token expired |
 | `commandQos` | 1 | The MQTT QoS requests are published with: 1 or 2 |
 | `inboxQos` | 0 | The MQTT QoS the inbox is subscribed with: 0, 1 or 2. The server may grant less |
+| `maxIncomingMessageBytes` | 1,048,576 | The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view or an event can grow past 1 MiB: what does not fit comes again with each join if the room keeps it. The events of a room that wait for a missing one have 16 times as many bytes at most |
 | `format` | `"json"` | The format to ask the server for: `"json"` or `"msgpack"`. See [MessagePack](#messagepack) |
 
 Leave `commandQos` and `inboxQos` alone unless you have a reason. An MQTT QoS level holds inside

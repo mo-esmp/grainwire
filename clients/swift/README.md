@@ -75,7 +75,8 @@ order. They run on Swift's own threads; a handler that changes the screen is mar
   `join` returns work too, but miss the events that arrive in between. `onSnapshot` is always called with the state there
   is.
 - **A slow handler holds up the calls after it, not the connection.** Once 1,000 calls wait (`maxPendingHandlerCalls`),
-  a room calls no handlers until yours have caught up, and then goes on from a fresh snapshot, as after a reconnect.
+  or calls for 16 MiB of messages (16 times `maxIncomingMessageBytes`), a room calls no handlers until yours have caught up,
+  and then goes on from a fresh snapshot, as after a reconnect.
 - **`request` can return before your handler of the event it caused has run**: the event waits its turn in the queue.
 - **Each `on...` returns a `HandlerRegistration`**: call its `remove()` to remove the handler. Letting go of it does not.
 - **What a handler throws** goes to `onHandlerError`, and the client carries on. Without that option it is written to the
@@ -221,6 +222,7 @@ again before each reconnect.
 | `connectTimeout` | 10 s | How long a connection attempt may take, the token included |
 | `commandQoS` | 1 | The MQTT QoS requests are published with: 1 or 2 |
 | `inboxQoS` | 0 | The MQTT QoS the inbox is subscribed with: 0, 1 or 2 |
+| `maxIncomingMessageBytes` | 1,048,576 | The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view or an event can grow past 1 MiB: what does not fit comes again with each join if the room keeps it. What waits for a slow handler has 16 times as many bytes at most, and so have the events of a room that wait for a missing one |
 
 On Apple's systems an attempt that the server refuses, or whose certificate is not trusted, ends only after `connectTimeout`
 and as timed out: the system keeps such a connection waiting for a better network. On Linux it ends at once.

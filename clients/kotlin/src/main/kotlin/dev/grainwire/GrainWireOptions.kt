@@ -62,6 +62,13 @@ public class GrainWireOptions {
     public var inboxQos: Int = 0
 
     /**
+     * The largest MQTT packet the client accepts, which bounds the largest snapshot, event or reply: 4,096 to 268,435,460
+     * bytes. The server is told the limit. A larger packet ends the connection, and the client reconnects. The messages that
+     * wait for a slow app have 16 times as many bytes at most, and so have the events of a room that wait for a missing one.
+     */
+    public var maxIncomingMessageBytes: Int = 1_048_576
+
+    /**
      * Where the app's handlers run, one at a time and in order: `Dispatchers.Main` in an Android app that changes its
      * screen in them. An `Executor` becomes a dispatcher with `asCoroutineDispatcher()`. A dispatcher that would run them at
      * once, on the thread that hands them over, does not hold up the client: they run on background threads then.

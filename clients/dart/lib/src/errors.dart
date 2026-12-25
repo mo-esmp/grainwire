@@ -53,7 +53,8 @@ final class NotConnectedException extends GrainWireException {
 }
 
 /// The request was not sent, and sending it again at once would not help: the server takes no message at the MQTT QoS
-/// of `commandQos`, or too many requests are waiting for their reply already. Nothing changed.
+/// of `commandQos`, or too many requests are waiting for their reply already, or too many messages for a slow
+/// connection. Nothing changed.
 final class NotSentException extends GrainWireException {
   /// Creates the exception.
   const NotSentException(super.message);
