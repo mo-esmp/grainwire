@@ -547,7 +547,7 @@ public class RoomPersistenceTests(ClusterFixture fixture)
     public async Task After_a_restart_nobody_is_removed_before_a_fresh_grace_period_has_passed()
     {
         FakeGateway gateway = NewGateway();
-        (RoomAddress room, string _, string _) = await AliceAndBob(gateway, "pquick");
+        (RoomAddress room, string _, string _) = await AliceAndBob(gateway, "pshort-grace");
         await Reactivate(gateway, room);
 
         // The room is active again but knows no connections: everyone is "reconnecting".

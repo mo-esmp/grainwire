@@ -50,6 +50,22 @@ public static class NightjarServerHost
             OnPrepareResponse = file => file.Context.Response.Headers.CacheControl = "no-cache",
         });
         app.MapGrainWire();
+        if (!app.Environment.WebRootFileProvider.GetFileInfo("index.html").Exists)
+        {
+            // A fresh clone has no page yet, and an empty browser window does not say so.
+            app.Logger.LogWarning("{Help}", NoPage);
+            app.MapGet("/", () => Results.Text(NoPage, statusCode: StatusCodes.Status503ServiceUnavailable));
+        }
+
         return app;
     }
+
+    private const string NoPage = """
+        The page of the heist has not been built yet. Stop the server, run these two lines in the repository's root
+        (they need Node.js), and start it again:
+
+          (cd clients/ts && npm ci && npm run build)
+          (cd samples/Nightjar/Nightjar.WebClient && npm ci && npm run build)
+
+        """;
 }

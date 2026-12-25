@@ -554,19 +554,23 @@ public class RoomCoreTests(ClusterFixture fixture)
     {
         FakeGateway silent = NewGateway();
         FakeGateway alive = NewGateway();
-        RoomAddress room = Rooms.New("quick");
+        RoomAddress room = Rooms.New("short-lease");
         await silent.Join(room, "alice", "a1");
         await alive.Join(room, "bob", "b1", create: false);
 
         DateTime deadline = DateTime.UtcNow.AddSeconds(5);
-        while (!alive.For("b1").Any(e => e.Type == Wire.Types.Presence && e.Data.GetProperty("status").GetString() == "reconnecting"))
+        bool told = false;
+        while (!told)
         {
             Assert.True(DateTime.UtcNow < deadline, "bob was never told that alice is reconnecting");
-            await alive.Renew(room, ("b1", "bob"));
+            RenewReply renewed = await alive.Renew(room, ("b1", "bob"));
+
+            // When the machine stalls for longer than the lease, the room gives up both gateways, and bob, whose gateway
+            // comes back, is told by the snapshot he gets then.
+            told = StatusesOf("alice", alive.For("b1")).Contains("reconnecting")
+                || renewed.Snapshots.Any(s => s.Snapshot.Members.Any(m => m.Player == "alice" && m.Status == PresenceStatus.Reconnecting));
             await Task.Delay(100);
         }
-
-        Assert.Equal("alice", alive.For("b1").First(e => e.Type == Wire.Types.Presence).Data.GetProperty("player").GetString());
     }
 
     private static List<string?> StatusesOf(string player, List<Delivered> events) =>

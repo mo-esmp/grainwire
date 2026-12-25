@@ -1,5 +1,6 @@
 // A jointed figure built from simple solids, posed by code. Also used, in marble, for the statue.
 import * as THREE from "three";
+import { solid } from "./kit";
 
 type Material = THREE.MeshStandardMaterial;
 
@@ -264,5 +265,5 @@ export function wingedStatue(mat: THREE.Material) {
         feather.position.set(-Math.sin(rot) * L * 0.46 + s * i * 0.012, Math.cos(rot) * L * 0.46 - i * 0.028, row * 0.034 - i * 0.008);
       }
   }
-  return g;
+  return solid(g);
 }

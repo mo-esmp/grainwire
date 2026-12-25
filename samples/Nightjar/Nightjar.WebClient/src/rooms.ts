@@ -3,7 +3,7 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import type { World } from "./heist";
-import { ease } from "./kit";
+import { ease, solid } from "./kit";
 import type { Builder, Kit, Point, RoomSet } from "./kit";
 import * as T from "./textures";
 
@@ -56,7 +56,7 @@ export function lark(M: Kit["M"]) {
   // the key that winds it up
   part(new THREE.CylinderGeometry(0.014, 0.014, 0.16, 8), 0.2, 0.24, 0, [1, 1, 1], 0, Math.PI / 2, M.brass);
   part(new THREE.TorusGeometry(0.05, 0.014, 8, 20), 0.31, 0.24, 0, [1, 1, 1], 0, 0, M.brass);
-  return bird;
+  return solid(bird);
 }
 
 // ---------------------------------------------------------------- the cloakroom
@@ -321,6 +321,7 @@ export function createHall(kit: Kit) {
     knob.position.set(-s * 0.88, 1.35, 0.1);
     g.add(knob);
     g.traverse((o) => void (o.castShadow = o.receiveShadow = true));
+    solid(g);
     g.position.set(s * 0.99, 0, 5.86);
     root.add(g);
     return g;

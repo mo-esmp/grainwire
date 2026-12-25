@@ -4,7 +4,7 @@ import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.j
 import { wingedStatue } from "./figure";
 import { Camera } from "./heist";
 import type { World } from "./heist";
-import { aimAt, ease, PHOS, TALL } from "./kit";
+import { aimAt, ease, PHOS, solid, TALL } from "./kit";
 import type { Kit, Put, RoomSet } from "./kit";
 import type { PictureView } from "./nightjar.contract";
 import { rng } from "./random";
@@ -136,6 +136,7 @@ export function createGallery(kit: Kit) {
       m.castShadow = m.receiveShadow = true;
       g.add(m);
     }
+    solid(g);
     g.position.set(x, 4.8, -6.27);
     root.add(g);
     return g;
@@ -160,6 +161,7 @@ export function createGallery(kit: Kit) {
     leaf.add(k);
   }
   leaf.traverse((o) => void (o.castShadow = o.receiveShadow = true));
+  solid(leaf);
   leaf.position.set(-8.2, 0, -4.39);
   root.add(leaf);
   const led = new THREE.Mesh(new RoundedBoxGeometry(0.06, 0.2, 0.12, 1, 0.02), new THREE.MeshBasicMaterial());
@@ -219,6 +221,7 @@ export function createGallery(kit: Kit) {
     const halo = new THREE.Mesh(new THREE.PlaneGeometry(w + 1.3, h + 1.2), glowMat);
     halo.position.set(0, 0.08, 0.02);
     g.add(halo);
+    solid(g, canvas, halo);
     g.position.set(x, y, z);
     g.rotation.y = ry;
     root.add(g);
@@ -256,8 +259,8 @@ export function createGallery(kit: Kit) {
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
     vm(new THREE.CapsuleGeometry(0.055, 0.24, 4, 10), M.steel, 0.27, Math.sin(a) * 0.74, Math.cos(a) * 0.74, a + Math.PI / 2);
-    vm(new THREE.CylinderGeometry(0.06, 0.06, 0.22, 12), M.brass, -0.05, Math.sin(a) * 1.3, Math.cos(a) * 1.3, a + Math.PI / 2).visible =
-      i % 2 === 0;
+    if (i % 2 === 0)
+      vm(new THREE.CylinderGeometry(0.06, 0.06, 0.22, 12), M.brass, -0.05, Math.sin(a) * 1.3, Math.cos(a) * 1.3, a + Math.PI / 2);
   }
   vm(new THREE.TorusGeometry(0.95, 0.05, 10, 60), M.brass, -0.21, 0, 0, 0, Math.PI / 2);
   vm(new THREE.CylinderGeometry(0.62, 0.62, 0.06, 48), M.steel, -0.21, 0, 0, 0, 0, Math.PI / 2);
@@ -282,6 +285,8 @@ export function createGallery(kit: Kit) {
     add(new THREE.CylinderGeometry(0.11, 0.11, 0.12, 24), M.steel, 0, 0, Math.PI / 2);
     add(new THREE.CylinderGeometry(0.05, 0.05, 0.5, 14), M.steel, 0, 0, Math.PI / 2).position.x = -0.2;
   }
+  solid(wheel);
+  solid(vd, wheel);
   // inside the vault
   for (const z of [1.75, 5.45]) box(3.6, 4, 0.1, M.concrete, -10.2, 2, z);
   box(0.1, 4, 3.8, M.concrete, -12, 2, 3.6);
@@ -721,10 +726,8 @@ export function createGallery(kit: Kit) {
     beamLight.target.position.copy(to);
     beamLight.intensity = live ? 60 : 0;
     camLed.material.color.set(w.looped ? 0x3a3f3a : close ? 0xff3b20 : PHOS).multiplyScalar(w.looped ? 1 : 3);
-    // A light that is off still costs time in every pixel, so it is switched out of the scene.
-    gold.visible = hoard.visible = swing > 0.01;
-    gold.intensity = 190 * swing;
-    hoard.intensity = 11 * swing;
+    gold.intensity = swing > 0.01 ? 190 * swing : 0;
+    hoard.intensity = swing > 0.01 ? 11 * swing : 0;
     for (const p of pictures) {
       p.mat.emissiveIntensity = 0.02 + 0.48 * lit;
       p.halo.material.opacity = lit * 0.55;

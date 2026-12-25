@@ -19,6 +19,9 @@ public sealed class NightjarServerFixture : IAsyncLifetime
     /// <summary>The server's WebSocket address for GrainWire connections.</summary>
     public string MqttUrl => $"ws://127.0.0.1:{_httpPort}/mqtt";
 
+    /// <summary>The address of the page, which is not there: nobody has built it for the tests.</summary>
+    public Uri PageUrl => new($"http://127.0.0.1:{_httpPort}/");
+
     public async Task InitializeAsync()
     {
         _app = NightjarServerHost.Build(["--environment", Environments.Production], builder =>
