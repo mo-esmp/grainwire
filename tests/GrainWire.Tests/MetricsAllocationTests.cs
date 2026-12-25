@@ -87,20 +87,30 @@ public sealed class MetricsAllocationTests(ITestOutputHelper output)
             contexts[i] = new FakeGrainContext(new RoomAddress("chess", $"r{i}").ToGrainId());
         }
 
+        // The heap is that of the whole process: what an earlier test left behind can go between two counts, and make the
+        // rooms look smaller than nothing. That spoils one measurement, and the middle one of three is right.
+        double[] measured = [BytesPerRoom(contexts), BytesPerRoom(contexts), BytesPerRoom(contexts)];
+        output.WriteLine($"Bytes per room in the table: {string.Join(", ", measured.Select(bytes => $"{bytes:F1}"))}");
+        double perRoom = measured.Order().ElementAt(1);
+
+        Assert.InRange(perRoom, 1, 256);
+    }
+
+    // Not inlined: the table of one measurement is garbage by the next.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static double BytesPerRoom(FakeGrainContext[] contexts)
+    {
         RoomTable table = new();
         long before = GC.GetTotalMemory(forceFullCollection: true);
-        for (int i = 0; i < Rooms; i++)
+        foreach (FakeGrainContext context in contexts)
         {
-            table.Add(new RoomSummary(contexts[i], "chess", stored: true, activeSince: 1));
+            table.Add(new RoomSummary(context, "chess", stored: true, activeSince: 1));
         }
 
         long after = GC.GetTotalMemory(forceFullCollection: true);
         GC.KeepAlive(table);
         GC.KeepAlive(contexts);
-        double perRoom = (after - before) / (double)Rooms;
-        output.WriteLine($"Bytes per room in the table: {perRoom:F1}");
-
-        Assert.InRange(perRoom, 1, 256);
+        return (after - before) / (double)contexts.Length;
     }
 
     /// <summary>What a request was before it could be measured: its topic, its payload and the link to the next one.</summary>
