@@ -100,6 +100,11 @@ picture**: no shadows, no reflections in the floors, no glow around the lights. 
 computer that stays too slow although the picture is less sharp gets it by itself, unless the player has set it. Both
 settings are kept in the browser.
 
+The agent's picture is drawn about 60 times a second, the hacker's desk about 30 times. Every room has the same number of
+lights, dark ones included, because a shader is built for one number of lights, and Safari draws nothing while it builds
+one. So all rooms share about 30 shaders, which are built before the heist begins. In a change to a room, make a light
+dark and do not take it out of the scene.
+
 On a phone held upright the hacker's desk fits on the screen: the needle becomes a bar over the map, and the cameras are
 behind a tab.
 

@@ -69,7 +69,64 @@ export function aimAt(cone: THREE.Object3D, from: THREE.Vector3, to: THREE.Vecto
   cone.quaternion.setFromUnitVectors(down, to.clone().sub(from).normalize());
 }
 
+/**
+ * Merges the pieces of a thing that do not move against each other, so that it is drawn at once for each material and not
+ * piece by piece. What is named in `apart` stays as it is.
+ */
+export function solid<O extends THREE.Object3D>(thing: O, ...apart: THREE.Object3D[]): O {
+  thing.updateMatrixWorld(true);
+  const toThing = thing.matrixWorld.clone().invert(),
+    alike = new Map<string, THREE.Mesh[]>();
+  const gather = (o: THREE.Object3D): void => {
+    if (apart.includes(o)) return;
+    if (o instanceof THREE.Mesh) {
+      const key = [(o.material as THREE.Material).uuid, o.castShadow, o.receiveShadow, o.layers.mask, o.renderOrder].join();
+      alike.set(key, [...(alike.get(key) ?? []), o]);
+    }
+    o.children.forEach(gather);
+  };
+  gather(thing);
+  for (const pieces of alike.values()) {
+    const [first] = pieces;
+    if (pieces.length < 2) continue;
+    const indexed = pieces.every((piece) => piece.geometry.index);
+    const whole = new THREE.Mesh(
+      mergeGeometries(
+        pieces.map((piece) => {
+          const g = indexed || !piece.geometry.index ? piece.geometry.clone() : piece.geometry.toNonIndexed();
+          return g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(toThing, piece.matrixWorld));
+        }),
+      ),
+      first!.material,
+    );
+    whole.castShadow = first!.castShadow;
+    whole.receiveShadow = first!.receiveShadow;
+    whole.layers.mask = first!.layers.mask;
+    whole.renderOrder = first!.renderOrder;
+    for (const piece of pieces) piece.removeFromParent();
+    thing.add(whole);
+  }
+  return thing;
+}
+
+/**
+ * Three.js works out in full what each light does to each point, also for a light that is dark or does not reach it. These
+ * two places in its shaders make it skip such a light, so that dark lights cost next to nothing (see `createScene`).
+ */
+function skipDarkLights(): void {
+  const { ShaderChunk } = THREE;
+  ShaderChunk.lights_fragment_begin = ShaderChunk.lights_fragment_begin.replaceAll(
+    "\t\tRE_Direct( directLight,",
+    "\t\tif ( directLight.visible ) RE_Direct( directLight,",
+  );
+  ShaderChunk.lights_pars_begin = ShaderChunk.lights_pars_begin.replace(
+    /(void getDirectionalLightInfo[^}]*light\.visible = )true;/,
+    "$1( light.color != vec3( 0.0 ) );",
+  );
+}
+
 export function createKit(scene: THREE.Scene) {
+  skipDarkLights();
   // ---- materials
   const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(o),
     stone = T.marble();
@@ -297,6 +354,7 @@ export function createKit(scene: THREE.Scene) {
         );
         edge.position.y = 1;
         g.add(edge);
+        solid(g);
         g.position.set(x, 0, z);
         g.rotation.y = alongX ? 0 : Math.PI / 2;
         root.add(g);

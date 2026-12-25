@@ -1,4 +1,5 @@
-﻿using System.Text.Json;
+﻿using System.Net;
+using System.Text.Json;
 using GrainWire.Tests.Support;
 using NightjarSample.Contracts;
 using NightjarSample.Server;
@@ -61,6 +62,16 @@ public sealed class NightjarServerTests(NightjarServerFixture server) : IAsyncLi
     private static T DataOf<T>(JsonElement message) => message.GetProperty("d").Deserialize<T>(s_web)!;
 
     private static string WireOf(TestClient client) => string.Join("\n", client.Inbox().Select(message => message.GetRawText()));
+
+    [Fact]
+    public async Task A_server_without_its_page_says_how_to_build_it()
+    {
+        using HttpClient http = new() { Timeout = TimeSpan.FromSeconds(20) };
+        using HttpResponseMessage response = await http.GetAsync(server.PageUrl);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Contains("npm ci && npm run build", await response.Content.ReadAsStringAsync());
+    }
 
     [Fact]
     public async Task Two_players_find_the_key_card_and_neither_connection_ever_carried_the_others_secret()

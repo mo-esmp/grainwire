@@ -221,8 +221,32 @@ export function createScene(canvas: HTMLCanvasElement) {
   composer.addPass(new OutputPass());
   composer.addPass(grade);
 
-  const shadowy: THREE.Light[] = [];
-  scene.traverse((o) => o instanceof THREE.Light && o.castShadow && shadowy.push(o));
+  // ---- how many lights there are
+  // A shader is built for one number of lights of each kind. Built anew for every room and every light that comes on, there
+  // were some 290 of them, and Safari draws nothing while it builds one. So the number is always that of the room with the
+  // most: the other rooms get dark lights in addition, and a light that is off is dark instead of gone. `kit` makes the
+  // shaders skip a dark light.
+  const kindOf = (light: THREE.Light) => light.type + (light.castShadow ? " with a shadow" : "");
+  const lightsOf = (root: THREE.Object3D) => {
+    const kinds = new Map<string, THREE.Light[]>();
+    root.traverse((o) => {
+      if (o instanceof THREE.Light) kinds.set(kindOf(o), [...(kinds.get(kindOf(o)) ?? []), o]);
+    });
+    return kinds;
+  };
+  const own = new Map(sets.map((set) => [set, lightsOf(set.root)]));
+  const spares = new Map<string, THREE.Light[]>();
+  for (const [kind, lights] of [...own.values()].flatMap((kinds) => [...kinds]))
+    while ((spares.get(kind)?.length ?? 0) < lights.length) {
+      const spare = lights[0]!.clone();
+      spare.intensity = 0;
+      if (spare instanceof THREE.SpotLight || spare instanceof THREE.DirectionalLight) spare.shadow.mapSize.set(4, 4);
+      scene.add(spare);
+      spares.set(kind, [...(spares.get(kind) ?? []), spare]);
+    }
+
+  const shadowy: (THREE.SpotLight | THREE.DirectionalLight)[] = [];
+  scene.traverse((o) => (o instanceof THREE.SpotLight || o instanceof THREE.DirectionalLight) && o.castShadow && shadowy.push(o));
 
   let width = 4,
     height = 4,
@@ -271,6 +295,7 @@ export function createScene(canvas: HTMLCanvasElement) {
   function enter(set: RoomSet): void {
     if (set !== shown) {
       for (const other of sets) other.root.visible = other === set;
+      for (const [kind, lights] of spares) lights.forEach((light, i) => (light.visible = i >= (own.get(set)!.get(kind)?.length ?? 0)));
       shown = set;
       shadowsDone = false;
     }
@@ -284,16 +309,16 @@ export function createScene(canvas: HTMLCanvasElement) {
       const here = g.room !== undefined && setOf(g.room) === set;
       g.body.root.visible = g.torchBody.visible = g.spot.visible = here;
       g.cone.visible = here && g.room !== "corridor";
-      // A light that is off still costs time in every pixel, but the first torch stays: taking lights in and out makes the
-      // graphics card change its programs.
-      g.torch.visible = here || g === guards[0];
-      if (!here) g.torch.intensity = 0;
-      else g.torch.intensity = g.torch.userData.now as number;
+      g.torch.intensity = here ? (g.torch.userData.now as number) : 0;
     }
   }
 
-  // Shadow maps are drawn once per frame and shared by the mirror and the main picture.
-  function shadows() {
+  // Shadow maps are drawn once per frame and shared by the mirror and the main picture. A dark light needs none, but
+  // its shader wants a map to be there. The moon shines on a whole room, so its map costs the most, and nothing in its light
+  // moves fast: `moon` says whether to draw it.
+  function shadows(moon = true) {
+    for (const light of shadowy)
+      light.shadow.autoUpdate = !light.shadow.map || (light.intensity > 0 && (moon || light instanceof THREE.SpotLight));
     gl.shadowMap.autoUpdate = false;
     gl.shadowMap.needsUpdate = !shadowsDone;
     shadowsDone = true;
@@ -315,7 +340,7 @@ export function createScene(canvas: HTMLCanvasElement) {
       .multiply(c.projectionMatrix)
       .multiply(c.matrixWorldInverse);
     ground.visible = false;
-    shadows();
+    shadows(false);
     gl.setRenderTarget(mirror.rt);
     gl.clear();
     gl.render(scene, c);
@@ -388,13 +413,11 @@ export function createScene(canvas: HTMLCanvasElement) {
       const bright = ease(lit.get(each)!, w.alarm ? 0 : w.escape ? 0.45 : each.isLit(w) ? 1 : 0, 9, dt);
       lit.set(each, bright);
       for (const l of each.lamps) {
-        l.visible = bright > 0.01;
-        l.intensity = l.userData.power * bright * flick;
+        l.intensity = bright > 0.01 ? l.userData.power * bright * flick : 0;
       }
       each.sirens.forEach(({ light, cone, dome }, i) => {
         const turn = t * 2.6 + i * 2.4;
-        light.visible = red > 0.01;
-        light.intensity = 250 * red;
+        light.intensity = red > 0.01 ? 250 * red : 0;
         light.target.position.set(light.position.x + Math.cos(turn) * 5, 0.9, light.position.z + Math.sin(turn) * 5);
         aimAt(cone, light.position, light.target.position);
         cone.visible = red > 0.03;
@@ -489,7 +512,7 @@ export function createScene(canvas: HTMLCanvasElement) {
       cloakroom.number(view?.tickets ?? []);
     },
 
-    /** Draws the agent's picture. */
+    /** Draws the agent's picture. The reflection and the moon's shadows take turns. */
     render() {
       if (frameNo % 2 && !simple) mirrored();
       shadows();
@@ -514,28 +537,14 @@ export function createScene(canvas: HTMLCanvasElement) {
       shown = undefined;
     },
 
-    /** Prepares the shaders for every light state ahead of time, so that neither a new room nor the first alarm stutters. */
+    /** Builds the shaders of every room ahead of time, so that no new room stutters. */
     async warm() {
-      const last = shown;
-      for (const set of sets)
-        for (const [on, alarm, second] of [
-          [true, false, false],
-          [false, true, false],
-          [true, true, false],
-          [false, false, false],
-          [true, false, true],
-        ] as const) {
-          if (second && set !== hall) continue;
-          for (const other of sets) other.root.visible = other === set;
-          for (const l of set.lamps) l.visible = on;
-          for (const { light } of set.sirens) light.visible = alarm;
-          guards[1]!.torch.visible = second;
-          void gl.compileAsync(scene, view).catch(() => {});
-          // One state at a time: the page goes on drawing in between.
-          await new Promise((resolve) => setTimeout(resolve, 30));
-          shown = undefined;
-        }
-      if (last && now) enter(setOf(now.room)!);
+      if (!shown) enter(gallery);
+      // The shaders for a picture that goes through the composer are not those for one that goes straight to the page.
+      gl.setRenderTarget(composer.renderTarget1);
+      const built = gl.compileAsync(scene, view);
+      gl.setRenderTarget(null);
+      await built.catch(() => {});
     },
 
     /** Draws one of the three security cameras into a corner of the canvas, and copies it from there. */
