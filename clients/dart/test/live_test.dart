@@ -43,6 +43,7 @@ Future<GrainWireClient> open(
   int retryInterval = 3000,
   int reconnectDelay = 100,
   int maxReconnectDelay = 500,
+  int maxIncomingMessageBytes = 1048576,
   int qos = -1,
 }) async {
   final client = await GrainWireClient.connect(
@@ -56,6 +57,7 @@ Future<GrainWireClient> open(
     retryInterval: Duration(milliseconds: retryInterval),
     reconnectDelay: Duration(milliseconds: reconnectDelay),
     maxReconnectDelay: Duration(milliseconds: maxReconnectDelay),
+    maxIncomingMessageBytes: maxIncomingMessageBytes,
     commandQos: qos < 0 ? 1 : qos,
     inboxQos: qos < 0 ? 0 : qos,
   );
@@ -591,6 +593,20 @@ void main() {
     ]);
     expect(first.user, isNotNull);
     expect(second.user, isNotNull);
+  });
+
+  test('C42: reconnects and goes on after a message larger than it accepts', () async {
+    final player = 'user-${newId()}';
+    final client = await open(player, maxIncomingMessageBytes: 4096);
+    final room = await client.join('counter', newId(), create: true);
+    final states = <ClientState>[];
+    client.onStateChange(states.add);
+
+    // The server does not keep it. One that it keeps would come again with every snapshot.
+    expect(await notify(player, 'g1', keep: false, pad: 5000), 'Sent');
+    await until(() => states.length == 2, 'a new connection');
+    expect(states, [ClientState.reconnecting, ClientState.connected]);
+    expect(await room.request('add', {'amount': 1}), 1);
   });
 
   test('C23: gives a new client the notices kept while the user had nothing open, before live ones', () async {

@@ -26,8 +26,9 @@ final class _MqttConnection implements TransportConnection {
       ..autoReconnect = false
       ..keepAlivePeriod = _request.keepAlive.inSeconds
       ..disconnectOnNoResponsePeriod = _pingTimeout
-      ..connectionMessage = MqttConnectMessage()
+      ..connectionMessage = ConnectMessage(() => _client.limitPackets(_request.largestPacket, _tooLarge))
           .withClientIdentifier(_request.clientId)
+          .withMaximumMessageSize(_request.largestPacket)
           .keepAliveFor(_request.keepAlive.inSeconds)
           .startClean()
       ..onDisconnected = _disconnected;
@@ -43,17 +44,20 @@ final class _MqttConnection implements TransportConnection {
   bool _ending = false;
   bool _ended = false;
 
+  /// Set when the server went over the largest packet.
+  ConnectException? _broken;
+
   @override
   Future<Accepted> open(String username, String? password) async {
     try {
       await _client.connect(username, password);
     } on Exception catch (error) {
-      throw _refusal() ?? ConnectException('Could not connect: $error');
+      throw _broken ?? _refusal() ?? ConnectException('Could not connect: $error');
     }
 
     final status = _client.connectionStatus;
     if (_ended || status == null || status.state != MqttConnectionState.connected) {
-      throw _refusal() ?? const ConnectException('The connection was closed while connecting.');
+      throw _broken ?? _refusal() ?? const ConnectException('The connection was closed while connecting.');
     }
 
     _open = true;
@@ -100,6 +104,9 @@ final class _MqttConnection implements TransportConnection {
   }
 
   @override
+  int get unacknowledged => _client.unacknowledged;
+
+  @override
   Future<void> ping() {
     final answered = Completer<void>();
     _client.pongCallback = () {
@@ -127,6 +134,19 @@ final class _MqttConnection implements TransportConnection {
       final bytes = payload.payload.message;
       if (bytes != null) _request.onMessage(Uint8List.sublistView(bytes.buffer.asUint8List(), 0, bytes.length));
     }
+  }
+
+  /// The server sent a packet that is larger than the client accepts. What came before it is given to the client.
+  void _tooLarge(int size) {
+    _broken = ConnectException(
+      'The server sent a message of $size bytes, and maxIncomingMessageBytes is ${_request.largestPacket}.',
+    );
+    Timer.run(() {
+      if (_ended) return;
+      final wasOpen = _open;
+      close();
+      if (wasOpen) _request.onClosed(null);
+    });
   }
 
   /// The library reports the end of a connection that the server closed twice: when the socket has closed, and when it

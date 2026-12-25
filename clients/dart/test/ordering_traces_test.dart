@@ -33,6 +33,7 @@ EventMessage eventOf(Json event) => EventMessage(
   se: event['se'] as String,
   seq: event['seq'] as int,
   h: event['h'] as int?,
+  size: event['bytes'] as int? ?? 0,
 );
 
 SnapshotMessage snapshotOf(Json snapshot) => SnapshotMessage(
@@ -63,6 +64,7 @@ void run(Json trace) {
       syncInterval: options['syncIntervalMs'] as int? ?? 15000,
       syncRetry: options['syncRetryMs'] as int? ?? 2000,
       maxBuffered: options['maxBuffered'] as int? ?? 2000,
+      maxBufferedBytes: options['maxBufferedBytes'] as int? ?? 16777216,
     ),
     0,
   );

@@ -16,7 +16,11 @@ final class Room {
     : key = '$type/$id',
       _rejoinDelay = _client._settings.reconnectDelay,
       _engine = OrderingEngine(
-        OrderingOptions(gapWait: _client._settings.gapWait, syncInterval: _client._settings.syncInterval),
+        OrderingOptions(
+          gapWait: _client._settings.gapWait,
+          syncInterval: _client._settings.syncInterval,
+          maxBufferedBytes: 16 * _client._settings.maxIncomingMessageBytes,
+        ),
         _client._clock(),
       );
 
@@ -43,6 +47,9 @@ final class Room {
   final Handlers<void Function(ClosedInfo)> _closedHandlers = Handlers();
   Object? _view;
   List<Member> _members = const [];
+
+  /// The least those members take in a message.
+  int _membersSize = 0;
   Member? _you;
   ClosedReason? _closedReason;
 
@@ -322,11 +329,12 @@ final class Room {
         // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say).
         _retryRejoinLater();
       }
-    } on NotSentException {
+    } on GrainWireException {
       // This connection will never take the join: its QoS is more than the server accepts. Another try on it could not
       // succeed, and each one would make a new request only to fail it. The room stays as it is, and the next
       // connection, whose server may accept more, joins again.
-    } on GrainWireException {
+      if (_client._neverSent() != null) return;
+
       // No reply in time. If the connection is gone, the reconnect joins again; if it is up, the room tries again later.
       _retryRejoinLater();
     }
@@ -471,6 +479,7 @@ final class Room {
     final ApplySnapshot(:snapshot, :replayed, :historyGap) = applied;
     _view = snapshot.view;
     _members = snapshot.members;
+    _membersSize = _members.fold(0, (size, member) => size + _sizeOf(member));
     _you = snapshot.you;
     final waiters = _readyWaiters;
     _readyWaiters = [];
@@ -501,16 +510,38 @@ final class Room {
     if (event.name == presenceType) {
       final member = memberOf(event.data);
       if (member == null) return;
-      _members = List.unmodifiable([
-        ..._members.where((other) => other.player != member.player),
-        if (member.status != PresenceStatus.left) member,
-      ]);
+      _keepMember(member);
       if (_you?.player == member.player) _you = member;
       _presenceHandlers.call((handler) => handler(member));
     } else if (!event.name.startsWith(r'$')) {
       _dispatch(event.name, event.data, EventMeta(seq: event.seq, historyPosition: event.h));
     }
   }
+
+  /// Takes a member's new state into the list. A snapshot lists every member, so a list that would not fit in the largest
+  /// message the client accepts is none that a room can have: the member is left out of it then, until a snapshot has
+  /// them.
+  void _keepMember(Member changed) {
+    final members = <Member>[];
+    for (final member in _members) {
+      if (member.player == changed.player) {
+        _membersSize -= _sizeOf(member);
+      } else {
+        members.add(member);
+      }
+    }
+
+    final size = _sizeOf(changed);
+    if (changed.status != PresenceStatus.left && _membersSize + size <= _client._settings.maxIncomingMessageBytes) {
+      _membersSize += size;
+      members.add(changed);
+    }
+
+    _members = List.unmodifiable(members);
+  }
+
+  /// The least a member takes in a message: 20 bytes and the texts, in any format.
+  static int _sizeOf(Member member) => 20 + member.player.length + (member.role?.length ?? 0);
 
   void _dispatch(String name, Object? data, EventMeta meta) {
     _eventHandlers[name]?.call((handler) => handler(data, meta));
