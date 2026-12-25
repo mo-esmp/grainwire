@@ -32,6 +32,11 @@ Someone who already uses it should find the docs, with search.
   of their own. The site is built from a copy of them (`site/mqttwire`) at the release that GrainWire runs on, so that they
   describe what people install, and so that a build needs no other repository. (Until 2026-12-23 the page linked to
   MqttWire's repository for the rest.)
+* **Every client is shown** (added 2026-12-25, asked for by the owner). The docs have a page to choose a client and one for
+  each, made from the clients' own READMEs. The panel on the home page has the same small app in each language beside the
+  room's class, and marks the line that runs in whichever is open.
+* **The page about MqttWire says why MQTT** (added 2026-12-25, asked for by the owner): what the protocol brings, next to a
+  WebSocket alone, and its three levels of delivery to try, with a connection that breaks at the worst moment.
 * **It says what GrainWire is not for**, and that the packages are not published yet.
 * **The build fails on a broken link**, to a page, an anchor or a file of the repository.
 * **GitHub Pages serves it.** `site.yml` publishes from `main` only when the repository variable `PUBLISH_SITE` is

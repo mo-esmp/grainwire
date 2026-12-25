@@ -10,14 +10,14 @@ declare global {
   }
 }
 
-/** The line that runs in each step, in the room's class and in the page of the one who sends. */
-const lines: Record<Step, { server: number; browser: number }> = {
-  send: { server: 4, browser: 10 },
-  check: { server: 7, browser: 10 },
-  reject: { server: 8, browser: 12 },
-  change: { server: 11, browser: 10 },
-  commit: { server: 12, browser: 10 },
-  done: { server: 11, browser: 7 },
+/** What runs in each step: a line of the room's class, and in the app of the one who sends the line that has this. */
+const lines: Record<Step, { server: number; app: "request" | "refused" | "event" }> = {
+  send: { server: 4, app: "request" },
+  check: { server: 7, app: "request" },
+  reject: { server: 8, app: "refused" },
+  change: { server: 11, app: "request" },
+  commit: { server: 12, app: "request" },
+  done: { server: 11, app: "event" },
 };
 const PAUSE = 850;
 
@@ -32,12 +32,14 @@ export function trial(root: HTMLElement): void {
   const buttons = [...root.querySelectorAll("button")];
   const status = find<HTMLElement>(".status");
   const hops = [...root.querySelectorAll<HTMLElement>(".hop b")];
-  const source = (side: "server" | "browser") => root.querySelectorAll(`[data-side="${side}"] .line`);
+  /** The code of the room, and the same app in each language. src/components/Trial.astro says which of its lines do what. */
+  const sources = [...root.querySelectorAll<HTMLElement>(".source")].map((source) => ({ data: source.dataset, code: [...source.querySelectorAll(".line")] }));
 
   /** Shows a step; without one, the room as it was before the first message. */
   const show = (step?: Step, text = "") => {
-    for (const side of ["server", "browser"] as const) {
-      for (const [i, line] of source(side).entries()) line.classList.toggle("now", step !== undefined && i + 1 === lines[step][side]);
+    for (const { data, code } of sources) {
+      const runs = step && (data["side"] === "server" ? lines[step].server : Number(data[lines[step].app]));
+      for (const [i, line] of code.entries()) line.classList.toggle("now", i + 1 === runs);
     }
     if (step) root.dataset["step"] = step;
     else delete root.dataset["step"];

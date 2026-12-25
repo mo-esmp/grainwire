@@ -18,6 +18,13 @@ New to GrainWire? [Getting started](/docs/getting-started/) builds a chat room i
 - [Room contracts](/docs/contracts/): declare commands and events once, and let the build catch a wrong name
 - [Rules services](/docs/rules-services/): write the rules in another language, behind HTTP
 
+## Connect your app
+
+- [Choose a client](/docs/clients/): which one fits your app, how to get it, and what differs
+- On the web and in .NET: [TypeScript](/docs/clients/typescript/), [.NET](/docs/clients/dotnet/)
+- On phones and desktops: [Dart and Flutter](/docs/clients/dart/), [Kotlin and Java](/docs/clients/kotlin/), [Swift](/docs/clients/swift/)
+- In services, bots and tools: [Python](/docs/clients/python/), [Go](/docs/clients/go/), [Rust](/docs/clients/rust/)
+
 ## Run it
 
 - [Hosting](/docs/hosting/): one process, a cluster, or separate gateways
@@ -28,8 +35,8 @@ New to GrainWire? [Getting started](/docs/getting-started/) builds a chat room i
 ## Look something up
 
 - [Guarantees](/docs/guarantees/): what is promised about order, delivery and commands
-- [API reference](/docs/api-reference/): every room and client API
-- [Wire protocol](/docs/protocol/) and [rules protocol](/docs/rules-protocol/): for writing your own client or rules service
+- [API reference](/docs/api-reference/): every room API, and the .NET and TypeScript clients side by side
+- [Wire protocol](/docs/protocol/) and [rules protocol](/docs/rules-protocol/): for writing a client or a rules service of your own
 - [Benchmark reports](/docs/benchmarks/): every run, with its method. The [short version](/benchmarks/) is one page.
 - [Changelog](/docs/changelog/)
 
@@ -37,4 +44,4 @@ New to GrainWire? [Getting started](/docs/getting-started/) builds a chat room i
 
 GrainWire's connections run on MqttWire, an MQTT 5 server and client that also works alone. [Its docs](/docs/mqttwire/) are here too.
 
-These pages come from the [docs folder](https://github.com/mo-esmp/grainwire/tree/main/docs) of the repository and describe its main branch.
+These pages come from the [docs folder](https://github.com/mo-esmp/grainwire/tree/main/docs) of the repository and the READMEs of its clients, and describe its main branch.

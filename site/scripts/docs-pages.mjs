@@ -1,12 +1,22 @@
 /**
- * The docs pages of the site, in the order of the sidebar. A file of /docs that is not here is linked on GitHub.
- * @type {{ slug: string, source: string, title: string, description: string, group: string }[]}
+ * The docs pages of the site, in the order of the sidebar: files of /docs, and the README of each client. A label is the
+ * name in the sidebar where that is not the title. A file of the repository that is not here is linked on GitHub.
+ * @type {{ slug: string, source: string, title: string, label?: string, description: string, group: string }[]}
  */
 export const pages = [
   { group: "Start", slug: "getting-started", source: "docs/getting-started.md", title: "Getting started", description: "Build a chat room in about fifteen minutes: a server with one room class, and a web page that talks to it." },
   { group: "Build", slug: "rooms", source: "docs/rooms.md", title: "Rooms", description: "Commands, hooks, roles, private state, kept events, deadlines and saving in a GrainWire room." },
   { group: "Build", slug: "contracts", source: "docs/contracts.md", title: "Room contracts", description: "Declare a room's commands and events once, for the room, .NET clients and TypeScript clients." },
   { group: "Build", slug: "rules-services", source: "docs/rules-services.md", title: "Rules services", description: "A room whose rules run as an HTTP service, in any language." },
+  { group: "Clients", slug: "clients", source: "docs/clients.md", label: "Choose a client", title: "Clients", description: "The eight clients of GrainWire: which one fits your app, how to get it, and what differs." },
+  { group: "Clients", slug: "clients/typescript", source: "clients/ts/README.md", label: "TypeScript", title: "The TypeScript client", description: "Rooms in a web page: joining, events, typed rooms, kept events, errors and options." },
+  { group: "Clients", slug: "clients/dotnet", source: "docs/dotnet-client.md", label: ".NET", title: "The .NET client", description: "Rooms in a .NET app: desktop, mobile, Blazor WebAssembly, services and bots." },
+  { group: "Clients", slug: "clients/dart", source: "clients/dart/README.md", label: "Dart and Flutter", title: "The Dart and Flutter client", description: "Rooms in a Flutter app or a Dart program, and what to do when a phone puts the app to sleep." },
+  { group: "Clients", slug: "clients/kotlin", source: "clients/kotlin/README.md", label: "Kotlin and Java", title: "The Kotlin and Java client", description: "Rooms in an Android app, or in a server or desktop app on the JVM, from Kotlin or Java." },
+  { group: "Clients", slug: "clients/swift", source: "clients/swift/README.md", label: "Swift", title: "The Swift client", description: "Rooms in an iOS or macOS app, or in a service on Linux." },
+  { group: "Clients", slug: "clients/python", source: "clients/python/README.md", label: "Python", title: "The Python client", description: "Rooms in a bot, a service, a tool or a test, on asyncio." },
+  { group: "Clients", slug: "clients/go", source: "clients/go/README.md", label: "Go", title: "The Go client", description: "Rooms in a service, a bot, a command-line tool or a load test." },
+  { group: "Clients", slug: "clients/rust", source: "clients/rust/README.md", label: "Rust", title: "The Rust client", description: "Rooms in a service, a bot, a game or a desktop app, on Tokio." },
   { group: "Run", slug: "hosting", source: "docs/hosting.md", title: "Hosting", description: "Run GrainWire in one process, in a cluster, or with separate gateways." },
   { group: "Run", slug: "security", source: "docs/security.md", title: "Security", description: "Authentication, limits, and a checklist for going live." },
   { group: "Run", slug: "dashboard", source: "docs/dashboard.md", title: "Dashboard", description: "The live page of a cluster's active rooms: who may open it, what it shows, and its API." },

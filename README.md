@@ -106,6 +106,7 @@ layer is [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server ov
 - [Getting started](docs/getting-started.md): a chat room in fifteen minutes
 - [Rooms](docs/rooms.md): commands, commands from the server, a step around every command, hooks, roles, private state, kept events, deadlines, saving
 - [Room contracts](docs/contracts.md): declare a room's commands and events once, for the room, .NET clients and TypeScript clients
+- [Clients](docs/clients.md): which of the eight clients fits your app, and what differs
 - [API reference](docs/api-reference.md): every room and client API, with its purpose
 - [Guarantees](docs/guarantees.md): what is promised about ordering, delivery and commands
 - [Security](docs/security.md): authentication, limits, a checklist for going live

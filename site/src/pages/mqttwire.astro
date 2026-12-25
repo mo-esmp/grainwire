@@ -1,6 +1,7 @@
 ---
 import { Code } from "astro:components";
 import Lane from "../components/Lane.astro";
+import Levels from "../components/Levels.astro";
 import Points from "../components/Points.astro";
 import Page from "../layouts/Page.astro";
 import { mqttwire } from "../links";
@@ -12,6 +13,24 @@ WebApplication app = builder.Build();
 app.UseWebSockets();
 app.MapMqttWire("/mqtt");
 app.Run();`;
+const why: [string, string, string?][] = [
+  ["An open standard", "OASIS publishes it, and there are libraries for almost every language. A client isn’t tied to one server, or a server to one client."],
+  ["At home on the web", "Over WebSockets it uses the same port, certificate and proxies as your site, and it runs in a browser."],
+  ["Very little overhead", "The smallest packet is 2 bytes, and a plain acknowledgement is 4, so little is added to your own data."],
+  ["Topics", "A message is addressed to a topic, so the sender doesn’t need to know who listens.", doc("router")],
+  ["Sessions", "A client that was away finds its subscriptions and the messages that waited for it.", doc("server")],
+  ["Answers that say why", "A refused message, a refused sign-in and a closed connection each come with a reason code.", doc("mqtt-support")],
+  ["A pace both sides can hold", "Each side says how many unanswered messages it takes, and how large they may be.", doc("mqtt-support")],
+  ["Details that travel along", "How long a message is worth keeping, what it contains, where the answer goes, and fields of your own.", doc("server")],
+];
+const alone: [string, string, string][] = [
+  ["What is this message?", "Text or bytes. The rest is yours to invent", "It has a topic, and can name its content type"],
+  ["Did it arrive?", "You write your own receipts", "Three levels of delivery, chosen for each message"],
+  ["Is the other side still there?", "A page can’t send a ping, so you write your own", "Keep-alive: both sides notice a dead connection"],
+  ["What happens after a drop?", "A new connection that knows nothing", "A session carries on where it stopped"],
+  ["What if one side is slow?", "You count what is waiting", "Each side names its limits when it connects"],
+  ["Why did it end?", "One close code", "A reason code, in words if you want"],
+];
 const parts: { title: string; colour: string; items: [string, string, string][] }[] = [
   { title: "The server", colour: "#ff9a2e", items: [
     ["Your rules", "One small handler decides who connects, what a subscription is granted and what happens to each message.", doc("server")],
@@ -32,8 +51,26 @@ const parts: { title: string; colour: string; items: [string, string, string][] 
 <Page scene="mqttwire" title="MqttWire: an MQTT 5 connection server and client for .NET" heading="The wire itself" description="A lean MQTT 5 connection server and client for .NET, over WebSockets. Your app decides who connects, what a subscription means and where each message goes.">
   <p slot="lead">MqttWire is a lean MQTT 5 connection server and client for .NET, over WebSockets. It carries every GrainWire connection, and it works just as well without GrainWire.</p>
   <div class="ground">
+    <section class="part why" id="why">
+      <div class="prose"><h2>Why MQTT?</h2><p>MQTT was invented in 1999 for small devices on slow, unreliable networks. A phone on a train is one of those, and so is a browser tab on hotel Wi-Fi.</p><p>It settles what every live app has to settle: who a message is for, whether it arrived, and what happens after a drop. Version 5 is the current one, and the one MqttWire speaks.</p></div>
+      <Points items={why} />
+    </section>
+    <section class="band" id="delivery">
+      <h2>You choose how sure</h2>
+      <p class="intro">Each message has a level of delivery. Break the connection at the worst moment, and see what each level makes of it.</p>
+      <Levels />
+      <p class="also">Sending again after a drop needs a session, which MqttWire keeps when <a href="/docs/mqttwire/server/#sessions">you turn it on</a>.</p>
+    </section>
     <section class="band">
-      <h2>Small and quick</h2>
+      <h2>What you don’t have to write</h2>
+      <table class="stack">
+        <thead><tr><th></th><th>A WebSocket alone</th><th>MQTT 5 over it</th></tr></thead>
+        <tbody>{alone.map(([what, socket, mqtt]) => <tr><th>{what}</th><td data-l="WebSocket">{socket}</td><td data-l="MQTT 5">{mqtt}</td></tr>)}</tbody>
+      </table>
+    </section>
+    <Lane />
+    <section class="band">
+      <h2>MqttWire keeps it small and quick</h2>
       <div class="figs">
         <p><b>600 bytes</b>or so added to an idle connection, on top of about 10.8 KB for the WebSocket itself (.NET 10).</p>
         <p><b>Half the time</b>of MQTTnet’s client for a burst of 50 messages, and 8 to 11% less for a single round trip (.NET 10).</p>

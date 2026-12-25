@@ -8,12 +8,14 @@ on:
     paths:
       - 'site/**'
       - 'docs/**'
+      - 'clients/*/README.md'
       - 'CHANGELOG.md'
       - '.github/workflows/site.yml'
   pull_request:
     paths:
       - 'site/**'
       - 'docs/**'
+      - 'clients/*/README.md'
       - 'CHANGELOG.md'
       - '.github/workflows/site.yml'
   workflow_dispatch:

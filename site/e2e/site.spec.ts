@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-const pages = ["/", "/features/", "/mqttwire/", "/built-with/", "/is-it-for-you/", "/benchmarks/", "/status/", "/docs/", "/docs/getting-started/", "/docs/rooms/", "/docs/mqttwire/", "/docs/mqttwire/mqtt-support/", "/404.html"];
+const pages = ["/", "/features/", "/mqttwire/", "/built-with/", "/is-it-for-you/", "/benchmarks/", "/status/", "/docs/", "/docs/getting-started/", "/docs/rooms/", "/docs/clients/", "/docs/clients/kotlin/", "/docs/mqttwire/", "/docs/mqttwire/mqtt-support/", "/404.html"];
 
 async function openHome(page: Page): Promise<void> {
   // Without motion a change is there at once, and a browser without a graphics card is slow to draw it.
@@ -71,9 +71,26 @@ test("a message runs through the code of the room, line by line", async ({ page 
   await expect(running).toContainText('Broadcast("said"');
   await expect(status).toHaveText("All 3 members have “Good evening”.");
 
-  await room.getByText("chat.ts").click();
-  await expect(room.locator('[data-side="browser"] .now')).toContainText('room.on("said"');
+  await room.getByText("TypeScript", { exact: true }).click();
+  await expect(room.locator('[data-side="typescript"] .now')).toContainText('room.on("said"');
   await expect(running).toBeHidden();
+});
+
+test("the code of the room can be read as an app in every language that has a client", async ({ page }) => {
+  await openHome(page);
+  const room = page.locator("#trial");
+  await room.getByRole("button", { name: "Try an empty message" }).click();
+  await expect(room.locator(".status")).toContainText("Rejected:");
+
+  const names = ["TypeScript", ".NET", "Dart", "Kotlin", "Swift", "Python", "Go", "Rust"];
+  await expect(room.getByRole("radio")).toHaveCount(names.length + 1);
+  for (const name of names) {
+    await room.getByText(name, { exact: true }).click();
+    await expect(room.locator(".source:visible .now")).toContainText(/warn\(/i);
+  }
+
+  await room.getByRole("link", { name: "The Rust client in the docs" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("The Rust client");
 });
 
 test("the room refuses an empty message, and can be reset", async ({ page }) => {
@@ -267,6 +284,33 @@ test("the menu opens on a phone", async ({ page }) => {
   await page.getByRole("button", { name: "Menu" }).click();
   await link.click();
   await expect(page).toHaveURL(/built-with/);
+});
+
+test("a message that is cut off arrives never, twice or once, as its level of delivery says", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/mqttwire/");
+  const demo = page.locator("#levels");
+  const packets = demo.locator("li");
+  const arrived = demo.locator("li b");
+  const send = async (level: string) => {
+    await demo.getByText(level).click();
+    await demo.getByRole("button", { name: "Send a message" }).click();
+  };
+
+  await send("At most once");
+  await expect(demo.locator(".outcome")).toContainText("It is lost");
+  await expect(arrived).toHaveCount(0);
+  await send("At least once");
+  await expect(demo.locator(".outcome")).toContainText("It arrived twice.");
+  await expect(arrived).toHaveCount(2);
+  await send("Exactly once");
+  await expect(demo.locator(".outcome")).toContainText("It arrived once.");
+  await expect(arrived).toHaveCount(1);
+
+  await demo.getByRole("checkbox").uncheck();
+  await expect(packets).toHaveCount(0);
+  await send("Exactly once");
+  await expect(packets).toHaveText(["PUBLISHArrived", "PUBREC", "PUBREL", "PUBCOMP"]);
 });
 
 test("the docs of MqttWire have a menu of their own, one step from the docs of GrainWire", async ({ page }) => {

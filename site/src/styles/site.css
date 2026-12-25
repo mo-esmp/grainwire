@@ -91,10 +91,12 @@ main { position: relative; z-index: 2; overflow-x: clip; pointer-events: none; }
   background: rgb(4 8 22 / 0.97); color: var(--cream); font-size: 16px; text-shadow: none; pointer-events: auto;
 }
 .trial p { margin: 0; }
+.files { flex-wrap: wrap; }
 .files, .trial .title { display: flex; align-items: center; min-height: 48px; border-bottom: 1px solid var(--line); font: 600 14px/1.3 "JetBrains Mono", ui-monospace, monospace; }
-.files label { position: relative; align-self: stretch; }
+.files label { position: relative; align-self: stretch; min-height: 47px; }
 .files input { position: absolute; opacity: 0; }
-.files span { display: flex; align-items: center; height: 100%; padding: 0 22px; border-right: 1px solid var(--line); color: var(--soft); cursor: pointer; }
+.files span { display: flex; align-items: center; height: 100%; padding: 0 17px; border-right: 1px solid var(--line); color: var(--soft); cursor: pointer; }
+.files .app span { padding: 0 10px; border-right: 0; font-size: 13px; }
 .files span:hover { color: var(--cream); }
 .files :checked + span { box-shadow: inset 0 -2px var(--lamp); color: var(--cream); }
 .files :focus-visible + span { outline: 3px solid #9fdcff; outline-offset: -3px; }
@@ -102,8 +104,10 @@ main { position: relative; z-index: 2; overflow-x: clip; pointer-events: none; }
 .title b { display: flex; align-items: center; gap: 10px; font-weight: 600; }
 .title b::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--lamp); box-shadow: 0 0 10px 2px rgb(43 255 163 / 0.6); }
 .title i { color: var(--soft); font-weight: 400; font-style: normal; }
-.source { display: none; grid-area: 2 / 1; padding: 16px 0; overflow-x: auto; }
-.trial:has([value="server"]:checked) [data-side="server"], .trial:has([value="browser"]:checked) [data-side="browser"] { display: block; }
+/* All of them take up room, so that the panel keeps its height when another one is chosen; not on a phone, where it is a gap. */
+.sources { display: grid; grid-area: 2 / 1; grid-template-columns: minmax(0, 1fr); }
+.source { display: flex; flex-direction: column; gap: 14px; grid-area: 1 / 1; padding: 16px 0; overflow-x: auto; visibility: hidden; }
+.source p { margin-top: auto; padding: 0 22px 0 66px; font-size: 15px; }
 .source pre { width: max-content; min-width: 100%; overflow: visible; counter-reset: line; }
 .source .line { display: inline-block; width: 100%; padding-right: 22px; border-left: 2px solid transparent; transition: background 0.25s; }
 .source .line::before { counter-increment: line; content: counter(line); display: inline-block; width: 44px; margin-right: 20px; color: #5d7096; text-align: right; }
@@ -234,6 +238,42 @@ symbol .cross { fill: none; stroke-width: 3; }
 .band > table:first-child { margin-top: 0; }
 .band > h2 { max-width: 16ch; }
 .intro { max-width: 62ch; margin-top: 18px; font-size: 19px; }
+/* The levels of delivery to try: the choice on the left, and what travels between two lines on the right. */
+.levels { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); margin-top: 30px; border: 1px solid var(--line); border-radius: 5px; background: var(--deep); }
+.levels form { display: grid; align-content: start; gap: 18px; padding: 26px; }
+.levels fieldset { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; }
+.levels legend { margin-bottom: 12px; padding: 0; color: var(--soft); }
+.levels fieldset label { position: relative; cursor: pointer; }
+.levels fieldset input { position: absolute; opacity: 0; }
+.levels label span { display: block; padding: 12px 16px 13px; border: 1px solid var(--line); border-radius: 5px; color: var(--soft); font-size: 16px; line-height: 1.4; }
+.levels label span:hover { border-color: #45608f; }
+.levels label b { color: var(--cream); font-size: 19px; font-weight: 600; }
+.levels label i { float: right; font: 400 14px/1.9 "JetBrains Mono", ui-monospace, monospace; }
+.levels label b::after { content: "\A"; white-space: pre; }
+.levels :checked + span { border-color: var(--lamp); background: rgb(43 255 163 / 0.07); }
+.levels :focus-visible + span { outline: 3px solid #9fdcff; outline-offset: 2px; }
+.levels .cut { display: flex; align-items: center; gap: 11px; min-height: 40px; cursor: pointer; }
+.levels .cut input { width: 20px; height: 20px; margin: 0; accent-color: var(--lamp); }
+.levels .btn { justify-self: start; }
+.ladder { display: grid; grid-template-rows: auto 1fr auto; padding: 26px; border-left: 1px solid var(--line); }
+.ladder p { margin: 0; }
+.ends { display: flex; justify-content: space-between; color: var(--soft); font: 600 14px/1.4 "JetBrains Mono", ui-monospace, monospace; }
+.ladder ol { min-height: 348px; margin: 10px 0 14px; padding: 12px 0; border: solid var(--line); border-width: 0 2px; list-style: none; }
+.ladder li { position: relative; height: 44px; color: var(--cream); font: 400 14px/20px "JetBrains Mono", ui-monospace, monospace; text-align: center; }
+.ladder li:not(.break)::before { content: ""; position: absolute; inset: auto 0 16px; height: 2px; background: #35c8ff; transform-origin: left; animation: travel 0.5s ease-out both; }
+.ladder li:not(.break)::after { content: ""; position: absolute; right: 1px; bottom: 12px; width: 8px; height: 8px; border: solid #35c8ff; border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.ladder li.back:not(.break)::before { background: #ff9a2e; transform-origin: right; }
+.ladder li.back::after { right: auto; left: 1px; border-color: #ff9a2e; transform: rotate(-135deg); }
+.ladder .lost { color: #ff9b8f; }
+.ladder li.lost:not(.break)::before { right: 45%; background: linear-gradient(90deg, #35c8ff, #ff7a6b); }
+.ladder li.lost.back:not(.break)::before { right: 0; left: 45%; background: linear-gradient(270deg, #ff9a2e, #ff7a6b); }
+.ladder li.lost::after { right: calc(45% - 4px); width: 12px; height: 12px; bottom: 11px; border: 0; background: linear-gradient(45deg, transparent 42%, #ff7a6b 42% 58%, transparent 58%), linear-gradient(-45deg, transparent 42%, #ff7a6b 42% 58%, transparent 58%); transform: none; }
+.ladder li.lost.back::after { right: auto; left: calc(45% - 4px); transform: none; }
+.ladder .break { display: grid; place-items: center; margin: 2px 0 12px; color: #ff9b8f; background: repeating-linear-gradient(-45deg, rgb(255 122 107 / 0.1) 0 8px, transparent 8px 16px); }
+.ladder li b { position: absolute; right: 14px; bottom: 21px; color: var(--lamp); font-weight: 600; }
+.outcome { min-height: 3.2em; color: var(--lamp); }
+[data-given="0"] .outcome, [data-given="2"] .outcome { color: #ffb86b; }
+@keyframes travel { from { transform: scaleX(0); } }
 .also { max-width: 70ch; margin-top: 26px; color: var(--soft); }
 .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px 64px; }
 .two > .code { align-self: start; }
@@ -308,7 +348,9 @@ footer .mark { color: var(--cream); }
   nav:not(:popover-open) { display: none; }
   nav::backdrop { background: rgb(2 4 12 / 0.7); }
   nav a { padding: 9px 0; font-size: 28px; font-weight: 700; letter-spacing: -0.025em; }
-  .two, .part, .soon { grid-template-columns: minmax(0, 1fr); }
+  .two, .part, .soon, .levels { grid-template-columns: minmax(0, 1fr); }
+  .levels form, .ladder { padding: 20px 16px; }
+  .ladder { border-top: 1px solid var(--line); border-left: 0; }
   .soon div { padding: 34px max(5vw, 20px) 48px; }
   .figs { grid-template-columns: minmax(0, 1fr); }
 }
@@ -330,7 +372,10 @@ footer .mark { color: var(--cream); }
   .over p { margin-top: 12px; }
   .over.sample > div::before { inset: -70px -40px -60px; width: auto; height: auto; }
   .trial { grid-template: auto auto auto auto / minmax(0, 1fr); margin-top: 16px; }
-  .source { grid-area: 2 / 1; padding: 10px 0; }
+  .files label { min-height: 42px; }
+  .files span { padding: 0 14px; }
+  .source { display: none; padding: 10px 0; }
+  .source p { padding: 0 14px 0 38px; }
   .source pre { font-size: 11.5px; line-height: 1.55; }
   .source .line { padding-right: 14px; }
   .source .line::before { width: 24px; margin-right: 12px; }
@@ -375,5 +420,5 @@ footer .mark { color: var(--cream); }
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  * { transition: none !important; animation: none !important; }
+  *, ::before, ::after { transition: none !important; animation: none !important; }
 }

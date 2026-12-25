@@ -1,5 +1,6 @@
 ---
-// A room to try out: the code of a chat room, and a message that runs through it. src/trial.ts plays it.
+// A room to try out: the code of a chat room and of an app that joins it, in each language there is a client for, and a
+// message that runs through it. src/trial.ts plays it.
 import { Code } from "astro:components";
 
 const server = `[RoomType("chat")]
@@ -15,7 +16,10 @@ public class ChatRoom : RoomGrain<ChatState>
         Broadcast("said", request.Text.Trim());
     }
 }`;
-const browser = `const room = await client.join("chat", "lobby");
+
+/** The app of the one who sends, in each language, with a piece of the three lines that run: the request, its refusal and the event. */
+const clients = [
+  { name: "TypeScript", lang: "ts", page: "typescript", request: "room.request(", refused: "warn(", event: '"said"', code: `const room = await client.join("chat", "lobby");
 
 // after joining or reconnecting: the whole state
 room.onSnapshot((view) => render(view));
@@ -27,16 +31,137 @@ try {
     await room.request("say", { text });
 } catch (error) {
     if (error instanceof RejectedError) warn(error.reason);
-}`;
+}` },
+  { name: ".NET", lang: "csharp", page: "dotnet", request: "RequestAsync(", refused: "Warn(", event: '"said"', code: `var room = await client.JoinAsync<ChatView>("chat", "lobby");
+
+// after joining or reconnecting: the whole state
+room.OnSnapshot((view, info) => Render(view));
+
+// in order, each exactly once
+room.On<string>("said", line => Show(line));
+
+try
+{
+    await room.RequestAsync("say", new { text });
+}
+catch (RejectedException error)
+{
+    Warn(error.Reason);
+}` },
+  { name: "Dart", lang: "dart", page: "dart", request: "room.request(", refused: "warn(", event: "'said'", code: `final room = await client.join('chat', 'lobby');
+
+// after joining or reconnecting: the whole state
+room.onSnapshot((view, info) => render(view));
+
+// in order, each exactly once
+room.on('said', (line, meta) => show(line));
+
+try {
+  await room.request('say', {'text': text});
+} on RejectedException catch (error) {
+  warn(error.reason);
+}` },
+  { name: "Kotlin", lang: "kotlin", page: "kotlin", request: "room.request<", refused: "warn(", event: '"said"', code: `val room = client.join("chat", "lobby") {
+    // after joining or reconnecting: the whole state
+    onSnapshot<ChatView> { view, _ -> render(view) }
+
+    // in order, each exactly once
+    on<String>("said") { line, _ -> show(line) }
+}
+
+try {
+    room.request<Say, Unit>("say", Say(text))
+} catch (error: RejectedException) {
+    warn(error.reason)
+}` },
+  { name: "Swift", lang: "swift", page: "swift", request: "room.request(", refused: "warn(", event: '"said"', code: `let room = try await client.join("chat", id: "lobby") { room in
+    // after joining or reconnecting: the whole state
+    room.onSnapshot { (view: ChatView, _) in render(view) }
+
+    // in order, each exactly once
+    room.on("said") { (line: String, _) in show(line) }
+}
+
+do {
+    try await room.request("say", Say(text: text))
+} catch GrainWireError.rejected(_, let reason) {
+    warn(reason)
+}` },
+  { name: "Python", lang: "python", page: "python", request: "room.request(", refused: "warn(", event: '"said"', code: `room = await client.join("chat", "lobby")
+
+# after joining or reconnecting: the whole state
+room.on_snapshot(lambda view, info: render(view))
+
+# in order, each exactly once
+room.on("said", lambda line, meta: show(line))
+
+try:
+    await room.request("say", {"text": text})
+except RejectedError as error:
+    warn(error.reason)` },
+  { name: "Go", lang: "go", page: "go", request: "room.Request(", refused: "warn(", event: '"said"', code: `handlers := func(room *grainwire.Room) {
+    // after joining or reconnecting: the whole state
+    room.OnSnapshot(func(s grainwire.Snapshot) { render(s) })
+    // in order, each exactly once
+    room.On("said", func(e grainwire.Event) { show(e) })
+}
+options := &grainwire.JoinOptions{Handlers: handlers}
+room, err := client.Join(ctx, "chat", "lobby", options)
+if err != nil {
+    return err
+}
+
+err = room.Request(ctx, "say", Say{Text: text}, nil)
+var refused *grainwire.RejectedError
+if errors.As(err, &refused) {
+    warn(refused.Reason)
+}` },
+  { name: "Rust", lang: "rust", page: "rust", request: "room.request(", refused: "warn(", event: "Update::Event(", code: `let joining = client.join("chat", "lobby", JoinOptions::new());
+let (room, mut updates) = joining.await?;
+
+tokio::spawn(async move {
+    while let Some(update) = updates.next().await {
+        match update {
+            // after joining or reconnecting: the whole state
+            Update::Snapshot(snapshot) => render(snapshot.view),
+            // in order, each exactly once
+            Update::Event(event) => show(event.data),
+            _ => {}
+        }
+    }
+});
+
+let answer = room.request("say", &json!({ "text": text })).await;
+if let Err(Error::Rejected { reason, .. }) = answer {
+    warn(reason);
+}` },
+].map((client) => {
+  const lineOf = (piece: string) => {
+    const found = client.code.split("\n").flatMap((line, i) => (line.includes(piece) ? [i + 1] : []));
+    if (found.length !== 1) throw new Error(`${found.length} lines of the ${client.name} client have ${piece}, not one.`);
+    return found[0];
+  };
+  return { ...client, request: lineOf(client.request), refused: lineOf(client.refused), event: lineOf(client.event) };
+});
+/** Shows the code whose name is chosen, also where scripts are off. */
+const chosen = ["server", ...clients.map((client) => client.page)].map((side) => `.trial:has([value="${side}"]:checked) [data-side="${side}"]`).join(",");
 ---
+<style is:inline set:html={`${chosen}{display:flex;visibility:visible}`}></style>
 <div class="trial" id="trial">
-  <div class="files">
+  <div class="files" role="radiogroup" aria-label="Code to show">
     <label><input type="radio" name="side" value="server" checked /><span>ChatRoom.cs</span></label>
-    <label><input type="radio" name="side" value="browser" /><span>chat.ts</span></label>
+    {clients.map((client) => <label class="app"><input type="radio" name="side" value={client.page} /><span>{client.name}</span></label>)}
   </div>
   <p class="title"><b>chat / lobby</b><i>simulation</i></p>
-  <div class="source" data-side="server"><Code code={server} lang="csharp" theme="night-owl" /></div>
-  <div class="source" data-side="browser"><Code code={browser} lang="ts" theme="night-owl" /></div>
+  <div class="sources">
+    <div class="source" data-side="server"><Code code={server} lang="csharp" theme="night-owl" /></div>
+    {clients.map((client) => (
+      <div class="source" data-side={client.page} data-request={client.request} data-refused={client.refused} data-event={client.event}>
+        <Code code={client.code} lang={client.lang as "ts"} theme="night-owl" />
+        <p><a href={`/docs/clients/${client.page}/`}>The {client.name} client in the docs</a></p>
+      </div>
+    ))}
+  </div>
   <form class="try">
     <div class="path" aria-hidden="true">
       <svg viewBox="0 0 60 60"><circle class="ring" cx="30" cy="30" r="27" /><circle class="dot" cx="30" cy="30" r="6" /></svg>
