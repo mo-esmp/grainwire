@@ -37,6 +37,7 @@ class Direct:
                 url=url,
                 client_id=self.client_id,
                 keep_alive=60,
+                max_packet=1_048_576,
                 ssl_context=None,
                 on_message=lambda payload: self.messages.append(json.loads(payload)),
                 on_closed=self.closed.append,

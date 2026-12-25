@@ -26,34 +26,44 @@ class HandlerQueue:
     """However slow a handler is, the client keeps reading its connection: what waits for the app waits here, where it
     is counted."""
 
-    def __init__(self, limit: int, on_error: Callable[[Exception], None], on_caught_up: Callable[[], None]) -> None:
+    def __init__(
+        self, limit: int, max_bytes: int, on_error: Callable[[Exception], None], on_caught_up: Callable[[], None]
+    ) -> None:
         """
         :param limit: How many calls may wait. The queue does not enforce it: callers ask ``has_room`` before they queue
             the calls of a message that may be skipped, and queue the few that must not be lost (a closure, a state
             change) regardless.
+        :param max_bytes: How many bytes the messages those calls are for may have. The same holds for it.
         :param on_error: Called with what a handler raises.
         :param on_caught_up: Called once after ``has_caught_up`` was false, when the app has worked off enough.
         """
         self._limit = limit
+        self._max_bytes = max_bytes
         self._on_error = on_error
         self._on_caught_up = on_caught_up
-        self._calls: deque[tuple[Handler, tuple[Any, ...]]] = deque()
+        self._calls: deque[tuple[Handler, int, tuple[Any, ...]]] = deque()
+        self._bytes = 0
         self._is_telling = False
         self._task: asyncio.Task[None] | None = None
 
-    def has_room(self, calls: int) -> bool:
-        """Whether the handler calls of one more message may be queued: they fit under the limit, or nothing is waiting
-        (so a message with more handlers than the limit is not held back for good)."""
-        return not self._calls or len(self._calls) + calls <= self._limit
+    def has_room(self, calls: int, size: int) -> bool:
+        """Whether the handler calls of one more message, which has ``size`` bytes, may be queued: they fit under the
+        limits, or nothing is waiting (so a message with more handlers than the limit is not held back for good)."""
+        return not self._calls or (len(self._calls) + calls <= self._limit and self._bytes + size <= self._max_bytes)
 
     def has_caught_up(self) -> bool:
         """True once the app has worked off at least half of what may wait. When it has not, ``on_caught_up`` tells once
         it has."""
-        self._is_telling = len(self._calls) > self._limit // 2
+        self._is_telling = not self._is_half_empty()
         return not self._is_telling
 
-    def add(self, handler: Handler, *arguments: Any) -> None:
-        self._calls.append((handler, arguments))
+    def _is_half_empty(self) -> bool:
+        return len(self._calls) <= self._limit // 2 and self._bytes <= self._max_bytes // 2
+
+    def add(self, handler: Handler, *arguments: Any, size: int = 0) -> None:
+        """Queues a call. ``size`` is its share of the bytes of the message it is for."""
+        self._calls.append((handler, size, arguments))
+        self._bytes += size
         if self._task is None:
             self._task = asyncio.get_running_loop().create_task(self._run())
 
@@ -63,8 +73,9 @@ class HandlerQueue:
         called = 0
         try:
             while self._calls:
-                handler, arguments = self._calls.popleft()
-                if self._is_telling and len(self._calls) <= self._limit // 2:
+                handler, size, arguments = self._calls.popleft()
+                self._bytes -= size
+                if self._is_telling and self._is_half_empty():
                     self._is_telling = False
                     self._on_caught_up()
                 if not handler.removed:

@@ -98,7 +98,10 @@ class ClientCore:
         self._jitter = jitter
         self._loop = asyncio.get_running_loop()
         self.handlers = HandlerQueue(
-            settings.max_pending_handler_calls, settings.on_handler_error, self._handlers_caught_up
+            settings.max_pending_handler_calls,
+            settings.max_waiting_bytes,
+            settings.on_handler_error,
+            self._handlers_caught_up,
         )
         self.state = ClientState.DISCONNECTED
         self.state_handlers: list[Handler] = []
@@ -598,6 +601,7 @@ class ClientCore:
                     url=settings.url,
                     client_id=settings.client_id,
                     keep_alive=_KEEP_ALIVE,
+                    max_packet=settings.max_incoming_message_bytes,
                     ssl_context=settings.ssl_context,
                     on_message=lambda payload: self._receive(number, payload),
                     on_closed=lambda reason_code: self._connection_ended(number, reason_code),

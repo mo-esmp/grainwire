@@ -44,6 +44,8 @@ class EventMessage:
     h: int | None = None
     """The event's position in the room's history, when the room keeps it."""
     data: Any = None
+    size: int = 0
+    """How many bytes the message had."""
 
 
 @dataclass(slots=True)
@@ -73,6 +75,8 @@ class SnapshotMessage:
     gap: bool = False
     """True when kept events between ``after`` and the first of ``missed`` may exist and are not in this snapshot."""
     view: Any = None
+    size: int = 0
+    """How many bytes the message had."""
 
 
 @dataclass(slots=True)
@@ -132,7 +136,11 @@ def read_message(payload: bytes) -> tuple[str, InboxMessage] | None:
         message = _closed(value.get("d"))
     else:
         message = _event(name, value)
-    return None if message is None else (room, message)
+    if message is None:
+        return None
+    if isinstance(message, EventMessage | SnapshotMessage):
+        message.size = len(payload)
+    return room, message
 
 
 def member_of(value: Any) -> Member | None:

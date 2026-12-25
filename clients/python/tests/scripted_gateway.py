@@ -50,6 +50,11 @@ def changed(seq: int, value: int, *, se: str = "e1", h: int | None = None) -> Js
     return message if h is None else message | {"h": h}
 
 
+def sized(message: Json, size: int) -> Json:
+    """The message with something in it that the client ignores, so that it has ``size`` bytes."""
+    return message | {"pad": "x" * (size - len(json.dumps(message | {"pad": ""})))}
+
+
 class _VirtualSelector(selectors.SelectSelector):
     """Does not wait: lets the time pass instead."""
 

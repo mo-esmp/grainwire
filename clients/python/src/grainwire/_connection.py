@@ -24,6 +24,9 @@ _GOODBYE = 1.0
 _WRITE = 32 * 1024
 """About how many bytes of packets that wait go out in one WebSocket message."""
 
+_MORE_PACKETS = 1024 * 1024
+"""How many bytes of other packets one WebSocket message may have beside the largest one."""
+
 _NO_RECEIVE_MAXIMUM = 65_535
 
 _MAX_UNSENT_ANSWERS = 100_000
@@ -80,7 +83,7 @@ class MqttConnection:
 
     async def open(self, username: str, password: str | None) -> Accepted:
         request = self._request
-        self._put(mqtt.connect_packet(request.client_id, username, password, request.keep_alive))
+        self._put(mqtt.connect_packet(request.client_id, username, password, request.keep_alive, request.max_packet))
         self._running = self._loop.create_task(self._run())
         return await self._accepted
 
@@ -157,13 +160,13 @@ class MqttConnection:
             open_timeout=None,
             ping_interval=None,
             close_timeout=_GOODBYE,
-            max_size=None,
+            max_size=request.max_packet + _MORE_PACKETS,
             **options,
         )
 
     async def _read(self, socket: ClientConnection) -> int | None:
         """Returns when the connection has ended, with the reason code if the server gave one."""
-        reader = mqtt.PacketReader()
+        reader = mqtt.PacketReader(self._request.max_packet)
         with contextlib.suppress(WebSocketException, mqtt.MalformedPacketError):
             async for message in socket:
                 if isinstance(message, str):

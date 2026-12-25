@@ -25,13 +25,14 @@ REASON_STRING = 0x1F
 RECEIVE_MAXIMUM = 0x21
 MAXIMUM_QOS = 0x24
 USER_PROPERTY = 0x26
+MAXIMUM_PACKET_SIZE = 0x27
 
 # How the value of a property is written, by its identifier: a number of so many bytes, or one of the kinds below.
 _VARIABLE, _BINARY, _PAIR = 0, -1, -2
 _PROPERTIES = {
     **dict.fromkeys((0x01, 0x17, 0x19, MAXIMUM_QOS, 0x25, 0x28, 0x29, 0x2A), 1),
     **dict.fromkeys((SERVER_KEEP_ALIVE, RECEIVE_MAXIMUM, 0x22, 0x23), 2),
-    **dict.fromkeys((0x02, 0x11, 0x18, 0x27), 4),
+    **dict.fromkeys((0x02, 0x11, 0x18, MAXIMUM_PACKET_SIZE), 4),
     0x0B: _VARIABLE,
     **dict.fromkeys((0x03, 0x08, 0x09, 0x12, 0x15, 0x16, 0x1A, 0x1C, REASON_STRING), _BINARY),
     USER_PROPERTY: _PAIR,
@@ -85,10 +86,12 @@ class Answer:
 # Writing
 
 
-def connect_packet(client_id: str, username: str, password: str | None, keep_alive: int) -> bytes:
+def connect_packet(client_id: str, username: str, password: str | None, keep_alive: int, max_packet: int) -> bytes:
     # A clean start and no session: the server remembers nothing of the client between connections.
     flags = 0x02 | 0x80 | (0x40 if password is not None else 0)
-    body = _string("MQTT") + struct.pack("!BBHB", 5, flags, keep_alive, 0) + _string(client_id) + _string(username)
+    properties = struct.pack("!BBI", 5, MAXIMUM_PACKET_SIZE, max_packet)
+    body = _string("MQTT") + struct.pack("!BBH", 5, flags, keep_alive) + properties
+    body += _string(client_id) + _string(username)
     if password is not None:
         body += _string(password)
     return _packet(0x10, body)
@@ -133,7 +136,9 @@ def _string(text: str) -> bytes:
 class PacketReader:
     """Cuts what arrives into packets. A WebSocket message can hold several of them, or a part of one."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_packet: int) -> None:
+        """:param max_packet: The largest packet to accept. A larger one is an error as soon as its length is there."""
+        self._max_packet = max_packet
         self._rest = bytearray()
         self._needed = 0
 
@@ -148,6 +153,8 @@ class PacketReader:
         start = self._needed = 0
         while start < len(data):
             size, body = _variable(data, start + 1)
+            if body >= 0 and body + size - start > self._max_packet:
+                raise MalformedPacketError("The packet is larger than the client accepts.")
             if body < 0 or body + size > len(data):
                 self._rest += data[start:]
                 self._needed = max(0, body + size - start)

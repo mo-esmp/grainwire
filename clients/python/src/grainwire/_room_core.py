@@ -51,6 +51,16 @@ class _ReadyWaiter:
     """Called with None once the first snapshot has been processed, or with why there is none."""
 
 
+def _size_of(member: Member) -> int:
+    """The least a member takes in a message: 20 bytes and the texts, in any format."""
+    return 20 + len(member.player) + len(member.role or "")
+
+
+def _share(size: int, calls: int) -> int:
+    """What each call counts for in the queue when a message of ``size`` bytes is shared by its calls."""
+    return -(-size // calls) if calls else 0
+
+
 class RoomCore:
     def __init__(self, client: ClientCore, key: str, join_data: Json | None = None, is_permanent: bool = False) -> None:
         settings = client.settings
@@ -62,13 +72,20 @@ class RoomCore:
         # client joins it again, and the server creates it anew if it has to.
         self._is_permanent = is_permanent
         self._engine = OrderingEngine(
-            OrderingOptions(gap_wait=settings.gap_wait, sync_interval=settings.sync_interval), client.now()
+            OrderingOptions(
+                gap_wait=settings.gap_wait,
+                sync_interval=settings.sync_interval,
+                max_buffered_bytes=settings.max_waiting_bytes,
+            ),
+            client.now(),
         )
 
         # What the app sees of this room; None until it is given to the app.
         self.room: Room | None = None
         self.view: Any = None
         self.members: tuple[Member, ...] = ()
+        # The least those members take in a message.
+        self._members_size = 0
         self.you: Member | None = None
         # Why the room ended for this client; None while it has not.
         self.closed_reason: ClosedReason | None = None
@@ -523,6 +540,7 @@ class RoomCore:
         snapshot = applied.snapshot
         self.view = snapshot.view
         self.members = snapshot.members
+        self._members_size = sum(map(_size_of, snapshot.members))
         self.you = snapshot.you
         self.finish_ready_waiters(None)
 
@@ -539,7 +557,7 @@ class RoomCore:
         # all.
         queue = self._client.handlers
         calls = len(self._snapshot_handlers) + sum(self._handler_count(kept.name) for kept in applied.replayed)
-        self.is_skipping = not queue.has_room(max(calls, 1))
+        self.is_skipping = not queue.has_room(max(calls, 1), snapshot.size)
         if self.is_skipping:
             # Only what this snapshot brought and the app did not get is owed. A snapshot that replayed nothing and told
             # of no gap leaves no debt: naming an older place for it would replay events the client never missed.
@@ -549,52 +567,67 @@ class RoomCore:
             return
 
         self._snapshot_asked_at = None
+        share = _share(snapshot.size, calls)
         for kept in applied.replayed:
-            self._queue(kept.name, kept.data, EventMeta(0, kept.h, replayed=True))
+            self._queue(kept.name, kept.data, EventMeta(0, kept.h, replayed=True), share)
         info = SnapshotInfo(snapshot.members, snapshot.you, applied.history_gap)
         for handler in self._snapshot_handlers:
-            queue.add(handler, snapshot.view, info)
+            queue.add(handler, snapshot.view, info, size=share)
 
     def _give(self, event: EventMessage) -> None:
         if event.name == PRESENCE:
             member = member_of(event.data)
             if member is None:
                 return
-            others = tuple(other for other in self.members if other.player != member.player)
-            self.members = others if member.status is PresenceStatus.LEFT else (*others, member)
+            self._keep_member(member)
             if self.you is not None and self.you.player == member.player:
                 self.you = member
-            if self._can_call_handlers(len(self._presence_handlers)):
+            calls = len(self._presence_handlers)
+            if self._can_call_handlers(calls, event.size):
                 for handler in self._presence_handlers:
-                    self._client.handlers.add(handler, member)
+                    self._client.handlers.add(handler, member, size=_share(event.size, calls))
         elif not event.name.startswith("$"):
-            if self._can_call_handlers(self._handler_count(event.name)):
-                self._queue(event.name, event.data, EventMeta(event.seq, event.h))
+            calls = self._handler_count(event.name)
+            if self._can_call_handlers(calls, event.size):
+                self._queue(event.name, event.data, EventMeta(event.seq, event.h), _share(event.size, calls))
             elif event.h is not None:
                 # The app does not get this event, and is owed it, because the room keeps it: the engine then names a
                 # place before it, and the snapshot the room carries on from replays it.
                 self._engine.history_not_given(event.h)
+
+    def _keep_member(self, member: Member) -> None:
+        """Takes a member's new state into the list. A snapshot lists every member, so a list that would not fit in the
+        largest message the client accepts is none that a room can have: the member is left out of it then, until a
+        snapshot has them."""
+        others = [other for other in self.members if other.player != member.player]
+        if len(others) != len(self.members):
+            self._members_size -= sum(_size_of(other) for other in self.members if other.player == member.player)
+        size = self._members_size + _size_of(member)
+        if member.status is not PresenceStatus.LEFT and size <= self._client.settings.max_incoming_message_bytes:
+            others.append(member)
+            self._members_size = size
+        self.members = tuple(others)
 
     # Calling the app's handlers
 
     def _handler_count(self, event: str) -> int:
         return len(self._event_handlers.get(event, ())) + len(self._event_handlers.get(None, ()))
 
-    def _queue(self, name: str, data: Any, meta: EventMeta) -> None:
+    def _queue(self, name: str, data: Any, meta: EventMeta, share: int) -> None:
         for handler in self._event_handlers.get(name, ()):
-            self._client.handlers.add(handler, data, meta)
+            self._client.handlers.add(handler, data, meta, size=share)
         for handler in self._event_handlers.get(None, ()):
-            self._client.handlers.add(handler, name, data, meta)
+            self._client.handlers.add(handler, name, data, meta, size=share)
 
-    def _can_call_handlers(self, calls: int) -> bool:
-        """Whether the handler calls of one event may be queued. When the app's handlers are so far behind that they may
-        not, the room starts skipping: it keeps following its stream, so its members and its view stay current, but
-        calls no handlers until a snapshot can be handed to the app. What the app sees is what it sees after a
-        reconnect: events, then a snapshot that carries the effects of the events it missed, then the events after
-        it."""
+    def _can_call_handlers(self, calls: int, size: int) -> bool:
+        """Whether the handler calls of one event of ``size`` bytes may be queued. When the app's handlers are so far
+        behind that they may not, the room starts skipping: it keeps following its stream, so its members and its view
+        stay current, but calls no handlers until a snapshot can be handed to the app. What the app sees is what it sees
+        after a reconnect: events, then a snapshot that carries the effects of the events it missed, then the events
+        after it."""
         if self.is_skipping:
             return False
-        if calls == 0 or self._client.handlers.has_room(calls):
+        if calls == 0 or self._client.handlers.has_room(calls, size):
             return True
         self.is_skipping = True
         self._start_skipping()

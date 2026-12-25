@@ -24,6 +24,8 @@ class TransportRequest:
     client_id: str
     keep_alive: int
     """In seconds."""
+    max_packet: int
+    """The largest MQTT packet the client accepts, in bytes. A larger one ends the connection."""
     ssl_context: ssl.SSLContext | None
     on_message: Callable[[bytes], None]
     on_closed: Callable[[int | None], None]
