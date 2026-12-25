@@ -1,13 +1,15 @@
 // The dashboard's page: its places by their addresses, and the questions it asks of the API while it is shown.
 //
-// Addresses: #/rooms?type=&search=&attention=&sort=, #/rooms/{type}/{id} and #/problems?type=.
+// Addresses: #/, #/rooms?type=&search=&attention=&sort=, #/rooms/{type}/{id} and #/problems?type=.
 // Two kinds of question are asked while the tab is shown: the overview, and the place's own. Each kind is asked one
 // at a time, the next 2 s after the last was answered, so a slow cluster is asked less often and never piles up.
 
+import { Activity } from "./activity.js";
 import { ask, UnreadableAnswer } from "./api.js";
-import { clock, count, counted, rate } from "./format.js";
+import { setMarked, setText } from "./dom.js";
+import { clock, count, counted } from "./format.js";
 import { Rates } from "./rates.js";
-import { failureText, ProblemsView, RoomsView, RoomView, setMarked, setText } from "./views.js";
+import { failureText, OverviewView, ProblemsView, RoomsView, RoomView } from "./views.js";
 
 const interval = 2000;
 const sorts = new Set(["attention", "members", "commands", "newest"]);
@@ -89,6 +91,10 @@ class Poller {
 const byId = (id) => document.getElementById(id);
 const main = byId("main");
 const rates = new Rates();
+const activity = new Activity();
+
+/** What the last overview said, for the overview's place when it is opened again; null before the first. */
+let cluster = null;
 
 /** Each silo's clock less this computer's, from its last answer: ages are counted by the silo's clock. */
 let offsets = new Map();
@@ -138,6 +144,10 @@ function parseAddress(hash) {
 
   if (parts[0] === "problems") {
     return { view: "problems", type: query.get("type") ?? "" };
+  }
+
+  if (parts[0] !== "rooms") {
+    return { view: "overview" };
   }
 
   const sort = query.get("sort") ?? "attention";
@@ -295,27 +305,17 @@ function showOverview(answer) {
   setMarked(missingNote, names.length ? "⚠" : "", names.join(" "));
   missingNote.hidden = names.length === 0;
 
-  const sum = (pick) => body.silos.reduce((total, silo) => total + pick(silo), 0);
-  setText(byId("rooms-total"), count(sum((silo) => silo.types.reduce((total, type) => total + type.rooms, 0))));
-  setText(byId("online-total"), count(sum((silo) => silo.types.reduce((total, type) => total + type.online, 0))));
-  setText(byId("attention-total"), count(sum((silo) => silo.attention)));
-
-  const commands = rates.update(body);
-  const rateNote = byId("rate");
-  setText(rateNote.querySelector(".figure"), rate(commands.perSecond));
-  setText(rateNote.querySelector(".mark"), commands.partial && commands.perSecond !== null ? " (partial)" : "");
-
-  const partial = byId("partial");
-  setMarked(partial, "⚠", missing ? `The totals are partial: ${counted(missing, "silo")} did not answer.` : "");
-  partial.hidden = missing === 0;
-  byId("summary").classList.toggle("partial", missing > 0);
+  const rate = rates.update(body);
+  activity.update(body, rate.perSecond, answeredAt);
+  cluster = { overview: body, missing, rate, activity };
+  view.overview?.(cluster);
   return null;
 }
 
 /** Marks the numbers as old while the last answer of a kind failed, and says since when and why. */
 function showFreshness() {
   const old = signedOut || failures.size > 0;
-  byId("summary").classList.toggle("old", old);
+  view.old?.(old);
   const note = byId("old");
   note.hidden = !old;
   if (!old) {
@@ -330,18 +330,29 @@ function showFreshness() {
 
 // ---------------------------------------------------------------- places
 
+const places = {
+  overview: { make: () => new OverviewView(context), nav: "nav-overview", title: "Overview" },
+  rooms: { make: (next) => new RoomsView(context, next), nav: "nav-rooms", title: "Rooms" },
+  room: { make: (next) => new RoomView(context, next), nav: "nav-rooms" },
+  problems: { make: (next) => new ProblemsView(context, next), nav: "nav-problems", title: "Problems" },
+};
+
 function show(focus) {
   const next = parseAddress(location.hash);
 
   // The view that leaves takes its timers with it, so that it cannot change the address of the next one.
   view?.dispose();
-  view = next.view === "room" ? new RoomView(context, next) : next.view === "problems" ? new ProblemsView(context, next) : new RoomsView(context, next);
+  const { make, nav, title } = places[next.view];
+  view = make(next);
   main.replaceChildren(view.element);
-  for (const [id, current] of [["nav-rooms", next.view !== "problems"], ["nav-problems", next.view === "problems"]]) {
-    byId(id).ariaCurrent = current ? "page" : null;
+  for (const id of ["nav-overview", "nav-rooms", "nav-problems"]) {
+    byId(id).ariaCurrent = id === nav ? "page" : null;
   }
 
-  document.title = next.view === "room" ? `${next.type}/${next.id} · GrainWire` : next.view === "problems" ? "Problems · GrainWire" : "Rooms · GrainWire";
+  document.title = `${next.view === "room" ? `${next.type}/${next.id}` : title} · GrainWire`;
+  if (cluster) {
+    view.overview?.(cluster);
+  }
 
   // A place reached from a link takes the focus, so that the keyboard goes on from there; the first one does not.
   if (focus) {

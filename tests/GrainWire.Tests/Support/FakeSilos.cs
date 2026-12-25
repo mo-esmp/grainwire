@@ -82,6 +82,9 @@ internal sealed class FakeInspector(SiloAddress silo) : ISiloInspectorGrain
     /// <summary>The overview's totals.</summary>
     public (long Commands, long Rejections, long Problems) Totals { get; set; }
 
+    /// <summary>What the overview says the rooms did with each command.</summary>
+    public IReadOnlyList<CommandCount> ByCommand { get; set; } = [];
+
     public RoomQuery? LastQuery { get; private set; }
     public (string Type, string Id)? LastRoom { get; private set; }
     public (string? Type, int Limit)? LastProblems { get; private set; }
@@ -98,6 +101,7 @@ internal sealed class FakeInspector(SiloAddress silo) : ISiloInspectorGrain
             Commands = Totals.Commands,
             Rejections = Totals.Rejections,
             Problems = Totals.Problems,
+            ByCommand = ByCommand,
         });
 
     public Task<SiloRooms> Rooms(RoomQuery query)

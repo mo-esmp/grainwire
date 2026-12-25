@@ -2,6 +2,7 @@
 
 const whole = new Intl.NumberFormat("en", { maximumFractionDigits: 0 });
 const oneDecimal = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
+const twoDecimals = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
 const timeOfDay = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 /** A whole number with separators: 10,000. */
@@ -26,6 +27,25 @@ export function rate(perSecond) {
   }
 
   return (perSecond < 10 ? oneDecimal : whole).format(perSecond);
+}
+
+/** How long a command took, in milliseconds: "0.42 ms", "8.5 ms", "120 ms", "2.4 s"; "–" when it is not known. */
+export function time(milliseconds) {
+  if (milliseconds === null || !Number.isFinite(milliseconds)) {
+    return "–";
+  }
+
+  if (milliseconds >= 1000) {
+    return `${oneDecimal.format(milliseconds / 1000)} s`;
+  }
+
+  return `${(milliseconds < 1 ? twoDecimals : milliseconds < 10 ? oneDecimal : whole).format(milliseconds)} ms`;
+}
+
+/** A part of a whole: "0%", "0.4%", "12%"; a part that is there never shows as none. */
+export function percent(part) {
+  const value = part * 100;
+  return value > 0 && value < 0.1 ? "<0.1%" : `${(value < 10 ? oneDecimal : whole).format(value)}%`;
 }
 
 /** A length of time, rounded down to its largest unit: "14 s", "6 min", "3 h", "3 days". */

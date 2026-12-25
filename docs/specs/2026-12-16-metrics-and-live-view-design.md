@@ -4,7 +4,8 @@ Date: 2026-12-16
 Status: approved by the owner on 2026-12-16, after the corrections that followed
 [a review](2026-12-16-metrics-and-live-view-review.md). Built: the fix for unreadable payloads and the metrics
 (§5). Not built: the live view.
-[The plan](../plans/2026-12-16-metrics-and-live-view-plan.md) has the steps.
+[The plan](../plans/2026-12-16-metrics-and-live-view-plan.md) has the steps. Amended by
+[an overview for the dashboard](2026-12-25-dashboard-overview-amendment-design.md) (3, 5.4, 6.1, 6.8 and 6.9).
 Issue: [#14](https://github.com/mo-esmp/grainwire/issues/14) for the metrics. The live view needs an
 issue of its own, opened when this design is approved.
 Builds on: [the GrainWire design](2026-11-15-grainwire-design.md),

@@ -66,6 +66,8 @@ internal sealed class SiloInspectorGrain(
 
         List<TypeCount> counts = [.. types.Select(static type => new TypeCount(type.Key, type.Value.Rooms, type.Value.Online))];
         counts.Sort(static (x, y) => string.CompareOrdinal(x.Type, y.Type));
+        List<CommandCount> commands = [.. table.ByCommand];
+        commands.Sort(static (x, y) => string.CompareOrdinal(x.Type, y.Type) is var byType and not 0 ? byType : string.CompareOrdinal(x.Name, y.Name));
         return Task.FromResult(new SiloOverview
         {
             Silo = local.SiloAddress,
@@ -76,6 +78,7 @@ internal sealed class SiloInspectorGrain(
             Commands = table.Commands,
             Rejections = table.Rejections,
             Problems = table.Problems,
+            ByCommand = commands,
         });
     }
 

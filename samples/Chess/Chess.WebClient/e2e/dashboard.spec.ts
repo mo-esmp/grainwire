@@ -5,6 +5,7 @@ import type { Browser, Locator, Page, Request, Route } from "@playwright/test";
 // games; the others answer the page's questions themselves with page.route, for what a single silo cannot show.
 
 const dashboard = "/grainwire/";
+const rooms = `${dashboard}#/rooms`;
 const api = "/grainwire/api/v1/";
 
 /** A player in their own browser context. */
@@ -74,6 +75,15 @@ function time(seconds: number): string {
   return new Date(at + seconds * 1000).toISOString().replace(".000Z", "Z");
 }
 
+interface CommandAnswer {
+  type: string;
+  name: string;
+  count: number;
+  rejections: number;
+  failures: number;
+  milliseconds: number;
+}
+
 interface SiloAnswer {
   silo: string;
   seconds: number;
@@ -81,6 +91,7 @@ interface SiloAnswer {
   rooms?: number;
   online?: number;
   attention?: number;
+  byCommand?: CommandAnswer[];
 }
 
 /** An overview, as GET api/v1/overview answers it. */
@@ -95,6 +106,7 @@ function overview(silos: SiloAnswer[], noAnswer: string[] = [], olderVersion: st
       rejections: 0,
       problems: 0,
       types: [{ type: "chess", rooms: silo.rooms ?? 0, online: silo.online ?? 0 }],
+      byCommand: silo.byCommand ?? [],
     })),
     missing: { noAnswer, olderVersion },
   };
@@ -180,7 +192,7 @@ async function answerRoom(page: Page, id: string, status: number, body: unknown)
 test("an operator finds a game, opens it and sees a move arrive", async ({ browser }) => {
   const game = await startGame(browser, "anna", "ben");
   const operator = await browser.newPage();
-  await operator.goto(dashboard);
+  await operator.goto(rooms);
 
   await operator.getByLabel("Find").fill(game.id);
   await expect(row(operator, game.id)).toContainText("2 of 2 online");
@@ -209,7 +221,7 @@ test("text a player typed is shown as text", async ({ browser }) => {
 
   await expect(operator.locator("#members")).toContainText(name);
   await expect(operator.locator("#state")).toContainText(name.replaceAll('"', '\\"'));
-  await expect(operator.locator("img")).toHaveCount(0);
+  await expect(operator.locator("main img")).toHaveCount(0);
   expect(await operator.evaluate(() => typeof (window as unknown as { hacked?: unknown }).hacked)).toBe("undefined");
 });
 
@@ -230,7 +242,7 @@ test("the link to a game opens it in a new window", async ({ browser }) => {
 test("the list can be used with the keyboard alone", async ({ browser }) => {
   const game = await startGame(browser, "anna", "ben");
   const operator = await browser.newPage();
-  await operator.goto(dashboard);
+  await operator.goto(rooms);
   await expect(operator.locator("#rooms-list")).toBeVisible();
 
   await tabTo(operator, operator.locator("#find"), "the find box");
@@ -259,7 +271,7 @@ test("nothing scrolls sideways at 360 pixels", async ({ browser }) => {
   await operator.setViewportSize({ width: 360, height: 740 });
 
   const sideways = () => operator.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  await operator.goto(dashboard);
+  await operator.goto(rooms);
   await expect(row(operator, game.id)).toBeVisible();
   expect(await sideways()).toBeLessThanOrEqual(0);
 
@@ -270,11 +282,15 @@ test("nothing scrolls sideways at 360 pixels", async ({ browser }) => {
   await operator.goto(`${dashboard}#/problems`);
   await expect(operator.locator("#problems-list")).toBeAttached();
   expect(await sideways()).toBeLessThanOrEqual(0);
+
+  await operator.goto(`${dashboard}#/`);
+  await expect(operator.locator("#types")).toContainText("chess");
+  expect(await sideways()).toBeLessThanOrEqual(0);
 });
 
 test("the page asks nothing while its tab is hidden", async ({ page }) => {
   const questions = countQuestions(page);
-  await page.goto(dashboard);
+  await page.goto(rooms);
   await expect(page.locator("#rooms-list")).toBeVisible();
   await expect.poll(() => questions.count).toBeGreaterThanOrEqual(2);
 
@@ -359,7 +375,7 @@ test("a stuck game shows what has been running", async ({ page }) => {
   await answerOverview(page, overview([{ silo: siloA, seconds: 0, commands: 22, rooms: 1, online: 2, attention: 1 }]));
   await answerRooms(page, [stuck]);
   await answerRoom(page, "stuck-game", 200, details(stuck, { look: "no-answer", state: null, stateBytes: 0 }));
-  await page.goto(dashboard);
+  await page.goto(rooms);
 
   await expect(row(page, "stuck-game")).toContainText("move running for 14 s");
   await expect(row(page, "stuck-game")).toContainText("6 min");
@@ -463,8 +479,97 @@ test("a game that is gone and one that may be there read differently", async ({ 
 
 test("a list that was cut says how many there are", async ({ page }) => {
   await answerRooms(page, [roomRow("one"), roomRow("two")], 10_000);
-  await page.goto(dashboard);
+  await page.goto(rooms);
   await expect(page.locator("#rooms-count")).toContainText("2 of 10,000");
+});
+
+// ---------------------------------------------------------------- the overview
+
+/** What a command did since its silo started. */
+function did(name: string, count: number, rejections: number, failures: number, milliseconds: number, type = "chess"): CommandAnswer {
+  return { type, name, count, rejections, failures, milliseconds };
+}
+
+test("the overview shows what the commands of a real game did", async ({ browser }) => {
+  const operator = await browser.newPage();
+  await operator.goto(dashboard);
+  await expect(operator.locator("#view-title")).toHaveText("Overview");
+  // Names of their own: the pages of the other tests stay open, and the gateway takes five connections of one player.
+  const game = await startGame(browser, "olga", "pavel");
+  await expect(operator.locator("#types")).toContainText("chess");
+
+  await move(game.white, "e2", "e4");
+  await expect(operator.locator("#most-used")).toContainText("move");
+  await expect(operator.locator("#slowest")).toContainText("move");
+  await expect(operator.locator("#average .figure")).toHaveText(/^[\d.]+ m?s$/);
+  await expect(operator.locator("#failed .figure")).toHaveText("0%");
+  await expect(operator.locator("#most-failures")).toContainText("No command failed.");
+  await expect(operator.locator("#chart-commands path.line.commands")).toBeAttached();
+
+  // A figure leads to the place that explains it.
+  await operator.locator("#rooms-total").click();
+  await expect(row(operator, game.id)).toContainText("2 of 2 online");
+
+  // Back again, the history of the charts is still there: the page keeps it while it is open.
+  await operator.locator("#nav-overview").click();
+  await expect(operator.locator("#most-used")).toContainText("move");
+});
+
+test("the overview ranks the commands of the last minute by what they did in it", async ({ page }) => {
+  // Two silos. What they did before the page was opened is in the first answer, and counts for nothing.
+  const before = [did("move", 1_000, 10, 500, 9_000), did("resign", 50, 0, 0, 50)];
+  const answers = [
+    overview([
+      { silo: siloA, seconds: 0, commands: 1_050, rooms: 3, online: 6, byCommand: before },
+      { silo: siloB, seconds: 0, commands: 0, rooms: 1, online: 2 },
+    ]),
+    overview([
+      { silo: siloA, seconds: 2, commands: 1_076, rooms: 3, online: 6, attention: 1, byCommand: [did("move", 1_020, 12, 501, 9_040), did("resign", 54, 0, 0, 450)] },
+      { silo: siloB, seconds: 2, commands: 10, rooms: 1, online: 2, byCommand: [did("move", 8, 0, 3, 16), did("_OTHER", 2, 2, 0, 1, "chat")] },
+    ]),
+  ];
+  let asked = 0;
+  await page.route((url) => url.pathname === `${api}overview`, (route) => json(route, answers[Math.min(asked++, 1)]));
+  await page.goto(dashboard);
+
+  // 28 moves and 4 resignations of 2 seconds; 4 of 34 failed; 457 ms for the 34.
+  await expect(page.locator("#most-used li")).toHaveText([/^move chess 14\/s$/, /^resign chess 2\/s$/, /^other names chat 1\/s$/]);
+  await expect(page.locator("#most-failures li")).toHaveText([/^move chess 4 \(14%\)$/]);
+  await expect(page.locator("#slowest li")).toHaveText([/^resign chess 100 ms$/, /^move chess 2 ms$/, /^other names chat 0.5 ms$/]);
+  await expect(page.locator("#rate .figure")).toHaveText("18");
+  await expect(page.locator("#average .figure")).toHaveText("13 ms");
+  await expect(page.locator("#failed .figure")).toHaveText("12%");
+  await expect(page.locator("#attention-total .figure")).toHaveText("1");
+  await expect(page.locator("#types tbody tr")).toHaveText([/^chess4816$/]);
+  await expect(page.locator("#silos-table tbody tr")).toHaveText([/3613$/, /125$/]);
+});
+
+test("the charts can be read with the keyboard and as a table", async ({ page }) => {
+  let asked = 0;
+  await page.route((url) => url.pathname === `${api}overview`, (route) => {
+    const n = asked++;
+    return json(route, overview([{ silo: siloA, seconds: 2 * n, commands: 20 * n * n, byCommand: [did("move", 20 * n * n, 0, 0, 40 * n * n)] }]));
+  });
+  await page.goto(dashboard);
+  const commands = page.locator("#chart-commands .legend .value").first();
+  await expect(commands).toHaveText("30");
+  await page.locator("#chart-commands svg.plot").focus();
+
+  // 10 a second in the first 2 seconds, and 20 more in each 2 after them. The keys stop at the first.
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("ArrowLeft");
+  }
+
+  await expect(commands).toHaveText("10");
+  await expect(page.locator("#chart-commands .when")).not.toHaveText("now");
+  await page.keyboard.press("ArrowRight");
+  await expect(commands).toHaveText("30");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#chart-commands .when")).toHaveText("now");
+
+  await page.locator("#numbers summary").click();
+  await expect(page.locator("#numbers-table tbody tr").last()).toContainText("10");
+  await expect(page.locator("#numbers-table tbody tr").last()).toContainText("2 ms");
 });
 
 // ---------------------------------------------------------------- the rate, with the shipped rates.js
@@ -620,7 +725,7 @@ test("Find asks for the text as it is typed, spaces and all", async ({ page }) =
   const questions = countQuestions(page);
   const searches = () =>
     questions.urls.map((url) => new URL(url)).filter((url) => url.pathname === `${api}rooms`).map((url) => url.searchParams.get("search"));
-  await page.goto(dashboard);
+  await page.goto(rooms);
 
   await page.getByLabel("Find").fill("ann ");
   await expect.poll(searches).toContain("ann ");
@@ -633,7 +738,7 @@ test("Find asks for the text as it is typed, spaces and all", async ({ page }) =
 });
 
 test("typing in Find and leaving at once does not bring the list back", async ({ page }) => {
-  await page.goto(dashboard);
+  await page.goto(rooms);
   await expect(page.locator("#find")).toBeVisible();
 
   // In one turn of the page, so that the place changes well within the pause that typing waits for.
@@ -656,7 +761,7 @@ test("a question the API calls not valid is not asked again until the filters ch
     (url) => url.pathname === `${api}rooms`,
     (route) => json(route, { title: "The question is not valid.", status: 400, detail: "limit must be a whole number from 1 to 500." }, 400, "application/problem+json; charset=utf-8"),
   );
-  await page.goto(dashboard);
+  await page.goto(rooms);
 
   await expect(page.locator("#old")).toContainText("The question is not valid.");
   await expect(page.locator("#old")).toContainText("stopped asking");
@@ -671,5 +776,5 @@ test("the page's address without its trailing slash opens the page", async ({ pa
   await page.goto("/grainwire");
   await expect(page).toHaveURL(/\/grainwire\/$/);
   await expect(page.locator("#silos")).toContainText(/\d+ of \d+ silos? answered/);
-  await expect(page.locator("#rooms-list")).toBeVisible();
+  await expect(page.locator("#view-title")).toHaveText("Overview");
 });

@@ -11,7 +11,7 @@ First preview.
   - New: the meter `GrainWire` reports what rooms do, through `System.Diagnostics.Metrics`: the active rooms
     and members online (observable), rooms created and closed, joins, departures by reason, how long commands
     and saves take by outcome, the size of snapshots, and problems by kind. See [Metrics](docs/metrics.md).
-    No package is added, and nothing is reported or timed while nobody listens.
+    No package is added, and nothing is reported while nobody listens.
   - Fixed: a player who had disconnected could be shown as online again, and stay so while their gateway held
     another connection in the room. A gateway's lease renewal lists its connections, and one made just before a
     connection ended could reach the room after the disconnect; the room then attached the connection again. The
@@ -381,6 +381,11 @@ First preview.
   default. Outside the Development environment every request is answered `403` until the endpoints require
   authorization (`RequireAuthorization(...)`), or `GrainWireDashboardOptions.AllowAnonymousAccess` is set for a page
   protected in another way. The chess and chat samples map it at `/grainwire` in Development, with browser tests.
+  - New: the page opens with an overview, in a dark look of its own: tiles, charts of commands a second and of their
+    average time over the last 5 minutes, the commands used most, failing most and slowest, the room types, the silos
+    and the latest problems. The list of rooms is now at `#/rooms`. `overview` has `byCommand` for each silo: how often each
+    command ran, was refused and failed, and how long it took. The silos count that, whether a dashboard is mapped or
+    not; the history is kept by the page alone.
 - A step that runs around every command of a room ([#50](https://github.com/mo-esmp/grainwire/issues/50)), in
   `GrainWire.Abstractions`:
   - New hook `RoomGrain.AroundCommand(CommandContext command, Func<CommandContext, Task<object?>> next)`, for

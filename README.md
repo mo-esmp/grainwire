@@ -69,7 +69,8 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
   working, and nothing changes on the wire.
 - **Recovery from server failures.** A saved room carries on from another server without
   anyone reconnecting, and nobody loses their seat because a server failed.
-- **A live view of the rooms.** The dashboard lists the rooms active in a cluster, with the ones
+- **A live view of the rooms.** The dashboard charts what the rooms of a cluster do, names the commands
+  used most, failing most and slowest, lists the rooms with the ones
   that are stuck or failing first, and opens one to show its state, members and latest problems.
   It is closed outside Development until you require authorization for it, and shows all of a
   room's state unless the room [hides part of it](docs/dashboard.md#it-shows-all-of-a-rooms-state).

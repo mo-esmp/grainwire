@@ -103,7 +103,7 @@ public sealed class MetricsRegistrationTests
         rooms.Closed("chess");
         rooms.Joined("chess");
         rooms.Departed("chess", "kicked");
-        rooms.Command("chess", "move", Outcomes.Ok, startedAt: 1);
+        rooms.Command("chess", "move", Outcomes.Ok, elapsed: 1);
         rooms.Saved("chess", Outcomes.Ok, startedAt: 1);
         rooms.Snapshot("chess", 1);
         rooms.Problem("chess", ProblemKind.Save);

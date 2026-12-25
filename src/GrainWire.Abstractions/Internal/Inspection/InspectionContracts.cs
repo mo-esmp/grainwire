@@ -89,6 +89,25 @@ internal sealed record PeerSilo(
 [GenerateSerializer, Immutable]
 internal sealed record TypeCount([property: Id(0)] string Type, [property: Id(1)] int Rooms, [property: Id(2)] int Online);
 
+/// <summary>
+/// What a silo's rooms of one type did with one command since the silo started. Counted are the commands that ran, as the
+/// metric <c>grainwire.room.command.duration</c> counts them: one that was refused before it ran is not among them.
+/// </summary>
+/// <param name="Type">The room type name.</param>
+/// <param name="Name">The command's name if the room class declares it, otherwise <see cref="RoomMetrics.Other"/>.</param>
+/// <param name="Count">How many times it ran.</param>
+/// <param name="Rejections">How many of those the room refused.</param>
+/// <param name="Failures">How many of those failed on the server.</param>
+/// <param name="Milliseconds">How long all of them took together, each from the start of its operation to its commit.</param>
+[GenerateSerializer, Immutable]
+internal sealed record CommandCount(
+    [property: Id(0)] string Type,
+    [property: Id(1)] string Name,
+    [property: Id(2)] long Count,
+    [property: Id(3)] long Rejections,
+    [property: Id(4)] long Failures,
+    [property: Id(5)] double Milliseconds);
+
 /// <summary>A silo's rooms at a glance.</summary>
 [GenerateSerializer, Immutable]
 internal sealed record SiloOverview : SiloAnswer
@@ -107,6 +126,12 @@ internal sealed record SiloOverview : SiloAnswer
 
     /// <summary>The problems of the silo's rooms; never goes down while the silo runs. The silo keeps fewer of them.</summary>
     [Id(4)] public long Problems { get; init; }
+
+    /// <summary>
+    /// What the rooms did with each command that ran, in the order of the type names and then of the commands' names. Its
+    /// length is bounded by the commands the room classes of the silo declare. No count goes down while the silo runs.
+    /// </summary>
+    [Id(5)] public IReadOnlyList<CommandCount> ByCommand { get; init; } = [];
 }
 
 /// <summary>A silo's part of the list of rooms.</summary>
