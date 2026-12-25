@@ -271,6 +271,7 @@ async def test_C35_a_message_whose_time_is_up_before_the_server_takes_another_on
 @pytest.mark.parametrize("qos", [0, 1])
 async def test_C35_a_message_whose_time_is_up_before_the_network_takes_it_is_not_sent(qos: int) -> None:
     read_on, done, time_is_up = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    large = 0
 
     async def script(server: Server) -> None:
         await server.next(0x10)
@@ -278,7 +279,8 @@ async def test_C35_a_message_whose_time_is_up_before_the_network_takes_it_is_not
         await server.send(b"\x20\x06\x00\x00\x03\x21\x00\x04")  # four at the same time
         await read_on.wait()
         server.go_on()
-        assert len(await server.next(mqtt.PUBLISH)) > 20_000_000
+        for _ in range(large):
+            assert len(await server.next(mqtt.PUBLISH)) > 20_000_000
         # The two that were late have left their places to these.
         for last in b"def":
             assert (await server.next(mqtt.PUBLISH))[-1] == last
@@ -286,8 +288,10 @@ async def test_C35_a_message_whose_time_is_up_before_the_network_takes_it_is_not
 
     async with scripted(script) as client:
         await client.open()
-        client.publish(bytes(20_000_000), qos=qos)
-        await asyncio.sleep(0.05)  # it is on its way
+        # Windows can take a message of any size at once, but then no other.
+        while client.publish(bytes(20_000_000), qos=0, limit=1) == [True]:
+            large += 1
+            await asyncio.sleep(0.05)
         client.publish(b"b", b"c", qos=qos, is_late=time_is_up.is_set)
         client.publish(b"d", b"e", b"f", qos=qos)
         assert client.publish(b"g", qos=qos, limit=6) == [False]

@@ -231,7 +231,9 @@ struct HistoryTests {
                             let oneMore = gateway.start { try await room.history() }
                             if case .notSent = oneMore.failure {} else { Issue.record("the last page should be refused") }
                             gateway.finish()
-                            #expect(pages.allSatisfy { $0.failure == .notConnected })
+                            // One page is asked for at a time: only the first had been sent.
+                            #expect(pages[0].isOutcomeUnknown)
+                            #expect(pages.dropFirst().allSatisfy { $0.failure == .notConnected })
                         }
                     })
             }
