@@ -1,0 +1,89 @@
+name: Rust client
+
+# Runs when the client, the server it talks to or the files they share change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clients/rust/**'
+      - '!clients/rust/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/rust.yml'
+  pull_request:
+    paths:
+      - 'clients/rust/**'
+      - '!clients/rust/**/*.md'
+      - 'clients/check-conformance.mjs'
+      - 'docs/client-conformance.md'
+      - 'docs/protocol-golden/**'
+      - 'src/GrainWire.Abstractions/**'
+      - 'src/GrainWire.Contracts/**'
+      - 'src/GrainWire.Contracts.Generators/**'
+      - 'src/GrainWire.Server/**'
+      - 'src/Shared/**'
+      - 'tests/GrainWire.TestHost/**'
+      - 'tests/GrainWire.Tests/Support/**'
+      - 'Directory.*.props'
+      - 'global.json'
+      - '.github/workflows/rust.yml'
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Rust the crate allows, and the newest one.
+          - { os: ubuntu-latest, rust: '1.85' }
+          - { os: ubuntu-latest, rust: stable }
+          # Its timers and its network are of another kind.
+          - { os: windows-latest, rust: stable }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: clients/rust
+    env:
+      # Beside the profile that rustup installs.
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            clients/rust/target
+          key: rust-${{ matrix.os }}-${{ matrix.rust }}-${{ hashFiles('clients/rust/Cargo.lock') }}
+      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal --component clippy,rustfmt
+      - run: dotnet build ../../tests/GrainWire.TestHost -f net11.0
+      - run: cargo fmt --check
+        if: runner.os == 'Linux' && matrix.rust == 'stable'
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        if: runner.os == 'Linux' && matrix.rust == 'stable'
+      - run: cargo doc --locked --no-deps
+        if: runner.os == 'Linux' && matrix.rust == 'stable'
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # Without a server, and against the test host.
+      - run: cargo test --locked | tee test-results.txt
+      # That a test ran and passed for every number in docs/client-conformance.md.
+      - run: node ../check-conformance.mjs test-results.txt
