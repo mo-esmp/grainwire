@@ -1190,6 +1190,9 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => adding);
 
+        // One that was sent just before may still be on its way. The connection keeps the order, so it arrives before this.
+        room.Send("typing");
+        await _gateway.Next("cmd/typing");
         int sent = _gateway.All().Count;
         await Task.Delay(350);
         Assert.Equal(sent, _gateway.All().Count);
