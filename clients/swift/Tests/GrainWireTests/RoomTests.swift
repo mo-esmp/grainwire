@@ -605,31 +605,6 @@ struct RoomTests {
     }
 
     @Test
-    func `messages that have arrived are limited by their size while the client has no time for them`() throws {
-        try scripted { gateway in
-            let room = try gateway.join(try gateway.connected { $0.maxIncomingMessageBytes = 4_096 })
-            let seen = room.watch()
-            gateway.settle()
-
-            // They all arrive before the client does anything. The rest is lost, as on a bad network, and the room makes up
-            // for it.
-            for seq in 1...30 { gateway.connection.request.onMessage(sized(changed(seq, seq), 4_000)) }
-            gateway.settle()
-            #expect(seen.value == ["S0"] + (1...15).map { "E\($0)#\($0)" })
-            gateway.deliver(changed(31, 31))
-            let sync = try gateway.untilSent("sys/sync", 1)
-            #expect(sync.body["seq"] == 15)
-            gateway.deliver(snapshot(at: 31, value: 31))
-            gateway.reply(sync, resynced)
-            #expect(seen.value.last == "S31")
-
-            // What was worked off makes room again.
-            for seq in 32...60 { gateway.deliver(changed(seq, seq), bytes: 4_000) }
-            #expect(seen.value.last == "E60#60")
-        }
-    }
-
-    @Test
     func `a sync that one caller gives up goes on for the others`() throws {
         try scripted { gateway in
             let room = try gateway.join(try gateway.connected())

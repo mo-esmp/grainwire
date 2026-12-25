@@ -4,7 +4,7 @@ import FoundationEssentials
 import Foundation
 #endif
 
-/// Makes connections. The only way the client reaches an MQTT library, so that the library can be replaced.
+/// Makes connections. The only way the client reaches the network.
 protocol Transport: Sendable {
     /// A connection that is not open yet.
     func makeConnection(_ request: TransportRequest) -> any TransportConnection
@@ -21,8 +21,9 @@ struct TransportRequest: Sendable {
     var connectTimeout: Duration
     /// The size of the largest MQTT packet to accept. The server is told, and a larger one ends the connection.
     var largestPacket: Int
-    /// Called with the payload of every message, one at a time and in order, from any thread.
-    var onMessage: @Sendable (Data) -> Void
+    /// Called with the payloads of messages that arrived together, one call at a time and in order, from any thread. The function
+    /// that comes with them is to be called once they are dealt with: when too much waits for that, nothing more is read.
+    var onMessages: @Sendable ([Data], _ handled: @escaping @Sendable () -> Void) -> Void
     /// Called once when an open connection has ended without ``TransportConnection/close()``, from any thread, after the last
     /// message; with the reason code of the server's DISCONNECT, if it sent one.
     var onClosed: @Sendable (UInt8?) -> Void
@@ -48,8 +49,9 @@ protocol TransportConnection: AnyObject, Sendable {
     /// Sends a message after those that were sent before it. It is lost when the connection has ended.
     ///
     /// Returns false, and does not take the message, when `limit` or more of those taken before are still waiting to be sent, or
-    /// for the server to acknowledge them. One that was taken is never given up for another.
-    func publish(_ topic: String, _ payload: Data, qos: Int, limit: Int) -> Bool
+    /// for the server to acknowledge them. One that was taken is never given up for another, but it is left out when it is not
+    /// sent within its `patience`.
+    func publish(_ topic: String, _ payload: Data, qos: Int, limit: Int, patience: Duration?) -> Bool
 
     /// Asks the server for a sign of life. Returns when it has answered; may never return when it does not. Throws when the
     /// connection has ended.

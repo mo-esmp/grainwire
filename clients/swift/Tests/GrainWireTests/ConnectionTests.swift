@@ -312,6 +312,24 @@ struct ConnectionTests {
     }
 
     @Test
+    func `C35 a command may wait for the network only for what is left of its time`() throws {
+        try scripted { gateway in
+            let room = try gateway.join(try gateway.connected())
+            let adding = gateway.start { try await room.request("add", timeout: .seconds(12)) }
+            gateway.pass(11_000)
+            let sent = gateway.sent("cmd/add")
+            #expect(sent.count > 1)
+            for command in sent { #expect(command.patience == .milliseconds(12_000 - (command.at - sent[0].at))) }
+            gateway.pass(1000)
+            #expect(adding.isOutcomeUnknown)
+
+            // One without a reply has no time of its own.
+            try gateway.got { try await room.send("add") }
+            #expect(gateway.sent("cmd/add").last?.patience == nil)
+        }
+    }
+
+    @Test
     func `C37 a command without a reply fails the moment the client is connected again, and works once the room is`() throws {
         try scripted { gateway in
             let client = try gateway.connected()
