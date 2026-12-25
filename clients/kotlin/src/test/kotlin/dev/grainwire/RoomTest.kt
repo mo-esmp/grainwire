@@ -96,6 +96,21 @@ class RoomTest {
         }
 
     @Test
+    fun `a sync that one caller gives up goes on for the others`() = scripted {
+        val room = join(connected())
+        val givenUp = start { room.sync() }
+        val waiting = start { room.sync() }
+        givenUp.cancel()
+        settle()
+        assertTrue(givenUp.error is CancellationException)
+        assertEquals(1, room.waitingCalls)
+
+        reply(untilSent("sys/sync", 1), json("status" to "ok", "code" to "in-sync"))
+        waiting.value
+        assertEquals(1, sent("sys/sync").size)
+    }
+
+    @Test
     fun `C39 a sync of an earlier connection is not sent on the next one, and does not end the sync made there`() = scripted {
         val room = join(connected())
         val first = start { room.sync() }

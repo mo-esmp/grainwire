@@ -164,8 +164,17 @@ class RoomCore:
     async def sync_now(self) -> None:
         self._require_open()
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self.sync(done=lambda: settle(future, None))
-        await outcome(future, _nothing)
+
+        def done() -> None:
+            settle(future, None)
+
+        def cancelled() -> None:
+            # Without this, calls that were given up would pile up here until the sync is over.
+            if self._sync_waiters is not None and done in self._sync_waiters:
+                self._sync_waiters.remove(done)
+
+        self.sync(done=done)
+        await outcome(future, cancelled)
 
     async def leave(self) -> None:
         was_open = not self.is_closed
@@ -183,8 +192,15 @@ class RoomCore:
         if not self._client.is_connected or not self._client.user_channel_offered:
             raise NotConnectedError
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self.when_ready("", lambda error: settle(future, error))
-        await outcome(future, _nothing)
+
+        def done(error: GrainWireError | None) -> None:
+            settle(future, error)
+
+        def cancelled() -> None:
+            self._ready_waiters = [waiter for waiter in self._ready_waiters if waiter.done is not done]
+
+        self.when_ready("", done)
+        await outcome(future, cancelled)
 
     async def history(self, limit: int | None, before: int | None) -> HistoryPage:
         if limit is not None and not 1 <= limit <= _MAX_PAGE:

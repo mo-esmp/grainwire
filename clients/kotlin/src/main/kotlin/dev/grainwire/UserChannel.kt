@@ -55,7 +55,6 @@ public class UserChannel internal constructor(@PublishedApi internal val room: R
             room.whenReady("") { error ->
                 if (error == null) outcome.complete(Unit) else outcome.completeExceptionally(error)
             }
-            null
         }
         return room.history(limit, before)
     }

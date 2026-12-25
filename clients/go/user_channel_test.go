@@ -1,6 +1,7 @@
 package grainwire
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -292,6 +293,29 @@ func Test_the_channel_can_be_checked_and_followed_whatever_a_notice_is_called(t 
 		remove()
 		g.deliver(invite("i1", "e1", 2, 2, "g2"))
 		equal(g, "names", names, []string{"invite"})
+	})
+}
+
+func Test_a_page_that_is_given_up_while_it_waits_for_the_first_snapshot_leaves_nothing_behind(t *testing.T) {
+	scripted(t, func(g *scriptedGateway) {
+		connecting := g.connecting(g.Context(), Options{})
+		g.connection().accept(acceptance{userChannel: true})
+		g.reply(g.untilSent("me/sys/join", 1), joinedReply)
+		user := connecting.succeeded(g).User()
+		page := g.pagingChannel(user, nil)
+		ctx, cancel := context.WithCancel(g.Context())
+		givenUp := start(func() (HistoryPage, error) { return user.History(ctx, nil) })
+		equal(g, "waiting", len(user.core.readyWaiters), 2)
+		cancel()
+		synctest.Wait()
+		failsAs(g, givenUp.failed(g), context.Canceled)
+		_, err := user.History(ctx, nil)
+		failsAs(g, err, context.Canceled)
+		equal(g, "waiting", len(user.core.readyWaiters), 1)
+
+		g.deliver(firstOfChannel)
+		g.reply(g.untilSent("sys/history", 1), `"status":"ok","code":"history","ri":"i1"`)
+		equal(g, "events", len(page.succeeded(g).Events), 0)
 	})
 }
 

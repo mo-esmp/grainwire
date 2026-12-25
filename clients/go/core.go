@@ -981,7 +981,7 @@ func (c *core) checkConnection() {
 		return
 	}
 	for _, room := range c.allRooms() {
-		room.sync(false, nil)
+		room.sync(false)
 	}
 
 	check := c.after(checkTimeout, func() {

@@ -214,6 +214,25 @@ func Test_a_sync_is_over_at_once_while_the_room_is_not_joined(t *testing.T) {
 	})
 }
 
+func Test_a_sync_that_one_caller_gives_up_goes_on_for_the_others(t *testing.T) {
+	scripted(t, func(g *scriptedGateway) {
+		_, room := g.joined(Options{})
+		ctx, cancel := context.WithCancel(g.Context())
+		givenUp := start(func() (struct{}, error) { return struct{}{}, room.Sync(ctx) })
+		waiting := g.syncing(room)
+		cancel()
+		synctest.Wait()
+		failsAs(g, givenUp.failed(g), context.Canceled)
+		check(g, "the other one waits", !waiting.isOver())
+		g.reply(g.sent("sys/sync")[0], inSyncReply)
+		waiting.succeeded(g)
+
+		// Nothing is asked for a caller who is gone already.
+		failsAs(g, room.Sync(ctx), context.Canceled)
+		equal(g, "syncs", len(g.sent("sys/sync")), 1)
+	})
+}
+
 func Test_what_an_earlier_connection_still_brings_is_not_read(t *testing.T) {
 	scripted(t, func(g *scriptedGateway) {
 		_, room := g.joined(Options{})

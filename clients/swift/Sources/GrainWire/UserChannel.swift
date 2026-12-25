@@ -9,7 +9,7 @@
 /// ``history(limit:before:)`` reads older ones. The channel never closes for the client: if the server loses it, the client
 /// joins again.
 public struct UserChannel: Sendable {
-    private let room: Room
+    let room: Room
 
     init(_ core: ClientCore) {
         room = Room(core: core, state: core.userRoom, type: Wire.userChannelType, id: Wire.userChannelID)

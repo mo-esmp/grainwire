@@ -8,6 +8,7 @@ import dev.grainwire.support.joinedReply
 import dev.grainwire.support.json
 import dev.grainwire.support.scripted
 import dev.grainwire.support.unavailable
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -224,6 +225,26 @@ class UserChannelTest {
             )
             assertEquals(2L - index, page.value.events.single().position)
         }
+    }
+
+    @Test
+    fun `a page that is given up while it waits for the first snapshot leaves nothing behind`() = scripted {
+        val connecting = connecting()
+        connection.accept(offer)
+        reply(untilSent("me/sys/join", 1), joinedReply, room = CHANNEL)
+        val user = connecting.value.user!!
+        val givenUp = start { user.history() }
+        val waiting = start { user.history() }
+        givenUp.cancel()
+        settle()
+        assertTrue(givenUp.error is CancellationException)
+        assertEquals(1, user.room.waitingCalls)
+
+        deliver(channelSnapshot())
+        val page = untilSent("sys/history", 1)
+        reply(page, json("status" to "ok", "code" to "history", "ri" to "i1"), room = CHANNEL)
+        assertEquals(0, waiting.value.events.size)
+        assertEquals(1, sent("sys/history").size)
     }
 
     @Test

@@ -150,11 +150,11 @@ extension ClientCore {
 
     /// Calls `done` once the first snapshot has been processed: with nil, with `roomClosed` when the room closes first, or with
     /// `outcomeUnknown` when no snapshot arrives within the request timeout.
-    func whenReady(_ room: RoomState, commandID: String, _ done: @escaping ((any Error)?) -> Void) {
+    func whenReady(_ room: RoomState, commandID: String, call: Outcome<Void>? = nil, _ done: @escaping ((any Error)?) -> Void) {
         if room.engine.isReady { return done(nil) }
         if let reason = room.closedReason { return done(GrainWireError.roomClosed(reason)) }
         let deadline = now + settings.requestTimeout
-        room.readyWaiters.append(.init(deadline: deadline, commandID: commandID, done: done))
+        room.readyWaiters.append(.init(deadline: deadline, commandID: commandID, call: call, done: done))
         wake(by: deadline)
     }
 
@@ -468,10 +468,13 @@ extension ClientCore {
     ///
     /// - Parameters:
     ///   - fresh: Ask for a snapshot even when the client has every event.
-    ///   - done: Called when the sync is over, whatever its outcome.
-    func sync(_ room: RoomState, fresh: Bool = false, done: @escaping () -> Void = {}) {
-        if room.isClosed || !room.isAttached { return done() }
-        room.syncWaiters.append(done)
+    ///   - call: Succeeds when the sync is over, whatever its outcome.
+    func sync(_ room: RoomState, fresh: Bool = false, for call: Outcome<Void>? = nil) {
+        if room.isClosed || !room.isAttached {
+            call?.succeed()
+            return
+        }
+        if let call { room.syncWaiters.append(call) }
         if room.isSyncing { return }
         room.isSyncing = true
         let position = room.engine.current
@@ -486,7 +489,7 @@ extension ClientCore {
             room.isSyncing = false
             let waiters = room.syncWaiters
             room.syncWaiters = []
-            for waiter in waiters { waiter() }
+            for waiter in waiters { waiter.succeed() }
             // It may have to ask again (see `nextDeadline`).
             if room.isSkipping { self.startSkipping(room) }
         }

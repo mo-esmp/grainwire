@@ -41,7 +41,9 @@ extension ClientCore {
         let room = bound.value(on: self)
         try await outcome { (synced: Outcome<Void>) in
             try requireOpen(room)
-            sync(room) { synced.succeed() }
+            sync(room, for: synced)
+            // Without this, calls that were given up would pile up here until the sync is over.
+            synced.onCancel = { room.syncWaiters.removeAll { $0 === synced } }
         }
     }
 
@@ -62,9 +64,10 @@ extension ClientCore {
         let room = bound.value(on: self)
         try await outcome { (ready: Outcome<Void>) in
             if !isConnected || !userChannelOffered { throw GrainWireError.notConnected }
-            whenReady(room, commandID: "") { error in
+            whenReady(room, commandID: "", call: ready) { error in
                 if let error { ready.fail(error) } else { ready.succeed() }
             }
+            ready.onCancel = { room.readyWaiters.removeAll { $0.call === ready } }
         }
     }
 

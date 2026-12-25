@@ -149,6 +149,9 @@ public class Room internal constructor(
     private var syncOnceJoined = false
     private var readyWaiters = ArrayList<ReadyWaiter>()
 
+    /** How many calls wait for a sync or for the first snapshot. */
+    internal val waitingCalls get() = syncWaiters.size + readyWaiters.size
+
     /** The latest [view], converted. Null only for a [T] that can be null. */
     public inline fun <reified T> view(): T = json.convert(json.serializersModule.serializer<T>(), view)
 
@@ -313,8 +316,10 @@ public class Room internal constructor(
     public suspend fun sync() {
         client.onLane { outcome ->
             ensureOpen()
-            runSync { outcome.complete(Unit) }
-            null
+            val done: () -> Unit = { outcome.complete(Unit) }
+            runSync(done = done)
+            // Without this, calls that were given up would pile up here until the sync is over.
+            return@onLane { syncWaiters.remove(done) }
         }
     }
 
@@ -370,18 +375,23 @@ public class Room internal constructor(
     /**
      * Calls [done] once the first snapshot has been processed: with null, with a [RoomClosedException] when the room closes
      * first, or with an [OutcomeUnknownException] when no snapshot arrives within the request timeout.
+     *
+     * @return Stops waiting; [done] is not called then.
      */
-    internal fun whenReady(commandId: String, done: (GrainWireException?) -> Unit) {
+    internal fun whenReady(commandId: String, done: (GrainWireException?) -> Unit): () -> Unit {
         val reason = closedReason
         when {
             engine.ready -> done(null)
             reason != null -> done(RoomClosedException(reason))
             else -> {
                 val deadline = client.clock.now() + settings.requestTimeout
-                readyWaiters.add(ReadyWaiter(deadline, commandId, done))
+                val waiter = ReadyWaiter(deadline, commandId, done)
+                readyWaiters.add(waiter)
                 client.wakeBy(deadline)
+                return { readyWaiters.remove(waiter) }
             }
         }
+        return {}
     }
 
     internal fun finishReadyWaiters(error: GrainWireException?) {

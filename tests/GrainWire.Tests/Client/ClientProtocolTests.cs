@@ -346,6 +346,22 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_sync_that_one_caller_gives_up_goes_on_for_the_others()
+    {
+        GrainWireClient client = await Connect();
+        Room<Counter> room = await Join(client);
+        using CancellationTokenSource cancellation = new();
+        Task givenUp = room.SyncAsync(cancellation.Token);
+        Task waiting = room.SyncAsync();
+        Published sync = await _gateway.Next("sys/sync");
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => givenUp.WaitAsync(s_patience));
+        Assert.False(waiting.IsCompleted, "The other caller still waits.");
+        await _gateway.Reply(client.ClientId, sync.CommandId, code: "in-sync");
+        await waiting.WaitAsync(s_patience);
+    }
+
+    [Fact]
     public async Task C39_A_sync_of_an_earlier_connection_is_not_sent_on_the_next_one_and_does_not_end_the_sync_made_there()
     {
         GrainWireClient client = await Connect(options => options.RetryInterval = TimeSpan.FromMilliseconds(200));

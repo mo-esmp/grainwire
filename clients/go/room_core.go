@@ -55,7 +55,7 @@ type roomCore struct {
 	joinedOnce bool
 	// The user channel was taken away on the server: its place is no use in the channel that replaces it.
 	placeLost    bool
-	readyWaiters []readyWaiter
+	readyWaiters []*readyWaiter
 
 	// The rejoin that is under way: what to call when it is over.
 	isRejoining   bool
@@ -65,9 +65,8 @@ type roomCore struct {
 	willRejoin   bool
 	nextRejoinAt time.Duration
 
-	// The sync that is under way: what to call when it is over.
-	isSyncing   bool
-	syncWaiters []func()
+	// Closed when the sync that is under way is over; nil when there is none.
+	syncing chan struct{}
 	// The engine asked for a sync while this connection was not joined (a snapshot was held back in the middle of a join).
 	// The sync goes out as soon as the join is over.
 	syncOnceJoined bool
@@ -186,13 +185,15 @@ func encodeCommand(ctx context.Context, name string, data any) (json.RawMessage,
 }
 
 func (r *roomCore) syncNow(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.client.Lock()
 	if err := r.requireOpen(); err != nil {
 		r.client.Unlock()
 		return err
 	}
-	over := make(chan struct{})
-	r.sync(false, func() { close(over) })
+	over := r.sync(false)
 	r.client.Unlock()
 	return wait(ctx, over)
 }
@@ -224,18 +225,25 @@ func wait(ctx context.Context, over <-chan struct{}) error {
 // waitUntilReady waits for the user channel's first snapshot: pages without a position continue from where it starts. Where
 // the server offers no channel, none would come.
 func (r *roomCore) waitUntilReady(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.client.Lock()
 	if !r.client.isConnected() || !r.client.userChannelOffered {
 		r.client.Unlock()
 		return ErrNotConnected
 	}
 	over := make(chan error, 1)
-	r.whenReady("", func(err error) { over <- err })
+	waiter := r.whenReady("", func(err error) { over <- err })
 	r.client.Unlock()
 	select {
 	case err := <-over:
 		return err
 	case <-ctx.Done():
+		// Without this, calls that were given up would pile up here until the snapshot arrives.
+		r.client.Lock()
+		defer r.client.Unlock()
+		r.readyWaiters = slices.DeleteFunc(r.readyWaiters, func(other *readyWaiter) bool { return other == waiter })
 		return ctx.Err()
 	}
 }
@@ -460,13 +468,14 @@ func (r *roomCore) joined() {
 	client.sendWaitingCommands(r.key)
 	if r.syncOnceJoined {
 		r.syncOnceJoined = false
-		r.sync(false, nil)
+		r.sync(false)
 	}
 }
 
 // whenReady calls done once the first snapshot has been processed: with nil, with a RoomClosedError when the room closes
-// first, or with an OutcomeUnknownError when no snapshot arrives within the request timeout.
-func (r *roomCore) whenReady(commandID string, done func(error)) {
+// first, or with an OutcomeUnknownError when no snapshot arrives within the request timeout. It returns what waits for that, or
+// nil when done was called already.
+func (r *roomCore) whenReady(commandID string, done func(error)) *readyWaiter {
 	switch {
 	case r.engine.isReady():
 		done(nil)
@@ -474,9 +483,12 @@ func (r *roomCore) whenReady(commandID string, done func(error)) {
 		done(&RoomClosedError{Reason: r.closedReason})
 	default:
 		deadline := r.client.now() + r.client.options.RequestTimeout
-		r.readyWaiters = append(r.readyWaiters, readyWaiter{deadline, commandID, done})
+		waiter := &readyWaiter{deadline, commandID, done}
+		r.readyWaiters = append(r.readyWaiters, waiter)
 		r.client.wake(deadline)
+		return waiter
 	}
+	return nil
 }
 
 func (r *roomCore) finishReadyWaiters(err error) {
@@ -644,7 +656,7 @@ func (r *roomCore) apply(actions []orderingAction) {
 			r.show(action.snapshot)
 		case r.isAttached:
 			// The engine wants the room asked now. If a sync is already on its way, it asks again on a later tick.
-			r.sync(false, nil)
+			r.sync(false)
 		default:
 			// In the middle of a join the gateway would refuse a sync, so it waits for the join to end.
 			r.syncOnceJoined = true
@@ -782,8 +794,8 @@ func (r *roomCore) startSkipping() {
 // Time
 
 func (r *roomCore) tick(now time.Duration) {
-	var late []readyWaiter
-	r.readyWaiters = slices.DeleteFunc(r.readyWaiters, func(waiter readyWaiter) bool {
+	var late []*readyWaiter
+	r.readyWaiters = slices.DeleteFunc(r.readyWaiters, func(waiter *readyWaiter) bool {
 		isLate := now >= waiter.deadline
 		if isLate {
 			late = append(late, waiter)
@@ -800,13 +812,13 @@ func (r *roomCore) tick(now time.Duration) {
 	if r.isAttached {
 		// The app has caught up with what was queued: get the state as it is now, and carry on from there.
 		// Until then, the queue of handler calls says when that is.
-		mayAsk := !r.isSyncing && (!r.hasAskedAfresh || now >= r.snapshotAskedAt+snapshotRetry)
+		mayAsk := r.syncing == nil && (!r.hasAskedAfresh || now >= r.snapshotAskedAt+snapshotRetry)
 		if r.isSkipping && mayAsk {
 			r.hasAskedAfresh = r.client.handlers.hasCaughtUp()
 			if r.hasAskedAfresh {
 				r.snapshotAskedAt = now
 				r.client.wake(now + snapshotRetry)
-				r.sync(true, nil)
+				r.sync(true)
 			}
 		}
 		r.apply(r.engine.tick(now))
@@ -831,7 +843,7 @@ func (r *roomCore) addDeadlines(next *earliest) {
 			next.add(moment)
 		}
 		// Before the first try, the queue of handler calls says when the app has caught up. A sync says when it is over.
-		if r.isSkipping && r.hasAskedAfresh && !r.isSyncing {
+		if r.isSkipping && r.hasAskedAfresh && r.syncing == nil {
 			next.add(r.snapshotAskedAt + snapshotRetry)
 		}
 	} else if r.willRejoin {
@@ -842,17 +854,18 @@ func (r *roomCore) addDeadlines(next *earliest) {
 // Syncing
 
 // sync asks the server whether the client is where the room is; for a snapshot even when the client has every event, when
-// fresh says so. It calls done when the sync is over, whatever its outcome.
-func (r *roomCore) sync(fresh bool, done func()) {
+// fresh says so. The channel it returns is closed when the sync is over, whatever its outcome. All who ask while one is under
+// way share it.
+func (r *roomCore) sync(fresh bool) <-chan struct{} {
+	over := make(chan struct{})
 	if r.isClosed() || !r.isAttached {
-		call(done)
-		return
+		close(over)
+		return over
 	}
-	r.syncWaiters = append(r.syncWaiters, done)
-	if r.isSyncing {
-		return
+	if r.syncing != nil {
+		return r.syncing
 	}
-	r.isSyncing = true
+	r.syncing = over
 
 	position := r.engine.current()
 	if !r.engine.isReady() || fresh {
@@ -864,17 +877,14 @@ func (r *roomCore) sync(fresh bool, done func()) {
 		if result.reply != nil {
 			r.syncAnswered(result.reply)
 		}
-		waiters := r.syncWaiters
-		r.syncWaiters = nil
-		r.isSyncing = false
-		for _, waiter := range waiters {
-			call(waiter)
-		}
+		r.syncing = nil
+		close(over)
 		// It may have to ask again (see addDeadlines).
 		if r.isSkipping {
 			r.startSkipping()
 		}
 	})
+	return over
 }
 
 func (r *roomCore) syncAnswered(reply *replyMessage) {

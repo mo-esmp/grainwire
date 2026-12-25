@@ -205,6 +205,28 @@ struct UserChannelTests {
     }
 
     @Test
+    func `a page that is given up while it waits for the first snapshot leaves nothing behind`() throws {
+        try scripted { gateway in
+            let connecting = gateway.connecting()
+            gateway.connection.accept(offer)
+            gateway.reply(try gateway.untilSent("me/sys/join", 1), joinedReply, room: channel)
+            let user = try #require(try connecting.value.user)
+            let givenUp = gateway.start { try await user.history() }
+            let waiting = gateway.start { try await user.history() }
+            givenUp.cancel()
+            gateway.settle()
+            #expect(givenUp.error is CancellationError)
+            #expect(try gateway.got { await user.room.waitingCalls } == 1)
+
+            gateway.deliver(channelSnapshot())
+            let page = try gateway.untilSent("sys/history", 1)
+            gateway.reply(page, ["status": "ok", "code": "history", "ri": "i1"], room: channel)
+            #expect(try waiting.value.events.isEmpty)
+            #expect(gateway.sent("sys/history").count == 1)
+        }
+    }
+
+    @Test
     func `the channel pages its history from where its first snapshot starts, however early the app asks`() throws {
         try scripted { gateway in
             // The join's reply comes first; the snapshot is late.

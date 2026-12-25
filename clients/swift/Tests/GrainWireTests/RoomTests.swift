@@ -548,6 +548,23 @@ struct RoomTests {
     }
 
     @Test
+    func `a sync that one caller gives up goes on for the others`() throws {
+        try scripted { gateway in
+            let room = try gateway.join(try gateway.connected())
+            let givenUp = gateway.start { try await room.sync() }
+            let waiting = gateway.start { try await room.sync() }
+            givenUp.cancel()
+            gateway.settle()
+            #expect(givenUp.error is CancellationError)
+            #expect(try gateway.got { await room.waitingCalls } == 1)
+
+            gateway.reply(try gateway.untilSent("sys/sync", 1), inSync)
+            try waiting.value
+            #expect(gateway.sent("sys/sync").count == 1)
+        }
+    }
+
+    @Test
     func `C39 a sync of an earlier connection is not sent on the next one, and does not end the sync made there`() throws {
         try scripted { gateway in
             let room = try gateway.join(try gateway.connected())
