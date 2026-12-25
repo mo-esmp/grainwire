@@ -391,7 +391,8 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         ConcurrentQueue<ConnectionState> states = new();
         alice.StateChanged += states.Enqueue;
 
-        await Until(() => Volatile.Read(ref tokens) == 3 && alice.State == ConnectionState.Connected, "alice's token expires twice, and she comes back with a new one each time");
+        // The handler is told of a state a moment after the client has it.
+        await Until(() => Volatile.Read(ref tokens) == 3 && states.Count == 4, "alice's token expires twice, and she comes back with a new one each time");
 
         // Each expiry started the back-off again: the second reconnect waited the first delay, as the first did.
         Assert.Equal(TimeSpan.FromMilliseconds(200), alice.NextReconnectDelay);
