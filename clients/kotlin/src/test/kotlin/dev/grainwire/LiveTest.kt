@@ -161,9 +161,10 @@ class LiveTest {
             aliceRoom.add()
             TestHost.disconnect(bob)
             until("bob notices the drop") { ClientState.RECONNECTING in states }
-            aliceRoom.add() // bob misses this one
+            aliceRoom.add() // bob misses this one, or gets it right after he is back
             until("bob reconnects") { states.last() == ClientState.CONNECTED }
-            until("bob gets a snapshot with the missed change") { 2 in bobSees.snapshots }
+            until("bob gets a new snapshot") { bobSees.snapshots.size >= 2 }
+            until("bob has the missed change") { bobSees.values.last() == 2 }
             until("alice sees bob back") { aliceSees.saw("bob", PresenceStatus.ONLINE) }
             aliceRoom.add()
             until("bob receives the next event") { bobSees.values.last() == 3 }

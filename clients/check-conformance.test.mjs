@@ -56,6 +56,17 @@ const formats = {
       return [{ Action: "start" }, ...events, { Action: "pass" }].map((event) => `${JSON.stringify(event)}\n`).join("");
     },
   },
+  "cargo test": {
+    file: "results.txt",
+    write: (tests) => {
+      const outcomes = { passed: "ok", skipped: "ignored, it needs a server", failed: "FAILED" };
+      const lines = tests.map(({ number, outcome }) => {
+        const name = number ? `${number.toLowerCase()}_does_what_it_must` : "does_something_of_its_own_unlike_c01_";
+        return `test tests::rooms::${name} ... ${outcomes[outcome]}`;
+      });
+      return ["running 3 tests", ...lines, "test src/lib.rs - (line 8) - compile ... ok", "", "test result: ok."].join("\n");
+    },
+  },
   "dotnet test": {
     file: "results.trx",
     write: (tests) => {

@@ -241,9 +241,10 @@ func Test_C05_reconnects_by_itself_gets_the_state_back_and_goes_on_without_dupli
 		app.do(aliceRoom, "add", one)
 		app.server.disconnect(app.T, bob)
 		until(app.T, "bob notices the drop", func() bool { return states.count() > 0 })
-		app.do(aliceRoom, "add", one) // bob misses this one
+		app.do(aliceRoom, "add", one) // bob misses this one, or gets it right after he is back
 		until(app.T, "bob reconnects", func() bool { return states.last() == Connected })
-		until(app.T, "bob gets a snapshot with the missed change", func() bool { return bobSees.snapshots.last() == 2 })
+		until(app.T, "bob gets a new snapshot", func() bool { return bobSees.snapshots.count() >= 2 })
+		until(app.T, "bob has the missed change", func() bool { return bobSees.values.last() == 2 })
 		until(app.T, "alice sees bob back", func() bool { return aliceSees.presenceOf("bob", StatusOnline) > 0 })
 		app.do(aliceRoom, "add", one)
 		until(app.T, "bob receives the next event", func() bool { return bobSees.values.last() == 3 })

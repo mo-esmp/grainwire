@@ -227,10 +227,11 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     await aliceRoom.request("add", { amount: 1 });
     await control(`disconnect?clientId=${bob.clientId}`);
     await until(() => states.includes("reconnecting"), "bob notices the drop");
-    await aliceRoom.request("add", { amount: 1 }); // bob misses this one
+    await aliceRoom.request("add", { amount: 1 }); // bob misses this one, or gets it right after he is back
     await until(() => states.at(-1) === "connected", "bob reconnects");
 
-    await until(() => bobSees.snapshots.includes(2), "bob gets a snapshot with the missed change");
+    await until(() => bobSees.snapshots.length >= 2, "bob gets a new snapshot");
+    await until(() => bobSees.values.at(-1) === 2, "bob has the missed change");
     await until(() => aliceSees.presence.some((p) => p.player === "bob" && p.status === "online"), "alice sees bob back");
     await aliceRoom.request("add", { amount: 1 });
     await until(() => bobSees.values.at(-1) === 3, "bob receives the next event");
