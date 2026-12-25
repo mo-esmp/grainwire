@@ -225,6 +225,9 @@ func newCertificate(t *testing.T) (*tls.Certificate, *tls.Config) {
 	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, &tls.Config{RootCAs: trusted}
 }
 
+// scriptPatience is how long a scripted server waits for a packet of the client.
+const scriptPatience = 10 * time.Second
+
 // mqttServer is a server that the test scripts, packet by packet.
 type mqttServer struct {
 	*testing.T
@@ -248,10 +251,17 @@ func scriptedServer(t *testing.T, serve func(server *mqttServer)) string {
 	return "ws" + strings.TrimPrefix(server.URL, "http") + "/mqtt"
 }
 
-// next returns the packet the client sends next, and nil when the connection ends first.
+// next returns the packet the client sends next, and nil when the connection ends first. A client that sends nothing for too
+// long fails the test, and its connection is ended, so that nothing in the test goes on waiting for the server.
 func (s *mqttServer) next() *packets.ControlPacket {
+	s.Helper()
+	deadline := time.Now().Add(scriptPatience)
+	s.stream.SetReadDeadline(deadline)
 	packet, err := packets.ReadPacket(s.stream)
 	if err != nil {
+		if !time.Now().Before(deadline) {
+			s.Errorf("the client sent nothing the server could read within %v", scriptPatience)
+		}
 		return nil
 	}
 	return packet
@@ -280,6 +290,7 @@ func (s *mqttServer) send(packet io.WriterTo) {
 }
 
 func (s *mqttServer) write(data string) {
+	s.stream.SetWriteDeadline(time.Now().Add(scriptPatience))
 	s.stream.Write([]byte(data)) // a client that is gone already is what some tests are about
 }
 
@@ -291,6 +302,7 @@ func (s *mqttServer) accept(properties packets.Properties) {
 }
 
 func (s *mqttServer) untilClosed() {
+	s.Helper()
 	for s.next() != nil {
 	}
 }

@@ -67,6 +67,12 @@ func newDirect(t *testing.T, url string) (*direct, string) {
 		onClosed: d.closings.add,
 	})
 	t.Cleanup(d.connection.close)
+	// Ends the calls that wait for an answer, should one never come.
+	limit := time.AfterFunc(time.Minute, func() {
+		t.Error("the test still uses its connection after a minute")
+		d.connection.close()
+	})
+	t.Cleanup(func() { limit.Stop() })
 	return d, id
 }
 
@@ -398,8 +404,8 @@ func scriptedDirect(t *testing.T, script func(server *mqttServer)) *direct {
 	t.Cleanup(func() {
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the server waits for more")
+		case <-time.After(scriptPatience + 5*time.Second):
+			t.Error("the server's script does not end")
 		}
 	})
 	return d
@@ -542,26 +548,19 @@ func Test_no_more_messages_are_on_their_way_than_the_server_allows(t *testing.T)
 // An id has 16 bits, and 0 is none.
 func Test_a_message_gets_an_id_that_is_free_also_after_the_last_one(t *testing.T) {
 	t.Parallel()
-	const messages = 65_600
-	done := make(chan struct{})
 	d := scriptedDirect(t, func(server *mqttServer) {
-		defer close(done)
 		server.accept(packets.Properties{})
-		// The answer to the first one never comes.
-		first := expect[packets.Publish](server).PacketID
-		for range messages {
-			id := expect[packets.Publish](server).PacketID
-			check(t, "the id is free", id != 0 && id != first)
-			server.send(&packets.Puback{PacketID: id, Properties: &packets.Properties{}})
+		for _, id := range []uint16{1, 65_535, 2, 3} {
+			equal(t, "id", expect[packets.Publish](server).PacketID, id)
 		}
 	})
 	d.mustOpen()
-	for range messages + 1 {
-		for !d.publish("t", []byte("a"), 1, 1000, 0) {
-			time.Sleep(time.Millisecond)
-		}
-	}
-	<-done
+	publishAll(d, 1, 1000, "a")
+	connection := d.connection.(*mqttConnection)
+	connection.mutex.Lock()
+	connection.lastPacketID = 65_534
+	connection.mutex.Unlock()
+	publishAll(d, 1, 1000, "b", "c", "d")
 }
 
 func Test_C35_a_message_whose_time_is_up_before_the_server_takes_another_one_is_not_sent(t *testing.T) {
