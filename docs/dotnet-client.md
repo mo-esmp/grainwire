@@ -49,8 +49,9 @@ a thread-pool thread.
 
 - **An app with a screen** switches to its UI thread inside the handler: `Dispatcher.Invoke` in WPF,
   `MainThread.BeginInvokeOnMainThread` in MAUI, `InvokeAsync(StateHasChanged)` in a Blazor component.
-- **A slow handler holds up the calls after it, not the connection.** Once 1,000 calls wait (`MaxPendingHandlerCalls`), a room
-  skips ahead and goes on from a fresh snapshot, as after a reconnect. Kept events that were skipped are replayed first.
+- **A slow handler holds up the calls after it, not the connection.** Once 1,000 calls wait (`MaxPendingHandlerCalls`), or
+  calls for 16 MiB of messages (16 times `MaxIncomingMessageBytes`), a room skips ahead and goes on from a fresh snapshot, as
+  after a reconnect. Kept events that were skipped are replayed first.
 - **Each `On...` returns an `IDisposable`**: dispose it to remove the handler.
 - **What a handler throws** goes to the option `OnHandlerError`, and the client carries on. Without that option it is ignored,
   so set it.
