@@ -140,14 +140,21 @@ public sealed class StoppingLookRoom : LookRoomBase
 [RoomType("look-sleepy")]
 public sealed class SleepyLookRoom : LookRoomBase;
 
-/// <summary>The host's clock, moved forward by the tests.</summary>
+/// <summary>
+/// The host's clock, moved forward by the tests and never back: Orleans plans by it when a room goes to sleep, and
+/// after a step back it does not activate a room whose sleep would come before a time it has already dealt with.
+/// </summary>
 public sealed class LookClock : TimeProvider
 {
     public static readonly LookClock Instance = new();
 
     private long _offsetTicks;
 
-    public void Advance(TimeSpan by) => Interlocked.Add(ref _offsetTicks, by.Ticks);
+    public void Advance(TimeSpan by)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(by, TimeSpan.Zero);
+        Interlocked.Add(ref _offsetTicks, by.Ticks);
+    }
 
     public override DateTimeOffset GetUtcNow() => System.GetUtcNow() + TimeSpan.FromTicks(Interlocked.Read(ref _offsetTicks));
 }
@@ -365,12 +372,9 @@ public sealed class RoomLookTests(LookClusterFixture fixture, ITestOutputHelper 
         Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "say", new SayRequest("one"))).Status);
         Assert.Equal(1, (await Look(room)).KeptEvents);
 
-        // The clock goes back afterwards, for the other tests of the silo.
-        TimeSpan moved = TimeSpan.Zero;
         try
         {
             LookClock.Instance.Advance(TimeSpan.FromMinutes(2));
-            moved += TimeSpan.FromMinutes(2);
             RoomReply page = await gateway.History(room, "alice");
             Assert.Equal(ReplyStatus.Ok, page.Status);
             Assert.Empty(page.Page?.Events ?? []);
@@ -378,7 +382,6 @@ public sealed class RoomLookTests(LookClusterFixture fixture, ITestOutputHelper 
         }
         finally
         {
-            LookClock.Instance.Advance(-moved);
             await gateway.Command(room, "alice", "a1", "close");
         }
     }
@@ -759,24 +762,20 @@ public sealed class RoomLookTests(LookClusterFixture fixture, ITestOutputHelper 
         Assert.Single(details.Members);
         Assert.Equal(1, Serialized());
 
-        // Within the minute the size alone is answered. The clock goes back afterwards, for the other tests of the silo.
-        TimeSpan moved = TimeSpan.Zero;
+        // Within the minute the size alone is answered.
         try
         {
             LookClock.Instance.Advance(TimeSpan.FromSeconds(58));
-            moved += TimeSpan.FromSeconds(58);
             RoomDetails held = await Look(room);
             Assert.Equal((LookOutcome.StateTooLarge, details.StateBytes), (held.Outcome, held.StateBytes));
             Assert.Equal(1, Serialized());
 
             LookClock.Instance.Advance(TimeSpan.FromSeconds(3));
-            moved += TimeSpan.FromSeconds(3);
             Assert.Equal(LookOutcome.StateTooLarge, (await Look(room)).Outcome);
             Assert.Equal(2, Serialized());
         }
         finally
         {
-            LookClock.Instance.Advance(-moved);
             await gateway.Command(room, "alice", "a1", "close");
         }
     }
