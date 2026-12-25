@@ -4,6 +4,8 @@ import asyncio
 import contextlib
 import ssl
 from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -23,6 +25,17 @@ _WRITE = 32 * 1024
 """About how many bytes of packets that wait go out in one WebSocket message."""
 
 _NO_RECEIVE_MAXIMUM = 65_535
+
+
+@dataclass(eq=False, slots=True)
+class _Message:
+    """A message of the app that waits to be sent."""
+
+    topic: str
+    payload: bytes
+    qos: int
+    is_late: Callable[[], bool] | None
+    packet_id: int = 0
 
 
 class MqttConnection:
@@ -45,16 +58,16 @@ class MqttConnection:
         self._keep_alive_timer: asyncio.TimerHandle | None = None
         self._keep_alive_ping: asyncio.Future[None] | None = None
 
-        # Packets the network has not taken yet, each with the number of the app's messages it stands for: 1 for one at
-        # QoS 0, which is over once it is written, and 0 for all others.
-        self._outgoing: deque[tuple[bytes, int]] = deque()
+        # Packets the network has not taken yet, each with the message it stands for, if any.
+        self._outgoing: deque[tuple[bytes, _Message | None]] = deque()
         self._has_outgoing = asyncio.Event()
+        # How many of them are messages at QoS 0, which are over once they are written.
         self._unwritten = 0
         # Messages the server has not acknowledged, by packet id, and those that wait because it takes no more of them
         # at the same time.
         self._unacknowledged: set[int] = set()
         self._receive_maximum = _NO_RECEIVE_MAXIMUM
-        self._waiting: deque[tuple[str, bytes, int]] = deque()
+        self._waiting: deque[_Message] = deque()
         self._last_packet_id = 0
 
     # The client's calls
@@ -81,15 +94,18 @@ class MqttConnection:
             raise ConnectError("The connection ended.")
         await self._ping()
 
-    def publish(self, topic: str, payload: bytes, qos: int, limit: int) -> bool:
+    def publish(
+        self, topic: str, payload: bytes, qos: int, limit: int, is_late: Callable[[], bool] | None = None
+    ) -> bool:
         if self._unwritten + len(self._unacknowledged) + len(self._waiting) >= limit:
             return False
         if self._is_closed:
             return True  # the client hears of it in a moment
+        message = _Message(topic, payload, qos, is_late)
         if qos and len(self._unacknowledged) >= self._receive_maximum:
-            self._waiting.append((topic, payload, qos))
+            self._waiting.append(message)
         else:
-            self._publish(topic, payload, qos)
+            self._publish(message)
         return True
 
     def close(self) -> None:
@@ -163,21 +179,27 @@ class MqttConnection:
                     self._has_outgoing.clear()
                     await self._has_outgoing.wait()
                     continue
-                packets, size, messages = [], 0, 0
+                packets, size, unwritten = [], 0, 0
                 while outgoing and size < _WRITE:
                     packet, message = outgoing.popleft()
+                    if message is not None:
+                        unwritten += message.qos == 0
+                        if message.is_late is not None and message.is_late():
+                            self._acknowledged(message.packet_id)
+                            continue
                     packets.append(packet)
                     size += len(packet)
-                    messages += message
-                await socket.send(b"".join(packets))
-                self._unwritten -= messages
+                if packets:
+                    await socket.send(b"".join(packets))
+                self._unwritten -= unwritten
             await socket.close()
 
-    def _put(self, packet: bytes, messages: int = 0) -> None:
+    def _put(self, packet: bytes, message: _Message | None = None) -> None:
         if self._is_closed:
             return
-        self._outgoing.append((packet, messages))
-        self._unwritten += messages
+        self._outgoing.append((packet, message))
+        if message is not None and message.qos == 0:
+            self._unwritten += 1
         self._has_outgoing.set()
 
     async def _say_goodbye(self, socket: ClientConnection, writing: asyncio.Task[None]) -> None:
@@ -239,16 +261,16 @@ class MqttConnection:
         self._accepted.set_result(Accepted(answer.user_properties, answer.number(mqtt.MAXIMUM_QOS, 2)))
 
     def _acknowledged(self, packet_id: int) -> None:
+        """The server has a message, or it was left out: another one can go."""
         self._unacknowledged.discard(packet_id)
         if self._waiting and not self._is_closed and len(self._unacknowledged) < self._receive_maximum:
-            self._publish(*self._waiting.popleft())
+            self._publish(self._waiting.popleft())
 
-    def _publish(self, topic: str, payload: bytes, qos: int) -> None:
-        packet_id = 0
-        if qos:
-            packet_id = self._next_packet_id()
-            self._unacknowledged.add(packet_id)
-        self._put(mqtt.publish_packet(topic, payload, qos, packet_id), messages=0 if qos else 1)
+    def _publish(self, message: _Message) -> None:
+        if message.qos:
+            message.packet_id = self._next_packet_id()
+            self._unacknowledged.add(message.packet_id)
+        self._put(mqtt.publish_packet(message.topic, message.payload, message.qos, message.packet_id), message)
 
     def _next_packet_id(self) -> int:
         while True:

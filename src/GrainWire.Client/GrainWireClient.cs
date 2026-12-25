@@ -276,7 +276,10 @@ public sealed class GrainWireClient : IAsyncDisposable
     public Task<Room<JsonElement>> JoinAsync(string type, string id, JoinOptions? options = null, CancellationToken cancellationToken = default) =>
         JoinAsync<JsonElement>(type, id, options, cancellationToken);
 
-    /// <summary>Closes the connection. Rooms stop receiving events; requests in flight fail with <see cref="NotConnectedException"/>.</summary>
+    /// <summary>
+    /// Closes the connection. Rooms stop receiving events. A request that was sent and has no reply yet fails with
+    /// <see cref="OutcomeUnknownException"/>, everything else that waits with <see cref="NotConnectedException"/>.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         MqttWireClient? mqtt;
@@ -294,7 +297,9 @@ public sealed class GrainWireClient : IAsyncDisposable
             NotConnectedException error = new();
             foreach (PendingRequest pending in _pending.Values.ToArray())
             {
-                SettleLocked(pending, null, error);
+                // The server may have the command: "not sent" would invite the app to send it again under another id.
+                bool mayHaveRun = pending.Kind == RequestKind.Command && pending.MayHaveArrived;
+                SettleLocked(pending, null, mayHaveRun ? new OutcomeUnknownException(pending.CommandId) : error);
             }
 
             foreach (Room room in _rooms.Values.ToArray())

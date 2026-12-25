@@ -111,10 +111,11 @@ class Room:
 
         :param name: The command's name.
         :param data: What the command takes, if anything: whatever ``json.dumps`` writes.
-        :param timeout: How long to wait for the reply, in seconds; the client's ``request_timeout`` when it is None.
+        :param timeout: How long to wait for the reply, in seconds, 300 at most. The client's ``request_timeout`` when
+            it is None.
         :raises RejectedError: The room refused it.
         :raises RoomError: It could not be processed.
-        :raises OutcomeUnknownError: No reply arrived in time.
+        :raises OutcomeUnknownError: No reply arrived in time, or before the client was closed.
         :raises NotConnectedError: It was not sent, because there is no connection.
         :raises RoomClosedError: It was not sent, because the room has ended.
         :raises NotSentError: It was not sent, because too much is waiting, or the server does not take it.

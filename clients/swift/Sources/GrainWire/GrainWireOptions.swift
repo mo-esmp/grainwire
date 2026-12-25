@@ -25,7 +25,8 @@ public struct GrainWireOptions: Sendable {
     /// How long to wait for a missing event before asking for a snapshot.
     public var gapWait: Duration = .milliseconds(250)
 
-    /// How long a request waits for a reply before it fails with ``GrainWireError/outcomeUnknown(commandID:)``.
+    /// How long a request waits for a reply before it fails with ``GrainWireError/outcomeUnknown(commandID:)``: 5 minutes at
+    /// most, since it is sent again until then, and the server remembers a command for 10 minutes only.
     public var requestTimeout: Duration = .seconds(15)
 
     /// How often a request without a reply is sent again, with the same command id.

@@ -685,6 +685,23 @@ void main() {
     });
   });
 
+  group('close()', () {
+    scripted('C41: reports an unknown outcome for a request that was sent, and not for one that was held back', (
+      gateway,
+    ) {
+      final (:client, :room) = gateway.joined();
+      final wasSent = Outcome(room.request('add'));
+      final request = gateway.untilSent('cmd/add', 1);
+      gateway.reconnected();
+      final heldBack = Outcome(room.request('add'));
+      client.close();
+      gateway.pass(0);
+      expect(wasSent.value, isA<OutcomeUnknownException>().having((e) => e.commandId, 'commandId', request.cmd));
+      expect(heldBack.value, isA<NotConnectedException>());
+      expect(gateway.sent('cmd/add'), hasLength(1));
+    });
+  });
+
   group('the MQTT quality of service', () {
     scripted('is 1 for requests and 0 for the inbox unless the app chooses otherwise', (gateway) {
       final client = gateway.connected();
@@ -743,6 +760,8 @@ void main() {
       await expectLater(GrainWireClient.connect(url: url, inboxQos: 3), throwsRangeError);
       await expectLater(GrainWireClient.connect(url: url, inboxQos: -1), throwsRangeError);
       await expectLater(GrainWireClient.connect(url: url, gapWait: Duration.zero), throwsArgumentError);
+      const tooLong = Duration(minutes: 5, milliseconds: 1);
+      await expectLater(GrainWireClient.connect(url: url, requestTimeout: tooLong), throwsArgumentError);
       await expectLater(GrainWireClient.connect(url: Uri.parse('https://example.com')), throwsArgumentError);
     });
   });

@@ -42,9 +42,12 @@ class Connection(Protocol):
         """Returns once the server has answered. Raises ``ConnectError`` when it refused."""
         ...
 
-    def publish(self, topic: str, payload: bytes, qos: int, limit: int) -> bool:
+    def publish(
+        self, topic: str, payload: bytes, qos: int, limit: int, is_late: Callable[[], bool] | None = None
+    ) -> bool:
         """Sends a message without waiting. Returns False, and does not send it, when ``limit`` messages wait for the
-        network or for the server's acknowledgement already."""
+        network or for the server's acknowledgement already. A message whose turn comes when ``is_late`` returns True is
+        left out."""
         ...
 
     async def probe(self) -> None:

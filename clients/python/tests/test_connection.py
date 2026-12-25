@@ -2,6 +2,7 @@
 
 import asyncio
 import gc
+import sys
 import weakref
 from typing import Any
 
@@ -321,6 +322,7 @@ async def test_a_request_that_an_earlier_connection_may_have_delivered_keeps_wai
         {"inbox_qos": -1},
         {"gap_wait": 0},
         {"request_timeout": -1},
+        {"request_timeout": 301},
         {"connect_timeout": float("nan")},
         {"max_pending_handler_calls": 0},
         {"url": "https://example.com"},
@@ -337,6 +339,23 @@ async def test_options_are_checked_before_anything_is_sent(options: dict[str, An
 # The end of a client
 
 
+async def test_C41_a_request_that_was_sent_has_an_unknown_outcome_when_the_client_is_closed(
+    gateway: ScriptedGateway,
+) -> None:
+    client, room = await gateway.joined()
+    sent = await gateway.start(room.request("add"))
+    await gateway.reconnected()
+    held_back = await gateway.start(room.request("add"))
+    client.close()
+    await gateway.settle()
+    # The server may have done the first one, and only its reply is missing.
+    unknown = sent.exception()
+    assert isinstance(unknown, OutcomeUnknownError)
+    assert unknown.command_id == gateway.sent("cmd/add")[0].cmd
+    assert isinstance(held_back.exception(), NotConnectedError)
+    assert len(gateway.sent("cmd/add")) == 1
+
+
 async def test_a_closed_client_ends_what_waits_and_tells_the_app(gateway: ScriptedGateway) -> None:
     client, room = await gateway.joined()
     states: list[ClientState] = []
@@ -348,7 +367,9 @@ async def test_a_closed_client_ends_what_waits_and_tells_the_app(gateway: Script
     syncing = await gateway.start(room.sync())
     client.close()
     await gateway.settle()
-    assert [type(task.exception()) for task in waiting] == [NotConnectedError] * 4
+    # The second page waits for the first one, and was not sent.
+    ends = [OutcomeUnknownError, OutcomeUnknownError, NotConnectedError, NotConnectedError]
+    assert [type(task.exception()) for task in waiting] == ends
     assert syncing.done()
     assert states == [ClientState.DISCONNECTED]
     assert gateway.connection.closed_by_client
@@ -356,6 +377,42 @@ async def test_a_closed_client_ends_what_waits_and_tells_the_app(gateway: Script
         with pytest.raises(NotConnectedError):
             await work
     await room.leave()
+
+
+async def test_a_join_fails_when_the_app_closes_the_client_while_it_adds_its_handlers(
+    gateway: ScriptedGateway,
+) -> None:
+    client = await gateway.connected()
+    with pytest.raises(NotConnectedError):
+        await client.join("counter", "r1", handlers=lambda _: client.close())
+    core = gateway.cores[0]
+    assert (gateway.published, core.rooms, core._pending, core._joining) == ([], {}, {}, {})
+
+
+async def test_a_join_somebody_waits_for_already_fails_when_the_app_closes_the_client_while_it_adds_its_handlers(
+    gateway: ScriptedGateway,
+) -> None:
+    client = await gateway.connected()
+    first = await gateway.start(client.join("counter", "r1"))
+    with pytest.raises(NotConnectedError):
+        await client.join("counter", "r1", handlers=lambda _: client.close())
+    await gateway.settle()
+    assert isinstance(first.exception(), NotConnectedError)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Python 3.11 has no eager tasks")
+async def test_a_client_works_in_an_app_whose_tasks_start_at_once(gateway: ScriptedGateway) -> None:
+    asyncio.get_running_loop().set_task_factory(getattr(asyncio, "eager_task_factory"))  # noqa: B009
+    client, room = await gateway.joined()
+    seen = watch(room)
+    await gateway.settle()
+    await gateway.deliver(changed(1, 1))
+    await gateway.deliver(changed(2, 2))
+    assert seen == ["S0", "E1#1", "E2#2"]
+    client.resume()
+    await gateway.wait(5000)
+    assert gateway.connection.probes == 1
+    assert client.state is ClientState.CONNECTED
 
 
 async def test_a_client_closes_at_the_end_of_its_block(gateway: ScriptedGateway) -> None:
@@ -392,7 +449,7 @@ async def test_a_closed_client_does_not_stay_in_memory(gateway: ScriptedGateway)
     # The app's side goes at once, and needs no garbage collection.
     gc.disable()
     try:
-        assert isinstance(adding.exception(), NotConnectedError)
+        assert isinstance(adding.exception(), OutcomeUnknownError)
         assert app() is None
     finally:
         gc.enable()

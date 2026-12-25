@@ -23,7 +23,7 @@ from ._model import (
 from ._ordering import ApplySnapshot, GiveEvent, OrderingAction, OrderingEngine, OrderingOptions
 from ._protocol import PRESENCE, EventMessage, Json, ReplyMessage, SnapshotMessage, encode, member_of
 from ._requests import LEAVE_TIMEOUT, MAX_PENDING, Kind, PendingRequest, outcome, settle
-from ._settings import milliseconds, require_name
+from ._settings import patience, require_name
 
 if TYPE_CHECKING:
     from ._core import ClientCore
@@ -138,7 +138,7 @@ class RoomCore:
 
     async def request(self, name: str, data: Any, timeout: float | None) -> Any:
         require_name(name, "name")
-        wait = self._client.settings.request_timeout if timeout is None else milliseconds(timeout, "timeout")
+        wait = self._client.settings.request_timeout if timeout is None else patience(timeout, "timeout")
         encoded = encode(data)
         self._require_open()
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()

@@ -20,7 +20,7 @@ final class Settings {
     this.inboxQos = 0,
   }) : syncInterval = _positive(syncInterval, 'syncInterval'),
        gapWait = _positive(gapWait, 'gapWait'),
-       requestTimeout = _positive(requestTimeout, 'requestTimeout'),
+       requestTimeout = patience(requestTimeout, 'requestTimeout'),
        retryInterval = _positive(retryInterval, 'retryInterval'),
        reconnectDelay = _positive(reconnectDelay, 'reconnectDelay'),
        maxReconnectDelay = _positive(maxReconnectDelay, 'maxReconnectDelay') {
@@ -46,6 +46,13 @@ final class Settings {
   final Duration connectTimeout;
   final int commandQos;
   final int inboxQos;
+
+  /// How long a request may wait for its reply. It is sent again until then, and the server remembers a command id for 10
+  /// minutes: a command that is sent again later than that would run a second time.
+  static int patience(Duration value, String name) {
+    if (value > const Duration(minutes: 5)) throw ArgumentError.value(value, name, 'must be 5 minutes or less');
+    return _positive(value, name);
+  }
 
   static int _positive(Duration value, String name) {
     if (value < const Duration(milliseconds: 1)) {

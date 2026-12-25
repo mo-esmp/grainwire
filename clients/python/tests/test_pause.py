@@ -2,6 +2,7 @@
 
 import asyncio
 
+import pytest
 from scripted_gateway import IN_SYNC, JOINED, ScriptedGateway, VirtualLoop, changed, ok, snapshot, watch
 
 from grainwire import ClientState, ConnectError, NotConnectedError, OutcomeUnknownError
@@ -107,6 +108,25 @@ async def test_C35_a_request_whose_time_ran_out_during_a_pause_is_never_sent_aga
     assert len(gateway.sent("cmd/add")) == 1
 
 
+async def test_C35_the_longest_wait_an_app_can_ask_for_ends_before_the_server_forgets_the_command(
+    gateway: ScriptedGateway,
+) -> None:
+    client, room = await gateway.joined(request_timeout=300_000)
+    with pytest.raises(ValueError, match="timeout must be 300 seconds or less, not 900"):
+        await room.request("add", timeout=900)
+    calls = [await gateway.start(room.request("add")), await gateway.start(room.request("add", timeout=300))]
+    client.pause()
+    await gateway.wait(660_000)
+    client.resume()
+    await gateway.settle()
+    await gateway.connection.accept()
+    await gateway.deliver(snapshot())
+    await gateway.reply(await gateway.until_sent("sys/join", 2), JOINED)
+    await gateway.wait(20_000)
+    assert [type(call.exception()) for call in calls] == [OutcomeUnknownError] * 2
+    assert len(gateway.sent("cmd/add")) == 2
+
+
 async def test_resume_does_not_wait_for_the_back_off(gateway: ScriptedGateway) -> None:
     client, _ = await gateway.joined()
     await gateway.connection.end()
@@ -205,7 +225,7 @@ async def test_pause_and_resume_do_nothing_on_a_closed_client(gateway: ScriptedG
     client.close()
     await gateway.wait(60_000)
     assert client.state is ClientState.DISCONNECTED
-    assert isinstance(adding.exception(), NotConnectedError)
+    assert isinstance(adding.exception(), OutcomeUnknownError)
     assert len(gateway.connections) == 1
 
 

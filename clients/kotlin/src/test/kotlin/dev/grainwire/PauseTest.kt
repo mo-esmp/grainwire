@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import kotlin.time.Duration.Companion.minutes
 
 /** A phone: the app leaves the screen, the device sleeps, the network changes. */
 class PauseTest {
@@ -128,6 +129,25 @@ class PauseTest {
     }
 
     @Test
+    fun `C35 the longest wait an app can ask for ends before the server forgets the command`() = scripted {
+        val client = connected()
+        val room = join(client)
+        start { room.request("add", timeout = 15.minutes) }.failedWith<IllegalArgumentException>()
+        val adding = start { room.request("add", timeout = 5.minutes) }
+        untilSent("cmd/add", 1)
+        client.pause()
+        pass(660_000)
+        client.resume()
+        settle()
+        connection.accept()
+        deliver(snapshot())
+        reply(untilSent("sys/join", 2), joinedReply)
+        pass(20_000)
+        adding.failedWith<OutcomeUnknownException>()
+        assertEquals(1, sent("cmd/add").size)
+    }
+
+    @Test
     fun `resume does not wait for the back-off`() = scripted {
         val client = connected()
         join(client)
@@ -208,7 +228,7 @@ class PauseTest {
         client.close()
         pass(60_000)
         assertEquals(ClientState.DISCONNECTED, client.state)
-        adding.failedWith<NotConnectedException>()
+        adding.failedWith<OutcomeUnknownException>()
         assertEquals(1, connections.size)
     }
 

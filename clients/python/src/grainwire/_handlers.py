@@ -58,6 +58,8 @@ class HandlerQueue:
             self._task = asyncio.get_running_loop().create_task(self._run())
 
     async def _run(self) -> None:
+        # A task factory of the app can run a task at once, before `add` has noted it.
+        await asyncio.sleep(0)
         called = 0
         try:
             while self._calls:

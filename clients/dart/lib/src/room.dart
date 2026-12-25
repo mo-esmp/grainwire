@@ -125,15 +125,16 @@ final class Room {
   /// included. Completes with the handler's return value, as decoded JSON, once the command has committed.
   ///
   /// Throws [RejectedException] when the room refused it, [RoomException] when it could not be processed, and
-  /// [OutcomeUnknownException] when no reply arrived within [timeout] (`requestTimeout` of the client by default). It is
-  /// sent again with the same command id until then, so it cannot run twice.
+  /// [OutcomeUnknownException] when no reply arrived within [timeout] (`requestTimeout` of the client by default, 5
+  /// minutes at most), or before the client was closed. It is sent again with the same command id until then, so it
+  /// cannot run twice.
   Future<dynamic> request(String name, [Object? data, Duration? timeout]) async {
     _ensureOpen();
     return _interpret(
       await _client._request(_RequestKind.command, key, 'cmd/$name', {
         'ri': ?_engine.current.ri,
         'd': ?data,
-      }, timeout: timeout?.inMilliseconds),
+      }, timeout: timeout == null ? null : Settings.patience(timeout, 'timeout')),
     );
   }
 

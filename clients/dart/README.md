@@ -145,7 +145,7 @@ All of them extend the sealed class `GrainWireException`.
 |---|---|
 | `RejectedException` (`code`, `reason`) | The room refused the command. Nothing changed. |
 | `RoomException` (`code`, `reason`) | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
-| `OutcomeUnknownException` (`commandId`) | No reply in time. The command may or may not have been applied. |
+| `OutcomeUnknownException` (`commandId`) | No reply in time, or before the client was closed. The command may or may not have been applied. |
 | `NotConnectedException` | Not sent: there is no connection right now, or, for `send()`, the room has not been joined again yet. |
 | `NotSentException` | Not sent, and trying again would not help at once: the server takes no message at `commandQos`, or 1,000 requests are waiting already. Nothing changed. |
 | `RoomClosedException` (`reason`) | The room is closed for this client. |
@@ -166,7 +166,7 @@ and nothing is sent.
 | `onUserChannel` | | Adds handlers to [the user channel](#the-user-channel) before the first connection |
 | `syncInterval` | 15 s | How long a room may be silent before it is checked against the server |
 | `gapWait` | 250 ms | How long to wait for a missing event before asking for a snapshot |
-| `requestTimeout` | 15 s | How long `request()` waits before `OutcomeUnknownException` |
+| `requestTimeout` | 15 s | How long `request()` waits before `OutcomeUnknownException`. 5 minutes at most: the server remembers a command for 10 |
 | `retryInterval` | 3 s | How often a request without a reply is re-sent |
 | `reconnectDelay` / `maxReconnectDelay` | 500 ms / 15 s | Reconnect back-off: the wait doubles from the first value up to the second, and starts again once a connection has lasted as long as the second, or when the server closed it because its token expired |
 | `connectTimeout` | 10 s | How long a connection attempt may take, the token included |

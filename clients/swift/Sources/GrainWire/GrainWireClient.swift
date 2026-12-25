@@ -127,7 +127,8 @@ public final class GrainWireClient: Sendable {
         core.post { $0.resume() }
     }
 
-    /// Closes the connection for good. Requests in flight fail with ``GrainWireError/notConnected``.
+    /// Closes the connection for good. A request that was sent and has no reply yet fails with
+    /// ``GrainWireError/outcomeUnknown(commandID:)``, everything else that waits with ``GrainWireError/notConnected``.
     public func close() {
         core.post { $0.close() }
     }

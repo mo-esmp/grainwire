@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 TokenProvider = Callable[[], str | Awaitable[str | None] | None]
 
 _logger = logging.getLogger("grainwire")
+_LONGEST_PATIENCE = 300
 _name_characters = frozenset(string.ascii_letters + string.digits + "_.~-")
 
 
@@ -38,6 +39,14 @@ def milliseconds(seconds: float, name: str) -> int:
         raise ValueError(f"{name} must be a millisecond or more, not {seconds!r} seconds")
     # A year stands for any longer wait.
     return round(min(seconds, 31_536_000.0) * 1000)
+
+
+def patience(seconds: float, name: str) -> int:
+    """How long a request may wait for its reply. It is sent again until then, and the server remembers a command id for
+    10 minutes: a command that is sent again later than that would run a second time."""
+    if seconds > _LONGEST_PATIENCE:
+        raise ValueError(f"{name} must be {_LONGEST_PATIENCE} seconds or less, not {seconds!r}")
+    return milliseconds(seconds, name)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

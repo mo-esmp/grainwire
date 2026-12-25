@@ -35,7 +35,10 @@ export interface ConnectOptions {
   syncIntervalMs?: number;
   /** How long to wait for a missing event before asking for a snapshot. Default 250 ms. */
   gapWaitMs?: number;
-  /** How long `request()` waits for a reply before failing with OutcomeUnknownError. Default 15 s. */
+  /**
+   * How long `request()` waits for a reply before failing with OutcomeUnknownError. Default 15 s, at most 5 minutes: it
+   * is sent again until then, and the server remembers a command for 10 minutes only.
+   */
   requestTimeoutMs?: number;
   /** A request without a reply is re-sent this often, with the same command id. Default 3 s. */
   retryIntervalMs?: number;
@@ -98,6 +101,7 @@ export interface JoinOptions {
 }
 
 export interface RequestOptions {
+  /** How long to wait for the reply, at most 5 minutes; the client's `requestTimeoutMs` when it is not given. */
   timeoutMs?: number;
 }
 
@@ -276,6 +280,17 @@ function ensureName(value: string, name: string): void {
   }
 }
 
+/** The longest a request may wait for its reply. */
+const longestPatienceMs = 300_000;
+
+/**
+ * Refuses a wait after which the server may have forgotten the id of a command: sent again then, the command would run a
+ * second time.
+ */
+function ensurePatience(value: number | undefined, name: string): void {
+  if (value !== undefined && !(value <= longestPatienceMs)) throw new RangeError(`${name} must be at most ${longestPatienceMs}.`);
+}
+
 /**
  * The address to connect to: `url`, with the parameter that asks for `format` added to its query. An address that names
  * a format itself is left as it is, since a server grants nothing to a client that names two. It works on the text,
@@ -361,6 +376,7 @@ export class GrainWireClient {
     if (commandQos !== 1 && commandQos !== 2) throw new RangeError("commandQos must be 1 or 2.");
     if (inboxQos !== 0 && inboxQos !== 1 && inboxQos !== 2) throw new RangeError("inboxQos must be 0, 1 or 2.");
     if (options.format !== undefined && options.format !== "json" && options.format !== "msgpack") throw new RangeError('format must be "json" or "msgpack".');
+    ensurePatience(options.requestTimeoutMs, "requestTimeoutMs");
     this.clientId = options.clientId ?? defaultClientId();
     this.settings = {
       syncIntervalMs: options.syncIntervalMs ?? defaultOrderingOptions.syncIntervalMs,
@@ -491,12 +507,19 @@ export class GrainWireClient {
     }
   }
 
-  /** Closes the connection. Rooms stop receiving events; requests in flight fail. */
+  /**
+   * Closes the connection. Rooms stop receiving events. A request that was sent and has no reply yet fails with
+   * OutcomeUnknownError, everything else that waits with NotConnectedError.
+   */
   async close(): Promise<void> {
     this.closedByUser = true;
     if (this.ticker) clearInterval(this.ticker);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    for (const pending of [...this.pending.values()]) this.settle(pending, undefined, new NotConnectedError());
+    for (const pending of [...this.pending.values()]) {
+      // The server may have the command: "not sent" would invite the app to send it again under another id.
+      const mayHaveRun = pending.kind === "command" && pending.mayHaveArrived;
+      this.settle(pending, undefined, mayHaveRun ? new OutcomeUnknownError(pending.cmd) : new NotConnectedError());
+    }
     this.setState("disconnected");
     for (const room of this.rooms.values()) room._failReadyWaiters(new NotConnectedError());
     await this.mqtt.endAsync(true).catch(() => undefined);
@@ -1001,11 +1024,12 @@ export class Room<TView = unknown> {
   /**
    * Sends a command and waits for the outcome. Resolves with the handler's return value once the command has
    * committed. Rejects with RejectedError when the room refused it, RoomError when it could not be processed, and
-   * OutcomeUnknownError when no reply arrived in time (it is re-sent with the same command id until then, so it
-   * cannot run twice).
+   * OutcomeUnknownError when no reply arrived in time or before the client was closed (it is re-sent with the same
+   * command id until then, so it cannot run twice).
    */
   async request<TResult = unknown>(name: string, data?: unknown, options: RequestOptions = {}): Promise<TResult> {
     this.ensureOpen();
+    ensurePatience(options.timeoutMs, "timeoutMs");
     const reply = await this.client.request("command", this.key, `cmd/${name}`, { ri: this.engine.current.ri, d: data }, options.timeoutMs);
     return this.interpret(reply) as TResult;
   }

@@ -132,6 +132,24 @@ struct SlowHandlerTests {
     }
 
     @Test
+    func `a client whose app stays behind does not wake over and over`() throws {
+        try scripted { gateway in
+            let app = VirtualTime()
+            _ = try gateway.join(try connected(gateway, app, limit: 2)).watch()
+            for seq in 1...3 { gateway.deliver(changed(seq, seq)) }
+            // It has caught up for a moment, and the server does not answer the sync that follows.
+            app.settle()
+            gateway.settle()
+            _ = try gateway.untilSent("sys/sync", 1)
+            gateway.pass(2500)
+            let before = gateway.time.timersRun
+            gateway.pass(2000)
+            // All there is to do is to send the sync again.
+            #expect(gateway.time.timersRun - before <= 2)
+        }
+    }
+
+    @Test
     func `the news that a room is closed or the connection lost reaches an app that is behind`() throws {
         try scripted { gateway in
             let app = VirtualTime()

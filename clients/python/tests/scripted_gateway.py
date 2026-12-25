@@ -145,7 +145,9 @@ class ScriptedConnection:
     async def subscribe(self, topic: str, qos: int) -> None:
         self.subscribed.append((topic, qos))
 
-    def publish(self, topic: str, payload: bytes, qos: int, limit: int) -> bool:
+    def publish(
+        self, topic: str, payload: bytes, qos: int, limit: int, is_late: Callable[[], bool] | None = None
+    ) -> bool:
         if self.gateway.unsent >= limit:
             return False
         self.gateway.published.append(Published(topic, json.loads(payload), qos, self.gateway.now()))

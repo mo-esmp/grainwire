@@ -46,7 +46,7 @@ struct Settings: Sendable {
         clientID = options.clientID ?? newID()
         syncInterval = try options.syncInterval.milliseconds(for: "syncInterval")
         gapWait = try options.gapWait.milliseconds(for: "gapWait")
-        requestTimeout = try options.requestTimeout.milliseconds(for: "requestTimeout")
+        requestTimeout = try options.requestTimeout.patience(for: "requestTimeout")
         retryInterval = try options.retryInterval.milliseconds(for: "retryInterval")
         reconnectDelay = try options.reconnectDelay.milliseconds(for: "reconnectDelay")
         maxReconnectDelay = try options.maxReconnectDelay.milliseconds(for: "maxReconnectDelay")
@@ -61,6 +61,15 @@ struct Settings: Sendable {
 }
 
 extension Duration {
+    /// This time in milliseconds, as the wait of a request for its reply. The request is sent again until then, and the server
+    /// remembers a command id for 10 minutes: a command that is sent again later than that would run a second time.
+    func patience(for name: String) throws -> Int {
+        guard self <= .seconds(300) else {
+            throw GrainWireError.invalidArgument("\(name) must be 5 minutes or less, not \(self)")
+        }
+        return try milliseconds(for: name)
+    }
+
     /// This time in milliseconds. Throws ``GrainWireError/invalidArgument(_:)`` when it is less than one.
     func milliseconds(for name: String) throws -> Int {
         let milliseconds = self / .milliseconds(1)

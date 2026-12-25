@@ -11,7 +11,7 @@ extension ClientCore {
 
     func request(_ bound: LaneBound<RoomState>, _ name: String, _ data: RawJSON?, timeout: Duration?) async throws -> RawJSON {
         try requireName(name, "name")
-        let timeout = try timeout?.milliseconds(for: "timeout") ?? settings.requestTimeout
+        let timeout = try timeout?.patience(for: "timeout") ?? settings.requestTimeout
         let room = bound.value(on: self)
         return try await outcome { (outcome: Outcome<RawJSON>) in
             let request = request(

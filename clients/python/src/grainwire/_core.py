@@ -212,11 +212,12 @@ class ClientCore:
         if not self._hand_over(f"rooms/{room.key}/{path}", payload, Kind.COMMAND):
             raise self._queue_is_full()
 
-    def _hand_over(self, topic: str, payload: bytes, kind: Kind) -> bool:
+    def _hand_over(self, topic: str, payload: bytes, kind: Kind, is_late: Callable[[], bool] | None = None) -> bool:
         """Hands a message to the connection. Returns False when too many wait there already. The client's own messages,
         a join say, have as many places again, so that the app cannot take all of them."""
         limit = _MAX_UNSENT if kind is Kind.COMMAND else 2 * _MAX_UNSENT
-        return self._connection is None or self._connection.publish(topic, payload, self.settings.command_qos, limit)
+        connection = self._connection
+        return connection is None or connection.publish(topic, payload, self.settings.command_qos, limit, is_late)
 
     @staticmethod
     def _queue_is_full() -> NotSentError:
@@ -255,7 +256,8 @@ class ClientCore:
         error = self._never_sent()
         if error is None:
             self.wake(now + self.settings.retry_interval)
-            if self._hand_over(request.topic, request.payload, request.kind):
+            # It may have to wait for the network, or for the server to take it. Its time can be up by then.
+            if self._hand_over(request.topic, request.payload, request.kind, lambda: self.now() >= request.deadline):
                 request.may_have_arrived = True
                 request.sent_on = self._connection_id
                 return
@@ -401,6 +403,8 @@ class ClientCore:
         waiter: asyncio.Future[None] = self._loop.create_future()
         if room is not None:
             prepare(room)
+            if self.state is ClientState.DISCONNECTED:
+                raise NotConnectedError  # the app has closed the client meanwhile
             operation = self._joining.get(key)
             if operation is None:
                 return room
@@ -410,6 +414,9 @@ class ClientCore:
                 raise NotConnectedError
             room = RoomCore(self, key, join_data=data)
             prepare(room)
+            if self.state is ClientState.DISCONNECTED:
+                room.close(ClosedInfo(ClosedReason.REMOVED), notify=False)
+                raise NotConnectedError
             operation = JoinOperation(room, [waiter])
             self.rooms[key] = room
             self._joining[key] = operation
@@ -540,7 +547,11 @@ class ClientCore:
         self._change_to(ClientState.DISCONNECTED)
         self._stop_wake_timer()
         for request in list(self._pending.values()):
-            self._finish(request, NotConnectedError())
+            # The server may have the command: "not sent" would invite the app to send it again under another id.
+            if request.kind is Kind.COMMAND and request.may_have_arrived:
+                self.abandon(request)
+            else:
+                self._finish(request, NotConnectedError())
         for room in list(self.rooms.values()):
             room.finish_ready_waiters(NotConnectedError())
         for operation in list(self._joining.values()):
@@ -573,6 +584,8 @@ class ClientCore:
         """Gets a token, opens a connection, checks that the server speaks this client's protocol, and subscribes to the
         inbox."""
         settings = self.settings
+        # A task factory of the app can run a task at once, before `_connect` has noted it.
+        await asyncio.sleep(0)
         try:
             # The attempt may be given up at every wait. It does not matter then how long the app takes for the token.
             password = settings.token() if settings.token else None
@@ -758,6 +771,7 @@ class ClientCore:
             room.sync()
 
         async def probe() -> None:
+            await asyncio.sleep(0)  # see `_establish`
             try:
                 await connection.probe()
             except Exception:

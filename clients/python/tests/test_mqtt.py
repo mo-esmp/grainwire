@@ -143,6 +143,12 @@ class Server:
     async def send(self, *packets: bytes) -> None:
         await self._socket.send(b"".join(packets))
 
+    def stand_still(self) -> None:
+        self._socket.transport.pause_reading()
+
+    def go_on(self) -> None:
+        self._socket.transport.resume_reading()
+
     async def send_text(self) -> None:
         await self._socket.send("text")
 
@@ -158,8 +164,10 @@ class Client:
     async def open(self) -> Accepted:
         return await self.connection.open("alice", None)
 
-    def publish(self, *payloads: bytes, qos: int, limit: int = 1000) -> list[bool]:
-        return [self.connection.publish("t", payload, qos, limit) for payload in payloads]
+    def publish(
+        self, *payloads: bytes, qos: int, limit: int = 1000, is_late: Callable[[], bool] | None = None
+    ) -> list[bool]:
+        return [self.connection.publish("t", payload, qos, limit, is_late) for payload in payloads]
 
 
 @asynccontextmanager
@@ -235,6 +243,59 @@ async def test_no_more_messages_are_on_their_way_than_the_server_allows() -> Non
         assert client.publish(b"a", b"b", b"c", b"d", b"e", qos=1, limit=4) == [True] * 4 + [False]
         async with asyncio.timeout(5):
             await done.wait()
+
+
+async def test_C35_a_message_whose_time_is_up_before_the_server_takes_another_one_is_not_sent() -> None:
+    acknowledge, done, time_is_up = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def script(server: Server) -> None:
+        await server.next(0x10)
+        await server.send(b"\x20\x06\x00\x00\x03\x21\x00\x01")  # one at a time
+        first = await server.next(mqtt.PUBLISH)
+        await acknowledge.wait()
+        await server.send(mqtt.acknowledgement(mqtt.PUBACK, int.from_bytes(first[3:5])))
+        assert (await server.next(mqtt.PUBLISH))[-1:] == b"d"
+        done.set()
+
+    async with scripted(script) as client:
+        await client.open()
+        client.publish(b"a", b"b", b"c", qos=1, is_late=time_is_up.is_set)
+        client.publish(b"d", qos=1)
+        await asyncio.sleep(0.05)
+        time_is_up.set()
+        acknowledge.set()
+        async with asyncio.timeout(5):
+            await done.wait()
+
+
+@pytest.mark.parametrize("qos", [0, 1])
+async def test_C35_a_message_whose_time_is_up_before_the_network_takes_it_is_not_sent(qos: int) -> None:
+    read_on, done, time_is_up = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def script(server: Server) -> None:
+        await server.next(0x10)
+        server.stand_still()
+        await server.send(b"\x20\x06\x00\x00\x03\x21\x00\x04")  # four at the same time
+        await read_on.wait()
+        server.go_on()
+        assert len(await server.next(mqtt.PUBLISH)) > 20_000_000
+        # The two that were late have left their places to these.
+        for last in b"def":
+            assert (await server.next(mqtt.PUBLISH))[-1] == last
+        done.set()
+
+    async with scripted(script) as client:
+        await client.open()
+        client.publish(bytes(20_000_000), qos=qos)
+        await asyncio.sleep(0.05)  # it is on its way
+        client.publish(b"b", b"c", qos=qos, is_late=time_is_up.is_set)
+        client.publish(b"d", b"e", b"f", qos=qos)
+        assert client.publish(b"g", qos=qos, limit=6) == [False]
+        time_is_up.set()
+        read_on.set()
+        async with asyncio.timeout(10):
+            await done.wait()
+        await until(lambda: client.publish(b"h", qos=qos, limit=5) == [True], "the places are free")
 
 
 async def test_a_message_at_QoS_2_is_over_when_the_server_has_completed_or_refused_it() -> None:

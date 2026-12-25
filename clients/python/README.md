@@ -38,7 +38,7 @@ pip install "grainwire @ git+https://github.com/mo-esmp/grainwire.git#subdirecto
 ```
 
 It needs Python 3.11 or later. Its one dependency is [websockets](https://pypi.org/project/websockets/), which has none.
-The package has type annotations, checked with mypy and pyright in their strict modes.
+The package has type annotations, checked with mypy in its strict mode and with pyright.
 
 ## What it does for you
 
@@ -139,7 +139,7 @@ All of them extend `GrainWireError`.
 |---|---|
 | `RejectedError` (`code`, `reason`) | The room refused the command. Nothing changed. |
 | `RoomError` (`code`, `reason`) | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
-| `OutcomeUnknownError` (`command_id`) | No reply in time. The command may or may not have been applied. |
+| `OutcomeUnknownError` (`command_id`) | No reply in time, or before the client was closed. The command may or may not have been applied. |
 | `NotConnectedError` | Not sent: there is no connection right now, or, for `send()`, the room has not been joined again yet. |
 | `NotSentError` | Not sent, and trying again would not help at once: the server takes no message at `command_qos`, 1,000 requests are waiting for a reply already, or 1,000 messages for a slow network. Nothing changed. |
 | `RoomClosedError` (`reason`) | The room is closed for this client. |
@@ -162,7 +162,7 @@ All times are in seconds.
 | `ssl` | the system's certificates | An `ssl.SSLContext`, for a server whose certificate your system does not trust |
 | `sync_interval` | 15 | How long a room may be silent before it is checked against the server |
 | `gap_wait` | 0.25 | How long to wait for a missing event before asking for a snapshot |
-| `request_timeout` | 15 | How long `request()` waits before `OutcomeUnknownError`; `request(..., timeout=)` sets it for one call |
+| `request_timeout` | 15 | How long `request()` waits before `OutcomeUnknownError`; `request(..., timeout=)` sets it for one call. 300 at most: the server remembers a command for 10 minutes |
 | `retry_interval` | 3 | How often a request without a reply is re-sent |
 | `reconnect_delay` / `max_reconnect_delay` | 0.5 / 15 | Reconnect back-off: the wait doubles from the first value up to the second, and starts again once a connection has lasted as long as the second, or when the server closed it because its token expired |
 | `connect_timeout` | 10 | How long a connection attempt may take, the token included |

@@ -35,12 +35,11 @@ final class RoomException extends GrainWireException {
   final String? reason;
 }
 
-/// No reply arrived in time. The command may or may not have been applied: this is not a rejection.
-/// The room's next snapshot or events will show what happened.
+/// No reply arrived in time, or before the client was closed. The command may or may not have been applied: this is not a
+/// rejection. The room's next snapshot or events will show what happened.
 final class OutcomeUnknownException extends GrainWireException {
   /// Creates the exception for the request with this command id.
-  const OutcomeUnknownException(this.commandId)
-    : super('No reply arrived in time; the outcome of the request is unknown.');
+  const OutcomeUnknownException(this.commandId) : super('No reply arrived; the outcome of the request is unknown.');
 
   /// The id the request was sent with. The server's logs name it.
   final String commandId;

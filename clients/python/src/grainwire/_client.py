@@ -11,7 +11,7 @@ from ._model import ClientState
 from ._protocol import encode
 from ._room import Remove, Room
 from ._room_core import RoomCore
-from ._settings import Settings, log_handler_error, milliseconds, new_id, require_name
+from ._settings import Settings, log_handler_error, milliseconds, new_id, patience, require_name
 from ._user_channel import UserChannel
 
 
@@ -64,7 +64,8 @@ class GrainWireClient:
         :param ssl: How a ``wss://`` address is trusted; ``ssl.create_default_context()`` when it is None.
         :param sync_interval: A room that has been silent this long is checked against the server.
         :param gap_wait: How long to wait for a missing event before asking for a snapshot.
-        :param request_timeout: How long a request waits for a reply before it fails with an ``OutcomeUnknownError``.
+        :param request_timeout: How long a request waits for a reply before it fails with an ``OutcomeUnknownError``;
+            300 at most, since it is sent again until then, and the server remembers a command for 10 minutes only.
         :param retry_interval: How often a request without a reply is sent again, with the same command id.
         :param reconnect_delay: The wait before the first try to reconnect. It doubles with every try, up to
             ``max_reconnect_delay``, and starts again once a connection has lasted as long as ``max_reconnect_delay``,
@@ -91,7 +92,7 @@ class GrainWireClient:
             ssl_context=ssl,
             sync_interval=milliseconds(sync_interval, "sync_interval"),
             gap_wait=milliseconds(gap_wait, "gap_wait"),
-            request_timeout=milliseconds(request_timeout, "request_timeout"),
+            request_timeout=patience(request_timeout, "request_timeout"),
             retry_interval=milliseconds(retry_interval, "retry_interval"),
             reconnect_delay=milliseconds(reconnect_delay, "reconnect_delay"),
             max_reconnect_delay=milliseconds(max_reconnect_delay, "max_reconnect_delay"),
@@ -214,5 +215,6 @@ class GrainWireClient:
         self._core.resume()
 
     def close(self) -> None:
-        """Closes the connection for good. Requests in flight fail with a ``NotConnectedError``."""
+        """Closes the connection for good. A request that was sent and has no reply yet fails with an
+        ``OutcomeUnknownError``, everything else that waits with a ``NotConnectedError``."""
         self._core.close()
