@@ -360,6 +360,8 @@ func Test_options_are_checked_before_anything_is_sent(t *testing.T) {
 		{"RequestTimeout", address, Options{RequestTimeout: -1}},
 		{"RequestTimeout", address, Options{RequestTimeout: 5*time.Minute + 1}},
 		{"MaxPendingHandlerCalls", address, Options{MaxPendingHandlerCalls: -1}},
+		{"MaxIncomingMessageBytes", address, Options{MaxIncomingMessageBytes: 4095}},
+		{"MaxIncomingMessageBytes", address, Options{MaxIncomingMessageBytes: 268_435_461}},
 		{"address", "https://example.com", Options{}},
 		{"address", "ws://", Options{}},
 		{"address", "ws://example.com:port", Options{}},

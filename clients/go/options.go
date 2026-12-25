@@ -15,6 +15,14 @@ import (
 // that would run a second time.
 const maxRequestTimeout = 5 * time.Minute
 
+const (
+	// A server refuses a client that takes less.
+	leastIncomingMessageBytes = 4096
+	// The largest packet there can be in MQTT.
+	mostIncomingMessageBytes    = 268_435_460
+	defaultIncomingMessageBytes = 1 << 20
+)
+
 // Options are the options of [Connect]. A field with its zero value has the default that its comment names.
 type Options struct {
 	// Token returns the access token. It is called for every attempt to connect, so that each one has a token that is still
@@ -71,6 +79,11 @@ type Options struct {
 	// skips ahead: it calls no handlers for its events until the app has caught up, and then carries on from a fresh
 	// snapshot, as after a reconnect. Events the room keeps are not lost: they are replayed before that snapshot.
 	MaxPendingHandlerCalls int
+
+	// MaxIncomingMessageBytes is the largest MQTT packet the client accepts, which bounds the largest snapshot, event or reply:
+	// 1 MiB by default, from 4,096 to 268,435,460 bytes. The server is told the limit. A larger packet ends the connection, and
+	// the client reconnects as after any other loss.
+	MaxIncomingMessageBytes int
 }
 
 // withDefaults returns a copy of the options that is complete, or says which of them the client does not take.
@@ -89,6 +102,9 @@ func (o *Options) withDefaults(address string) (*Options, error) {
 	}
 	if options.MaxPendingHandlerCalls == 0 {
 		options.MaxPendingHandlerCalls = 1000
+	}
+	if options.MaxIncomingMessageBytes == 0 {
+		options.MaxIncomingMessageBytes = defaultIncomingMessageBytes
 	}
 
 	for _, option := range []struct {
@@ -123,6 +139,9 @@ func (o *Options) withDefaults(address string) (*Options, error) {
 		return nil, fmt.Errorf("grainwire: InboxQoS must be 0, 1 or 2, not %d", options.InboxQoS)
 	case options.MaxPendingHandlerCalls < 1:
 		return nil, fmt.Errorf("grainwire: MaxPendingHandlerCalls must be positive, not %d", options.MaxPendingHandlerCalls)
+	case options.MaxIncomingMessageBytes < leastIncomingMessageBytes || options.MaxIncomingMessageBytes > mostIncomingMessageBytes:
+		return nil, fmt.Errorf("grainwire: MaxIncomingMessageBytes must be %d to %d, not %d",
+			leastIncomingMessageBytes, mostIncomingMessageBytes, options.MaxIncomingMessageBytes)
 	}
 	return &options, nil
 }

@@ -24,6 +24,8 @@ type transportRequest struct {
 	// In seconds.
 	keepAlive int
 	tlsConfig *tls.Config
+	// The largest packet to accept, in bytes. A larger one ends the connection.
+	maxPacket int
 	// Called for one message after the other.
 	onMessage func(payload []byte)
 	// Called once when an open connection ends and the client did not close it, with the reason code of the server's

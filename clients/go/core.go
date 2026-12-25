@@ -765,6 +765,7 @@ func (c *core) establish(ctx context.Context, number int) (accepted, error) {
 		clientID:  c.options.ClientID,
 		keepAlive: keepAlive,
 		tlsConfig: c.options.TLSConfig,
+		maxPacket: c.options.MaxIncomingMessageBytes,
 		onMessage: func(payload []byte) { c.receive(number, payload) },
 		onClosed:  func(reasonCode int) { c.connectionEnded(number, reasonCode) },
 	})

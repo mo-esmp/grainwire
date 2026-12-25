@@ -113,9 +113,11 @@ func newMQTTConnection(request transportRequest) connection {
 
 func (c *mqttConnection) open(username string, password *string) (accepted, error) {
 	// A clean start and no session: the server remembers nothing of the client between connections.
+	maxPacket := uint32(c.request.maxPacket)
 	connect := &packets.Connect{
 		ProtocolName: "MQTT", ProtocolVersion: 5, CleanStart: true, KeepAlive: uint16(c.request.keepAlive),
-		ClientID: c.request.clientID, UsernameFlag: true, Username: username, Properties: &packets.Properties{},
+		ClientID: c.request.clientID, UsernameFlag: true, Username: username,
+		Properties: &packets.Properties{MaximumPacketSize: &maxPacket},
 	}
 	if password != nil {
 		connect.PasswordFlag, connect.Password = true, []byte(*password)
@@ -168,7 +170,7 @@ func (c *mqttConnection) dial() (*websocket.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	socket.SetReadLimit(-1)
+	socket.SetReadLimit(-1) // a message can hold many packets, and those have a limit
 	return socket, nil
 }
 
@@ -364,6 +366,9 @@ func (c *mqttConnection) read(socket *websocket.Conn) {
 	reader := bufio.NewReader(&messageReader{ctx: c.ctx, socket: socket})
 	reasonCode := 0
 	for {
+		if err := checkSize(reader, c.request.maxPacket); err != nil {
+			break
+		}
 		packet, err := packets.ReadPacket(reader)
 		if err != nil {
 			break
@@ -386,6 +391,27 @@ func (c *mqttConnection) read(socket *websocket.Conn) {
 	if c.isOpen { // it does not change any more
 		c.request.onClosed(reasonCode)
 	}
+}
+
+// checkSize fails when the next packet is larger than maxPacket. It takes nothing from the reader: the library makes room for
+// a whole packet as soon as it has read how long it is.
+func checkSize(reader *bufio.Reader, maxPacket int) error {
+	// The length follows the first byte, 7 bits in each of at most 4 bytes, the lowest first.
+	length := 0
+	for i := 1; i <= 4; i++ {
+		start, err := reader.Peek(i + 1)
+		if err != nil {
+			return err
+		}
+		length |= int(start[i]&0x7F) << (7 * (i - 1))
+		if start[i] < 0x80 {
+			if i+1+length > maxPacket {
+				return errors.New("the packet is larger than the client accepts")
+			}
+			return nil
+		}
+	}
+	return errors.New("the length of the packet is not MQTT")
 }
 
 // messageReader is what the binary messages of a WebSocket hold, one after the other. A message can hold several packets, or

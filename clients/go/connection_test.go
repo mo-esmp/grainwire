@@ -57,6 +57,7 @@ func newDirect(t *testing.T, url string) (*direct, string) {
 	d := &direct{T: t}
 	id := "direct-" + newID()
 	d.connection = newMQTTConnection(transportRequest{url: url, clientID: id, keepAlive: 60,
+		maxPacket: defaultIncomingMessageBytes,
 		onMessage: func(payload []byte) {
 			var message map[string]any
 			if err := json.Unmarshal(payload, &message); err != nil {
@@ -497,6 +498,76 @@ func Test_what_is_not_MQTT_ends_the_connection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Test_a_packet_larger_than_the_client_accepts_ends_the_connection_before_it_is_read(t *testing.T) {
+	t.Parallel()
+	const limit = 5000
+	// 3 bytes before the topic, 3 for it, and 1 for the properties.
+	largest := "\x30" + "\x85\x27" + "\x00\x01a\x00" + `{"cmd":"` + strings.Repeat("x", limit-3-4-10) + `"}`
+	equal(t, "the size of the largest packet", len(largest), limit)
+	for name, tooLarge := range map[string]string{
+		"by one byte": "\x30\x86\x27", "as large as there can be": "\x30\xff\xff\xff\x7f", "a CONNACK": "\x20\x86\x27",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := scriptedDirect(t, func(server *mqttServer) {
+				server.accept(packets.Properties{})
+				server.write(largest)
+				// Its first bytes alone: the client does not wait for the rest.
+				server.write(tooLarge)
+				server.untilClosed()
+			})
+			d.connection.(*mqttConnection).request.maxPacket = limit
+			d.mustOpen()
+			until(t, "the end", func() bool { return d.closings.count() == 1 })
+			equal(t, "closings", d.closings.all(), []int{0})
+			equal(t, "messages", d.messages.count(), 1)
+		})
+	}
+}
+
+func Test_an_app_can_have_the_client_accept_more(t *testing.T) {
+	t.Parallel()
+	d := scriptedDirect(t, func(server *mqttServer) {
+		server.accept(packets.Properties{})
+		// Its length takes all 4 bytes there are for one.
+		body := `{"cmd":"` + strings.Repeat("x", 3<<20) + `"}`
+		server.send(&packets.Publish{Topic: "t", Payload: []byte(body), Properties: &packets.Properties{}})
+		server.untilClosed()
+	})
+	d.connection.(*mqttConnection).request.maxPacket = mostIncomingMessageBytes
+	d.mustOpen()
+	until(t, "the message", func() bool { return d.messages.count() == 1 })
+	d.close()
+}
+
+func Test_the_server_is_told_the_largest_packet_the_client_accepts(t *testing.T) {
+	t.Parallel()
+	var told log[uint32]
+	url := scriptedServer(t, func(server *mqttServer) {
+		if maximum := expect[packets.Connect](server).Properties.MaximumPacketSize; maximum != nil {
+			told.add(*maximum)
+		}
+		server.send(&packets.Connack{ReasonCode: 0x87, Properties: &packets.Properties{}})
+	})
+	for _, limit := range []int{0, 4096, 268_435_460} {
+		_, err := Connect(t.Context(), url, &Options{MaxIncomingMessageBytes: limit})
+		failsWith[*ConnectError](t, err)
+	}
+	equal(t, "told", told.all(), []uint32{1_048_576, 4096, 268_435_460})
+}
+
+func Test_a_client_that_accepts_less_than_the_server_sends_reconnects(t *testing.T) {
+	t.Parallel()
+	client := connectTo(t, liveServer(t).url(), Options{MaxIncomingMessageBytes: 4096})
+	room := createRoom(t, client)
+	var states log[ClientState]
+	client.OnStateChange(func(state ClientState) { states.add(state) })
+	equal(t, "send", room.Send("say", say(strings.Repeat("x", 5000))), nil)
+	until(t, "a new connection", func() bool { return states.count() >= 2 && client.State() == Connected })
+	equal(t, "the first state", states.all()[0], Reconnecting)
+	check(t, "the client goes on", add(t, room, 1) == 1)
 }
 
 func Test_packets_are_found_however_they_are_cut_into_messages(t *testing.T) {

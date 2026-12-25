@@ -172,6 +172,7 @@ A context ends your wait, not the command: it may have reached the room. The con
 | `CommandQoS` | 1 | The MQTT QoS requests are published with: 1 or 2 |
 | `InboxQoS` | 0 | The MQTT QoS the inbox is subscribed with: 0, 1 or 2 |
 | `MaxPendingHandlerCalls` | 1000 | How many handler calls may wait. See [Handlers](#handlers) |
+| `MaxIncomingMessageBytes` | 1,048,576 | The largest MQTT packet the client accepts, from 4,096 to 268,435,460 bytes, which bounds the largest snapshot, event or reply. The server is told the limit. A larger packet ends the connection, and the client reconnects. Raise it when a room's view can grow past 1 MiB |
 
 Leave the two QoS options alone unless you have a reason: a higher level costs more packets and adds no guarantee across
 reconnects. Those come from the client itself, at every level.
