@@ -702,6 +702,20 @@ func Test_C23_gives_a_new_client_the_notices_kept_while_the_user_had_nothing_ope
 	equal(t, "seen", seen.all(), []string{"g1 (replayed)", "g2"})
 }
 
+func Test_reconnects_and_goes_on_after_a_message_larger_than_it_accepts(t *testing.T) {
+	app := live(t)
+	player := "user-" + newID()
+	client := app.open(player, Options{MaxIncomingMessageBytes: 4096, ReconnectDelay: 100 * time.Millisecond})
+	room := app.create(client, "counter", newID())
+	var states log[ClientState]
+	client.OnStateChange(func(state ClientState) { states.add(state) })
+	// The server does not keep it. One that it keeps would come again with every snapshot.
+	equal(t, "the large notice", app.server.notify(t, player, "g1", false, 5000), "Sent")
+	until(t, "a new connection", func() bool { return states.count() == 2 })
+	equal(t, "states", states.all(), []ClientState{Reconnecting, Connected})
+	equal(t, "the answer", add(t, room, 1), 1)
+}
+
 func Test_C24_pages_the_history_of_a_new_client_on_from_its_catch_up_however_early_the_app_asks(t *testing.T) {
 	app := live(t)
 	player := "user-" + newID()

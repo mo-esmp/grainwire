@@ -558,18 +558,6 @@ func Test_the_server_is_told_the_largest_packet_the_client_accepts(t *testing.T)
 	equal(t, "told", told.all(), []uint32{1_048_576, 4096, 268_435_460})
 }
 
-func Test_a_client_that_accepts_less_than_the_server_sends_reconnects(t *testing.T) {
-	t.Parallel()
-	client := connectTo(t, liveServer(t).url(), Options{MaxIncomingMessageBytes: 4096})
-	room := createRoom(t, client)
-	var states log[ClientState]
-	client.OnStateChange(func(state ClientState) { states.add(state) })
-	equal(t, "send", room.Send("say", say(strings.Repeat("x", 5000))), nil)
-	until(t, "a new connection", func() bool { return states.count() >= 2 && client.State() == Connected })
-	equal(t, "the first state", states.all()[0], Reconnecting)
-	check(t, "the client goes on", add(t, room, 1) == 1)
-}
-
 func Test_packets_are_found_however_they_are_cut_into_messages(t *testing.T) {
 	t.Parallel()
 	d := scriptedDirect(t, func(server *mqttServer) {
