@@ -106,7 +106,8 @@ test("the open chat shows who has it open now, and what came while a person was 
   await expect(alice.page.locator("#members")).toHaveText("Not here now. Messages wait in their list.");
   await send(alice.page, "Hello bob");
 
-  // He opens it, and finds where he left off.
+  // He opens it once the message waits there, and finds where he left off.
+  await expect(bob.page.locator(".chat-row .badge")).toHaveText("1");
   await bob.page.locator(".chat-row").click();
   await expect(bob.page.locator("#missed + .message .text")).toHaveText("Hello bob");
   await expect(seat).toHaveClass("here");

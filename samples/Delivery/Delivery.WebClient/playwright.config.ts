@@ -15,6 +15,12 @@ export default defineConfig({
   timeout: 120_000,
   expect: { timeout: 20_000 },
   use: { baseURL: `http://127.0.0.1:${port}` },
+  // The courier's test comes before the others: the job it gets must be a simulated customer's, who tells the code. The
+  // customers of the other tests have orders of their own in the same city, and some close their page.
+  projects: [
+    { name: "courier", grep: /@first/ },
+    { name: "customers and shops", grepInvert: /@first/, dependencies: ["courier"] },
+  ],
   webServer: {
     command: `dotnet run -f ${framework} --project ../Delivery.Server --no-launch-profile -- --urls http://127.0.0.1:${port} --Orleans:SiloPort=11611 --Orleans:GatewayPort=30611 ${settings}`,
     url: `http://127.0.0.1:${port}/`,

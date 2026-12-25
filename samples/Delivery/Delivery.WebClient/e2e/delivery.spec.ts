@@ -109,7 +109,7 @@ test("a shop's kitchen can be run by hand, and an order that nobody accepts is c
   await expect(third).toHaveCount(0);
 });
 
-test("a visitor takes a job, goes on with it after a reload, and needs the customer's code", async ({ browser }) => {
+test("a visitor takes a job, goes on with it after a reload, and needs the customer's code", { tag: "@first" }, async ({ browser }) => {
   const robin = await person(browser);
   await robin.goto("/#/ride");
   await robin.getByRole("button", { name: "Take it" }).click({ timeout: 60_000 });
