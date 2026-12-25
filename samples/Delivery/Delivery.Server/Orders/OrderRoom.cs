@@ -27,6 +27,7 @@ public sealed partial class OrderRoom(IRoomCommands rooms, StreetMap streets, IO
     private const string TellShop = "tell-shop";
     private const string TellCity = "tell-city";
     private const string ShopSilent = "shop-silent";
+    private const string FoodLate = "food-late";
     private const string FindCourier = "find-courier";
     private const string OfferOver = "offer-over";
     private const string NobodyHome = "nobody-home";
@@ -109,6 +110,7 @@ public sealed partial class OrderRoom(IRoomCommands rooms, StreetMap streets, IO
         State.ReadyAt = Now + (TimeSpan.FromMinutes(request.Minutes) / _options.Pace);
         State.ArrivesAt = State.ReadyAt + RideEstimate();
         CancelSchedule(ShopSilent);
+        Schedule(FoodLate, State.ReadyAt.Value + TimeSpan.FromSeconds(_options.LateSeconds));
         Tell(OrderSteps.Accepted);
         LookForCourier();
     }
@@ -119,6 +121,7 @@ public sealed partial class OrderRoom(IRoomCommands rooms, StreetMap streets, IO
         Require(OrderStatus.Cooking);
         State.Status = OrderStatus.Ready;
         State.ReadyAt = Now;
+        CancelSchedule(FoodLate);
         Tell(OrderSteps.Ready);
     }
 
@@ -315,6 +318,10 @@ public sealed partial class OrderRoom(IRoomCommands rooms, StreetMap streets, IO
                 End(OrderStatus.Cancelled, "The shop did not answer in time.");
                 break;
 
+            case FoodLate when State.Status == OrderStatus.Cooking:
+                End(OrderStatus.Cancelled, "The shop did not finish the food in time.");
+                break;
+
             case NobodyHome when State.Status == OrderStatus.AtDoor:
                 End(OrderStatus.Cancelled, "Nobody opened the door.");
                 break;
@@ -480,6 +487,7 @@ public sealed partial class OrderRoom(IRoomCommands rooms, StreetMap streets, IO
         State.RouteTo = null;
         State.Route = [];
         CancelSchedule(ShopSilent);
+        CancelSchedule(FoodLate);
         CancelSchedule(FindCourier);
         CancelSchedule(OfferOver);
         CancelSchedule(NobodyHome);

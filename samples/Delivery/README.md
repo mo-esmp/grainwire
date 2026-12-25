@@ -88,7 +88,7 @@ but the room's commands and the HTTP endpoints. The server cannot tell them from
 | Events it does not keep | The courier's position and route. Only the newest matters, and that one is in the snapshot, so an hour of riding stores nothing. |
 | A private event that is kept | The note, for the customer and the courier alone. |
 | A view for each member | `GetSnapshot`: the code at the door is in the customer's view and in no other. |
-| Deadlines | The shop answers in time or the order is cancelled; a job that is not taken goes to the next courier; nobody waits at a door for ever. They run with every phone in a pocket, and after a restart when the storage lasts. |
+| Deadlines | The shop answers in time or the order is cancelled, and so is one whose food never gets ready; a job that is not taken goes to the next courier; nobody waits at a door for ever. They run with every phone in a pocket, and after a restart when the storage lasts. |
 | Someone who disappears | A courier whose phone is silent for longer than the grace period loses the job before they have the food. With the food, the order waits for them. |
 | Rooms that talk to each other | An order asks the city for a courier with `IRoomCommands`, from a deadline: what it tells others leaves only after its own change is saved. |
 | Notices to a person | A new order reaches the shop on its own channel, also when its screen was off; a job offer reaches the courier. |
@@ -104,6 +104,7 @@ In the section `Delivery` of `appsettings.json`, or on the command line, such as
 | `Couriers`, `Customers` | 9, 7 | How many simulated ones |
 | `Simulate` | on in Development | Runs the simulated city at all |
 | `ShopSeconds` | 60 | How long a shop has to accept |
+| `LateSeconds` | 300 | How long after the promised time the food may be late |
 | `OfferSeconds` | 30 | How long a courier has to take a job |
 | `NoCourierSeconds` | 300 | How long an order waits for a courier |
 | `DoorSeconds` | 300 | How long a courier waits at the door |

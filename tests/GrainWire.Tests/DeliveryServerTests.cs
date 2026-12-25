@@ -147,7 +147,8 @@ public sealed class DeliveryServerTests(DeliveryServerFixture server) : IAsyncLi
         return (response.StatusCode, doc.RootElement.GetProperty("code").GetString());
     }
 
-    private async Task AcceptAsync(Order order) => Assert.Equal(HttpStatusCode.NoContent, await TillAsync(order, "accept", new { minutes = 8 }));
+    /// <summary>The shop accepts, and the food takes longer than any test: the test says when it is ready.</summary>
+    private async Task AcceptAsync(Order order) => Assert.Equal(HttpStatusCode.NoContent, await TillAsync(order, "accept", new { minutes = 90 }));
 
     /// <summary>The kept events a member can read, oldest first.</summary>
     private static async Task<List<HistoryEvent>> KeptAsync(Order order) =>
@@ -196,6 +197,22 @@ public sealed class DeliveryServerTests(DeliveryServerFixture server) : IAsyncLi
         await Polling.Until(() => steps.Any(s => s.Kind == OrderSteps.Cancelled), "the order to be cancelled");
         Assert.Equal("The shop did not answer in time.", steps.Last().Text);
         Assert.Equal((HttpStatusCode.Conflict, "wrong-status"), await TillAsync(ada.Room.View!.Id, "accept", new { minutes = 8 }));
+    }
+
+    [Fact]
+    public async Task An_order_whose_shop_never_says_that_the_food_is_ready_is_cancelled_and_its_courier_is_free_again()
+    {
+        CityRoomWatch city = await WatchCityAsync();
+        Rider ben = await RiderAsync();
+        Order ada = await PlaceAsync();
+        ConcurrentQueue<OrderStep> steps = [];
+        ada.OnStep(steps.Enqueue);
+        Assert.Equal(HttpStatusCode.NoContent, await TillAsync(ada, "accept", new { minutes = 1 }));
+        await ben.TakeAsync(ada);
+
+        await Polling.Until(() => steps.Any(s => s.Kind == OrderSteps.Cancelled), "the order to be cancelled");
+        Assert.Equal("The shop did not finish the food in time.", steps.Last().Text);
+        await city.UntilAsync(view => view.Couriers.Any(c => c.Name == ben.Name && c.Order is null), "the courier to be free");
     }
 
     [Theory]

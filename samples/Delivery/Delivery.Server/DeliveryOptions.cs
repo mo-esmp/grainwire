@@ -12,6 +12,12 @@ public sealed class DeliveryOptions
     /// <summary>How long a shop has to accept an order before the room cancels it, in seconds.</summary>
     public double ShopSeconds { get; set; } = 60;
 
+    /// <summary>
+    /// How long after the promised time the food may be late before the room cancels the order, in seconds. A shop that
+    /// accepted and is gone would otherwise keep the courier at its door for ever.
+    /// </summary>
+    public double LateSeconds { get; set; } = 300;
+
     /// <summary>How long a courier has to take a job before it goes to another one, in seconds.</summary>
     public double OfferSeconds { get; set; } = 30;
 

@@ -11,6 +11,9 @@ namespace DeliverySample.Simulator;
 /// </summary>
 public sealed class SimulatedShop(Shop shop, Phone phone, SimulatorOptions options, ShopSwitches switches)
 {
+    private static readonly TimeSpan s_firstRetry = TimeSpan.FromSeconds(0.5);
+    private static readonly TimeSpan s_longestRetry = TimeSpan.FromSeconds(5);
+
     /// <summary>Is open until canceled.</summary>
     public async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -20,8 +23,14 @@ public sealed class SimulatedShop(Shop shop, Phone phone, SimulatorOptions optio
         List<Task> cooking = [];
         await foreach (OrderNotice order in orders.Reader.ReadAllAsync(cancellationToken))
         {
-            cooking.RemoveAll(t => t.IsCompleted);
             cooking.Add(CookAsync(order.Order, cancellationToken));
+            foreach (Task done in cooking.Where(t => t.IsCompleted).ToList())
+            {
+                cooking.Remove(done);
+
+                // An error nobody planned for ends the shop, which is logged, and the shop opens again.
+                await done;
+            }
         }
     }
 
@@ -40,9 +49,14 @@ public sealed class SimulatedShop(Shop shop, Phone phone, SimulatorOptions optio
         }
     }
 
+    /// <summary>
+    /// Tells the order one step, and again until it has answered: a courier waits for the food. It ends by itself, because
+    /// the room cancels an order whose shop stays silent, and answers from then on that it is too late.
+    /// </summary>
+    /// <returns>Whether the order took the step.</returns>
     private async Task<bool> PostAsync(string order, string step, object? body, CancellationToken cancellationToken)
     {
-        for (int attempt = 0; attempt < 3; attempt++)
+        for (TimeSpan wait = s_firstRetry; ; wait = wait * 2 < s_longestRetry ? wait * 2 : s_longestRetry)
         {
             using HttpRequestMessage request = new(HttpMethod.Post, $"/api/orders/{order}/{step}");
             if (body is not null)
@@ -52,15 +66,20 @@ public sealed class SimulatedShop(Shop shop, Phone phone, SimulatorOptions optio
 
             // The same key at every try, so that an order is never accepted twice.
             request.Headers.Add("Idempotency-Key", $"{order}-{step}");
-            using HttpResponseMessage response = await phone.Http.SendAsync(request, cancellationToken);
-            if ((int)response.StatusCode < 500)
+            try
             {
-                return response.IsSuccessStatusCode;
+                using HttpResponseMessage response = await phone.Http.SendAsync(request, cancellationToken);
+                if ((int)response.StatusCode < 500)
+                {
+                    return response.IsSuccessStatusCode;
+                }
+            }
+            catch (Exception error) when (Phone.IsBadConnection(error, cancellationToken))
+            {
+                // The till has no connection right now.
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+            await Task.Delay(wait, cancellationToken);
         }
-
-        return false;
     }
 }

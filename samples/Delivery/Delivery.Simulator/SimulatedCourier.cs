@@ -38,11 +38,15 @@ public sealed partial class SimulatedCourier(string name, Phone phone, GeoPoint 
             try
             {
                 job = new Job(await OrderRoom.JoinAsync(client, offer.Order, cancellationToken: cancellationToken), name);
-                await job.Order.Take(cancellationToken: cancellationToken);
             }
             catch (GrainWireClientException)
             {
                 // The job went to someone else, or was cancelled. On to the next.
+                continue;
+            }
+
+            if (!await TakeAsync(job, offer.Until, cancellationToken))
+            {
                 continue;
             }
 
@@ -54,7 +58,7 @@ public sealed partial class SimulatedCourier(string name, Phone phone, GeoPoint 
                 {
                     await DeliverAsync(job, city, cancellationToken);
                 }
-                catch (GrainWireClientException)
+                catch (Exception error) when (error is GrainWireClientException || Phone.IsBadConnection(error, cancellationToken))
                 {
                     await Task.Delay(s_second, cancellationToken);
                 }
@@ -65,6 +69,38 @@ public sealed partial class SimulatedCourier(string name, Phone phone, GeoPoint 
                 await job.Order.Room.LeaveAsync(cancellationToken);
             }
         }
+    }
+
+    /// <summary>
+    /// Takes a job, and asks again when no answer came: the room may have given it to this courier, and then waits for
+    /// them. Returns false when the job is not theirs.
+    /// </summary>
+    private static async Task<bool> TakeAsync(Job job, DateTimeOffset until, CancellationToken cancellationToken)
+    {
+        while (!job.IsOver)
+        {
+            try
+            {
+                await job.Order.Take(cancellationToken: cancellationToken);
+                return true;
+            }
+            catch (RejectedException)
+            {
+                // Also the answer to a second try after a first one that worked.
+                return job.IsMine;
+            }
+            catch (GrainWireClientException error)
+            {
+                if (error is RoomException && DateTimeOffset.UtcNow > until)
+                {
+                    return job.IsMine;
+                }
+
+                await Task.Delay(s_second, cancellationToken);
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Cycles around without hurry until a job is offered.</summary>
@@ -84,8 +120,16 @@ public sealed partial class SimulatedCourier(string name, Phone phone, GeoPoint 
 
             if (ride is null || ride.IsOver)
             {
-                StreetRoute? route = await phone.RouteAsync(_at, Places.Random(), null, cancellationToken);
-                ride = route is null ? null : new Ride(route.Line, Math.Max(1, route.Seconds * 1.6));
+                try
+                {
+                    StreetRoute? route = await phone.RouteAsync(_at, Places.Random(), null, cancellationToken);
+                    ride = route is null ? null : new Ride(route.Line, Math.Max(1, route.Seconds * 1.6));
+                }
+                catch (Exception error) when (Phone.IsBadConnection(error, cancellationToken))
+                {
+                    // Stands still for a second and asks again.
+                    ride = null;
+                }
             }
 
             ride?.Move(1);
@@ -130,10 +174,12 @@ public sealed partial class SimulatedCourier(string name, Phone phone, GeoPoint 
 
         while (!job.IsOver)
         {
-            await WaitAsync(city, () => job.IsOver || job.HasCode, cancellationToken);
-            if (job.TakeCode() is string code)
+            await WaitAsync(city, () => job.IsOver || job.Code is not null, cancellationToken);
+            if (job.Code is string code)
             {
+                // Forgotten only when the room has answered: the customer says it once.
                 await job.Order.HandOver(new HandOverRequest(code), cancellationToken: cancellationToken);
+                job.Forget(code);
             }
         }
     }
@@ -193,15 +239,19 @@ public sealed partial class SimulatedCourier(string name, Phone phone, GeoPoint 
     /// <summary>What the phone knows about an order. The room's events come in order, on another thread.</summary>
     private sealed partial class Job
     {
+        private readonly string _me;
         private string _status;
+        private string? _courier;
         private string? _code;
 
         public Job(OrderRoom order, string courier)
         {
             Order = order;
+            _me = courier;
             _status = order.Room.View!.Status;
-            order.Room.OnSnapshot((view, _) => Volatile.Write(ref _status, view!.Status));
-            order.OnStep(step => Volatile.Write(ref _status, step.Status));
+            _courier = order.Room.View.Courier;
+            order.Room.OnSnapshot((view, _) => Update(view!.Status, view.Courier));
+            order.OnStep(step => Update(step.Status, step.Courier));
             order.OnNoted(note =>
             {
                 if (note.From != courier && CodeInNote().Match(note.Text) is { Success: true } match)
@@ -217,10 +267,20 @@ public sealed partial class SimulatedCourier(string name, Phone phone, GeoPoint 
 
         public bool IsOver => Order.Room.IsClosed || Status is OrderStatus.Cancelled or OrderStatus.Delivered;
 
-        public bool HasCode => Volatile.Read(ref _code) is not null;
+        /// <summary>Whether the room has given the job to this courier.</summary>
+        public bool IsMine => Volatile.Read(ref _courier) == _me;
 
-        /// <summary>The code the customer told, once.</summary>
-        public string? TakeCode() => Interlocked.Exchange(ref _code, null);
+        /// <summary>The code the customer told last, until it is forgotten.</summary>
+        public string? Code => Volatile.Read(ref _code);
+
+        /// <summary>Forgets a code that was tried, unless the customer has told another one meanwhile.</summary>
+        public void Forget(string code) => Interlocked.CompareExchange(ref _code, null, code);
+
+        private void Update(string status, string? courier)
+        {
+            Volatile.Write(ref _courier, courier);
+            Volatile.Write(ref _status, status);
+        }
 
         /// <summary>The four digits in what the customer says at the door.</summary>
         [GeneratedRegex(@"\b\d{4}\b")]

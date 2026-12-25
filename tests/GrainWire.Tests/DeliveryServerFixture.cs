@@ -14,7 +14,7 @@ namespace GrainWire.Tests;
 /// mapped) and without the simulated city, so that every step in a test is the test's own. The times are short: the
 /// shop has two seconds to answer, a courier one, and a phone may be gone for one.
 /// </summary>
-public sealed class DeliveryServerFixture : IAsyncLifetime
+public class DeliveryServerFixture : IAsyncLifetime
 {
     private static int _names;
 
@@ -54,7 +54,12 @@ public sealed class DeliveryServerFixture : IAsyncLifetime
                 ["Delivery:RetrySeconds"] = "0.2",
                 ["Delivery:NoCourierSeconds"] = "6",
                 ["Delivery:GraceSeconds"] = "1",
+
+                // A kitchen that promises one minute has a second, and two more when it is late.
+                ["Delivery:Pace"] = "60",
+                ["Delivery:LateSeconds"] = "2",
             });
+            Configure(builder);
             builder.Services.AddSingleton<LosingRoomCommands>();
             builder.Services.AddSingleton<IRoomCommands>(services => services.GetRequiredService<LosingRoomCommands>());
             builder.Logging.ClearProviders();
@@ -62,6 +67,11 @@ public sealed class DeliveryServerFixture : IAsyncLifetime
         });
         _rooms = _app.Services.GetRequiredService<LosingRoomCommands>();
         await _app.StartAsync();
+    }
+
+    /// <summary>What a test class changes about the server.</summary>
+    protected virtual void Configure(WebApplicationBuilder builder)
+    {
     }
 
     public async Task DisposeAsync()
@@ -82,8 +92,11 @@ public sealed class DeliveryServerFixture : IAsyncLifetime
         }
     }
 
+    /// <summary>The server's HTTP address.</summary>
+    public Uri Address => new($"http://127.0.0.1:{_httpPort}");
+
     /// <summary>A client for the server's HTTP endpoints.</summary>
-    public HttpClient Http() => new() { BaseAddress = new Uri($"http://127.0.0.1:{_httpPort}") };
+    public HttpClient Http() => new() { BaseAddress = Address };
 
     /// <summary>GrainWire's own commands, one of which can get lost as when a silo goes down.</summary>
     private sealed class LosingRoomCommands(IServiceProvider services) : IRoomCommands

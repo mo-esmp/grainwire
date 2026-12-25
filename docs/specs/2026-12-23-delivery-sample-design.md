@@ -57,6 +57,7 @@ Besides, a visitor can stand in the kitchen, ride for others, and watch the whol
 | Who | When | What the room does |
 |---|---|---|
 | The shop | Before it answers | Cancels the order after `ShopSeconds` |
+| The shop | While it cooks | Cancels the order `LateSeconds` after the promised time, so that the courier is free again |
 | A courier who was offered the job | | Offers it to the next one after `OfferSeconds` |
 | The courier | Before they have the food | Looks for another one when the grace period is over, and lets the customer know |
 | The courier | With the food | Waits for them, and cancels after `NoCourierSeconds` |
