@@ -149,6 +149,12 @@ private final class MQTTNIOConnection: TransportConnection {
                 opened(accepted)
                 for try await message in messages {
                     if state.withLock({ $0.isClosed }) { return }
+                    if message.payload.readableBytes > request.largestPacket {
+                        // It came in several frames, none of them too large. The library waits for an answer of the server
+                        // before it is done with the connection; the client does not.
+                        connection.close()
+                        return ended(MQTTError.packetTooLarge)
+                    }
                     request.onMessage(Data(message.payload.readableBytesView))
                 }
             }
@@ -196,11 +202,12 @@ private final class MQTTNIOConnection: TransportConnection {
         var path = request.url.path(percentEncoded: true)
         if path.isEmpty { path = "/" }
         if let query = request.url.query(percentEncoded: true) { path += "?\(query)" }
-        // The largest frame the library can be told to take. It is the server's gateway that limits a message.
+        // GrainWire's gateway sends each packet in a frame of its own. The library ends the connection when the length of a
+        // larger one arrives. It has no limit for a packet in several frames, which is looked at once it is there.
         let webSocket = MQTTConnectionConfiguration.Transport.WebSocketConfiguration(
-            urlPath: path, maxFrameSize: Int(UInt32.max))
+            urlPath: path, maxFrameSize: request.largestPacket)
         return MQTTConnectionConfiguration(
-            versionConfiguration: .v5_0(),
+            versionConfiguration: .v5_0(connectProperties: [.maximumPacketSize(UInt32(request.largestPacket))]),
             keepAliveInterval: request.keepAlive,
             connectTimeout: request.connectTimeout,
             timeout: Self.timeout,

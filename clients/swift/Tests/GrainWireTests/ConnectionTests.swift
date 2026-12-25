@@ -478,6 +478,8 @@ struct ConnectionTests {
                 { $0.requestTimeout = .microseconds(500) },
                 { $0.requestTimeout = .seconds(301) },
                 { $0.maxPendingHandlerCalls = 0 },
+                { $0.maxIncomingMessageBytes = 4_095 },
+                { $0.maxIncomingMessageBytes = 268_435_461 },
             ]
             for configure in wrong {
                 guard case .invalidArgument = gateway.connecting(configure).failure else {

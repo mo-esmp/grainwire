@@ -45,7 +45,7 @@ struct TransportTests {
     ) -> TransportRequest {
         TransportRequest(
             url: url, clientID: newID(), username: "alice", password: password, keepAlive: .seconds(60),
-            connectTimeout: .seconds(5), onMessage: { _ in }, onClosed: onClosed)
+            connectTimeout: .seconds(5), largestPacket: 1_048_576, onMessage: { _ in }, onClosed: onClosed)
     }
 
     private func open(_ connection: any TransportConnection, _ request: TransportRequest) async throws -> Accepted {
@@ -201,6 +201,78 @@ struct TransportTests {
             try await until("the large one") { seen.said.value.count == 501 }
             #expect(seen.said.value.last == large)
         }
+    }
+
+    // MARK: - The largest message
+
+    /// A message of this many bytes in all, for the inbox of the client "c1", at QoS 1 with packet id 9.
+    private func message(_ size: Int) -> [UInt8] {
+        let length = size - 4
+        let header = [0x32, length & 0x7f | 0x80, length >> 7 & 0x7f | 0x80, length >> 14, 0, 16].map(UInt8.init)
+        let start = header + "clients/c1/inbox".utf8 + [0, 9, 0]
+        return start + [UInt8](repeating: 0, count: size - start.count)
+    }
+
+    /// Accepts a connection and its subscription to the inbox. Messages name their topic, and not the subscription's id.
+    private func accept(_ connection: PlayedConnection) async throws {
+        connection.send([0x20, 5, 0, 0, 2, 0x29, 0])
+        try await until("the subscription") { connection.packets.count > 1 }
+        connection.send([0x90, 4] + connection.packets[1][2...3] + [0, 0])
+    }
+
+    @Test
+    func `C42 the largest message is announced, and a larger one ends the connection as soon as its length is there`()
+        async throws
+    {
+        let server = try await PlayedServer()
+        defer { server.close() }
+        var options = GrainWireOptions()
+        options.clientID = "c1"
+        options.reconnectDelay = .milliseconds(10)
+        options.maxIncomingMessageBytes = 20_000
+        async let connecting = GrainWireClient.connect(url: server.url, options: options)
+        let first = try await server.connection(1)
+        // The Maximum Packet Size property of the CONNECT.
+        #expect(first.packets[0].contains([0x27, 0, 0, 0x4e, 0x20]))
+        try await accept(first)
+        let client = try await connecting
+        defer { client.close() }
+        let states = Box<[ClientState]>()
+        client.onStateChange { states.add($0) }
+
+        // One of exactly that size, which the client acknowledges.
+        first.send(message(20_000))
+        try await until("the acknowledgement") { first.packets.contains { $0[0] == 0x40 && $0[3] == 9 } }
+        #expect(states.value.isEmpty)
+
+        // Of a larger one only the start arrives.
+        first.send(Array(message(20_001).prefix(10)), of: 20_001)
+        let second = try await server.connection(2)
+        try await accept(second)
+        try await until("the new connection") { states.value.count == 2 }
+        #expect(states.value == [.reconnecting, .connected])
+        try await until("the end of the first connection") { first.ended }
+
+        // One that comes in several frames ends the connection too, once it is there.
+        let parts = message(30_000)
+        second.send(Array(parts.prefix(15_000)))
+        second.send(Array(parts.dropFirst(15_000)))
+        try await accept(try await server.connection(3))
+        try await until("the next connection") { states.value.count == 4 }
+    }
+
+    @Test
+    func `C42 a server that goes over the largest message at once cannot be connected to`() async throws {
+        let server = try await PlayedServer()
+        defer { server.close() }
+        var options = GrainWireOptions()
+        options.maxIncomingMessageBytes = 20_000
+        async let connecting = GrainWireClient.connect(url: server.url, options: options)
+        try await server.connection(1).send(Array(message(20_001).prefix(10)), of: 20_001)
+        do {
+            _ = try await connecting
+            Issue.record("it connected")
+        } catch GrainWireError.connectFailed {}
     }
 
     // MARK: - TLS

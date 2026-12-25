@@ -8,6 +8,8 @@ struct OrderingOptions {
     var syncRetry = 2_000
     /// Events held while waiting for a missing one.
     var maxBuffered = 2_000
+    /// The most bytes those events may have. One event is held whatever its size.
+    var maxBufferedBytes = 16 * 1_048_576
 }
 
 /// What the client does with something that arrived, or because time has passed.
@@ -59,6 +61,7 @@ struct OrderingEngine {
     private let options: OrderingOptions
     private var retired: [Stream] = []
     private var buffer: [EventMessage] = []
+    private var bufferedBytes = 0
     private var refused: SnapshotMessage?
     private var stream: Stream?
     private var position = 0
@@ -292,17 +295,28 @@ struct OrderingEngine {
     private mutating func dropStale() {
         if buffer.isEmpty { return }
         buffer = buffer.filter { isCurrent($0) && $0.seq > position }
+        bufferedBytes = buffer.reduce(0) { $0 + $1.size }
+    }
+
+    /// Takes one event out of the buffer.
+    private mutating func take(_ index: Int) -> EventMessage {
+        let event = buffer.remove(at: index)
+        bufferedBytes -= event.size
+        return event
     }
 
     private mutating func hold(_ event: EventMessage) {
         if buffer.contains(where: { $0.seq == event.seq && $0.se == event.se && $0.ri == event.ri }) { return }
         buffer.append(event)
-        if buffer.count > options.maxBuffered { buffer.removeFirst() }
+        bufferedBytes += event.size
+        while buffer.count > options.maxBuffered || (bufferedBytes > options.maxBufferedBytes && buffer.count > 1) {
+            _ = take(0)
+        }
     }
 
     private mutating func drain(_ actions: inout [OrderingAction]) {
         while let index = buffer.firstIndex(where: { $0.seq == position + 1 && isCurrent($0) }) {
-            let event = buffer.remove(at: index)
+            let event = take(index)
             advance(to: event)
             actions.append(.give(event))
         }

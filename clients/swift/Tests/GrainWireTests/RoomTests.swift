@@ -548,6 +548,88 @@ struct RoomTests {
     }
 
     @Test
+    func `events that wait for a missing one are limited by their size too`() throws {
+        try scripted { gateway in
+            let seen = try gateway.join(try gateway.connected { $0.maxIncomingMessageBytes = 4_096 }).watch()
+
+            // 16 times 4,096 bytes may wait: 16 of these events. The first is pushed out by the 17th.
+            for seq in 2...18 { gateway.deliver(changed(seq, seq), bytes: 4_000) }
+            gateway.deliver(changed(1, 1))
+            let sync = try gateway.untilSent("sys/sync", 1)
+            #expect(sync.body["seq"] == 1)
+            gateway.deliver(snapshot(at: 2, value: 2))
+            gateway.reply(sync, resynced)
+            #expect(seen.value == ["S0", "E1#1", "S2"] + (3...18).map { "E\($0)#\($0)" })
+        }
+    }
+
+    @Test
+    func `C43 no more members are kept than a snapshot could list`() throws {
+        try scripted { gateway in
+            let room = try gateway.join(try gateway.connected { $0.maxIncomingMessageBytes = 4_096 })
+            let told = Box(0)
+            room.onPresence { _ in _ = told.next() }
+            func name(_ number: Int) -> String { "p\(number / 10)\(number % 10)" }
+            func player(_ number: Int) -> JSON { .string(name(number) + String(repeating: "x", count: 97)) }
+            var seq = 0
+            func present(_ number: Int, _ status: String = "online") {
+                seq += 1
+                gateway.deliver([
+                    "t": "$presence", "room": .string(roomKey), "ri": "i1", "se": "e1", "seq": .integer(seq),
+                    "d": ["player": player(number), "status": .string(status), "role": "abcdefgh"],
+                ])
+            }
+            func names() -> [String] { room.members.map { String($0.player.prefix(3)) } }
+
+            // Each takes 128 bytes at least, so 32 of them fill a message.
+            for number in 0..<40 { present(number) }
+            #expect(told.value == 40)
+            #expect(names() == (0..<32).map(name))
+
+            // One that is there changes, one leaves, and another one takes the place.
+            present(5, "reconnecting")
+            present(0, "left")
+            present(50)
+            present(51)
+            #expect(told.value == 44)
+            #expect(names().count == 32)
+            #expect(names().suffix(2) == ["p05", "p50"])
+
+            // A snapshot counts anew.
+            seq = 50
+            let member: JSON = ["player": player(1), "role": "abcdefgh", "status": "online"]
+            gateway.deliver(snapshot(at: 50) + ["members": [member]])
+            for number in 2..<40 { present(number) }
+            #expect(names() == (1...32).map(name))
+        }
+    }
+
+    @Test
+    func `messages that have arrived are limited by their size while the client has no time for them`() throws {
+        try scripted { gateway in
+            let room = try gateway.join(try gateway.connected { $0.maxIncomingMessageBytes = 4_096 })
+            let seen = room.watch()
+            gateway.settle()
+
+            // They all arrive before the client does anything. The rest is lost, as on a bad network, and the room makes up
+            // for it.
+            for seq in 1...30 { gateway.connection.request.onMessage(sized(changed(seq, seq), 4_000)) }
+            gateway.settle()
+            #expect(seen.value == ["S0"] + (1...15).map { "E\($0)#\($0)" })
+            gateway.deliver(changed(31, 31))
+            let sync = try gateway.untilSent("sys/sync", 1)
+            #expect(sync.body["seq"] == 15)
+            gateway.deliver(snapshot(at: 31, value: 31))
+            gateway.reply(sync, resynced)
+            #expect(seen.value.last == "S31")
+
+            // What was worked off makes room again.
+            for seq in 32...60 { gateway.deliver(changed(seq, seq), bytes: 4_000) }
+            #expect(seen.value.last == "E60#60")
+        }
+    }
+
+    @Test
     func `a sync that one caller gives up goes on for the others`() throws {
         try scripted { gateway in
             let room = try gateway.join(try gateway.connected())

@@ -41,6 +41,10 @@ final class RoomState {
     let isPermanent: Bool
     var engine: OrderingEngine
 
+    /// The least the members take in a message, which is the most their list may take.
+    private var membersSize = 0
+    private let maxMembersSize: Int
+
     private var eventHandlers: [String?: [Handler<EventFunction>]] = [:]
     var snapshotHandlers: [Handler<SnapshotFunction>] = []
     var presenceHandlers: [Handler<PresenceFunction>] = []
@@ -94,7 +98,11 @@ final class RoomState {
         self.key = key
         self.joinData = joinData
         self.isPermanent = isPermanent
-        engine = OrderingEngine(OrderingOptions(gapWait: settings.gapWait, syncInterval: settings.syncInterval), now: now)
+        maxMembersSize = settings.maxIncomingMessageBytes
+        engine = OrderingEngine(
+            OrderingOptions(
+                gapWait: settings.gapWait, syncInterval: settings.syncInterval, maxBufferedBytes: settings.maxWaitingBytes),
+            now: now)
         rejoinDelay = settings.reconnectDelay
     }
 
@@ -102,6 +110,37 @@ final class RoomState {
     subscript(handlersOf name: String?) -> [Handler<EventFunction>] {
         get { eventHandlers[name] ?? [] }
         set { eventHandlers[name] = newValue.isEmpty ? nil : newValue }
+    }
+
+    /// Shows the app the state of a snapshot.
+    func show(_ snapshot: SnapshotMessage) {
+        membersSize = snapshot.members.reduce(0) { $0 + size(of: $1) }
+        published.change {
+            $0.view = snapshot.view
+            $0.members = snapshot.members
+            $0.you = snapshot.you
+        }
+    }
+
+    /// Takes a member's new state into the list. A snapshot lists every member, so a list that would not fit in the largest
+    /// message the client accepts is none that a room can have: the member is left out of it then, until a snapshot has them.
+    func show(_ member: Member) {
+        published.change { values in
+            if let index = values.members.firstIndex(where: { $0.player == member.player }) {
+                membersSize -= size(of: values.members.remove(at: index))
+            }
+            let size = size(of: member)
+            if member.status != .left, membersSize + size <= maxMembersSize {
+                values.members.append(member)
+                membersSize += size
+            }
+            if values.you?.player == member.player { values.you = member }
+        }
+    }
+
+    /// The least a member takes in a message: 20 bytes and the texts, in any format.
+    private func size(of member: Member) -> Int {
+        20 + member.player.utf8.count + (member.role?.utf8.count ?? 0)
     }
 
     /// Lets go of the app's handlers once nothing is left to call them for. They often hold the room itself.
