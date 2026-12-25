@@ -12,6 +12,7 @@ final class VirtualTime: TaskExecutor, Lane {
         var timers: [(moment: Int, order: Int, work: @Sendable () -> Void)] = []
         var count = 0
         var turns = 0
+        var timersRun = 0
     }
 
     private struct Timer: LaneTimer {
@@ -28,6 +29,9 @@ final class VirtualTime: TaskExecutor, Lane {
 
     /// How many pieces of work have run.
     var turns: Int { state.withLock { $0.turns } }
+
+    /// How many timers have run.
+    var timersRun: Int { state.withLock { $0.timersRun } }
 
     /// The device sleeps: the clock goes on, and the timers do not.
     func sleep(_ milliseconds: Int) { state.withLock { $0.asleep += milliseconds } }
@@ -67,6 +71,7 @@ final class VirtualTime: TaskExecutor, Lane {
             guard let next, state.timers[next].moment <= end else { return nil }
             let timer = state.timers.remove(at: next)
             state.time = timer.moment
+            state.timersRun += 1
             return timer.work
         }
         work?()

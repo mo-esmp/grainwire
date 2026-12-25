@@ -221,6 +221,26 @@ class SlowHandlerTest {
         }
 
     @Test
+    fun `a client whose app stays behind does not wake over and over`() = scripted {
+        val app = BusyThread()
+        val client = connected {
+            handlerDispatcher = app
+            maxPendingHandlerCalls = 2
+        }
+        join(client).watch()
+        for (seq in 1..3) deliver(changed(seq, seq))
+        // It has caught up for a moment, and the server does not answer the sync that follows.
+        app.runAll()
+        settle()
+        untilSent("sys/sync", 1)
+        pass(2500)
+        val before = clockReads
+        pass(2000)
+        // All there is to do is to send the sync again.
+        assertTrue(clockReads - before < 20, "${clockReads - before}")
+    }
+
+    @Test
     fun `the news that a room is closed or the connection lost reaches an app that is behind`() = scripted {
         val app = BusyThread()
         val client = connected {

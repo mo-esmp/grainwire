@@ -237,12 +237,15 @@ public abstract class Room
     /// </summary>
     /// <param name="name">The command name, as in <c>[OnMessage("move")]</c> on the server.</param>
     /// <param name="data">The command payload, serialized as JSON.</param>
-    /// <param name="timeout">How long to wait for a reply. Defaults to <see cref="GrainWireClientOptions.RequestTimeout"/>.</param>
+    /// <param name="timeout">
+    /// How long to wait for a reply, at most 5 minutes. Defaults to <see cref="GrainWireClientOptions.RequestTimeout"/>.
+    /// </param>
     /// <param name="cancellationToken">Stops waiting and re-sending. A command that was already sent may still be applied.</param>
     /// <exception cref="RejectedException">The room refused the command.</exception>
     /// <exception cref="RoomException">The command could not be processed.</exception>
     /// <exception cref="OutcomeUnknownException">
-    /// No reply arrived in time. Until then the command is re-sent with the same command id, so it cannot run twice.
+    /// No reply arrived in time, or before the client was closed. Until then the command is re-sent with the same command
+    /// id, so it cannot run twice.
     /// </exception>
     /// <exception cref="RoomClosedException">The room is closed for this client.</exception>
     /// <exception cref="NotConnectedException">There is no connection right now.</exception>
@@ -835,6 +838,11 @@ public abstract class Room
         CancellationToken cancellationToken)
     {
         Wire.EnsureName(name, nameof(name));
+        if (timeout is { } patience)
+        {
+            GrainWireClientOptions.EnsurePatience(patience, nameof(timeout));
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         byte[]? dataJson = Payloads.Serialize(data, Client.Options.SerializerOptions!);
         TaskCompletionSource<JsonElement> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);

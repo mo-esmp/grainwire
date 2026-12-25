@@ -17,7 +17,7 @@ import dev.grainwire.internal.RequestKind
 import dev.grainwire.internal.SendSync
 import dev.grainwire.internal.SnapshotMessage
 import dev.grainwire.internal.memberOf
-import dev.grainwire.internal.positive
+import dev.grainwire.internal.patience
 import dev.grainwire.internal.requireName
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.DeserializationStrategy
@@ -222,15 +222,16 @@ public class Room internal constructor(
      * command has committed.
      *
      * Throws [RejectedException] when the room refused it, [RoomException] when it could not be processed, and
-     * [OutcomeUnknownException] when no reply arrived within [timeout] ([GrainWireOptions.requestTimeout] when it is null).
-     * It is sent again with the same command id until then, so it cannot run twice. Throws [NotConnectedException],
-     * [RoomClosedException] and [NotSentException] when it was not sent at all.
+     * [OutcomeUnknownException] when no reply arrived within [timeout] ([GrainWireOptions.requestTimeout] when it is null,
+     * 5 minutes at most), or before the client was closed. It is sent again with the same command id until then, so it
+     * cannot run twice. Throws [NotConnectedException], [RoomClosedException] and [NotSentException] when it was not sent at
+     * all.
      *
      * When the caller is cancelled, the client stops waiting; the command may still be applied.
      */
     public suspend fun request(name: String, data: JsonElement? = null, timeout: Duration? = null): JsonElement {
         requireName(name, "name")
-        val wait = timeout?.let { positive(it, "timeout") } ?: settings.requestTimeout
+        val wait = timeout?.let { patience(it, "timeout") } ?: settings.requestTimeout
         return client.onLane { outcome ->
             ensureOpen()
             val body: JsonObjectBuilder.() -> Unit = {
@@ -496,14 +497,16 @@ public class Room internal constructor(
 
         if (isClosed || !client.isConnected) return
         if (attached) {
-            // The app has caught up with what was queued: get the state as it is now, and carry on from there.
+            // The app has caught up with what was queued: get the state as it is now, and carry on from there. Until then,
+            // the queue of handler calls says when that is.
             val askedAt = snapshotAskedAt
-            if (skipping && !syncing && (askedAt == null || now >= askedAt + SNAPSHOT_RETRY) &&
-                client.handlers.tellWhenCaughtUp()
-            ) {
-                snapshotAskedAt = now
-                client.wakeBy(now + SNAPSHOT_RETRY)
-                runSync(fresh = true)
+            if (skipping && !syncing && (askedAt == null || now >= askedAt + SNAPSHOT_RETRY)) {
+                val caughtUp = client.handlers.tellWhenCaughtUp()
+                snapshotAskedAt = if (caughtUp) now else null
+                if (caughtUp) {
+                    client.wakeBy(now + SNAPSHOT_RETRY)
+                    runSync(fresh = true)
+                }
             }
 
             apply(engine.tick(now))
@@ -528,8 +531,8 @@ public class Room internal constructor(
         if (isClosed || !client.isConnected) return next
         if (attached) {
             consider(engine.nextTick)
-            // Before the first try, the queue of handler calls says when the app has caught up.
-            if (skipping) consider(snapshotAskedAt?.let { it + SNAPSHOT_RETRY })
+            // Before the first try, the queue of handler calls says when the app has caught up. A sync says when it is over.
+            if (skipping && !syncing) consider(snapshotAskedAt?.let { it + SNAPSHOT_RETRY })
         } else {
             consider(nextRejoinAt)
         }
@@ -597,6 +600,8 @@ public class Room internal constructor(
             val waiters = syncWaiters.toList()
             syncWaiters.clear()
             waiters.forEach { it() }
+            // It may have to ask again (see nextDeadline).
+            if (skipping) startSkipping()
         }
     }
 

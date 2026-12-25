@@ -233,8 +233,9 @@ public class GrainWireClient internal constructor(
     }
 
     /**
-     * Closes the connection for good. Rooms stop receiving events; requests in flight fail with [NotConnectedException]. It
-     * does not wait: [state] changes a moment later.
+     * Closes the connection for good. Rooms stop receiving events. A request that was sent and has no reply yet fails with
+     * [OutcomeUnknownException], everything else that waits with [NotConnectedException]. It does not wait: [state] changes
+     * a moment later.
      */
     override fun close() {
         lane.post { closeNow(NotConnectedException()) }
@@ -705,7 +706,11 @@ public class GrainWireClient internal constructor(
         starting = null
         dropConnection()
         stopTimers()
-        for (request in pending.values.toList()) fail(request, NotConnectedException())
+        for (request in pending.values.toList()) {
+            // The server may have the command: "not sent" would invite the app to send it again under another id.
+            val mayHaveRun = request.kind == RequestKind.COMMAND && request.mayHaveArrived
+            if (mayHaveRun) abandon(request) else fail(request, NotConnectedException())
+        }
         changeState(ClientState.DISCONNECTED)
         for (room in rooms.values.toList()) room.finishReadyWaiters(NotConnectedException())
         for (operation in joining.values.toList()) finishJoin(operation, NotConnectedException())

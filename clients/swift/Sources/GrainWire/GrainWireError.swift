@@ -15,8 +15,8 @@ public enum GrainWireError: Error, Sendable, Equatable {
     /// `handler-error`, and `reason` more about it, when the server gave any.
     case failed(code: String, reason: String?)
 
-    /// No reply arrived in time. The command may or may not have been applied: this is not a rejection. The room's next
-    /// snapshot or events will show what happened. The server's logs name the command id.
+    /// No reply arrived in time, or before the client was closed. The command may or may not have been applied: this is not a
+    /// rejection. The room's next snapshot or events will show what happened. The server's logs name the command id.
     case outcomeUnknown(commandID: String)
 
     /// The request was not sent because there is no connection right now, or, for a `send`, because the room has not been joined
@@ -44,7 +44,7 @@ extension GrainWireError: CustomStringConvertible {
         switch self {
         case .rejected(let code, let reason): "The room refused the request: \(reason ?? code)"
         case .failed(let code, let reason): "The request could not be processed: \(code)\(reason.map { " (\($0))" } ?? "")"
-        case .outcomeUnknown: "No reply arrived in time; the outcome of the request is unknown."
+        case .outcomeUnknown: "No reply arrived; the outcome of the request is unknown."
         case .notConnected: "Not connected."
         case .notSent(let message), .connectFailed(let message, _), .invalidArgument(let message): message
         case .roomClosed(let reason): "The room is closed (\(reason))."

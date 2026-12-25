@@ -476,6 +476,7 @@ struct ConnectionTests {
                 { $0.inboxQoS = -1 },
                 { $0.gapWait = .zero },
                 { $0.requestTimeout = .microseconds(500) },
+                { $0.requestTimeout = .seconds(301) },
                 { $0.maxPendingHandlerCalls = 0 },
             ]
             for configure in wrong {
@@ -623,6 +624,22 @@ struct ConnectionTests {
     // MARK: - Closing
 
     @Test
+    func `C41 a request that was sent has an unknown outcome when the client is closed`() throws {
+        try scripted { gateway in
+            let client = try gateway.connected()
+            let room = try gateway.join(client)
+            let wasSent = gateway.start { try await room.request("add") }
+            gateway.reconnected()
+            let heldBack = gateway.start { try await room.request("add") }
+            client.close()
+            gateway.settle()
+            #expect(wasSent.failure == .outcomeUnknown(commandID: try gateway.untilSent("cmd/add", 1).cmd))
+            #expect(heldBack.failure == .notConnected)
+            #expect(gateway.sent("cmd/add").count == 1)
+        }
+    }
+
+    @Test
     func `closing fails what is under way, and what arrives afterwards is not shown`() throws {
         try scripted { gateway in
             let client = try gateway.connected()
@@ -638,7 +655,7 @@ struct ConnectionTests {
             gateway.settle()
             #expect(gateway.connection.closedByClient)
             #expect(states.value == [.disconnected])
-            #expect(adding.failure == .notConnected)
+            #expect(adding.isOutcomeUnknown)
             #expect(joining.failure == .notConnected)
             try syncing.value
             gateway.deliver(changed(1, 1))

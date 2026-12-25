@@ -276,10 +276,11 @@ The clients do the same work: connect, join rooms, deliver events in order, catc
 reconnect, and retry requests safely. The names differ only by each language's habits.
 
 This section has the .NET and the TypeScript names. The Dart client, for Flutter, the Kotlin client,
-for Android and the JVM, and the Swift client, for iOS and macOS, have the operations of the TypeScript
-client except for MessagePack and typed rooms, and add `pause()` and `resume()` for phones. Their
-READMEs list their names, options and errors:
-[Dart](../clients/dart/README.md), [Kotlin and Java](../clients/kotlin/README.md), [Swift](../clients/swift/README.md).
+for Android and the JVM, the Swift client, for iOS and macOS, and the Python client have the operations
+of the TypeScript client except for MessagePack and typed rooms, and add `pause()` and `resume()`, for
+phones above all. Their READMEs list their names, options and errors:
+[Dart](../clients/dart/README.md), [Kotlin and Java](../clients/kotlin/README.md),
+[Swift](../clients/swift/README.md), [Python](../clients/python/README.md).
 
 | | .NET | TypeScript |
 |---|---|---|
@@ -338,7 +339,7 @@ Connection options:
 | `AccessTokenProvider` | `token` (a function) | | Returns the token. Called again before every reconnect, so an expired token can be replaced. When the server closes the connection because its token expired (`0xA0`), the client reconnects after `ReconnectDelay` with the token this returns then. |
 | `Username` | `username` | `token` | What it means is up to your server's authenticator. The development authenticator takes it as the player id. |
 | `ClientId` | `clientId` | random | The id of this connection. In a browser the TypeScript client keeps it per tab. |
-| `RequestTimeout` | `requestTimeoutMs` | 15 s | How long a request waits for a reply. |
+| `RequestTimeout` | `requestTimeoutMs` | 15 s | How long a request waits for a reply. 5 minutes at most: it is sent again until then, and the server remembers a command for 10 minutes. |
 | `RetryInterval` | `retryIntervalMs` | 3 s | How often a request without a reply is sent again. |
 | `SyncInterval` | `syncIntervalMs` | 15 s | A room that has been silent this long is checked against the server. |
 | `GapWait` | `gapWaitMs` | 250 ms | How long to wait for a missing event before asking for a snapshot. |
@@ -445,8 +446,8 @@ What you can do with a room:
 | `room.GetHistoryAsync(limit, before)` | `room.history({ limit, before })` | Reads a page of the events the room keeps, backwards. See [Kept events](#kept-events). |
 | `room.LeaveAsync()` | `room.leave()` | Stops following the room on this connection. The player stays a member until the server's grace period ends. |
 
-A request takes an optional time limit: `timeout` in .NET, `{ timeoutMs }` in TypeScript. The .NET
-methods that wait also take a `CancellationToken`.
+A request takes an optional time limit of at most 5 minutes: `timeout` in .NET, `{ timeoutMs }` in TypeScript.
+The .NET methods that wait also take a `CancellationToken`.
 
 The chess clients use `OnSnapshot` to draw the board, `On` for the `started`, `moved` and
 `finished` events, `OnPresence` to show who is reconnecting, `OnClosed` to say the game is gone,
@@ -608,7 +609,7 @@ A request or a join fails with one of these:
 |---|---|---|---|
 | `RejectedException` | `RejectedError` | The room refused it. Nothing changed. `Reason` is the text and `Code` the code the room passed to `Reject`. | Show the reason. |
 | `RoomException` | `RoomError` | It could not be processed. Nothing changed. `Code` says why, for example `room-not-found` or `handler-error`. | Show an error. |
-| `OutcomeUnknownException` | `OutcomeUnknownError` | No reply came in time. The command may or may not have been applied. | Call `SyncAsync` / `sync` and look at the state. |
+| `OutcomeUnknownException` | `OutcomeUnknownError` | No reply came in time, or before the client was closed. The command may or may not have been applied. | Call `SyncAsync` / `sync` and look at the state. |
 | `NotConnectedException` | `NotConnectedError` | Not sent: there is no connection right now, or, for `Send` / `send`, the room has not been joined again yet after a reconnect. | Ask the user to try again once the connection is back. |
 | `NotSentException` | `NotSentError` | Not sent, and trying again would not help: the server does not take the request at the MQTT QoS of `CommandQoS` / `commandQos`, or (.NET only) the request is larger than the server accepts, or the connection is in MessagePack and the request holds a number it cannot carry (`1e400`). Nothing changed. Reported at once, without waiting for a reply. | Lower `CommandQoS`, send less, or send the number as a string. |
 | `RoomClosedException` | `RoomClosedError` | The room has ended for this client. | Stop using the room. |

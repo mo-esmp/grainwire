@@ -87,7 +87,14 @@ extension ClientCore {
         // First, so that nothing that ends here starts a new wait.
         change(to: .disconnected)
         stopWakeTimer()
-        for request in pendingInOrder { finish(request, .failure(GrainWireError.notConnected)) }
+        for request in pendingInOrder {
+            // The server may have the command: "not sent" would invite the app to send it again under another id.
+            if request.kind == .command, request.mayHaveArrived {
+                abandon(request)
+            } else {
+                finish(request, .failure(GrainWireError.notConnected))
+            }
+        }
         for room in Array(rooms.values) { finishReadyWaiters(of: room, GrainWireError.notConnected) }
         for operation in Array(joining.values) { finishJoin(operation, GrainWireError.notConnected) }
         // The handlers often hold the client. What is queued for them already is still called.

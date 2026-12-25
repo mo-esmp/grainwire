@@ -222,6 +222,10 @@ internal class ScriptedGateway {
     /** How long the device has slept: the client's clock goes on then, and its timers do not. */
     private var asleep = 0L
 
+    /** How many times the client has looked at its clock. */
+    var clockReads = 0
+        private set
+
     /** What the client's clock says. */
     val now: Long get() = scheduler.currentTime + asleep
 
@@ -257,7 +261,7 @@ internal class ScriptedGateway {
             transport = { request -> ScriptedConnection(this, request, now).also(connections::add) },
             laneDispatcher = dispatcher,
             tokenDispatcher = dispatcher,
-            clock = { now },
+            clock = { now.also { clockReads++ } },
             jitter = { 0.5 },
         ).also { client = it }
     }

@@ -67,6 +67,21 @@ const formats = {
       return `<testsuite name="dev.grainwire.RoomTest">${cases.join("\n")}${output}</testsuite>`;
     },
   },
+  "pytest": {
+    file: "pytest.xml",
+    write: (tests) => {
+      const contents = {
+        skipped: '<skipped type="pytest.skip" message="why">test_rooms.py:1: why</skipped>',
+        failed: '<failure message="assert 1 == 2">def test_C999_x(): &lt;testcase name="test_C999_x"/&gt;</failure>',
+      };
+      const cases = tests.map(({ number, outcome }) => {
+        const name = number ? `test_${number}_does_what_it_must[&quot;C99&quot; - a &gt; b]` : "test_does_something_of_its_own_unlike_C01";
+        const start = `<testcase classname="tests.test_rooms" name="${name}" time="0.001"`;
+        return outcome === "passed" ? `${start} />` : `${start}>${contents[outcome]}</testcase>`;
+      });
+      return `<testsuites name="pytest tests"><testsuite name="pytest" tests="1">${cases.join("")}</testsuite></testsuites>`;
+    },
+  },
   "Swift Testing": {
     file: "results-swift-testing.xml",
     write: (tests) => {

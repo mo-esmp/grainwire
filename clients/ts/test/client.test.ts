@@ -669,6 +669,34 @@ describe("a command whose time ran out while the device slept", () => {
   });
 });
 
+describe("a request that waits for its reply", () => {
+  it("C35: cannot wait until the server has forgotten the command", async () => {
+    const { room } = await joined();
+    for (const timeoutMs of [300_001, Infinity, NaN]) {
+      await expect(room.request("add", undefined, { timeoutMs })).rejects.toThrow(new RangeError("timeoutMs must be at most 300000."));
+    }
+    expect(sent("cmd/add")).toEqual([]);
+
+    // The longest it can wait ends well before.
+    const outcome = room.request("add", undefined, { timeoutMs: 300_000 }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(301_000);
+    expect(await outcome).toBeInstanceOf(OutcomeUnknownError);
+  });
+
+  it("C41: has an unknown outcome when the client is closed after it was sent", async () => {
+    const opened = await joined();
+    const outcome = (request: Promise<unknown>): Promise<unknown> => request.catch((error: unknown) => error);
+    const wasSent = outcome(opened.room.request("add"));
+    await untilSent("cmd/add", 1);
+    await reconnected();
+    const heldBack = outcome(opened.room.request("add"));
+    await opened.client.close();
+    expect(await wasSent).toEqual(new OutcomeUnknownError(sent("cmd/add")[0]!.cmd));
+    expect(await heldBack).toBeInstanceOf(NotConnectedError);
+    expect(sent("cmd/add").length).toBe(1);
+  });
+});
+
 describe("a command sent without waiting for its reply", () => {
   it("C37: fails when the app sends it the moment the client is connected again, and works once the room is", async () => {
     const opened = await joined();
@@ -829,6 +857,7 @@ describe("the MQTT quality of service", () => {
     await expect(connect(options({ commandQos: 3 }))).rejects.toThrow(RangeError);
     await expect(connect(options({ inboxQos: 3 }))).rejects.toThrow(new RangeError("inboxQos must be 0, 1 or 2."));
     await expect(connect(options({ inboxQos: -1 }))).rejects.toThrow(RangeError);
+    await expect(connect(options({ requestTimeoutMs: 300_001 }))).rejects.toThrow(new RangeError("requestTimeoutMs must be at most 300000."));
     expect(gateway.subscribed).toEqual([]);
   });
 });

@@ -423,13 +423,14 @@ extension ClientCore {
 
         if room.isClosed || !isConnected { return }
         if room.isAttached {
-            // The app has caught up with what was queued: get the state as it is now, and carry on from there.
-            if room.isSkipping, !room.isSyncing, room.snapshotAskedAt.map({ now >= $0 + Self.snapshotRetry }) ?? true,
-                handlers.hasCaughtUp()
-            {
-                room.snapshotAskedAt = now
-                wake(by: now + Self.snapshotRetry)
-                sync(room, fresh: true)
+            // The app has caught up with what was queued: get the state as it is now, and carry on from there. Until then, the
+            // queue of handler calls says when that is.
+            if room.isSkipping, !room.isSyncing, room.snapshotAskedAt.map({ now >= $0 + Self.snapshotRetry }) ?? true {
+                room.snapshotAskedAt = handlers.hasCaughtUp() ? now : nil
+                if room.snapshotAskedAt != nil {
+                    wake(by: now + Self.snapshotRetry)
+                    sync(room, fresh: true)
+                }
             }
 
             apply(room.engine.tick(now: now), to: room)
@@ -449,8 +450,11 @@ extension ClientCore {
         if !room.isClosed, isConnected {
             if room.isAttached {
                 if let next = room.engine.nextTick { moments.append(next) }
-                // Before the first try, the queue of handler calls says when the app has caught up.
-                if room.isSkipping, let askedAt = room.snapshotAskedAt { moments.append(askedAt + Self.snapshotRetry) }
+                // Before the first try, the queue of handler calls says when the app has caught up. A sync says when it is
+                // over.
+                if room.isSkipping, !room.isSyncing, let askedAt = room.snapshotAskedAt {
+                    moments.append(askedAt + Self.snapshotRetry)
+                }
             } else if let next = room.nextRejoinAt {
                 moments.append(next)
             }
@@ -483,6 +487,8 @@ extension ClientCore {
             let waiters = room.syncWaiters
             room.syncWaiters = []
             for waiter in waiters { waiter() }
+            // It may have to ask again (see `nextDeadline`).
+            if room.isSkipping { self.startSkipping(room) }
         }
     }
 

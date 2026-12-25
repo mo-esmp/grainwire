@@ -557,6 +557,15 @@ First preview.
   - Fixed: a join of the user channel that was under way when the connection ended was sent to the next server too, also
     when that one offers no user channel, and was tried again each time it was refused. The channel now waits for a
     server that offers it.
+- `GrainWire.Client` and `@grainwire/client`: faults found while the client for Python was reviewed
+  ([#83](https://github.com/mo-esmp/grainwire/issues/83)).
+  - Changed: `RequestTimeout` / `requestTimeoutMs`, and the time limit of one request, can be 5 minutes at most. A request
+    is sent again until its time is up, and a room remembers a command for 10 minutes: with a longer limit, a client that
+    was away for that long could make the command run twice. A longer one is refused with an `ArgumentOutOfRangeException`
+    / a `RangeError`.
+  - Changed: a request that was sent and had no reply yet when the app closed the client fails with
+    `OutcomeUnknownException` / `OutcomeUnknownError`. It failed with `NotConnectedException` / `NotConnectedError`, which
+    says that nothing was sent, although the server could have applied it.
 - **A client for Flutter and Dart** ([#74](https://github.com/mo-esmp/grainwire/issues/74)): the package `grainwire` in
   [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
   clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a
@@ -568,3 +577,6 @@ First preview.
 - **A client for Swift** ([#77](https://github.com/mo-esmp/grainwire/issues/77)): the package `GrainWire` in
   [`clients/swift`](clients/swift/README.md), for iOS 18 and macOS 15 and later, and for Linux. It does what the Dart and
   the Kotlin client do. It has a version and a [changelog](clients/swift/CHANGELOG.md) of its own, and is not published yet.
+- **A client for Python** ([#83](https://github.com/mo-esmp/grainwire/issues/83)): the package `grainwire` in
+  [`clients/python`](clients/python/README.md), for Python 3.11 and later, on asyncio. It does what the Dart, the Kotlin and
+  the Swift client do. It has a version and a [changelog](clients/python/CHANGELOG.md) of its own, and is not on PyPI yet.

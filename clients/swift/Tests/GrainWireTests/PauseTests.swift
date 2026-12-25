@@ -125,6 +125,28 @@ struct PauseTests {
     }
 
     @Test
+    func `C35 the longest wait an app can ask for ends before the server forgets the command`() throws {
+        try scripted { gateway in
+            let client = try gateway.connected()
+            let room = try gateway.join(client)
+            guard case .invalidArgument = gateway.start({ try await room.request("add", timeout: .seconds(900)) }).failure else {
+                return #expect(Bool(false), "the time limit was taken")
+            }
+            let adding = gateway.start { try await room.request("add", timeout: .seconds(300)) }
+            client.pause()
+            gateway.pass(660_000)
+            client.resume()
+            gateway.settle()
+            gateway.connection.accept()
+            gateway.deliver(snapshot())
+            gateway.reply(try gateway.untilSent("sys/join", 2), joinedReply)
+            gateway.pass(20_000)
+            #expect(adding.isOutcomeUnknown)
+            #expect(gateway.sent("cmd/add").count == 1)
+        }
+    }
+
+    @Test
     func `resume does not wait for the back-off`() throws {
         try scripted { gateway in
             let client = try gateway.connected()
@@ -215,7 +237,7 @@ struct PauseTests {
             client.close()
             gateway.pass(60_000)
             #expect(client.state == .disconnected)
-            #expect(adding.failure == .notConnected)
+            #expect(adding.isOutcomeUnknown)
             #expect(gateway.connections.value.count == 1)
         }
     }

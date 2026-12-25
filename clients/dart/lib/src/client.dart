@@ -317,14 +317,17 @@ final class GrainWireClient {
     }
   }
 
-  /// Closes the connection for good. Rooms stop receiving events; requests in flight fail with [NotConnectedException].
+  /// Closes the connection for good. Rooms stop receiving events. A request that was sent and has no reply yet fails with
+  /// [OutcomeUnknownException], everything else that waits with [NotConnectedException].
   void close() {
     if (_state == ClientState.disconnected && _starting == null) return;
     _starting = null;
     _dropConnection();
     _stopTimers();
     for (final pending in [..._pending.values]) {
-      _fail(pending, const NotConnectedException());
+      // The server may have the command: "not sent" would invite the app to send it again under another id.
+      final mayHaveRun = pending.kind == _RequestKind.command && pending.mayHaveArrived;
+      _fail(pending, mayHaveRun ? OutcomeUnknownException(pending.cmd) : const NotConnectedException());
     }
 
     _setState(ClientState.disconnected);

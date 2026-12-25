@@ -1,7 +1,7 @@
 # GrainWire wire protocol (v1)
 
 This is the contract between a client and a GrainWire gateway. The TypeScript, .NET, Dart,
-Kotlin and Swift clients implement it; a third-party client can be built from this document alone.
+Kotlin, Swift and Python clients implement it; a third-party client can be built from this document alone.
 
 Example messages live in [`protocol-golden/`](protocol-golden/). The server tests and the tests
 of every client read those files, so they cannot drift from this document unnoticed.
@@ -371,7 +371,7 @@ or an event sent to them alone. That includes broadcasts kept before they joined
   in a room, and the results their handlers returned, up to 2 MiB in a room. A retry with the same
   `cmd` returns the recorded outcome and does not run the command again. A retry later than that,
   or after more than 16,384 commands in the room, may run again: stop retrying a `cmd` well inside
-  10 minutes. When the result is no longer kept, or the room cannot read what it remembers just
+  10 minutes. The clients in this repository take no time limit above 5 minutes. When the result is no longer kept, or the room cannot read what it remembers just
   then, it answers `error` with `unavailable`, and the command does not run; retry with the same
   `cmd`, and report the outcome unknown when the request times out.
 - If no reply arrives in time, the outcome is **unknown**, not "rejected". Sync to learn the state.
