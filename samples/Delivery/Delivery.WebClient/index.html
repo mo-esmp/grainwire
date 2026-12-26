@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Gracht: dinner by bicycle</title>
+    <meta name="description" content="The GrainWire delivery sample: order dinner in Amsterdam and watch the courier come." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2303050f'/%3E%3Cpath d='M5 12q5.500-5 11 0t11 0M5 20q5.500-5 11 0t11 0' fill='none' stroke='%232bffa3' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="map" tabindex="0" aria-label="Night map of Amsterdam. Arrow keys move it, plus and minus zoom."></canvas>
+    <div id="labels" aria-hidden="true"></div>
+    <header>
+      <a class="brand" href="#/"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 11q6-6 12 0t12 0M4 21q6-6 12 0t12 0" /></svg>Gracht</a>
+      <nav aria-label="Who are you?">
+        <a href="#/">Hungry</a>
+        <a href="#/ride">Courier</a>
+        <a href="#/kitchen">Kitchen</a>
+        <a href="#/city">City</a>
+      </nav>
+    </header>
+    <main id="panel"></main>
+    <aside id="wire" aria-label="What the room sends"></aside>
+    <button id="follow" type="button" hidden>Follow again</button>
+    <a id="credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -28,11 +28,21 @@
                  @ondrop="() => DropAsync(square)"
                  @ondrop:preventDefault="true"
                  @ondragend="EndDrag">
+                @if (_motion.Taken.TryGetValue(square, out Piece taken))
+                {
+                    <span @key="(taken, _motion)" class="taken @taken.Color" aria-hidden="true"><svg><use href="#@taken.Kind" /></svg></span>
+                }
                 @if (occupied)
                 {
+                    string? from = _motion.Slides.GetValueOrDefault(square);
+
+                    @* The key makes a new element for each move, so that the slide starts again. *@
                     @* Firefox only starts a drag when some data was set, which Blazor cannot do from C#. *@
-                    <span class="piece @piece.Color" aria-hidden="true" draggable="@(draggable ? "true" : "false")"
-                          ondragstart="event.dataTransfer.setData('text/plain', '')">@piece.Glyph</span>
+                    <span @key="(piece, from is null ? null : _motion)"
+                          class="piece @piece.Color @(from is null ? "" : "slide")"
+                          style="@(from is null ? null : $"--x: {Array.IndexOf(columns, from[0]) - Array.IndexOf(columns, file)}; --y: {Array.IndexOf(ranks, from[1] - '0') - Array.IndexOf(ranks, rank)}")"
+                          aria-hidden="true" draggable="@(draggable ? "true" : "false")"
+                          ondragstart="event.dataTransfer.setData('text/plain', '')"><svg><use href="#@piece.Kind" /></svg></span>
                 }
                 @if (file == columns[0])
                 {
@@ -45,6 +55,17 @@
             </div>
         }
     }
+    @if (LastFrom is not null && LastTo is not null)
+    {
+        @* The way the last piece came, from the middle of one square to the middle of the other. *@
+        string x1 = $"{Array.IndexOf(columns, LastFrom[0])}.5";
+        string y1 = $"{Array.IndexOf(ranks, LastFrom[1] - '0')}.5";
+
+        <svg class="trail" viewBox="0 0 8 8" aria-hidden="true">
+            <line x1="@x1" y1="@y1" x2="@(Array.IndexOf(columns, LastTo[0])).5" y2="@(Array.IndexOf(ranks, LastTo[1] - '0')).5" />
+            <circle cx="@x1" cy="@y1" r="0.17" />
+        </svg>
+    }
 </div>
 
 @code {
@@ -55,6 +76,9 @@
 
     private string? _dragFrom;
     private string? _over;
+    private string? _dropped; // the square a piece was dropped on: it is there already, and need not slide
+    private IReadOnlyDictionary<string, Piece>? _drawn;
+    private Motion _motion = Motion.None;
 
     [Parameter, EditorRequired]
     public IReadOnlyDictionary<string, Piece> Pieces { get; set; } = null!;
@@ -101,6 +125,23 @@
     [Parameter]
     public EventCallback<(string From, string To)> OnMove { get; set; }
 
+    protected override void OnParametersSet()
+    {
+        if (_drawn is not null && !ReferenceEquals(_drawn, Pieces))
+        {
+            // An event that moves nothing, such as the end of the game, leaves the last move to finish.
+            Motion motion = Motion.Between(_drawn, Pieces);
+            if (motion.Slides.Count + motion.Taken.Count > 0)
+            {
+                _motion = _dropped is null
+                    ? motion
+                    : motion with { Slides = motion.Slides.Where(slide => slide.Key != _dropped).ToDictionary() };
+                _dropped = null;
+            }
+        }
+
+        _drawn = Pieces;
+    }
 
     private string SquareClass(string square, char file, int rank)
     {
@@ -109,11 +150,6 @@
         if (square == Selected)
         {
             classes += " selected";
-        }
-
-        if (square == LastFrom || square == LastTo)
-        {
-            classes += " last";
         }
 
         if (_dragFrom is not null)
@@ -138,6 +174,7 @@
     {
         _dragFrom = square;
         _over = null;
+        _dropped = null;
     }
 
     private async Task DropAsync(string square)
@@ -146,6 +183,7 @@
         EndDrag();
         if (from is not null && from != square)
         {
+            _dropped = square;
             await OnMove.InvokeAsync((from, square));
         }
     }

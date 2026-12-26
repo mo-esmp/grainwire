@@ -1,7 +1,7 @@
 import { connect, NotConnectedError, OutcomeUnknownError, RejectedError } from "@grainwire/client";
 import type { ConnectionState, GrainWireClient, TypedRoom } from "@grainwire/client";
-import { parseFen, renderBoard } from "./board";
-import type { Color } from "./board";
+import { compare, parseFen, renderBoard } from "./board";
+import type { Color, Motion } from "./board";
 import { ChessRoom } from "./chess.contract";
 import type { GameView } from "./chess.contract";
 
@@ -19,6 +19,8 @@ let room: TypedRoom<ChessRoom> | undefined;
 let game: GameView | undefined;
 let clockOffset = 0; // server time minus this computer's time
 let selected: string | undefined;
+let motion: Motion | undefined; // the last change of the position, which the board shows as movement
+let dropped: string | undefined; // the square a piece was dropped on: it is there already, and need not slide
 let notice = "";
 let closedMessage = "";
 let clockTimer: ReturnType<typeof setInterval> | undefined;
@@ -114,6 +116,7 @@ async function openGame(id: string, createWithMinutes: number | undefined): Prom
   if (createWithMinutes !== undefined) history.replaceState(null, "", `#/g/${id}`);
 
   room.onSnapshot((view) => {
+    if (game) moveTo(view.fen);
     game = structuredClone(view);
     clockOffset = Date.parse(view.serverNow) - Date.now();
     selected = undefined;
@@ -127,6 +130,7 @@ async function openGame(id: string, createWithMinutes: number | undefined): Prom
   room.on("moved", (moved) => {
     if (!game) return;
     game.moves.push(moved.san);
+    moveTo(moved.fen);
     Object.assign(game, { fen: moved.fen, turn: moved.turn, check: moved.check, lastFrom: moved.from, lastTo: moved.to, whiteMs: moved.whiteMs, blackMs: moved.blackMs, turnStartedAt: moved.at });
     selected = undefined;
     render();
@@ -146,6 +150,14 @@ async function openGame(id: string, createWithMinutes: number | undefined): Prom
   render();
 }
 
+/** Notes what changes on the board, before the game takes its new position. */
+function moveTo(fen: string): void {
+  if (!game || game.fen === fen) return;
+  motion = compare(parseFen(game.fen), parseFen(fen));
+  if (dropped) motion.slides.delete(dropped);
+  dropped = undefined;
+}
+
 async function leaveGame(): Promise<void> {
   if (clockTimer) clearInterval(clockTimer);
   clockTimer = undefined;
@@ -154,6 +166,8 @@ async function leaveGame(): Promise<void> {
   room = undefined;
   game = undefined;
   selected = undefined;
+  motion = undefined;
+  dropped = undefined;
   await leaving?.leave().catch(() => undefined);
 }
 
@@ -261,7 +275,7 @@ function render(): void {
         </header>
         ${offline ? `<p class="banner" id="banner" role="status">${offline}</p>` : ""}
       </div>
-      <section class="table">
+      <section class="table ${orientation}${offline ? " offline" : ""}">
         ${seatCard(top)}
         <div id="board" class="board" role="group" aria-label="Chess board"></div>
         ${seatCard(orientation)}
@@ -280,6 +294,7 @@ function render(): void {
     orientation,
     selected,
     lastMove: game.lastFrom && game.lastTo ? [game.lastFrom, game.lastTo] : undefined,
+    motion,
     interactive: canMove(),
   });
   board.addEventListener("click", (event) => {
@@ -345,6 +360,7 @@ function onPointerDown(event: PointerEvent): void {
   // reach the window even when the board is redrawn in the middle of the drag.
   if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
 
+  dropped = undefined;
   drag = { from: square, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY };
   window.addEventListener("pointermove", onPointerMove);
   window.addEventListener("pointerup", onPointerUp);
@@ -364,7 +380,8 @@ function onPointerMove(event: PointerEvent): void {
 
     const ghost = piece.cloneNode(true) as HTMLElement;
     ghost.classList.add("ghost");
-    ghost.style.fontSize = getComputedStyle(piece).fontSize; // pieces are sized by the board, and the ghost is outside it
+    ghost.classList.remove("slide");
+    ghost.style.width = `${piece.clientWidth}px`; // pieces are sized by the board, and the ghost is outside it
     document.body.append(ghost);
     drag.ghost = ghost;
 
@@ -389,6 +406,7 @@ function onPointerUp(event: PointerEvent): void {
 
   // Dropped off the board, back where it came from, or on one of your own pieces: the piece goes back.
   if (!to || to === from || !game || parseFen(game.fen).get(to)?.color === mySeat()) return;
+  dropped = to;
   void playMove(from, to);
 }
 

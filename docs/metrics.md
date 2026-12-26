@@ -2,7 +2,8 @@
 
 GrainWire reports what its rooms, its gateway and the .NET client do through `System.Diagnostics.Metrics`, the
 metrics API of .NET. Nothing is added to your app to get it: no package, no setting. While nobody listens, an
-instrument costs a check and allocates nothing, and no clock is read for it.
+instrument costs a check and allocates nothing, and no clock is read for it. The rooms time their commands in any case,
+for the counts the [dashboard](dashboard.md#the-overview) shows.
 
 A listener that throws does no harm to a room, the gateway or the client: its exception is dropped, without a log
 line. When it throws while .NET tells it of a new instrument, that instrument stays without measurements for as long

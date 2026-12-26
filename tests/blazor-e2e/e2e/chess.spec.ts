@@ -70,10 +70,12 @@ test("two players play a game, one reloads and one drops, and both get the game 
   await bob.goOffline();
   await expect(alice.page.locator('[data-seat="black"] .presence')).toHaveText("reconnecting…");
   await expect(bob.page.locator("#banner")).toHaveText("Connection lost. Reconnecting…");
+  await expect(bob.page.locator(".table")).toHaveClass(/offline/);
 
   // He comes back and gets the whole game again, with nobody having to reload.
   bob.goOnline();
   await expect(bob.page.locator("#banner")).toHaveCount(0);
+  await expect(bob.page.locator(".table")).not.toHaveClass(/offline/);
   await expect(alice.page.locator('[data-seat="black"] .presence')).toHaveText("online");
   await expect(bob.page.locator("#status")).toHaveText("Your move.");
   await expect(bob.page.locator("#moves li")).toHaveCount(2);
@@ -115,4 +117,35 @@ test("a third visitor watches, and a link to a game that does not exist says so"
 
   await carol.page.goto("/g/00000000000000000000000000000000");
   await expect(carol.page.locator(".status")).toHaveText("This game does not exist.");
+});
+
+test("a piece that is clicked to a square slides there, and one that is dropped is there at once", async ({ browser }) => {
+  const alice = await player(browser, "alice");
+  const bob = await player(browser, "bob");
+
+  await alice.page.goto("/");
+  await alice.page.getByRole("button", { name: "Create a game" }).click();
+  await expect(alice.page).toHaveURL(/\/g\/[0-9a-f]{32}$/);
+  await bob.page.goto(alice.page.url());
+
+  // 1. e4, with two clicks.
+  await expect(alice.page.locator("#status")).toHaveText("Your move.");
+  await move(alice.page, "e2", "e4");
+  for (const page of [alice.page, bob.page]) {
+    await expect(page.locator(".slide")).toHaveCount(1);
+    await expect(page.locator('[data-square="e4"] .piece')).toHaveClass(/slide/);
+  }
+
+  // 1... d5, dragged.
+  await expect(bob.page.locator("#status")).toHaveText("Your move.");
+  await bob.page.locator('[data-square="d7"] .piece').dragTo(bob.page.locator('[data-square="d5"]'));
+  await expect(alice.page.locator('[data-square="d5"] .piece')).toHaveClass(/slide/);
+  await expect(bob.page.locator('[data-square="d5"] .piece')).toHaveCount(1);
+  await expect(bob.page.locator(".slide")).toHaveCount(0);
+
+  // 2. exd5 takes the pawn, and leaves one piece on the square.
+  await move(alice.page, "e4", "d5");
+  await expect(bob.page.locator('[data-square="d5"] .piece')).toHaveClass(/white/);
+  await expect(bob.page.locator('[data-square="d5"] .piece')).toHaveCount(1);
+  await expect(bob.page.locator('[data-square="d5"] .taken')).toHaveClass(/black/);
 });

@@ -1,3 +1,5 @@
+@inject Session Session
+
 <nav class="chat-list" aria-label="Your chats">
     @if (Chats.Count == 0)
     {
@@ -5,9 +7,16 @@
     }
     @foreach (ChatSummary chat in Chats)
     {
-        <a class="chat-row @(chat.Id == SelectedId ? "selected" : "")" href="c/@chat.Id">
+        bool group = chat.Kind == "group";
+        <a @key="chat.Id" class="chat-row @(chat.Id == SelectedId ? "selected" : "") @(chat.Unread > 0 ? "unread" : "")" href="c/@chat.Id"
+           aria-current="@(chat.Id == SelectedId ? "page" : null)">
+            <span class="orb" aria-hidden="true" style="--who: @(group ? "#9fdcff" : Palette.For(chat.Title, Session.Username))">@(group ? "#" : chat.Title[..1])</span>
             <span class="line">
                 <span class="title">@chat.Title</span>
+                @if (chat.LastMessage is { } newest)
+                {
+                    <time datetime="@newest.SentAt.ToString("O")">@Time(newest.SentAt)</time>
+                }
                 @if (chat.Unread > 0)
                 {
                     <span class="badge" aria-label="@chat.Unread unread">@chat.Unread</span>
@@ -15,7 +24,11 @@
             </span>
             @if (chat.LastMessage is { } last)
             {
-                <span class="last">@last.Sender: @last.Text</span>
+                <span class="last">@(last.Sender == Session.Username ? "You" : last.Sender): @last.Text</span>
+            }
+            else
+            {
+                <span class="last">No messages yet</span>
             }
         </a>
     }
@@ -29,4 +42,10 @@
     /// <summary>The id of the chat on screen, which is marked.</summary>
     [Parameter]
     public string? SelectedId { get; set; }
+
+    private static string Time(DateTimeOffset at)
+    {
+        DateTime local = at.LocalDateTime;
+        return local.Date == DateTime.Today ? local.ToString("HH:mm") : local.ToString("d MMM");
+    }
 }

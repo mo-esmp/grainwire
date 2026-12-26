@@ -5,11 +5,13 @@ on:
     branches: [main]
     # A change of Markdown files alone builds and tests nothing. The golden messages in docs/protocol-golden
     # and docs/rules-golden are read by the .NET tests, and docs/client-conformance.md by the conformance check, so a
-    # change there still runs everything; a later pattern overrides an earlier one.
+    # change there still runs everything; a later pattern overrides an earlier one. The website has a workflow of its
+    # own, site.yml.
     paths:
       - '**'
       - '!**/*.md'
       - '!docs/**'
+      - '!site/**'
       - 'docs/protocol-golden/**'
       - 'docs/rules-golden/**'
       - 'docs/client-conformance.md'
@@ -18,6 +20,7 @@ on:
       - '**'
       - '!**/*.md'
       - '!docs/**'
+      - '!site/**'
       - 'docs/protocol-golden/**'
       - 'docs/rules-golden/**'
       - 'docs/client-conformance.md'

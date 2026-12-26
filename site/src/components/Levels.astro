@@ -1,0 +1,31 @@
+---
+// The three levels of delivery of MQTT to try: a message, its answers, and what a drop at the worst moment does to it.
+// src/levels.ts plays it.
+const levels = [
+  ["QoS 0", "At most once", "For what is soon out of date, like a position on a map."],
+  ["QoS 1", "At least once", "For what must arrive, and does no harm twice."],
+  ["QoS 2", "Exactly once", "For what must count one time only."],
+];
+---
+<div class="levels" id="levels">
+  <form>
+    <fieldset>
+      <legend>How sure must it be?</legend>
+      {levels.map(([name, promise, use], i) => (
+        <label><input type="radio" name="level" value={i} checked={i === 1} /><span><i>{name}</i><b>{promise}</b>{use}</span></label>
+      ))}
+    </fieldset>
+    <label class="cut"><input type="checkbox" name="cut" checked /> Break the connection on the way</label>
+    <button type="submit" class="btn" disabled>Send a message</button>
+  </form>
+  <div class="ladder">
+    <p class="ends"><span>Sender</span><span>Receiver</span></p>
+    <ol></ol>
+    <p class="outcome" aria-live="polite">Send a message to see what travels.</p>
+  </div>
+</div>
+
+<script>
+  import { levels } from "../levels";
+  levels(document.getElementById("levels")!);
+</script>

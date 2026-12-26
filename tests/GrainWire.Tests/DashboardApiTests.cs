@@ -96,6 +96,7 @@ public sealed class DashboardApiTests
         busy.Attention = 3;
         busy.Totals = (120, 7, 4);
         busy.Types = [new TypeCount("chat", 2, 30), new TypeCount("chess", 5, 9)];
+        busy.ByCommand = [new CommandCount("chess", "move", 90, 7, 2, 123.5)];
         calm.Totals = (1, 0, 0);
         gone.Throws = true;
         await using DashboardHost host = await DashboardHost.StartAsync(Environments.Development, silos);
@@ -114,6 +115,11 @@ public sealed class DashboardApiTests
         Assert.Equal(
             [("chat", 2, 30), ("chess", 5, 9)],
             first.GetProperty("types").EnumerateArray().Select(type => (type.GetProperty("type").GetString(), type.GetProperty("rooms").GetInt32(), type.GetProperty("online").GetInt32())));
+        JsonElement move = Assert.Single(first.GetProperty("byCommand").EnumerateArray());
+        Assert.Equal(("chess", "move"), (move.GetProperty("type").GetString(), move.GetProperty("name").GetString()));
+        Assert.Equal((90, 7, 2), (move.GetProperty("count").GetInt64(), move.GetProperty("rejections").GetInt64(), move.GetProperty("failures").GetInt64()));
+        Assert.Equal(123.5, move.GetProperty("milliseconds").GetDouble());
+        Assert.Empty(answered[1].GetProperty("byCommand").EnumerateArray());
         Assert.Equal(0, answered[1].GetProperty("attention").GetInt32());
         Assert.Equal(1, answered[1].GetProperty("commands").GetInt64());
         Assert.Equal([gone.Silo.ToParsableString()], Strings(root.GetProperty("missing").GetProperty("noAnswer")));

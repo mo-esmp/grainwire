@@ -69,7 +69,8 @@ await room.request("move", { from: "e2", to: "e4" }); // resolves once the move 
   working, and nothing changes on the wire.
 - **Recovery from server failures.** A saved room carries on from another server without
   anyone reconnecting, and nobody loses their seat because a server failed.
-- **A live view of the rooms.** The dashboard lists the rooms active in a cluster, with the ones
+- **A live view of the rooms.** The dashboard charts what the rooms of a cluster do, names the commands
+  used most, failing most and slowest, lists the rooms with the ones
   that are stuck or failing first, and opens one to show its state, members and latest problems.
   It is closed outside Development until you require authorization for it, and shows all of a
   room's state unless the room [hides part of it](docs/dashboard.md#it-shows-all-of-a-rooms-state).
@@ -104,8 +105,10 @@ layer is [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server ov
 ## Documentation
 
 - [Getting started](docs/getting-started.md): a chat room in fifteen minutes
+- [Agent skills](docs/agent-skills.md): what a coding assistant needs to use GrainWire and MqttWire
 - [Rooms](docs/rooms.md): commands, commands from the server, a step around every command, hooks, roles, private state, kept events, deadlines, saving
 - [Room contracts](docs/contracts.md): declare a room's commands and events once, for the room, .NET clients and TypeScript clients
+- [Clients](docs/clients.md): which of the eight clients fits your app, and what differs
 - [API reference](docs/api-reference.md): every room and client API, with its purpose
 - [Guarantees](docs/guarantees.md): what is promised about ordering, delivery and commands
 - [Security](docs/security.md): authentication, limits, a checklist for going live
@@ -119,7 +122,7 @@ layer is [MqttWire](https://github.com/mo-esmp/mqttwire), a connection server ov
 - [Benchmarks](docs/benchmarks.md)
 - [Chess sample](samples/Chess/README.md): a complete small game with a browser client
 - [Chat sample](samples/Chat/README.md): private and group chat with a database, a Web API and a Blazor client
-- [Feed sample](samples/Feed/README.md): notice feeds whose rooms keep what is posted, so a reader who was away is caught up
+- [Delivery sample](samples/Delivery/README.md): dinner by bicycle through Amsterdam, live on a map, with a customer, a shop and a courier in one room
 - [Heist sample](samples/Nightjar/README.md): a 3D game for two players who are told different things
 
 ## With a coding assistant
@@ -131,6 +134,7 @@ needs to use the package well, and what is easy to get wrong. Until the packages
 assistant follows, so read it first.
 
 Once the packages are on NuGet, `dotnet-package-skills install` copies the skills that match the versions you use.
+[Agent skills](docs/agent-skills.md) has the commands, and what we measured.
 
 ## Limits of v1
 

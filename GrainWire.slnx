@@ -3,9 +3,10 @@
     <Project Path="samples/Chat/Chat.BlazorClient/Chat.BlazorClient.csproj" />
     <Project Path="samples/Chat/Chat.Server/Chat.Server.csproj" />
   </Folder>
-  <Folder Name="/samples/Feed/">
-    <Project Path="samples/Feed/Feed.Contracts/Feed.Contracts.csproj" />
-    <Project Path="samples/Feed/Feed.Server/Feed.Server.csproj" />
+  <Folder Name="/samples/Delivery/">
+    <Project Path="samples/Delivery/Delivery.Contracts/Delivery.Contracts.csproj" />
+    <Project Path="samples/Delivery/Delivery.Server/Delivery.Server.csproj" />
+    <Project Path="samples/Delivery/Delivery.Simulator/Delivery.Simulator.csproj" />
   </Folder>
   <Folder Name="/samples/Chess/">
     <Project Path="samples/Chess/Chess.BlazorClient/Chess.BlazorClient.csproj" />

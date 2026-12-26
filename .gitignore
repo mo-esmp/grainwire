@@ -438,10 +438,11 @@ clients/ts/dist/
 samples/Chess/Chess.Server/wwwroot/
 samples/Chess/Chess.WebClient/test-results/
 samples/Chess/Chess.WebClient/playwright-report/
-# Feed sample: the web client is built into here
-samples/Feed/Feed.Server/wwwroot/
-samples/Feed/Feed.WebClient/test-results/
-samples/Feed/Feed.WebClient/playwright-report/
+
+# Delivery sample: the web client is built into here
+samples/Delivery/Delivery.Server/wwwroot/
+samples/Delivery/Delivery.WebClient/test-results/
+samples/Delivery/Delivery.WebClient/playwright-report/
 
 # Heist sample: the web client is built into here
 samples/Nightjar/Nightjar.Server/wwwroot/

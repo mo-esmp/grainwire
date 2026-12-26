@@ -1,0 +1,28 @@
+---
+import Lane from "../components/Lane.astro";
+import Page from "../layouts/Page.astro";
+import { mqttwire, repo } from "../links";
+---
+<Page scene="status" title="GrainWire status" heading="What is ready" description="What is released and what is still a preview, for GrainWire and MqttWire.">
+  <p slot="lead">Both libraries are previews: they work and are tested, and their APIs may still change.</p>
+  <div class="ground">
+    <section class="band">
+      <table class="stack">
+        <thead><tr><th></th><th>GrainWire</th><th>MqttWire</th></tr></thead>
+        <tbody>
+          <tr><th>Stage</th><td data-l="GrainWire">Preview</td><td data-l="MqttWire">Preview, 1.0 is next</td></tr>
+          <tr><th>Packages</th><td data-l="GrainWire">Not published yet. Build them from the repository</td><td data-l="MqttWire"><a href="https://www.nuget.org/packages/MqttWire.Server">On NuGet</a></td></tr>
+          <tr><th>Needs</th><td data-l="GrainWire">.NET 10 or .NET 11, and Orleans 10</td><td data-l="MqttWire">.NET 10 or .NET 11</td></tr>
+          <tr><th>Agent skills</th><td data-l="GrainWire"><a href="/docs/agent-skills/">To copy from the repository</a></td><td data-l="MqttWire"><a href="/docs/agent-skills/">To copy from the repository</a>, and in the packages after 0.1.0-preview.7</td></tr>
+          <tr><th>What changed</th><td data-l="GrainWire"><a href="/docs/changelog/">Changelog</a></td><td data-l="MqttWire"><a href="/docs/mqttwire/changelog/">Changelog</a></td></tr>
+          <tr><th>What comes next</th><td data-l="GrainWire"><a href={`${repo}/issues`}>Open issues</a></td><td data-l="MqttWire"><a href={`${mqttwire}/blob/main/docs/roadmap.md`}>Roadmap</a></td></tr>
+        </tbody>
+      </table>
+    </section>
+    <Lane />
+    <section class="band two">
+      <div class="prose"><h2>Found a problem?</h2><p><a href={`${repo}/issues`}>Open an issue</a> with what you did and what happened. Report a security problem <a href={`${repo}/security/advisories/new`}>privately</a> instead.</p></div>
+      <div class="prose"><h2>Want to help?</h2><p>Issues and pull requests are welcome. <a href={`${repo}/blob/main/CONTRIBUTING.md`}>Contributing</a> explains the layout, the tests and what a change needs.</p></div>
+    </section>
+  </div>
+</Page>

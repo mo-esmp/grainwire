@@ -90,6 +90,45 @@ public sealed class RoomSummaryTests(SingleSiloFixture fixture) : IClassFixture<
     }
 
     [Fact]
+    public async Task Each_command_that_ran_is_counted_by_its_name_with_how_it_ended_and_how_long_it_took()
+    {
+        FakeGateway gateway = NewGateway();
+        RoomAddress room = Rooms.New("tiny");
+        await gateway.Join(room, "alice", "a1");
+        CommandCount add = CountOf("add");
+        CommandCount rejects = CountOf("add-then-reject");
+        CommandCount throws = CountOf("add-then-throw");
+        CommandCount other = CountOf(RoomMetrics.Other);
+
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: "once")).Status);
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "add", new AddRequest(1), commandId: "once")).Status);
+        Assert.Equal("custom-code", (await gateway.Command(room, "alice", "a1", "add-then-reject", new AddRequest(1))).Code);
+        Assert.Equal(Wire.Codes.HandlerError, (await gateway.Command(room, "alice", "a1", "add-then-throw", new AddRequest(1))).Code);
+
+        // Refused before they ran: a name the room does not know, and a sender who is not a member.
+        Assert.Equal(Wire.Codes.UnknownCommand, (await gateway.Command(room, "alice", "a1", "no-such-command")).Code);
+        Assert.Equal(Wire.Codes.NotMember, (await gateway.Command(room, "carol", "c1", "add", new AddRequest(1))).Code);
+
+        Assert.Equal((1, 0, 0), Since(add));
+        Assert.Equal((1, 1, 0), Since(rejects));
+        Assert.Equal((1, 0, 1), Since(throws));
+        Assert.Equal((0, 0, 0), Since(other));
+        Assert.True(CountOf("add").Milliseconds > add.Milliseconds, "The command took no time.");
+        Assert.DoesNotContain(Table.ByCommand, count => count.Name == "no-such-command");
+
+        Assert.Equal(ReplyStatus.Ok, (await gateway.Command(room, "alice", "a1", "close")).Status);
+
+        (long, long, long) Since(CommandCount before)
+        {
+            CommandCount now = CountOf(before.Name);
+            return (now.Count - before.Count, now.Rejections - before.Rejections, now.Failures - before.Failures);
+        }
+
+        CommandCount CountOf(string name) =>
+            Table.ByCommand.SingleOrDefault(count => count.Type == "tiny" && count.Name == name) ?? new CommandCount("tiny", name, 0, 0, 0, 0);
+    }
+
+    [Fact]
     public async Task A_command_the_room_cannot_look_up_now_counts_and_one_answered_from_the_record_does_not()
     {
         FakeGateway gateway = NewGateway();

@@ -11,7 +11,7 @@ First preview.
   - New: the meter `GrainWire` reports what rooms do, through `System.Diagnostics.Metrics`: the active rooms
     and members online (observable), rooms created and closed, joins, departures by reason, how long commands
     and saves take by outcome, the size of snapshots, and problems by kind. See [Metrics](docs/metrics.md).
-    No package is added, and nothing is reported or timed while nobody listens.
+    No package is added, and nothing is reported while nobody listens.
   - Fixed: a player who had disconnected could be shown as online again, and stay so while their gateway held
     another connection in the room. A gateway's lease renewal lists its connections, and one made just before a
     connection ended could reach the room after the disconnect; the room then attached the connection again. The
@@ -161,6 +161,9 @@ First preview.
     message. A message with anything but white space after its JSON object is now refused, as the browser
     client refuses it.
 - The chess sample, the wire protocol, benchmarks and documentation.
+  - Chess sample: both browser clients have a new board. White's side is teal and black's is blue, the pieces are
+    drawn, a piece slides to its new square and leaves a trail that shows the last move, and the board fades while the
+    connection is lost.
 - A second chess server whose rules are written in Python: a bridge grain hands every room operation to an
   external rules service over HTTP and applies its decision.
   - It now uses `GrainWire.Rules` (below): `ChessRoom : RulesRoomGrain` and `AddRules("chess", ...)`, and its own
@@ -168,12 +171,16 @@ First preview.
     `Rules:MaxConnections` is now `Rules:MaxConcurrentCalls`, and `Rules:Secret` signs the requests. `server.py`
     refuses unsigned requests with `401` when `RULES_SECRET` is set, and `npm run e2e:bridge` runs signed.
     `chess_rules.py` asks for `serverNow` with `"clockField": "serverNow"`.
-- The feed sample ([#23](https://github.com/mo-esmp/grainwire/issues/23)), `samples/Feed`: notice feeds whose rooms
-  keep what is posted. It shows `keep: true` next to an event that is not kept, a client caught up after a dropped
-  connection and after it was removed, `historyGap` and paging back with `history()`, a private kept event for a
-  player who is not in the room (`@name` mentions), a storage provider so that a feed outlives its readers, and an
-  HTTP endpoint that posts with `IRoomCommands` and an idempotency key. A TypeScript browser client with Playwright
-  tests. The chat sample keeps its own history, and its README says why.
+- Chat sample: the Blazor client has a new look, dark, with a live picture of the user's chats behind the page. An open
+  chat shows which members have it open now, from the room's presence. A line marks the messages that came while the
+  user was away. A message that could not be sent goes back into the box instead of being lost. A phone shows the list or the chat.
+- The delivery sample ([#23](https://github.com/mo-esmp/grainwire/issues/23)), `samples/Delivery`: dinner by bicycle
+  through Amsterdam, live on a 3D night map. An order is a room with a customer, a shop and a courier. It shows
+  `keep: true` for the steps next to positions that are not kept, a phone caught up after a tunnel and after it was
+  removed, history read after a reload, private kept notes, a view for each member, deadlines, two kinds of rooms that
+  talk to each other, notices to a person, and tills that answer over HTTP with `IRoomCommands` and an idempotency
+  key. The couriers, shops and customers are simulated with the .NET client, and a visitor can take the place of each.
+  The streets are an extract of OpenStreetMap in the repository. A TypeScript browser client with Playwright tests.
 - **Room ids are kept out of the logs** ([#44](https://github.com/mo-esmp/grainwire/issues/44)): GrainWire's log lines
   name a room by its type and a value that stands for its id, `chess/#3f9a1c0e7b2d4a65`, so that whoever reads the
   logs does not learn the ids of private rooms ([Logs](docs/security.md#logs)).
@@ -374,6 +381,11 @@ First preview.
   default. Outside the Development environment every request is answered `403` until the endpoints require
   authorization (`RequireAuthorization(...)`), or `GrainWireDashboardOptions.AllowAnonymousAccess` is set for a page
   protected in another way. The chess and chat samples map it at `/grainwire` in Development, with browser tests.
+  - New: the page opens with an overview, in a dark look of its own: tiles, charts of commands a second and of their
+    average time over the last 5 minutes, the commands used most, failing most and slowest, the room types, the silos
+    and the latest problems. The list of rooms is now at `#/rooms`. `overview` has `byCommand` for each silo: how often each
+    command ran, was refused and failed, and how long it took. The silos count that, whether a dashboard is mapped or
+    not; the history is kept by the page alone.
 - A step that runs around every command of a room ([#50](https://github.com/mo-esmp/grainwire/issues/50)), in
   `GrainWire.Abstractions`:
   - New hook `RoomGrain.AroundCommand(CommandContext command, Func<CommandContext, Task<object?>> next)`, for

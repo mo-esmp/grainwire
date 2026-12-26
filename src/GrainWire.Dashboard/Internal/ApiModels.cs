@@ -43,7 +43,8 @@ internal static class ApiModels
                 silo.Commands,
                 silo.Rejections,
                 silo.Problems,
-                [.. silo.Types.Select(static type => new ApiTypeCount(type.Type, type.Rooms, type.Online))])),
+                [.. silo.Types.Select(static type => new ApiTypeCount(type.Type, type.Rooms, type.Online))],
+                [.. silo.ByCommand.Select(static command => new ApiCommandCount(command.Type, command.Name, command.Count, command.Rejections, command.Failures, command.Milliseconds))])),
         ],
         Missing(overview.Missing));
 
@@ -152,10 +153,21 @@ internal sealed record ApiMissing(IReadOnlyList<string> NoAnswer, IReadOnlyList<
 internal sealed record ApiOverview(string Cluster, IReadOnlyList<ApiSilo> Silos, ApiMissing Missing);
 
 /// <summary>A silo's overview; see <see cref="SiloOverview"/>. The totals never go down while the silo runs.</summary>
-internal sealed record ApiSilo(string Silo, DateTime At, int Attention, long Commands, long Rejections, long Problems, IReadOnlyList<ApiTypeCount> Types);
+internal sealed record ApiSilo(
+    string Silo,
+    DateTime At,
+    int Attention,
+    long Commands,
+    long Rejections,
+    long Problems,
+    IReadOnlyList<ApiTypeCount> Types,
+    IReadOnlyList<ApiCommandCount> ByCommand);
 
 /// <summary>The rooms of one type on a silo, and their members online.</summary>
 internal sealed record ApiTypeCount(string Type, int Rooms, int Online);
+
+/// <summary>What the rooms of one type on a silo did with one command; see <see cref="CommandCount"/>.</summary>
+internal sealed record ApiCommandCount(string Type, string Name, long Count, long Rejections, long Failures, double Milliseconds);
 
 /// <summary>The list of rooms: how many matched on the silos that answered, the best of them, and the silos missing.</summary>
 internal sealed record ApiRooms(int Matched, IReadOnlyList<ApiRoom> Rooms, ApiMissing Missing);

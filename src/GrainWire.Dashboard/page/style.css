@@ -1,41 +1,31 @@
-/* The dashboard's look. Colours are custom properties, set for light and for dark; stuck and failing rows are told
-   by words and a symbol, and the colour only repeats them. Nothing here is loaded from another site. */
+/* The dashboard's look: that of grainwire.dev, dark blue and green, without its moving pictures. Stuck and failing rows are
+   told by words and a symbol, and the colour only repeats them. Nothing here is loaded from another site. */
 
 :root {
-  color-scheme: light dark;
-  --bg: #ffffff;
-  --fg: #1f2328;
-  --muted: #59636e;
-  --line: #d1d9e0;
-  --panel: #f6f8fa;
-  --link: #0757ba;
-  --focus: #0969da;
-  --warn-bg: #fff8c5;
-  --warn-fg: #6c4400;
-  --warn-line: #d4a72c;
-  --bad-bg: #ffebe9;
-  --bad-fg: #a0111f;
-  --bad-line: #ff8182;
+  color-scheme: dark;
+  --bg: #050918;
+  --side: #03060f;
+  --card: #0a1226;
+  --raised: #101b36;
+  --fg: #eaf2ff;
+  --muted: #a3b3d1;
+  --line: #1d2c4d;
+  --edge: #35507f;
+  --lamp: #2bffa3;
+  --link: #7cc4ff;
+  --focus: #9fdcff;
+  --warn-bg: #2a2106;
+  --warn-fg: #ffce6b;
+  --warn-line: #8a6413;
+  --bad-bg: #33131a;
+  --bad-fg: #ffa198;
+  --bad-line: #a3323a;
+  /* The lines of the charts: told apart by those who see few colours too, on the cards' ground. */
+  --commands: #17b57f;
+  --failed: #f0524a;
+  --time: #4c8dff;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0d1117;
-    --fg: #e6edf3;
-    --muted: #9198a1;
-    --line: #3d444d;
-    --panel: #151b23;
-    --link: #4493f8;
-    --focus: #4493f8;
-    --warn-bg: #2e2400;
-    --warn-fg: #e3b341;
-    --warn-line: #9e6a03;
-    --bad-bg: #3a1417;
-    --bad-fg: #ff9492;
-    --bad-line: #b62324;
-  }
 }
 
 * {
@@ -49,13 +39,21 @@ html {
 }
 
 body {
-  margin: 0 auto;
-  max-width: 1200px;
-  padding: 0.75rem 1rem 2rem;
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  min-height: 100vh;
+  margin: 0;
+}
+
+.page {
+  width: 100%;
+  max-width: 1440px;
+  padding: 1.25rem 1.75rem 2.5rem;
 }
 
 a {
   color: var(--link);
+  text-underline-offset: 0.2em;
 }
 
 :focus-visible {
@@ -69,19 +67,24 @@ h1:focus-visible {
 }
 
 h1 {
-  font-size: 1.25rem;
-  margin: 0.5rem 0;
+  font-size: 1.75rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  margin: 0 0 1rem;
   overflow-wrap: anywhere;
 }
 
 h2 {
-  font-size: 1rem;
+  font-size: 1.05rem;
+  font-weight: 600;
   margin: 0 0 0.5rem;
 }
 
 h3 {
-  font-size: 0.95rem;
-  margin: 1rem 0 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 0 0 0.5rem;
 }
 
 p {
@@ -91,7 +94,7 @@ p {
 code,
 pre {
   font-family: var(--mono);
-  font-size: 0.9em;
+  font-size: 0.87em;
 }
 
 [hidden] {
@@ -107,51 +110,130 @@ pre {
   white-space: nowrap;
 }
 
-/* ---------------------------------------------------------------- the top */
+/* ---------------------------------------------------------------- the side */
 
-.top {
+.side {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.25rem 1rem;
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 0.5rem;
+  flex-direction: column;
+  gap: 1.5rem;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  padding: 1.25rem 0.9rem;
+  background: var(--side);
+  border-right: 1px solid var(--line);
 }
 
 .brand {
-  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
   margin: 0;
+  padding: 0 0.35rem;
+  font-size: 1.3rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.brand img {
+  border-radius: 8px;
+}
+
+.places {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.places a {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 5px;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.places a:hover {
+  background: var(--card);
+  color: var(--fg);
+}
+
+.places a[aria-current="page"] {
+  background: var(--raised);
+  box-shadow: inset 3px 0 var(--lamp);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.places svg,
+.tile svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.places a[aria-current="page"] svg {
+  color: var(--lamp);
+}
+
+.cluster {
+  margin-top: auto;
+  padding: 0 0.35rem;
   overflow-wrap: anywhere;
+}
+
+.cluster p {
+  margin: 0;
 }
 
 .silos {
   color: var(--muted);
-  margin: 0;
+  font-size: 0.9rem;
 }
 
-.places {
-  display: flex;
+/* ---------------------------------------------------------------- cards and notices */
+
+.card {
+  min-width: 0;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+}
+
+.two,
+.three {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
-  margin-left: auto;
+  margin: 1rem 0;
 }
 
-.places a {
-  padding: 0.25rem 0;
-  text-decoration: none;
+.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 0;
 }
 
-.places a[aria-current="page"] {
-  color: var(--fg);
-  font-weight: 600;
-  border-bottom: 2px solid var(--fg);
+.between {
+  margin-top: 1.5rem;
+}
+
+.overview-place > .card {
+  margin-top: 1rem;
 }
 
 .notice {
-  margin: 0.5rem 0;
-  padding: 0.5rem 0.75rem;
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.9rem;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: var(--panel);
+  background: var(--card);
   overflow-wrap: anywhere;
 }
 
@@ -167,38 +249,274 @@ pre {
   color: var(--bad-fg);
 }
 
-.summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.25rem 1.5rem;
-  margin: 0.75rem 0;
-}
-
-.summary p {
-  margin: 0;
-}
-
-.figure {
-  font-size: 1.4rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
 .mark {
   color: var(--warn-fg);
 }
 
-.summary .mark:empty {
+.mark:empty {
   display: none;
 }
 
-/* Old numbers keep their contrast: they turn to the muted colour, which is 4.5:1 or more in both schemes, with a
-   dotted line under them. The notice above says in words that they are old and since when. */
+/* ---------------------------------------------------------------- the figures */
+
+.summary {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.tile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  align-items: center;
+  column-gap: 0.7rem;
+  margin: 0;
+  padding: 0.85rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: inherit;
+  text-decoration: none;
+}
+
+.tile svg {
+  grid-row: 1 / 3;
+  width: 38px;
+  height: 38px;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgb(43 255 163 / 0.1);
+  color: var(--lamp);
+}
+
+.tile.bad svg {
+  background: var(--bad-bg);
+  color: var(--bad-fg);
+}
+
+.tile .label,
+.tile .mark {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.25;
+}
+
+.tile .mark {
+  color: var(--warn-fg);
+}
+
+a.tile:hover {
+  border-color: var(--edge);
+  background: var(--raised);
+}
+
+.figure {
+  font-size: 1.6rem;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Old numbers keep their contrast: they turn to the muted colour, which is over 4.5:1, with a dotted line under them. The
+   notice above says in words that they are old and since when. */
 .summary.old .figure {
   color: var(--muted);
   text-decoration: underline dotted;
   text-underline-offset: 0.2em;
+}
+
+/* ---------------------------------------------------------------- charts */
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 1.25rem;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.legend .value {
+  color: var(--fg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.key {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  margin-right: 0.5rem;
+  border-radius: 2px;
+  vertical-align: middle;
+}
+
+.key.commands {
+  background: var(--commands);
+}
+
+.key.failed {
+  background: var(--failed);
+}
+
+.key.time {
+  background: var(--time);
+}
+
+.plot-box {
+  position: relative;
+  margin-top: 0.5rem;
+}
+
+.plot {
+  display: block;
+  width: 100%;
+  touch-action: pan-y;
+}
+
+.plot .tick {
+  fill: var(--muted);
+  font: 12px var(--font);
+  font-variant-numeric: tabular-nums;
+}
+
+.plot .grid,
+.plot .base {
+  stroke: var(--line);
+}
+
+.plot .base {
+  stroke: var(--edge);
+}
+
+.plot .cross {
+  stroke: var(--muted);
+}
+
+.plot .line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.plot .line.commands {
+  stroke: var(--commands);
+}
+
+.plot .line.failed {
+  stroke: var(--failed);
+}
+
+.plot .line.time {
+  stroke: var(--time);
+}
+
+.plot .area {
+  fill: var(--commands);
+  fill-opacity: 0.12;
+}
+
+.plot .dot {
+  stroke: var(--card);
+  stroke-width: 2;
+  fill: var(--commands);
+}
+
+.plot .dot.failed {
+  fill: var(--failed);
+}
+
+.plot .dot.time {
+  fill: var(--time);
+}
+
+.empty {
+  position: absolute;
+  inset: 40% 0 auto;
+  margin: 0;
+  text-align: center;
+  color: var(--muted);
+}
+
+.when {
+  position: absolute;
+  right: 10px;
+  top: -1.9rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.when.past {
+  color: var(--fg);
+}
+
+/* ---------------------------------------------------------------- lists of commands */
+
+.bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.bars li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.5rem;
+  padding: 0.4rem 0;
+}
+
+.bars .command {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+.bars .of {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.bars .amount {
+  margin-left: auto;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.bars .track {
+  flex: 1 0 100%;
+  height: 4px;
+  margin-top: 0.3rem;
+  border-radius: 2px;
+  background: var(--raised);
+}
+
+.bars .bar {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--commands);
+}
+
+#most-failures .bar {
+  background: var(--failed);
+}
+
+#slowest .bar {
+  background: var(--time);
+}
+
+.numbers summary {
+  cursor: pointer;
+}
+
+.numbers table {
+  margin-top: 0.75rem;
 }
 
 /* ---------------------------------------------------------------- filters and lists */
@@ -207,8 +525,8 @@ pre {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem 1rem;
-  margin: 0.5rem 0;
+  gap: 0.5rem 1.25rem;
+  margin: 0 0 1rem;
 }
 
 .filters label {
@@ -223,10 +541,10 @@ select,
 button {
   font: inherit;
   color: inherit;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 0.25rem 0.5rem;
+  background: var(--card);
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  padding: 0.35rem 0.6rem;
   max-width: 100%;
 }
 
@@ -239,11 +557,12 @@ input[type="checkbox"] {
   width: 1rem;
   height: 1rem;
   padding: 0;
+  accent-color: var(--lamp);
 }
 
 button {
   cursor: pointer;
-  background: var(--panel);
+  background: var(--raised);
 }
 
 .count {
@@ -252,7 +571,7 @@ button {
 
 .rooms {
   list-style: none;
-  margin: 0.25rem 0;
+  margin: 0.5rem 0 0;
   padding: 0;
   border-top: 1px solid var(--line);
 }
@@ -262,9 +581,19 @@ button {
   grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 2.2fr);
   gap: 0.25rem 1rem;
   align-items: baseline;
-  padding: 0.4rem 0.25rem;
+  padding: 0.55rem 0.25rem;
   border-bottom: 1px solid var(--line);
   font-variant-numeric: tabular-nums;
+}
+
+.room:hover {
+  background: var(--raised);
+}
+
+.room:last-child,
+.problem:last-child,
+tbody tr:last-child > * {
+  border-bottom: 0;
 }
 
 .room .name {
@@ -291,12 +620,28 @@ button {
 /* ---------------------------------------------------------------- one room */
 
 .back {
-  margin-top: 0.5rem;
+  margin: 0 0 0.5rem;
 }
 
 .facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
   color: var(--muted);
   overflow-wrap: anywhere;
+}
+
+.facts > span {
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--fg);
+}
+
+.room-place h1 {
+  font-family: var(--mono);
+  font-size: 1.35rem;
 }
 
 .look {
@@ -307,19 +652,29 @@ button {
 
 .panes {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 1rem;
-  margin-top: 0.75rem;
+  align-items: start;
+  margin-top: 1rem;
 }
 
-.pane {
-  min-width: 0;
+/* The state on the left, as high as the members and the problems on the right together. */
+.panes:has(> :first-child:not([hidden])) {
+  grid-template-rows: auto 1fr;
+}
+
+.panes > :first-child:not([hidden]) {
+  grid-row: 1 / 3;
+}
+
+.pane h3 {
+  margin: 1.25rem 0 0.25rem;
 }
 
 .state {
   margin: 0;
   padding: 0.5rem 0.75rem;
-  background: var(--panel);
+  background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 6px;
   max-height: 70vh;
@@ -355,7 +710,8 @@ tbody th {
   overflow-wrap: anywhere;
 }
 
-td.number {
+td.number,
+.figures thead th:not(:first-child) {
   text-align: right;
 }
 
@@ -406,13 +762,57 @@ tr.left td:nth-child(3) {
 .stack {
   margin: 0.25rem 0 0;
   padding: 0.5rem;
-  background: var(--panel);
+  background: var(--bg);
   border-radius: 6px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 /* ---------------------------------------------------------------- narrow screens */
+
+@media (max-width: 1280px) {
+  .summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 980px) {
+  body {
+    display: block;
+  }
+
+  .side {
+    position: static;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 0.5rem 1.25rem;
+    height: auto;
+    padding: 0.75rem 1rem;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .places {
+    display: flex;
+  }
+
+  .places a[aria-current="page"] {
+    box-shadow: inset 0 -3px var(--lamp);
+  }
+
+  .cluster {
+    margin: 0 0 0 auto;
+  }
+
+  .page {
+    padding: 1rem;
+  }
+
+  .two,
+  .three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 
 @media (max-width: 760px) {
   .room {
@@ -432,8 +832,8 @@ tr.left td:nth-child(3) {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .places {
-    margin-left: 0;
+  .panes > :first-child:not([hidden]) {
+    grid-row: auto;
   }
 }
 
@@ -474,11 +874,41 @@ tr.left td:nth-child(3) {
   }
 }
 
-@media (max-width: 420px) {
-  body {
-    padding: 0.5rem 0.75rem 1.5rem;
+@media (max-width: 560px) {
+  .summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
   }
 
+  .tile {
+    column-gap: 0.6rem;
+    padding: 0.65rem;
+  }
+
+  .tile svg {
+    width: 32px;
+    height: 32px;
+    padding: 7px;
+  }
+
+  .places {
+    order: 1;
+    flex: 1 1 100%;
+  }
+
+  .places a {
+    flex: 1;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.5rem 0.25rem;
+  }
+
+  .cluster {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 420px) {
   .filters label {
     flex: 1 1 100%;
     justify-content: space-between;

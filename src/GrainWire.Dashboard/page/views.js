@@ -1,12 +1,15 @@
-// The page's three places: the rooms, one room, and the latest problems. Everything that comes from a room (ids,
+// The page's four places: the overview, the rooms, one room, and the latest problems. Everything that comes from a room (ids,
 // player ids, roles, state, exception messages) can hold what a player typed, so it reaches the page only as text:
 // through textContent, text nodes and properties, never as HTML.
 //
 // Each answer updates what is on the page in place: rows are kept by their key and only their text changes, so the
 // focus, a selection and an open stack trace stay where they are between two answers.
 
+import { average, span } from "./activity.js";
 import { exactNumbers } from "./api.js";
-import { count, counted, duration, shownOf, size } from "./format.js";
+import { TimeChart } from "./chart.js";
+import { h, partsOf, setClass, setMarked, setText, updateList } from "./dom.js";
+import { clock, count, counted, duration, percent, rate, shownOf, size, time } from "./format.js";
 
 const sorts = [
   ["attention", "attention"],
@@ -17,83 +20,6 @@ const sorts = [
 
 /** How long typing in the find box waits before asking, so that a word is one question and not one a letter. */
 const typingPause = 250;
-
-// ---------------------------------------------------------------- building blocks
-
-/** Makes an element with properties (never HTML) and children; strings become text nodes. */
-export function h(tag, properties = {}, ...children) {
-  const element = document.createElement(tag);
-  Object.assign(element, properties);
-  element.append(...children.filter((child) => child !== null && child !== undefined));
-  return element;
-}
-
-/** Sets the text of an element only when it changed, so that a selection in it stays. */
-export function setText(element, text) {
-  if (element.textContent !== text) {
-    element.textContent = text;
-  }
-}
-
-/** Shows a symbol and words: the symbol is hidden from screen readers, and the words say it all. */
-export function setMarked(element, symbol, text) {
-  const whole = symbol ? `${symbol} ${text}` : text;
-  if (element.textContent !== whole) {
-    element.replaceChildren(...(symbol ? [h("span", { className: "symbol", ariaHidden: "true" }, `${symbol} `)] : []), text);
-  }
-}
-
-function setClass(element, className) {
-  if (element.className !== className) {
-    element.className = className;
-  }
-}
-
-/** The parts of a row, kept with it so that an answer can update them. */
-const partsOf = new WeakMap();
-
-/** The rows of each list, by their keys. */
-const rowsOf = new WeakMap();
-
-/**
- * Makes the children of a list the rows of the items, in their order. A row whose key was there before is the same
- * element, updated; only rows out of place are moved, and a focus lost by a move is put back.
- */
-function updateList(list, items, keyOf, make, update) {
-  const focused = list.contains(document.activeElement) ? document.activeElement : null;
-  const before = rowsOf.get(list) ?? new Map();
-  const after = new Map();
-  let cursor = list.firstElementChild;
-  for (const item of items) {
-    const key = keyOf(item);
-    if (after.has(key)) {
-      continue;
-    }
-
-    const row = before.get(key) ?? make(item);
-    update(row, item);
-    after.set(key, row);
-    if (row === cursor) {
-      cursor = cursor.nextElementSibling;
-    } else if (row.isConnected && typeof list.moveBefore === "function") {
-      // moveBefore keeps the focus and the state of what it moves, where the browser has it.
-      list.moveBefore(row, cursor);
-    } else {
-      list.insertBefore(row, cursor);
-    }
-  }
-
-  while (cursor) {
-    const next = cursor.nextElementSibling;
-    cursor.remove();
-    cursor = next;
-  }
-
-  rowsOf.set(list, after);
-  if (focused?.isConnected && document.activeElement !== focused) {
-    focused.focus({ preventScroll: true });
-  }
-}
 
 /** The options of a filter by room type: all, then every type the cluster has, and the one chosen even if it has none now. */
 function setTypes(select, types, chosen) {
@@ -210,6 +136,294 @@ function updateProblems(list, problems, now, withRoom) {
   });
 }
 
+// ---------------------------------------------------------------- the overview
+
+/** How many commands each list of the overview shows, and how many problems. */
+const listed = 5;
+
+/** How many of the newest answers the table of the charts' numbers shows. */
+const tabled = 30;
+
+/** The pictures of the figures, as paths of 24 by 24. */
+const icons = {
+  rooms: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
+  online: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.5 2.5-6 6-6s6 2.5 6 6M16 4.5a3.5 3.5 0 0 1 0 6M17.5 14.5c2.2.7 3.5 2.7 3.5 5.5",
+  rate: "M13 3L5 14h6l-1 7 8-11h-6z",
+  time: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3.5 2",
+  failed: "M8 3h8l5 5v8l-5 5H8l-5-5V8zM9 9l6 6M15 9l-6 6",
+  attention: "M12 4l9 16H3zM12 10v4M12 17v.5",
+};
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", icons[name]);
+  svg.append(path);
+  return svg;
+}
+
+/** What a command is called in a list: a name the room class does not declare is counted with all the others like it. */
+function commandName(command) {
+  return command.name === "_OTHER" ? "other names" : command.name;
+}
+
+/** The cluster at a glance: its figures, what its commands did while the page was open, and where to look first. */
+export class OverviewView {
+  #context;
+
+  constructor(context) {
+    this.#context = context;
+    this.title = h("h1", { id: "view-title", tabIndex: -1 }, "Overview");
+
+    this.figures = {};
+    const figure = (name, id, label, extra = {}) => {
+      const value = h("span", { className: "figure" }, "–");
+      this.figures[name] = value;
+      return h(extra.href ? "a" : "p", { id, className: "tile", ...extra }, icon(name), value, " ", h("span", { className: "label" }, label));
+    };
+    this.partialRate = h("span", { className: "mark" });
+    const rateTile = figure("rate", "rate", "commands/s");
+    rateTile.append(this.partialRate);
+    this.partial = h("p", { id: "partial", className: "mark", hidden: true });
+    this.summary = h(
+      "section",
+      { id: "summary", className: "summary", ariaLabel: "The cluster" },
+      figure("rooms", "rooms-total", "rooms", { href: "#/rooms" }),
+      figure("online", "online", "members online", { title: "Each room counts its own members, so a person in two rooms is counted twice." }),
+      rateTile,
+      figure("time", "average", "average, 1 min", { title: "From the start of a command in its room to its commit, over the last minute." }),
+      figure("failed", "failed", "failed, 1 min", { title: "The commands of the last minute that failed on the server. One that the room refused has not failed." }),
+      figure("attention", "attention-total", "need attention", { href: "#/rooms?attention=true" }),
+    );
+
+    this.commands = new TimeChart(
+      "chart-commands",
+      "Commands a second",
+      [
+        { name: "commands", of: (sample) => sample.perSecond, className: "commands", area: true },
+        { name: "failed", of: (sample) => sample.failedPerSecond, className: "failed" },
+      ],
+      rate,
+      span,
+    );
+    this.times = new TimeChart("chart-time", "Average time of a command", [{ name: "from start to commit", of: (sample) => sample.average, className: "time" }], time, span);
+
+    this.most = bars("most-used", "Most used");
+    this.failures = bars("most-failures", "Most failures");
+    this.slowest = bars("slowest", "Slowest");
+
+    this.numbers = h("tbody");
+    this.table = h(
+      "details",
+      { id: "numbers", className: "card numbers" },
+      h("summary", {}, "The charts' numbers"),
+      table("numbers-table", "The charts' numbers, newest first", ["Time", "Commands/s", "Failed/s", "Average time"], this.numbers, "figures"),
+    );
+    this.table.addEventListener("toggle", () => this.#showNumbers());
+
+    this.typeRows = h("tbody");
+    this.siloRows = h("tbody");
+    this.problemsCount = h("p", { id: "latest-problems-count", className: "count" }, "Asking…");
+    this.problems = h("ol", { id: "latest-problems", className: "problems" });
+    this.element = h(
+      "section",
+      { className: "place overview-place" },
+      this.title,
+      this.summary,
+      this.partial,
+      h("div", { className: "two" }, this.commands.element, this.times.element),
+      h("h2", { className: "between" }, "Commands in the last minute"),
+      h("div", { className: "three" }, this.most.element, this.failures.element, this.slowest.element),
+      h(
+        "div",
+        { className: "two" },
+        h("section", { className: "card" }, h("h2", {}, "Rooms by type"), table("types", "Rooms by type", ["Type", "Rooms", "Online", "Commands/s"], this.typeRows, "figures")),
+        h("section", { className: "card" }, h("h2", {}, "Silos"), table("silos-table", "Silos", ["Silo", "Rooms", "Online", "Commands/s"], this.siloRows, "figures")),
+      ),
+      h("section", { className: "card" }, h("h2", {}, "Latest problems"), this.problemsCount, this.problems),
+      this.table,
+    );
+  }
+
+  question() {
+    return `api/v1/problems?limit=${listed}`;
+  }
+
+  types() {}
+
+  focus() {
+    this.title.focus();
+  }
+
+  dispose() {
+    this.commands.dispose();
+    this.times.dispose();
+  }
+
+  /** Marks the figures as old, or as new again. */
+  old(old) {
+    this.summary.classList.toggle("old", old);
+  }
+
+  /**
+   * Shows the cluster: { overview, missing, rate, activity }, with the overview's answer, how many silos are missing from it,
+   * what rates.js and activity.js made of it.
+   */
+  overview({ overview, missing, rate: commands, activity }) {
+    const silos = overview.silos.map((silo) => ({
+      silo: silo.silo,
+      rooms: silo.types.reduce((total, type) => total + type.rooms, 0),
+      online: silo.types.reduce((total, type) => total + type.online, 0),
+      attention: silo.attention,
+      perSecond: activity.ofSilo(silo.silo),
+    }));
+    const sum = (pick) => silos.reduce((total, silo) => total + pick(silo), 0);
+    const recent = activity.recent();
+    const needing = sum((silo) => silo.attention);
+    setText(this.figures.rooms, count(sum((silo) => silo.rooms)));
+    setText(this.figures.online, count(sum((silo) => silo.online)));
+    setText(this.figures.rate, rate(commands.perSecond));
+    setText(this.partialRate, commands.partial && commands.perSecond !== null ? " (partial)" : "");
+    setText(this.figures.time, time(average(recent.total)));
+    setText(this.figures.failed, recent.total.count ? percent(recent.total.failures / recent.total.count) : "–");
+    setText(this.figures.attention, count(needing));
+    this.figures.failed.parentElement.classList.toggle("bad", recent.total.failures > 0);
+    this.figures.attention.parentElement.classList.toggle("bad", needing > 0);
+    setMarked(this.partial, "⚠", missing ? `The totals are partial: ${counted(missing, "silo")} did not answer.` : "");
+    this.partial.hidden = missing === 0;
+    this.summary.classList.toggle("partial", missing > 0);
+
+    this.commands.show(activity.samples);
+    this.times.show(activity.samples);
+    this.samples = activity.samples;
+    this.#showNumbers();
+    this.#showCommands(recent);
+    this.#showTypes(overview, recent);
+    updateList(this.siloRows, silos, (silo) => silo.silo, (silo) => makeFigureRow(silo.silo), (row, silo) => updateFigureRow(row, [count(silo.rooms), count(silo.online), rate(silo.perSecond)]));
+  }
+
+  #showCommands({ seconds, commands }) {
+    const most = (value) => commands.filter((command) => value(command) > 0).sort((x, y) => value(y) - value(x) || (keyOf(x) < keyOf(y) ? -1 : 1)).slice(0, listed);
+    const waiting = seconds === 0 ? "Measuring…" : null;
+    this.most.show(most((command) => command.count), (command) => command.count, (command) => `${rate(command.count / seconds)}/s`, waiting ?? "No command ran.");
+    this.failures.show(
+      most((command) => command.failures),
+      (command) => command.failures,
+      (command) => `${count(command.failures)} (${percent(command.failures / command.count)})`,
+      waiting ?? "No command failed.",
+    );
+    this.slowest.show(most(average), average, (command) => time(average(command)), waiting ?? "No command ran.");
+  }
+
+  #showTypes(overview, { seconds, commands }) {
+    const types = new Map();
+    for (const { type, rooms, online } of overview.silos.flatMap((silo) => silo.types)) {
+      const sum = types.get(type) ?? { type, rooms: 0, online: 0, commands: 0 };
+      sum.rooms += rooms;
+      sum.online += online;
+      types.set(type, sum);
+    }
+
+    for (const command of commands) {
+      const sum = types.get(command.type);
+      if (sum) {
+        sum.commands += command.count;
+      }
+    }
+
+    updateList(
+      this.typeRows,
+      [...types.values()].sort((x, y) => y.rooms - x.rooms || (x.type < y.type ? -1 : 1)),
+      (type) => type.type,
+      (type) => makeFigureRow(h("a", { href: `#/rooms?${new URLSearchParams({ type: type.type })}` }, type.type)),
+      (row, type) => updateFigureRow(row, [count(type.rooms), count(type.online), rate(seconds ? type.commands / seconds : null)]),
+    );
+  }
+
+  /** The table is filled only while it is open. */
+  #showNumbers() {
+    if (this.table.open) {
+      updateList(
+        this.numbers,
+        (this.samples ?? []).slice(-tabled).reverse(),
+        (sample) => sample.at,
+        (sample) => makeFigureRow(clock(sample.at)),
+        (row, sample) => updateFigureRow(row, [rate(sample.perSecond), rate(sample.failedPerSecond), time(sample.average)]),
+      );
+    }
+  }
+
+  show(answer) {
+    if (answer.status !== 200) {
+      return failureText(answer);
+    }
+
+    const { problems, matched, missing } = answer.body;
+    const words = matched ? shownOf(problems.length, matched, "problem") : "No problems are kept";
+    setText(this.problemsCount, missingCount(missing) ? `${words}. The list is partial: ${missingText(missing)}.` : words);
+    updateProblems(this.problems, problems, this.#context.now(null), true);
+    return null;
+  }
+}
+
+function keyOf(command) {
+  return `${command.type}/${command.name}`;
+}
+
+function table(id, caption, headings, body, className = "") {
+  return h(
+    "table",
+    { id, className },
+    h("caption", { className: "hidden" }, caption),
+    h("thead", {}, h("tr", {}, ...headings.map((heading) => h("th", { scope: "col" }, heading)))),
+    body,
+  );
+}
+
+/** A row of a table with its name first and figures after it. */
+function makeFigureRow(name) {
+  const cells = [0, 1, 2].map(() => h("td", { className: "number" }));
+  const row = h("tr", {}, h("th", { scope: "row" }, name), ...cells);
+  partsOf.set(row, { cells });
+  return row;
+}
+
+function updateFigureRow(row, texts) {
+  partsOf.get(row).cells.forEach((cell, i) => setText(cell, texts[i]));
+}
+
+/** A list of commands, each with a figure and a bar as long as its part of the first one's. */
+function bars(id, title) {
+  const list = h("ol", { className: "bars" });
+  const empty = h("p", { className: "count" }, "Measuring…");
+  return {
+    element: h("section", { className: "card", id }, h("h3", {}, title), empty, list),
+    show(commands, value, text, none) {
+      empty.hidden = commands.length > 0;
+      setText(empty, none);
+      updateList(
+        list,
+        commands,
+        keyOf,
+        (command) => {
+          const figure = h("span", { className: "amount" });
+          const bar = h("span", { className: "bar" });
+          const row = h("li", {}, h("span", { className: "command" }, commandName(command)), " ", h("span", { className: "of" }, command.type), " ", figure, h("span", { className: "track", ariaHidden: "true" }, bar));
+          partsOf.set(row, { figure, bar });
+          return row;
+        },
+        (row, command) => {
+          const parts = partsOf.get(row);
+          setText(parts.figure, text(command));
+          parts.bar.style.width = `${Math.max(1, (value(command) / value(commands[0])) * 100)}%`;
+        },
+      );
+    },
+  };
+}
+
 // ---------------------------------------------------------------- the rooms
 
 /**
@@ -248,7 +462,7 @@ export class RoomsView {
     );
     this.count = h("p", { id: "rooms-count", className: "count" }, "Asking…");
     this.list = h("ul", { id: "rooms-list", className: "rooms" });
-    this.element = h("section", { className: "place rooms-place" }, this.title, filters, this.count, this.list);
+    this.element = h("section", { className: "place rooms-place" }, this.title, filters, h("div", { className: "card" }, this.count, this.list));
     setTypes(this.type, context.types(), route.type);
 
     // The page has no form to send: Enter in the find box asks at once instead.
@@ -376,7 +590,7 @@ export class RoomView {
       { id: "state-rounding", className: "count", hidden: exactNumbers },
       "This browser reads numbers as JavaScript does: a whole number beyond 9,007,199,254,740,991, or one with more than about 17 digits, may be shown rounded.",
     );
-    this.statePane = h("section", { className: "pane" }, h("h2", {}, "State"), rounding, this.stateBox);
+    this.statePane = h("section", { className: "card pane" }, h("h2", {}, "State"), rounding, this.stateBox);
     this.membersCount = h("p", { id: "members-count", className: "count" });
     this.members = h("tbody");
     this.deadlinesCount = h("p", { id: "deadlines-count", className: "count" });
@@ -384,21 +598,13 @@ export class RoomView {
     this.problemsCount = h("p", { id: "room-problems-count", className: "count" });
     this.problems = h("ol", { id: "room-problems", className: "problems" });
     this.truncated = h("p", { id: "truncated", className: "count", hidden: true });
-    const table = (id, caption, headings, body) =>
-      h(
-        "table",
-        { id },
-        h("caption", { className: "hidden" }, caption),
-        h("thead", {}, h("tr", {}, ...headings.map((heading) => h("th", { scope: "col" }, heading)))),
-        body,
-      );
     this.panes = h(
       "div",
       { className: "panes", hidden: true },
       this.statePane,
       h(
         "section",
-        { className: "pane" },
+        { className: "card pane" },
         h("h2", {}, "Members"),
         this.membersCount,
         table("members", "Members", ["Player", "Role", "Presence", "Joined", "Connections"], this.members),
@@ -407,7 +613,7 @@ export class RoomView {
         table("deadlines", "Deadlines", ["Name", "Due"], this.deadlines),
         this.truncated,
       ),
-      h("section", { className: "pane" }, h("h2", {}, "Problems"), this.problemsCount, this.problems),
+      h("section", { className: "card pane" }, h("h2", {}, "Problems"), this.problemsCount, this.problems),
     );
     const back = h("p", { className: "back" }, h("a", { href: "#/rooms" }, "← Rooms"));
     this.element = h("article", { className: "place room-place" }, back, this.title, this.facts, this.look, this.panes);
@@ -450,7 +656,7 @@ export class RoomView {
     const room = body.room;
     const now = this.#context.now(room.silo);
     setText(this.title, `${room.type}/${room.id}`);
-    setText(this.facts, roomFacts(room, body, now));
+    showFacts(this.facts, roomFacts(room, body, now));
     this.facts.hidden = false;
     this.panes.hidden = false;
     this.#showLook(body, room);
@@ -536,7 +742,17 @@ function roomFacts(room, body, now) {
     facts.push(`logged as ${room.type}/${body.logId}`);
   }
 
-  return facts.join(" · ");
+  return facts;
+}
+
+/** The facts, each in a box of its own that is updated in place. */
+function showFacts(element, facts) {
+  if (element.children.length !== facts.length) {
+    element.replaceChildren(...facts.flatMap((fact, i) => (i ? [" ", h("span", {}, fact)] : [h("span", {}, fact)])));
+    return;
+  }
+
+  facts.forEach((fact, i) => setText(element.children[i], fact));
 }
 
 /** What came of looking into the room, in words, with the size or the error; null when it went well. */
@@ -610,7 +826,7 @@ export class ProblemsView {
     const filters = h("form", { className: "filters", ariaLabel: "Filter the problems" }, h("label", {}, "Type ", this.type));
     this.count = h("p", { id: "problems-count", className: "count" }, "Asking…");
     this.list = h("ol", { id: "problems-list", className: "problems" });
-    this.element = h("section", { className: "place problems-place" }, this.title, filters, this.count, this.list);
+    this.element = h("section", { className: "place problems-place" }, this.title, filters, h("div", { className: "card" }, this.count, this.list));
     setTypes(this.type, context.types(), route.type);
     filters.addEventListener("submit", (event) => event.preventDefault());
     this.type.addEventListener("change", () => {

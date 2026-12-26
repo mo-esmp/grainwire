@@ -20,5 +20,6 @@ builder.Services.AddSingleton(new HttpClient
 builder.Services.AddSingleton<ChatApi>();
 builder.Services.AddSingleton<ChatConnection>();
 builder.Services.AddSingleton<Inbox>();
+builder.Services.AddSingleton<Field>();
 
 await builder.Build().RunAsync();

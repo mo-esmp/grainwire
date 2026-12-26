@@ -6,6 +6,12 @@ a database and an API.
 
 The database holds the data. GrainWire rooms carry only what happens live.
 
+![A group chat: the messages on the left, and on the right the room with the people who have it open](../../site/src/assets/shots/chat.jpg)
+
+The picture behind the page is the live part, drawn. Each chat is a circle of light. The people who have the open chat
+on their screen stand on its circle, and the other members stand outside it. A message runs from its sender to the
+room and from there to everyone else, and stays as a ring on the tower in the middle.
+
 - [`Chat.Server/Data/ChatStore.cs`](Chat.Server/Data/ChatStore.cs): the database rules. Users, chats, members,
   messages, who sees which messages, unread counts.
 - [`Chat.Server/Rooms/ChatRoom.cs`](Chat.Server/Rooms/ChatRoom.cs): one room per open chat. It checks the
@@ -20,7 +26,11 @@ The database holds the data. GrainWire rooms carry only what happens live.
 - [`Chat.Server/Api/ChatEndpoints.cs`](Chat.Server/Api/ChatEndpoints.cs): the Web API for everything that does
   not need a live connection: search, start a chat, add a member, leave, list chats, load history, mark read.
 - [`Chat.BlazorClient/Chat/ChatSession.cs`](Chat.BlazorClient/Chat/ChatSession.cs): the open chat in the Blazor
-  client, written against `GrainWire.Client` and the API.
+  client, written against `GrainWire.Client` and the API. Who has the chat open now is the room's member list
+  (`Room.Members` and `OnPresence`); the page asks for nothing extra to show it.
+- [`Chat.BlazorClient/wwwroot/js/field.js`](Chat.BlazorClient/wwwroot/js/field.js): the picture behind the page, in
+  WebGL 2 without a library. It only draws what the page tells it, through
+  [`Field.cs`](Chat.BlazorClient/Services/Field.cs), and the chat works without it: the members are then a list.
 
 Why the data is not in the rooms:
 
@@ -69,15 +79,17 @@ only in Development, where it needs no sign-in; see [`ChatServerHost.cs`](Chat.S
 
 - **Chat live.** Sign up two users in two browsers. Find the other by name and start a private chat. Messages
   arrive as they are sent.
+- **See who is here.** Let the second user open and close the chat. Their light walks into the circle and out of it.
 - **Unread counts.** Send a message while the other user has a different chat open or none. A badge appears in
-  their list. It clears when they open the chat.
+  their list, and that chat's circle turns pink. When they open the chat, a line shows where they left off.
 - **Add someone to a group.** Create a group with one other user, then add a third user. The group appears in
   their list at once. They see only the messages sent after they were added.
 - **Leave a group.** The group disappears from your list, and the others' member list updates.
 - **Restart the server.** Stop it and start it again. Both clients show "Connection lost. Reconnecting…", come
   back by themselves, the history is still there, and sending works.
 - **Go offline.** Turn off one browser's network (DevTools → Network → Offline). The others keep working. Turn
-  it back on: the chat catches up by itself, with no reload.
+  it back on: the chat catches up by itself, with no reload, and marks what came while you were away. A message
+  you try to send while you are offline goes back into the box, so you can send it later.
 - **Watch the rooms.** Open the dashboard while two users chat. A chat is listed only while someone has it open,
   with how many people have; its state is what the room loaded from the database: the kind, the title and every member.
   Its members are only the people who have it open. Each signed-in user's channel is listed too, with no state. The
@@ -103,7 +115,7 @@ only in Development, where it needs no sign-in; see [`ChatServerHost.cs`](Chat.S
 - **GrainWire's kept events.** A room can keep its events, catch up a client that was away and page back
   ([Keeping events](../../docs/rooms.md#keeping-events)), but this sample keeps its messages in its database: a member
   reads every public event a room kept, also those from before they joined, where a chat member sees only what was
-  sent after they were added; and the messages are searched. The [feed sample](../Feed/README.md) shows kept events.
+  sent after they were added; and the messages are searched. The [delivery sample](../Delivery/README.md) shows kept events.
 - **Message history for people who were out.** The server has no per-user copy. Someone who leaves a group and
   is added again sees only what is said after they come back, not what they saw before. A phone app would keep
   the old messages on the device.
@@ -118,6 +130,7 @@ The server is covered by tests in `tests/GrainWire.Tests`:
 [`ChatServerTests.cs`](../../tests/GrainWire.Tests/ChatServerTests.cs).
 
 The client has browser tests, [`chat.spec.ts`](../../tests/blazor-e2e/e2e/chat.spec.ts): two users chat in two
-real browsers with Playwright, one reloads and one loses the connection; and an operator finds an open chat and
+real browsers with Playwright, one reloads and one loses the connection; the chat shows who has it open and what a
+person missed; a phone shows the list or the chat; and an operator finds an open chat and
 both users' channels on the dashboard. `npm run e2e` in `tests/blazor-e2e/` builds and starts the server and the
 client on ports of its own, with an empty database (run `npm ci` and `npx playwright install chromium` once first).

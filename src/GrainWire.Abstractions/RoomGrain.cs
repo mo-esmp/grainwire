@@ -134,9 +134,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     private readonly RoomMetrics _metrics;
     private readonly ProblemLog _problems;
 
-    // When the running command and the running save began, or 0 when nobody listened to their durations then. Kept
-    // here and not in a local of the async methods, where it would cost every command and save its bytes, also while
-    // nobody listens. One operation runs at a time, so there is never more than one of each.
+    // The silo's counters of this room type's commands, shared with its other rooms.
+    private readonly CommandCounts _commandCounts;
+
+    // When the running command began, and when the running save did, or 0 when nobody listened to its duration then.
+    // Kept here and not in a local of the async methods, where it would cost every command and save its bytes. One
+    // operation runs at a time, so there is never more than one of each.
     private long _commandStartedAt;
     private long _saveStartedAt;
 
@@ -181,6 +184,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         _table = services.GetService<RoomTable>() ?? FallbackInspection.Table;
         _metrics = services.GetService<RoomMetrics>() ?? FallbackInspection.Metrics;
         _problems = services.GetService<ProblemLog>() ?? FallbackInspection.Problems;
+        _commandCounts = _table.CommandsOf(_info.RoomType, _info.Handlers.Keys);
 
         _summary = new RoomSummary(GrainContext, _info.RoomType, stored: _storage is not null, activeSince: _time.GetUtcNow().UtcTicks);
 
@@ -963,7 +967,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
 
         Operation op = Begin(TurnKind.Command, request.Name, turnNoted: true);
         op.DiscardsResult = origin == CommandOrigin.ServerPost;
-        _commandStartedAt = _metrics.TimesCommands ? Stopwatch.GetTimestamp() : 0;
+        _commandStartedAt = Stopwatch.GetTimestamp();
         try
         {
             // A command can be the first thing the room hears from a connection (for example after the room was
@@ -1184,16 +1188,16 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         return reply;
     }
 
-    /// <summary>Counts the running command, and reports how long it took if somebody listened when it began.</summary>
-    /// <param name="name">The name the client sent. It is reported only when the room declares a handler for it: the client chooses every other name.</param>
+    /// <summary>Counts the running command and its time, and reports the time to the metrics.</summary>
+    /// <param name="name">The name the client sent. It is counted and reported as itself only when the room declares a handler for it: the client chooses every other name.</param>
     /// <param name="outcome">One of the <see cref="Outcomes"/>.</param>
     private void ReportCommand(string name, string outcome)
     {
         _table.CountCommand(_summary, outcome == Outcomes.Rejected, Now.UtcTicks);
-        if (_commandStartedAt != 0)
-        {
-            _metrics.Command(RoomType, _info.Handlers.ContainsKey(name) ? name : RoomMetrics.Other, outcome, _commandStartedAt);
-        }
+        CommandCounter counter = _commandCounts.Of(name);
+        long elapsed = Stopwatch.GetTimestamp() - _commandStartedAt;
+        counter.Add(outcome, elapsed);
+        _metrics.Command(RoomType, counter.Name, outcome, elapsed);
     }
 
     /// <inheritdoc />

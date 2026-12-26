@@ -1,0 +1,13 @@
+---
+interface Props { size?: number }
+const { size = 34 } = Astro.props;
+---
+<svg width={size} height={size} viewBox="16 14 96 100" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="trace" gradientUnits="userSpaceOnUse" x1="24" y1="18" x2="104" y2="110">
+      <stop offset="0" stop-color="#19F2A6" /><stop offset=".5" stop-color="#17C2D6" /><stop offset="1" stop-color="#3D7BFF" />
+    </linearGradient>
+  </defs>
+  <path d="M98 42 64 22 28 43v42l36 21 34-20V66H74" stroke="url(#trace)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="66" cy="66" r="8" stroke="url(#trace)" stroke-width="7" />
+</svg>

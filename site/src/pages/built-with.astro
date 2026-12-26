@@ -1,0 +1,60 @@
+---
+import { Image } from "astro:assets";
+import Page from "../layouts/Page.astro";
+import Heist from "../components/Heist.astro";
+import Match from "../components/Match.astro";
+import chat from "../assets/shots/chat.jpg";
+import delivery from "../assets/shots/delivery.jpg";
+import { repo } from "../links";
+
+const chess = ["The server refuses an illegal move, and the board doesn’t change", "The clock runs out on the server, even with nobody connected", "A player who is gone for more than a minute forfeits", "One contract shared by the server, a TypeScript page and a Blazor app", "The same game with its rules in Python"];
+const apps = [
+  { id: "delivery", name: "Live delivery", shot: delivery, alt: "The delivery sample: a courier rides along the canals of Amsterdam at night, and the customer sees the way and the minutes left", path: "Delivery",
+    text: "Dinner comes by bicycle through Amsterdam. The customer, the shop and the courier share one room for each order, and everyone sees it move on a live map of the real streets.",
+    shows: ["A phone that comes out of a tunnel gets the steps it missed, in order", "The courier’s position is sent each second and never stored", "A shop that doesn’t answer in time: the room cancels the order by itself", "Ride for the city yourself, or run a kitchen", "The shop’s till answers over plain HTTP and can retry safely"] },
+  { id: "chat", name: "Chat", shot: chat, alt: "The chat sample: a group chat. On the right, three people stand on the circle of the room and one outside it, and a message runs to them", path: "Chat",
+    text: "Private and group chat in an ordinary ASP.NET app. The database keeps the messages, and rooms carry what happens live: you see who has the chat open, and each message on its way to them.",
+    shows: ["Sign-in with a JWT that the API and the live connection share", "Who has the chat open right now, from the room’s own presence", "Unread counts and invites on each user’s own channel", "A Web API that tells open rooms about changes", "History that survives a server restart"] },
+];
+const run = `git clone https://github.com/mo-esmp/grainwire
+cd grainwire/clients/ts
+npm ci && npm run build
+cd ../../samples/Chess/Chess.WebClient
+npm ci && npm run build
+cd ../../..
+dotnet run -f net11.0 --project samples/Chess/Chess.Server`;
+---
+<Page scene="built-with" title="Built with GrainWire" heading="Look inside four rooms" description="Games and apps built on GrainWire: online chess, live delivery tracking on a map, private and group chat, and a heist for two, each with its full source.">
+  <p slot="lead">Each of these is a complete app that runs on your machine. Read the source, or start from the one closest to your idea.</p>
+  <section class="over sample" id="chess" data-stop>
+    <div>
+      <h2>Chess</h2><p>An online game for two, with any number of people watching. The room holds the seats, the turns and the clocks. Play a game against the page and watch the room at work.</p>
+      <Match />
+      <div class="about">
+        <ul>{chess.map((line) => <li>{line}</li>)}</ul>
+        <p><a href={`${repo}/tree/main/samples/Chess`}>Source, and how to run it</a></p>
+      </div>
+    </div>
+  </section>
+  {apps.map((app) => (
+    <article class="over visit" id={app.id} data-stop>
+      <div class="panel">
+        <h2>{app.name}</h2><p>{app.text}</p>
+        <Image src={app.shot} alt={app.alt} />
+        <ul>{app.shows.map((line) => <li>{line}</li>)}</ul>
+        <p><a href={`${repo}/tree/main/samples/${app.path}`}>Source, and how to run it</a></p>
+      </div>
+    </article>
+  ))}
+  <div class="ground after">
+    <section class="band two">
+      <div class="prose"><h2>Play chess on your own machine</h2><p>You need the .NET 11 SDK and Node.js 20 or later. Then open <code>localhost:5200</code> in two browsers.</p></div>
+      <div class="code run"><button type="button" data-copy="commands">Copy</button><pre><code id="commands">{run}</code></pre></div>
+    </section>
+    <Heist />
+    <section class="band">
+      <h2>Have you built something?</h2>
+      <p class="intro">Card games, quiz nights, planning boards, support chats: anything where a group shares a live state fits a room. <a href={`${repo}/issues`}>Open an issue</a> with a link, and it can be shown here.</p>
+    </section>
+  </div>
+</Page>

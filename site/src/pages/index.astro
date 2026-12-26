@@ -1,0 +1,51 @@
+---
+import Trial from "../components/Trial.astro";
+import Page from "../layouts/Page.astro";
+import { repo } from "../links";
+---
+<Page scene="home" title="GrainWire: real-time rooms for .NET" description="Write one C# class with your room's rules. GrainWire keeps every player in step, brings them back after a dropped connection, and recovers when a server fails.">
+  <Fragment slot="pins">
+    <b class="pin" id="pin-packet"></b>
+    <b class="pin server"></b><b class="pin server"></b><b class="pin server"></b><b class="pin server"></b>
+  </Fragment>
+
+  <section class="over first" id="top" data-stop><div>
+    <h1>Every light is someone in a room</h1>
+    <p class="lead">GrainWire runs live rooms for .NET apps: games, chats, shared boards. Each circle in the field is a room with a grain of its own, and the silos are the servers that keep them.</p>
+    <p class="do"><a class="btn" href="/docs/getting-started/">Build your first room</a><a href={repo}>See the source</a></p>
+  </div></section>
+
+  <section class="over" id="room" data-stop><div>
+    <h2>One move reaches everyone</h2>
+    <p>A move is a command to the room’s grain. The grain checks it, commits it, and only then tells the room. Everyone gets the same events in the same order.</p>
+    <p class="do"><button id="send" type="button" disabled>Send a move</button><a href="/docs/guarantees/">The guarantees</a></p>
+    <p class="say" id="say-room" aria-live="polite"></p>
+  </div></section>
+
+  <section class="over high" id="servers" data-stop><div>
+    <h2>Lose a server, keep the room</h2>
+    <p>Strike a silo. Its saved rooms carry on from the ones still standing, with everyone in place.</p>
+    <p class="do"><button id="strike" type="button" disabled>Strike a silo</button><a href="/features/#trouble">What else can go wrong</a></p>
+    <p class="say" id="say-servers" aria-live="polite"></p>
+  </div></section>
+
+  <section class="over" id="wire" data-stop><div>
+    <h2>You are inside the wire</h2>
+    <p>Every message travels over MqttWire, our own MQTT 5 library, and you can use it by itself. An idle connection costs it about 600 bytes on top of the WebSocket, and sending or reading a message allocates nothing.</p>
+    <p><a href="/mqttwire/">More about MqttWire</a></p>
+  </div></section>
+
+  <section class="over sample" id="class" data-stop><div>
+    <h2>A grain is one C# class</h2>
+    <p>It keeps the room’s state and handles one command at a time, so your code needs no locks. Players join it from an app in any of <a href="/docs/clients/">eight languages</a>. Send a message and watch the code run on both sides.</p>
+    <Trial />
+  </div></section>
+
+  <section class="over" id="start" data-stop><div>
+    <h2>Plant your first room</h2>
+    <p>The guide builds a chat room in about fifteen minutes. GrainWire is open source and in preview for .NET 10 and .NET 11. It isn’t on NuGet or npm yet, so for now you build it from the repository.</p>
+    <p>Working with a coding assistant? <a href="/docs/agent-skills/">Give it the agent skills</a>.</p>
+    <p class="do"><a class="btn" href="/docs/getting-started/">Start the guide</a><a href="/built-with/">See what it can build</a></p>
+    <p>Not sure it fits? <a href="/is-it-for-you/">What it is good at, and what it isn’t</a>.</p>
+  </div></section>
+</Page>

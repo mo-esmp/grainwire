@@ -27,12 +27,15 @@ public sealed class MetricsAllocationTests(ITestOutputHelper output)
         using RoomMetrics metrics = new(table);
         RoomSummary summary = new(new FakeGrainContext(new RoomAddress("chess", "r1").ToGrainId()), "chess", stored: false, activeSince: 1);
         table.Add(summary);
+        CommandCounts counts = table.CommandsOf("chess", ["move"]);
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
 
         // Once first, so that the code is compiled and what it needs is created before the bytes are counted.
+        Count(counts, 1);
         Report(metrics, table, summary, started, 1);
 
         long before = GC.GetAllocatedBytesForCurrentThread();
+        Count(counts, 10_000);
         Report(metrics, table, summary, started, 10_000);
         long after = GC.GetAllocatedBytesForCurrentThread();
 
@@ -197,6 +200,15 @@ public sealed class MetricsAllocationTests(ITestOutputHelper output)
             metrics.BatchesDropped("chess", 1);
             _ = metrics.CountsDroppedBatches;
             _ = metrics.TimesRequests;
+        }
+    }
+
+    private static void Count(CommandCounts counts, int times)
+    {
+        for (int i = 0; i < times; i++)
+        {
+            counts.Of("move").Add(Outcomes.Ok, 10);
+            counts.Of("a name a client chose").Add(Outcomes.Rejected, 10);
         }
     }
 

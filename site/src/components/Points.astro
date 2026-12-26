@@ -1,0 +1,6 @@
+---
+// A list of features, each with a link to the page that explains it, or a list of plain statements.
+interface Props { items: readonly (readonly [name: string, text: string, href?: string])[] }
+const { items } = Astro.props;
+---
+<ul class="points">{items.map(([name, text, href]) => <li><b>{href ? <a href={href}>{name}</a> : name}</b>{text}</li>)}</ul>

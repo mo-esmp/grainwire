@@ -9,6 +9,7 @@ namespace GrainWire.Internal;
 internal sealed class RoomTable
 {
     private readonly ConcurrentDictionary<GrainId, RoomSummary> _rooms = new();
+    private readonly ConcurrentDictionary<string, CommandCounts> _byCommand = new(StringComparer.Ordinal);
     private long _commands;
     private long _rejections;
     private long _problems;
@@ -21,6 +22,18 @@ internal sealed class RoomTable
 
     /// <summary>The problems of the rooms of this silo. Never goes down.</summary>
     public long Problems => Interlocked.Read(ref _problems);
+
+    /// <summary>What the rooms of this silo did with each command that ran, by room type, in no order.</summary>
+    public IEnumerable<CommandCount> ByCommand => _byCommand.SelectMany(static type => type.Value.Read());
+
+    /// <summary>
+    /// The counters of a room type's commands on this silo, which all its rooms share. The first room of the type makes them.
+    /// </summary>
+    /// <param name="roomType">The room type name.</param>
+    /// <param name="commands">The names of the commands the room class declares a handler for.</param>
+    /// <returns>The counters; they stay when the type has no rooms.</returns>
+    public CommandCounts CommandsOf(string roomType, IReadOnlyCollection<string> commands) =>
+        _byCommand.GetOrAdd(roomType, static (type, names) => new CommandCounts(type, names), commands);
 
     /// <summary>All the summaries now in the table. Each one is read whole; the set may change while it is read.</summary>
     public IEnumerable<RoomSummary> Rooms

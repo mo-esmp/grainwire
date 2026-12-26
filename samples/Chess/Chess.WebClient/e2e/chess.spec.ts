@@ -83,10 +83,12 @@ test("two players play a game, one drops and comes back, and it ends in checkmat
   await bob.goOffline();
   await expect(alice.page.locator('[data-seat="black"] .presence')).toHaveText("reconnecting…");
   await expect(bob.page.locator("#banner")).toHaveText("Connection lost. Reconnecting…");
+  await expect(bob.page.locator(".table")).toHaveClass(/offline/);
 
   // He comes back and gets the whole game again, with nobody having to reload.
   bob.goOnline();
   await expect(bob.page.locator("#banner")).toHaveCount(0);
+  await expect(bob.page.locator(".table")).not.toHaveClass(/offline/);
   await expect(alice.page.locator('[data-seat="black"] .presence')).toHaveText("online");
   await expect(bob.page.locator("#status")).toHaveText("Your move.");
   await expect(bob.page.locator("#moves li")).toHaveCount(2);
@@ -151,6 +153,11 @@ test("a piece can be dragged to a square, and a drop that is not a move puts it 
   await drag(alice.page, "e2", "e4");
   await expect(bob.page.locator("#status")).toHaveText("Your move.");
   await expect(bob.page.locator('[data-square="e4"] .piece')).toHaveCount(1);
+
+  // It is there at once for the one who dropped it, and slides into place on the other board.
+  await expect(bob.page.locator('[data-square="e4"] .piece')).toHaveClass(/slide/);
+  await expect(alice.page.locator('[data-square="e4"] .piece')).toHaveCount(1);
+  await expect(alice.page.locator(".slide")).toHaveCount(0);
 
   // Black's board is turned round, and dragging works the same way. 1... e5
   await drag(bob.page, "e7", "e5");

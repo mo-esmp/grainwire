@@ -4,6 +4,11 @@
 @inject Inbox Inbox
 @inject ChatConnection Connection
 @inject NavigationManager Navigation
+@inject Field Field
+
+@* The picture behind every page (js/field.js). It is decoration: what it shows is also in the page's text. *@
+<canvas id="field" aria-hidden="true"></canvas>
+<div id="signs" aria-hidden="true"></div>
 
 @if (!_loaded)
 {
@@ -14,7 +19,7 @@ else
     @if (Session.IsSignedIn)
     {
         <header class="topbar">
-            <strong>GrainWire Chat</strong>
+            <strong><Mark /> GrainWire Chat</strong>
             <span class="who" id="who">@Session.Username</span>
             <button id="sign-out" type="button" @onclick="async () => await Session.SignOutAsync()">Sign out</button>
         </header>
@@ -44,6 +49,16 @@ else
         _loaded = true;
     }
 
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await Field.StartAsync();
+        }
+
+        await Field.ShowAwayAsync(Connection.State == ConnectionState.Reconnecting);
+    }
+
     // Every way of signing out ends here: the button, and the sign-out ChatApi does when the server answers 401.
     private void OnSessionChanged()
     {
@@ -52,6 +67,8 @@ else
             if (_loaded && !Session.IsSignedIn)
             {
                 await Inbox.StopAsync();
+                await Field.ShowRoomAsync(null);
+                await Field.ShowChatsAsync([]);
                 if (!Navigation.Uri.TrimEnd('/').EndsWith("/login", StringComparison.Ordinal))
                 {
                     Navigation.NavigateTo("login");

@@ -274,6 +274,7 @@ are the ones a member gets: the handler's own code or `rejected`, `forbidden`, `
 
 The clients do the same work: connect, join rooms, deliver events in order, catch up after a
 reconnect, and retry requests safely. The names differ only by each language's habits.
+[Clients](clients.md) helps to choose one.
 
 This section has the .NET and the TypeScript names. The Dart client, for Flutter, the Kotlin client,
 for Android and the JVM, the Swift client, for iOS and macOS, the Python, the Go and the Rust client have the
@@ -565,7 +566,7 @@ for (const kept of page.events) showEarlier(kept.name, kept.h, kept.data);
 ```
 
 The messages behind this are in [Wire protocol](protocol.md). The browser client of the
-[feed sample](../samples/Feed/README.md) uses each of them.
+[delivery sample](../samples/Delivery/README.md) uses each of them.
 
 ### Values
 

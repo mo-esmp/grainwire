@@ -1,12 +1,14 @@
 # Dashboard
 
-`GrainWire.Dashboard` is a live page of the rooms that are active in a cluster, and the HTTP API behind it. It
-lists the rooms of every silo and what each one is doing, puts the rooms that need attention first, shows the latest
-problems, and opens one room to show its state, members and deadlines. It asks the silos while someone looks, and
+`GrainWire.Dashboard` is a live page of the rooms that are active in a cluster, and the HTTP API behind it. It opens
+with an overview: how much the rooms do, how fast, what fails, and which commands stand out. It lists the rooms of
+every silo and what each one is doing, puts the rooms that need attention first, shows the latest problems, and opens
+one room to show its state, members and deadlines. It asks the silos while someone looks, and
 keeps nothing but its answers, for a second. It changes no room, and it wakes no room that has gone to sleep.
 
 The rooms keep what it shows in every silo that calls `AddGrainWire()`. That costs at most 256 bytes for each active
-room, and the problems of a silo take at most about 8 MB, whether a dashboard is mapped or not.
+room, a few counters for each command a room class declares, and at most about 8 MB for the problems of a silo,
+whether a dashboard is mapped or not.
 
 ## Adding it
 
@@ -145,23 +147,50 @@ covers each setup and a rolling upgrade.
 ## What it shows
 
 The page asks each question again 2 seconds after its last answer, and never while its tab is hidden; shown again,
-it asks at once. It has three places, each with its own address, so that a link to a room can be sent to a
+it asks at once. It has four places, each with its own address, so that a link to a room can be sent to a
 colleague:
 
 | Address | Shows |
 |---|---|
+| `/grainwire/#/` | The overview |
 | `/grainwire/#/rooms?type=&search=&attention=&sort=` | The rooms |
 | `/grainwire/#/rooms/{type}/{id}` | One room |
 | `/grainwire/#/problems?type=` | The latest problems |
 
-Above each is the cluster: its id, how many silos answered, the silos that did not and those on an older version by
-name, and the totals of rooms, members online, commands per second and rooms that need attention. Members online is
-the sum of each room's, not a count of people: a person in two rooms, such as a chat and their inbox, is counted
-twice. While a silo is missing, the totals are marked as partial. The rate is worked out by the page for each silo, from two of its answers:
-a silo that is new, has restarted or was missing from the last answer is left out of it until the next one.
+Beside each is the cluster: its id and how many silos answered. The silos that did not, and those on an older version,
+are named above the place.
 
 The page loads nothing from another site. It writes what comes from a room as text, never as HTML: player ids, room
-ids, state and exception messages can hold what a player typed.
+ids, state and exception messages can hold what a player typed. It is dark, and it works with the keyboard and on a
+narrow screen.
+
+### The overview
+
+At the top are the cluster's numbers: its rooms, members online, commands a second, the average time of a command, the
+share of commands that failed, and the rooms that need attention. The average and the share are of the last minute.
+Members online is the sum of each room's, not a count of people: a person in two rooms, such as a chat and their inbox,
+is counted twice. While a silo is missing, the totals are marked as partial.
+
+Below them:
+
+- **Two charts** of the last 5 minutes: commands a second with those that failed, and the average time of a command.
+  The pointer, or the arrow keys once a chart has the focus, reads the numbers of one moment. The same numbers are in a
+  table at the end of the page.
+- **Three lists of commands** of the last minute, at most five each: the most used, those that failed most, and the
+  slowest on average. A command is named with its room type.
+- **The rooms by type and the silos**, with members online and commands a second. A type opens the list of its rooms.
+- **The latest problems**, the newest five.
+
+A command's time runs from the start of its operation in the room to its commit, the save included. The wait for the
+room's turn and the way through the gateway are not in it: those are in the [metrics](metrics.md). **Failed** means
+that the room's code or the save threw. A command that the room refused is not a failure, as it is not a
+[problem](#rooms-that-need-attention). Only commands that ran are in the average, the share and the lists; the rate
+also counts those refused before they ran, such as one from a player who is not a member.
+
+**The history is the page's own.** It begins when the page is opened and is gone when it is closed or reloaded: neither
+the silos nor the host keep one. For days or weeks, and for alerts, collect the [metrics](metrics.md). The page works
+out its rates for each silo, from two of its answers: a silo that is new, has restarted or was missing from the last
+answer is left out until the next one.
 
 ### The rooms
 
@@ -294,7 +323,7 @@ the path.
 
 | Path | Returns |
 |---|---|
-| `api/v1/overview` | `cluster`; `silos`, each with `silo`, `at` (when it answered), `attention`, `commands`, `rejections`, `problems` and `types` (each with `type`, `rooms` and `online`); `missing` |
+| `api/v1/overview` | `cluster`; `silos`, each with `silo`, `at` (when it answered), `attention`, `commands`, `rejections`, `problems`, `types` (each with `type`, `rooms` and `online`) and `byCommand`, the commands that ran since the silo started (each with `type`, `name`, `count`, `rejections`, `failures` and `milliseconds`, the time of all of them together); `missing` |
 | `api/v1/rooms?type=&search=&attention=&sort=&limit=` | `matched`, how many rooms matched; `rooms`, the best of them; `missing` |
 | `api/v1/room?type=&id=` | `room`; `look`; `state`, `stateBytes`, `stateError`; `members` and `memberCount`; `deadlines` and `deadlineCount`; `truncated`; `keptEvents`; `problems`; `logId`, what this host's log lines write for the room's id; `missing` |
 | `api/v1/problems?type=&limit=` | `matched`; `problems`, newest first; `missing` |
@@ -307,6 +336,10 @@ the path.
 | `attention` | `true` or `false` (the default), in any case and with spaces around it allowed: only the rooms that need attention |
 | `sort` | `attention` (the default), `members`, `commands` or `newest` |
 | `limit` | A whole number. Rooms: 1 to 500, 100 by default. Problems: 1 to 200, 50 by default |
+
+The names in `byCommand` are those a room class declares a handler for. Every other name, which only a room that
+overrides `OnCommand` takes, is counted under `_OTHER`, because clients choose those names. A silo on a version without
+these counts sends an empty list. Two answers of one silo give what happened between them.
 
 A room in a list (`room`, `rooms`) has `type`, `id`, `silo`, `incarnation`, `createdAt`, `activeSince`, `stored`,
 `creating`, `members`, `online`, `commands`, `rejections`, `problems`, `lastActivity`, `running` (`kind`, `name`,

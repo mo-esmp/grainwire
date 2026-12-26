@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>DeliverySample.Simulator</RootNamespace>
+    <AssemblyName>DeliverySample.Simulator</AssemblyName>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../Delivery.Contracts/Delivery.Contracts.csproj" />
+    <!-- Only the client package, like the phones and tills it stands in for. -->
+    <ProjectReference Include="../../../src/GrainWire.Client/GrainWire.Client.csproj" />
+    <ProjectReference Include="../../../src/GrainWire.Contracts.Generators/GrainWire.Contracts.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

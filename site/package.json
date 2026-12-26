@@ -1,0 +1,30 @@
+{
+  "name": "grainwire-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "docs": "node scripts/docs.mjs",
+    "mqttwire": "node scripts/mqttwire.mjs",
+    "dev": "npm run docs && astro dev",
+    "typecheck": "npm run docs && astro check",
+    "build": "npm run docs && astro build && node scripts/check-links.mjs",
+    "pictures": "node scripts/pictures.mjs",
+    "preview": "astro preview",
+    "e2e": "npm run build && playwright test"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.4",
+    "@fontsource-variable/saira": "5.3.1",
+    "@fontsource/jetbrains-mono": "5.3.1",
+    "astro": "7.5.3",
+    "chess.js": "1.4.0",
+    "three": "0.185.1"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "@playwright/test": "1.62.0",
+    "@types/node": "26.6.12",
+    "@types/three": "0.185.4",
+    "typescript": "6.0.3"
+  }
+}

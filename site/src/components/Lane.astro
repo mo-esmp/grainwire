@@ -1,0 +1,6 @@
+---
+// A lane of the field's traffic between two parts of a page: dashes that run along the connection.
+interface Props { /** The main colour of the dashes. */ colour?: string }
+const { colour = "#35c8ff" } = Astro.props;
+---
+<div class="lane" style={`--lane:${colour}`} aria-hidden="true"><i></i><i></i><i></i></div>

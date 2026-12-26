@@ -218,6 +218,7 @@ message, retrying a request safely, and undoing a failed command. That is what G
 
 ## Next
 
+- [Agent skills](agent-skills.md): what a coding assistant needs to help you with GrainWire.
 - [Rooms](rooms.md): hooks, roles, private events, kicking, deadlines, saving.
 - [API reference](api-reference.md): every room and client API, with its purpose.
 - [Guarantees](guarantees.md): exactly what is promised about ordering and delivery.

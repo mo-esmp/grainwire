@@ -31,15 +31,16 @@ differs from it.
 | `tests/GrainWire.TestHost` | A server with fault injection that the TypeScript, Dart, Kotlin, Swift, Python, Go and Rust tests start. It compiles `tests/GrainWire.Tests/Support/TestRooms.cs` and `ContractRooms.cs` as linked files, and its build writes the contract of the test rooms to `clients/ts/test/generated/contracts.ts`, which is committed and which a .NET test compares with what the generator writes. |
 | `tests/blazor-e2e` | The browser tests of the two Blazor WebAssembly clients (Playwright, a Node package outside the solution): they start the chess and chat servers and each client's development server, on ports of their own ([the design](docs/specs/2026-11-30-blazor-browser-test-design.md)). |
 | `samples/Chess` | The chess sample: the room's contract (`Chess.Contracts`, whose build writes `Chess.WebClient/src/chess.contract.ts`), the server (`Chess.Server`), a browser client (`Chess.WebClient`) with its Playwright tests, the dashboard's among them, a Blazor WebAssembly client (`Chess.BlazorClient`), tested in `tests/blazor-e2e`, and a second server whose rules room calls a rules service in Python (`Chess.BridgeServer`, `rules-python/`, with its own tests). |
-| `samples/Feed` | The feed sample, which shows kept events (message retention): the room's contract (`Feed.Contracts`, whose build writes `Feed.WebClient/src/feed.contract.ts`), the server with the announcements endpoint (`Feed.Server`), and a browser client (`Feed.WebClient`) with its Playwright tests. Its feeds have a storage provider, so history outlives the readers. |
+| `samples/Delivery` | The delivery sample, live tracking of an order through Amsterdam, which shows kept events (message retention): the contracts of an order's room and the city's (`Delivery.Contracts`, whose build writes `Delivery.WebClient/src/delivery.contract.ts`), the server with the tills' endpoints and the street map (`Delivery.Server`), the simulated couriers, shops and customers, who use only the .NET client and HTTP (`Delivery.Simulator`), a browser client with a 3D map (`Delivery.WebClient`, Three.js) with its Playwright tests, and the map data from OpenStreetMap with the scripts that make it (`map/`, its own licence). |
 | `samples/Chat` | The chat sample: GrainWire inside an ordinary ASP.NET app with a database, a Web API, JWT sign-in and, in Development, the dashboard (`Chat.Server`), and a Blazor client (`Chat.BlazorClient`), tested in `tests/blazor-e2e`. |
 | `samples/Nightjar` | The heist sample, a 3D game for two players who are told different things: the room's contract (`Nightjar.Contracts`, whose build writes `Nightjar.WebClient/src/nightjar.contract.ts`), the server with the rules in `Heist/` (`Nightjar.Server`), and a browser client on Three.js (`Nightjar.WebClient`) with its Playwright tests. `HeistGame.View` and `HeistGame.Tell` are the only ways anything leaves the rules: a secret must not reach the other side. |
 | `bench/GrainWire.Bench` | The benchmark: a silo and two gateways in separate processes, with simulated players (`run`), and the idle-connection memory measurement against a bare WebSocket floor (`idle`, `floor-run`). It names no type of the MQTT server, so that it also builds against the last gateway on MQTTnet. |
 | `tests/GrainWire.Bench.Tests` | Tests of the benchmark's own measuring code. |
 | `docs` | The user docs, the wire protocol (`protocol.md`), its example messages (`protocol-golden/`) and ordering traces (`protocol-golden/ordering/`), what every client is tested for (`client-conformance.md`), the rules protocol (`rules-protocol.md`) and its example messages (`rules-golden/`), the guarantees, security, hosting and the benchmark reports (`benchmarks.md`, `step-0-idle-memory.md`, `step-7-measure-again.md`). |
+| `site` | The website, grainwire.dev, on Astro and Starlight ([its README](site/README.md)): the home page and its 3D field of rooms and servers (`src/scene`, Three.js, no server), which is behind the other pages too, the pages about features, MqttWire, apps, fit, benchmarks and status, and the docs, which `scripts/docs.mjs` writes from `docs/*.md`, the clients' READMEs and `CHANGELOG.md` at each build, and from the copy of MqttWire's docs in `mqttwire/` (made by `npm run mqttwire`, never edited here). `scripts/docs-pages.mjs` lists the docs pages. |
 | `skills` | The agent skills for developers who use the packages, one for each package that carries one: `grainwire-server` in `GrainWire.Server`, `grainwire-client` in `GrainWire.Client`. They are not guidelines for work in this repository. |
 | `docs/specs`, `docs/plans`, `docs/adr` | Designs, implementation plans, decision records. [GrainWire on MqttWire](docs/specs/2026-11-19-grainwire-on-mqttwire-design.md) sets the next releases and the order of work. |
-| `.github` | CI (`workflows/ci.yml`, and a workflow for each client but the .NET one) and the issue templates. |
+| `.github` | CI (`workflows/ci.yml`, and a workflow for each client but the .NET one, and one for the website) and the issue templates. |
 
 ## Commands
 
@@ -129,10 +130,11 @@ cd samples/Chess/Chess.WebClient && PYTHON=<venv>/bin/python npm run e2e:bridge
 cd samples/Chess/rules-python && python -m unittest
 ```
 
-The feed sample's browser tests (readers who drop, are removed and page back) need the same:
+The delivery sample's browser tests (a customer in a tunnel, a kitchen run by hand, a visitor who rides, the map) need
+the same:
 
 ```
-cd samples/Feed/Feed.WebClient && npm ci && npm run e2e
+cd samples/Delivery/Delivery.WebClient && npm ci && npm run e2e
 ```
 
 The heist sample's browser tests (two browsers play a whole heist, about eight minutes without a graphics card) too:
@@ -146,6 +148,13 @@ same Chromium (`npm test` runs the tests alone, once the projects are built):
 
 ```
 cd tests/blazor-e2e && npm ci && npm run e2e
+```
+
+The website (the build checks every link; its browser tests need Playwright's Chromium):
+
+```
+cd site && npm ci && npm run typecheck && npm run build
+cd site && npm run e2e
 ```
 
 The benchmarks (the remarks at the top of `bench/GrainWire.Bench/Program.cs` list every option):
@@ -231,8 +240,8 @@ Follow `.editorconfig`; these supplement it:
 
 ## Build, CI & Docs
 
-* Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too; for one in `clients/dart`, `clients/kotlin`, `clients/swift`, `clients/python`, `clients/go` or `clients/rust`, its commands above. For a change to a sample, a client, the gateway or the dashboard, run the chess sample's browser tests, the feed sample's and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
-* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack, for both frameworks, the conformance check on the .NET client's results, and that check's own tests. Every other client has a workflow of its own, with the conformance check too: `typescript.yml`, with the test host on each runtime, `dart.yml`, `kotlin.yml`, `swift.yml`, on macOS too, and `python.yml`, `go.yml` and `rust.yml`, on Windows too. On a pull request it runs only when the client or a file that all clients share changes (the protocol's golden files, `docs/client-conformance.md`, the check); on `main` also when the server changes. A server change that breaks a client therefore shows only after the merge, unless the client's workflow is run by hand on the branch before (`gh workflow run go.yml --ref <branch>`). The browser tests of the samples run only locally. A green run on Windows is not enough, since timing differs; check CI after every push.
+* Before every commit: `dotnet build -c Release` with 0 warnings and `dotnet test` green; for a change in `clients/ts`, `npm run typecheck` and `npm test` too; for one in `clients/dart`, `clients/kotlin`, `clients/swift`, `clients/python`, `clients/go` or `clients/rust`, its commands above. For a change to a sample, a client, the gateway or the dashboard, run the chess sample's browser tests, the delivery sample's and the browser tests of the Blazor clients (`tests/blazor-e2e`) as well: CI does not run them.
+* CI runs on Linux (`.github/workflows/ci.yml`): the .NET build, tests and pack, for both frameworks, the conformance check on the .NET client's results, and that check's own tests. Every other client has a workflow of its own, with the conformance check too: `typescript.yml`, with the test host on each runtime, `dart.yml`, `kotlin.yml`, `swift.yml`, on macOS too, and `python.yml`, `go.yml` and `rust.yml`, on Windows too. On a pull request it runs only when the client or a file that all clients share changes (the protocol's golden files, `docs/client-conformance.md`, the check); on `main` also when the server changes. A server change that breaks a client therefore shows only after the merge, unless the client's workflow is run by hand on the branch before (`gh workflow run go.yml --ref <branch>`). The browser tests of the samples run only locally. A change in `site`, `docs`, `CHANGELOG.md` or the README of a client runs `site.yml`, which builds the website and checks its links. A green run on Windows is not enough, since timing differs; check CI after every push.
 * `docs/specs` is the authority. Code that has to diverge from a spec records it in `docs/adr` (or updates the spec) in the same pull request. A change to an approved design is written as a dated amendment design that names the section it amends.
 * Keep these in step with the code in the same pull request:
   * `CHANGELOG.md`: an entry for every change a user can see, by package.
@@ -243,8 +252,11 @@ Follow `.editorconfig`; these supplement it:
   * `docs/contracts.md`: whenever a contract attribute, what the generator writes, a check (`GW…`) or the TypeScript a .NET type becomes changes.
   * `docs/security.md`: whenever a limit, a default or a check changes.
   * `docs/dashboard.md`: whenever the dashboard's page, its API or who may open it changes.
-  * `skills`: whenever an API, a default or a behaviour a skill names changes; compile its code against the change. A stale skill makes assistants write wrong code. Keep each under 150 lines: add only what an assistant gets wrong or has to search for, and leave the rest to the docs.
+  * `docs/clients.md`: whenever a client is added, or what it needs, where it comes from or what it leaves out changes. A new client also gets a page (`site/scripts/docs-pages.mjs`) and its code in the panel on the home page (`site/src/components/Trial.astro`).
+  * `docs/dotnet-client.md`: whenever how an app uses `GrainWire.Client` changes.
+  * `skills`: whenever an API, a default or a behaviour a skill names changes; compile its code against the change. A stale skill makes assistants write wrong code. Keep each under 150 lines: add only what an assistant gets wrong or has to search for, and leave the rest to the docs. `docs/agent-skills.md` lists them and says how to add them.
   * `README.md` and the `README.md` of `clients/ts`, `clients/dart`, `clients/kotlin`, `clients/swift`, `clients/python`, `clients/go` and `clients/rust`: whenever usage changes; the `CHANGELOG.md` of the last six too, for what a user of that package can see.
+  * `site`: whenever what a page there says changes, such as a feature, a limit, a benchmark figure, the state of the packages or a sample. A new page in `docs` for users is added to `site/scripts/docs-pages.mjs`. A new version of MqttWire in `Directory.Packages.props` brings its docs along (`site/README.md`).
 
 ## Branches, Commits & Pull Requests
 

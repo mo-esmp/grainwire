@@ -94,10 +94,7 @@ internal sealed class RoomMetrics : IDisposable
             "Problems a room's developer or an operator should look at. A rejection is none."));
     }
 
-    /// <summary>
-    /// Whether anyone listens to <c>command.duration</c>. A caller reads the clock for <see cref="Command"/> only
-    /// when it is true.
-    /// </summary>
+    /// <summary>Whether anyone listens to <c>command.duration</c>.</summary>
     public bool TimesCommands => _commandDuration is { Enabled: true };
 
     /// <summary>Whether anyone listens to <c>save.duration</c>. A caller reads the clock for <see cref="Saved"/> only when it is true.</summary>
@@ -131,16 +128,16 @@ internal sealed class RoomMetrics : IDisposable
         _ => "removed",
     };
 
-    /// <summary>Reports the time a command took, from <paramref name="startedAt"/> to now.</summary>
+    /// <summary>Reports the time a command took.</summary>
     /// <param name="roomType">The room type.</param>
     /// <param name="command">The command's name if the room class declares a handler for it, otherwise <see cref="Other"/>.</param>
     /// <param name="outcome">One of the <see cref="Outcomes"/>.</param>
-    /// <param name="startedAt">A <see cref="Stopwatch.GetTimestamp"/> read when <see cref="TimesCommands"/> was true; 0 records nothing.</param>
-    public void Command(string roomType, string command, string outcome, long startedAt)
+    /// <param name="elapsed">The time, in ticks of <see cref="Stopwatch"/>.</param>
+    public void Command(string roomType, string command, string outcome, long elapsed)
     {
-        if (startedAt != 0 && TimesCommands)
+        if (TimesCommands)
         {
-            SafeInstruments.Record(_commandDuration, Stopwatch.GetElapsedTime(startedAt).TotalSeconds,
+            SafeInstruments.Record(_commandDuration, Stopwatch.GetElapsedTime(0, elapsed).TotalSeconds,
                 new KeyValuePair<string, object?>(RoomTypeTag, roomType),
                 new KeyValuePair<string, object?>(CommandTag, command),
                 new KeyValuePair<string, object?>(OutcomeTag, outcome));

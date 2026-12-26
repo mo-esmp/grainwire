@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "Delivery": {
+      "commandName": "Project",
+      "applicationUrl": "http://localhost:5400",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}

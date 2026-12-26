@@ -36,7 +36,7 @@ else
                 <p class="banner" id="banner" role="status">@offline</p>
             }
         </div>
-        <section class="table">
+        <section class="table @orientation @(ConnectionText.Length > 0 ? "offline" : "")">
             <SeatCard Session="session" Seat="@Seats.Opponent(orientation)" />
             <Board Pieces="session.Pieces"
                    Orientation="@orientation"

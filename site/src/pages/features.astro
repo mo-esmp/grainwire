@@ -1,0 +1,73 @@
+---
+import { Image } from "astro:assets";
+import { Code } from "astro:components";
+import Points from "../components/Points.astro";
+import Page from "../layouts/Page.astro";
+import dash from "../assets/shots/dash.jpg";
+
+const parts: { title: string; items: [string, string, string][] }[] = [
+  { title: "Rules in one place", items: [
+    ["One command at a time", "A room never runs two handlers at once, so its state needs no locks.", "/docs/rooms/#commands"],
+    ["Roles and seats", "Say who may send a command, such as only white and black. Everyone else can watch.", "/docs/rooms/#commands"],
+    ["Private state", "Each player can see their own view of the room: a hand of cards stays hidden from the others.", "/docs/rooms/#private-state"],
+    ["Deadlines", "A chess clock or a turn timer runs on the server, even when nobody is connected.", "/docs/rooms/#deadlines"],
+    ["A step around every command", "Put logging, checks or timing in one place instead of in each handler.", "/docs/rooms/#a-step-around-every-command"],
+    ["Rules in any language", "Let an HTTP service decide. The chess sample has a version in Python.", "/docs/rules-services/"],
+  ] },
+  { title: "Players who stay in step", items: [
+    ["Commit, then publish", "Events leave the room only after the change is committed. A refused or failed command sends nothing.", "/docs/guarantees/#commands"],
+    ["Events in order", "Each player gets one ordered stream for a room, public and private together, with no duplicates.", "/docs/guarantees/#events"],
+    ["Presence", "Others see who is online, reconnecting or gone, and a dropped player keeps their seat for a while.", "/docs/rooms/#presence-and-the-grace-period"],
+    ["Kept events", "Mark an event to keep it. Whoever was away gets it when they return, and can page back through older ones.", "/docs/rooms/#keeping-events"],
+    ["Safe retries", "A request without an answer is sent again with the same id, and the room won’t run it twice.", "/docs/guarantees/#commands"],
+    ["A channel for each user", "Send someone an invite or a notice wherever they are, outside any room.", "/docs/rooms/#a-channel-for-each-user"],
+  ] },
+  { title: "Clients that can’t drift", items: [
+    ["Eight clients", "For TypeScript, .NET, Dart and Flutter, Kotlin and Java, Swift, Python, Go and Rust, all put through the same tests.", "/docs/clients/"],
+    ["Contracts", "Declare commands and events once in C#. A wrong name or payload then fails the build, in C# and in TypeScript.", "/docs/contracts/"],
+    ["JSON or MessagePack", "JSON by default. A client can ask for MessagePack, and both share a room.", "/docs/rooms/#the-payload-format"],
+    ["A documented protocol", "The wire format is written down with example messages, so you can write a client of your own.", "/docs/protocol/"],
+  ] },
+  { title: "Ready to operate", items: [
+    ["Two ways to host", "Run connections and rooms in one process, or keep separate gateways. Your room code stays the same.", "/docs/hosting/"],
+    ["Commands from your server", "An API endpoint or a background job can send a room a command that no client can reach.", "/docs/rooms/#commands-from-the-server"],
+    ["Sign-in that expires", "Your code decides who connects. When a token runs out, the client returns with a fresh one and keeps its seat.", "/docs/security/"],
+    ["Metrics", "Rooms, members, command times and problems, through .NET’s own metrics.", "/docs/metrics/"],
+  ] },
+];
+const skills = `my-app/
+  .claude/skills/
+    grainwire-server/SKILL.md
+    grainwire-client/SKILL.md`;
+const trouble: [string, string][] = [
+  ["A player’s connection drops", "Others see “reconnecting” and the seat is kept for a grace period. The player returns to the current state, even on another server."],
+  ["A reply gets lost", "The client sends the command again with the same id. The room remembers it, so the move isn’t played twice."],
+  ["Saving fails, or your code throws", "The change is undone and nothing is sent. Nobody sees a move the room later forgets."],
+  ["A room’s server dies", "A saved room carries on from another server. With separate gateways nobody reconnects, and nobody loses their seat."],
+  ["The very last event goes missing", "A quiet room is checked against the server every 15 seconds, so no one stays stuck on an old board."],
+  ["One player’s network is too slow", "Only that player is disconnected, then caught up. Everyone else keeps their speed."],
+];
+---
+<Page scene="features" title="GrainWire features" heading="What a room can do" description="Everything GrainWire does for a real-time room: ordered events, presence, kept events, safe retries, contracts, a dashboard, metrics and more.">
+  <p slot="lead">You bring the rules. This is what comes with them, each linked to the page that explains it.</p>
+  {parts.map((part, i) => (
+    <section class:list={["over visit wide", { left: i % 2 === 1 }]} data-stop><div class="panel"><h2>{part.title}</h2><Points items={part.items} /></div></section>
+  ))}
+  <section class="over visit wide" id="trouble" data-stop>
+    <div class="panel">
+      <h2>What players see when something breaks</h2>
+      <Points items={trouble} />
+      <p>Each of these is written down as a promise, with its limits, in <a href="/docs/guarantees/">the guarantees</a>.</p>
+    </div>
+  </section>
+  <div class="ground after">
+    <section class="band">
+      <div class="prose"><h2>A dashboard for the rooms</h2><p>See what a cluster is doing while it does it: commands a second, how long they take, which ones fail, and the rooms that are in trouble. Open a room to see its state, its members and its latest problems. Outside development the dashboard stays closed until you say who may open it.</p><p><a href="/docs/dashboard/">About the dashboard</a></p></div>
+      <Image class="wide-shot" src={dash} widths={[640, 1100, 1600, 2400]} sizes="(max-width: 1240px) 94vw, 1160px" alt="The dashboard's overview: tiles with rooms, members and commands a second, two charts, and the commands used most, failing most and slowest" />
+    </section>
+    <section class="band two" id="skills">
+      <div class="prose"><h2>Your coding assistant can learn it too</h2><p>The server and the .NET client each come with an agent skill: a short text with a complete example and what is easy to get wrong. Copy it into your project, and an assistant such as Claude Code reads it when your task fits. The client’s skill covers TypeScript as well.</p><p>In our comparison, assistants with the skills used about 17% fewer tokens. <a href="/docs/agent-skills/">How to add them, and what we measured</a></p></div>
+      <div class="code"><Code code={skills} lang="text" theme="night-owl" /></div>
+    </section>
+  </div>
+</Page>
